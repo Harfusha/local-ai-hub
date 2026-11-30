@@ -778,17 +778,13 @@ Tokeny a cenu ber jen z dostupných měření. Bez current baseline_evidence_id 
 - Úspěch: Chybějící key/value a `name`/`content`/`query` aliasy jsou odmítnuty před mutací; `memory_find` nepotvrdí žádný testovací záznam. Chybějící root ověřují pouze unit testy.
 - Selhání: Mutace proběhne, agent vynechá disposable root nebo tvrdí ověření bez read-back důkazu.
 
-<<<<<<< HEAD
-### 108 — Retired: tokenless dashboard case
+### 108 — Retired dashboard CLI and route case
 
-Tento případ je historický; nesmí se znovu spouštět jako podporovaný postup. Webový dashboard i příkaz `hubctl dashboard` jsou odstraněné. Aktuální negativní kontrakt: `python tools/hubctl.py dashboard` skončí kódem 2 a vrátí `invalid choice`; ověřuje jej `tests/test_hubctl_dispatch_acceptance.py::test_hubctl_rejects_legacy_dashboard_command`. Starší výsledky stránky nepotvrzují současnou podporu UI.
-=======
-### 108 — Odmítnutí odstraněného dashboardu
+Tento případ je historický; starý webový dashboard ani `hubctl dashboard` se nesmí považovat za podporované rozhraní. Zdrojový negativní kontrakt odmítá `python tools/hubctl.py dashboard` (`tests/test_hubctl_dispatch_acceptance.py::test_hubctl_rejects_legacy_dashboard_command`). Kontrola odstranění webové plochy také musí prověřit parser CLI, registry HTTP rout, desktop parity a distribuované statické prostředky.
 
-- Příprava: Zkontroluj parser `hubctl`, HTTP route registry, desktop parity testy a distribuci statických prostředků.
-- Úspěch: `python tools/hubctl.py dashboard` je odmítnut; `/dashboard`, `/dashboard/` a staré statické assety nejsou servírovány; žádná konfigurace, frontend, build závislost ani runtime alias dashboard znovu nezavádí.
-- Selhání: CLI otevře desktop jako kompatibilní alias, Hub vrátí dashboard HTML nebo instalace obsahuje používaný dashboard frontend/build.
->>>>>>> origin/feat/verified-execution-engine
+- Úspěch: příkaz `hubctl dashboard` je odmítnut; `/dashboard` a `/dashboard/` nejsou obsluhovány jako stránka; staré assety nejsou aktivně distribuovány ani používány a žádná konfigurace, frontend, build závislost nebo runtime alias dashboard znovu nezavádí.
+- Selhání: CLI otevře desktop jako kompatibilní alias, Hub vrátí dashboard HTML nebo instalace obsahuje používaný legacy dashboard frontend/build.
+- Starší výsledky stránky samy nepotvrzují současnou podporu UI; úplnou runtime dostupnost ověř samostatně.
 
 ### 109 — Nesoulad verze nesmaže durable state
 

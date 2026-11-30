@@ -27,11 +27,7 @@ def test_telemetry_report_route_returns_first_next_and_last_error_pages(
         responses = []
 
         class Handler(http_server.Handler):
-<<<<<<< HEAD
             headers = {"X-LocalAI-Client": "desktop"}
-=======
-            headers = {}
->>>>>>> origin/feat/verified-execution-engine
 
             def _require_authorized(self):
                 return True
@@ -77,11 +73,7 @@ def test_telemetry_report_route_rejects_retired_offset_paging(
     responses = []
 
     class Handler(http_server.Handler):
-<<<<<<< HEAD
         headers = {"X-LocalAI-Client": "desktop"}
-=======
-        headers = {}
->>>>>>> origin/feat/verified-execution-engine
         path = "/api/telemetry/report?error_offset=0"
 
         def _require_authorized(self):

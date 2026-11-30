@@ -10,29 +10,14 @@ const REQUEST_TIMEOUT_MS = 60000
 const HOOK_TIMEOUT_MS = 4000
 const MAX_HOOK_OUTPUT = 65536
 const MAX_STATIC_HOOKS = 4
-<<<<<<< HEAD
-<<<<<<< HEAD
 const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
-const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
->>>>>>> codex/pr9-v4-completion
 const MAX_PIPE_FRAME = 65536
 const MAX_MCP_PIPE_RESPONSE = 65536
 const MAX_MCP_PIPE_WIRE = MAX_MCP_PIPE_RESPONSE + 16384
 const MAX_PIPE_CONNECT_ATTEMPTS = 40
 const MCP_STATUS_TOOL = "local_ai_status"
-<<<<<<< HEAD
-<<<<<<< HEAD
 const MCP_REPO_TOOL = "local_ai_repo"
 const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
-const MCP_REPO_TOOL = "local_ai_repo"
-const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
->>>>>>> codex/pr9-v4-completion
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
 const CORE_HUB_TOOLS = new Set([
   "local_ai_status",
@@ -61,10 +46,6 @@ export function usesManagedMcpPipe(server) {
   return server?.transport === "managed_pipe"
 }
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-completion
 export function openCodeSessionMeta(context) {
   const sessionID = context?.sessionID
   if (sessionID === undefined) return {}
@@ -74,22 +55,12 @@ export function openCodeSessionMeta(context) {
   return { _meta: { "ai.opencode/sessionID": sessionID } }
 }
 
-<<<<<<< HEAD
-<<<<<<< HEAD
 export async function routeHubModelRequest(event, root, configuredHubURL) {
   if (event?.model?.providerID !== "local-ai-hub") return false
   const modelID = event.model.id
   if (typeof modelID !== "string" || !modelID || modelID.length > 256) {
     throw new Error("Local AI Hub request model is invalid")
   }
-=======
-export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
-  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
->>>>>>> origin/feat/native-desktop-hub
-=======
-export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
-  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
->>>>>>> codex/pr9-v4-completion
   let hub
   try { hub = new URL(configuredHubURL) } catch { throw new Error("invalid Local AI Hub route URL") }
   if (hub.protocol !== "http:" || hub.hostname !== "127.0.0.1" || !hub.port ||
@@ -97,41 +68,18 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
     throw new Error("Local AI Hub route URL must be an IPv4 loopback origin with an explicit port")
   }
   if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096) {
-<<<<<<< HEAD
-<<<<<<< HEAD
     throw new Error("OpenCode project root is unavailable for Hub routing")
-=======
-    throw new Error("OpenCode project root is unavailable for Hub auto routing")
->>>>>>> origin/feat/native-desktop-hub
-=======
-    throw new Error("OpenCode project root is unavailable for Hub auto routing")
->>>>>>> codex/pr9-v4-completion
   }
   const request = event.request
   const url = new URL(request?.url ?? "")
   const expectedURL = new URL("/api/chat/completions", hub.origin)
   if (request?.method !== "POST" || url.href !== expectedURL.href) {
-<<<<<<< HEAD
-<<<<<<< HEAD
     throw new Error("Local AI Hub route endpoint did not match the configured provider")
   }
   const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
   if (contentType !== "application/json") throw new Error("Local AI Hub route requires a JSON request")
   const reader = request.clone().body?.getReader()
   if (!reader) throw new Error("Local AI Hub route request body is unavailable")
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-    throw new Error("Local AI Hub auto route endpoint did not match the configured provider")
-  }
-  const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
-  if (contentType !== "application/json") throw new Error("Local AI Hub auto route requires a JSON request")
-  const reader = request.clone().body?.getReader()
-  if (!reader) throw new Error("Local AI Hub auto route request body is unavailable")
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
   const chunks = []
   let size = 0
   try {
@@ -141,15 +89,7 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
       size += value.byteLength
       if (size > MAX_HUB_ROUTE_BODY) {
         await reader.cancel()
-<<<<<<< HEAD
-<<<<<<< HEAD
         throw new Error("Local AI Hub route request exceeds the size limit")
-=======
-        throw new Error("Local AI Hub auto route request exceeds the size limit")
->>>>>>> origin/feat/native-desktop-hub
-=======
-        throw new Error("Local AI Hub auto route request exceeds the size limit")
->>>>>>> codex/pr9-v4-completion
       }
       chunks.push(value)
     }
@@ -161,27 +101,12 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
   let payload
   try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) }
-<<<<<<< HEAD
-<<<<<<< HEAD
   catch { throw new Error("Local AI Hub route request is not valid JSON") }
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== modelID) {
     throw new Error("Local AI Hub route model did not match the selected OpenCode model")
   }
   if (payload.root !== undefined && payload.root !== root) {
     throw new Error("Local AI Hub route request contains a different repository root")
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-  catch { throw new Error("Local AI Hub auto route request is not valid JSON") }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== "auto") {
-    throw new Error("Local AI Hub auto route model did not match the selected OpenCode model")
-  }
-  if (payload.root !== undefined && payload.root !== root) {
-    throw new Error("Local AI Hub auto route request contains a different repository root")
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
   }
   if (payload.root === root) return false
   payload.root = root
@@ -191,21 +116,15 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   return true
 }
 
-<<<<<<< HEAD
+export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
+  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
+  return routeHubModelRequest(event, root, configuredHubURL)
+}
+
 export function selectManagedHubTools(catalogTools) {
   if (!Array.isArray(catalogTools) || catalogTools.length !== 3 ||
       catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL ||
       catalogTools[2]?.name !== MCP_GOAL_TASK_TOOL) {
-=======
-export function selectManagedHubTools(catalogTools) {
-  if (!Array.isArray(catalogTools) || catalogTools.length !== 1 || catalogTools[0]?.name !== MCP_STATUS_TOOL) {
->>>>>>> origin/feat/git-change-intelligence
-=======
-export function selectManagedHubTools(catalogTools) {
-  if (!Array.isArray(catalogTools) || catalogTools.length !== 3 ||
-      catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL ||
-      catalogTools[2]?.name !== MCP_GOAL_TASK_TOOL) {
->>>>>>> codex/pr9-v4-completion
     throw new Error("managed MCP pipe exposed an unexpected tool catalog")
   }
   return catalogTools
@@ -667,6 +586,8 @@ export function appendProactivePlanContext(event, planContext) {
   return true
 }
 
+const gitChangeGuidance = "Git Change Intelligence: for review and commit preparation, use advertised GCI actions such as git_status, git_diff and split_changes against the exact repository root. Reuse compact summary or delta context before reopening a full diff. For uninstrumented changes, keep authorship unknown. Mutations require exact scope, preview, explicit approval and current exact-tree verification; never stage or publish implicitly, and publication never pushes."
+
 export function appendHubContextGuidance(event) {
   if (!Array.isArray(event?.system) || !event.tools || typeof event.tools !== "object") return false
   const names = Object.keys(event.tools)
@@ -674,12 +595,11 @@ export function appendHubContextGuidance(event) {
   const hasCodeMode = names.some(name => name.toLowerCase() === "execute")
   if (!hasHubTool && !hasCodeMode) return false
   if (event.system.some(part => typeof part?.text === "string" && part.text.includes("Local AI Hub guidance:"))) return false
-  const guidance = hasCodeMode
-    ? "Local AI Hub guidance: use Code Mode for Hub actions. Discover the tool catalog with top-level `await search({query: \"local_ai_repo\"})`; this helper is not under `tools`, so never call `tools.search`. Then call the Hub tool directly, for example `const result = await tools[\"local-ai-hub\"].local_ai_repo({action: \"search\", root: \"<absolute repository root>\", query: \"<specific question>\"}); const payload = result.structuredContent ?? result; return {request_id: payload.request_id, first_result_path: payload.results?.[0]?.path}`. Do not treat catalog discovery as repository search or depend on a guessed discovery-result shape. Do not stringify full Hub tool results. Use the exact `tools[\"local-ai-hub\"]` namespace; do not guess underscore namespaces or use `list_mcp_resources` to find tools. Use eligible Hub tools for typed Laya advice on bounded routing, context, or retrieval. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation."
-    : "Local AI Hub guidance: use available Hub tools for indexed repository evidence and eligible typed Laya advice on bounded routing, context, or retrieval. Prioritize local-ai MCP tools (local_ai_repo) over broad shell execution for repository discovery. For code inspection, use local_ai_artifact bounded slices. Mint authentic receipts with local_ai_coord before claiming completion. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation."
   event.system.push({
     type: "text",
-    text: `${guidance} Git Change Intelligence: for review and commit preparation, use advertised GCI actions such as git_status, git_diff and split_changes against the exact repository root. Reuse compact summary or delta context before reopening a full diff. For uninstrumented changes, keep authorship unknown. Mutations require exact scope, preview, explicit approval and current exact-tree verification; never stage or publish implicitly, and publication never pushes.`,
+    text: hasCodeMode
+      ? `Local AI Hub guidance: use Code Mode for Hub actions. Discover the tool catalog with top-level \`await search({query: "local_ai_repo"})\`; this helper is not under \`tools\`, so never call \`tools.search\`. Then call the Hub tool directly, for example \`const result = await tools["local-ai-hub"].local_ai_repo({action: "search", root: "<absolute repository root>", query: "<specific question>"}); const payload = result.structuredContent ?? result; return {request_id: payload.request_id, first_result_path: payload.results?.[0]?.path}\`. Do not treat catalog discovery as repository search or depend on a guessed discovery-result shape. Do not stringify full Hub tool results. Use the exact \`tools["local-ai-hub"]\` namespace; do not guess underscore namespaces or use \`list_mcp_resources\` to find tools. Use eligible Hub tools for typed Laya advice on bounded routing, context, or retrieval. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation. ${gitChangeGuidance}`
+      : `Local AI Hub guidance: use available Hub tools for indexed repository evidence and eligible typed Laya advice on bounded routing, context, or retrieval. Prioritize local-ai MCP tools (local_ai_repo) over broad shell execution for repository discovery. For code inspection, use local_ai_artifact bounded slices. Mint authentic receipts with local_ai_coord before claiming completion. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation. ${gitChangeGuidance}`,
   })
   return true
 }
@@ -847,46 +767,20 @@ export default {
       let preToolRegistration = null
       let permissionRegistration = null
       let contextRegistration = null
-<<<<<<< HEAD
-<<<<<<< HEAD
       let routeRegistration = null
       if (typeof ctx.session?.hook === "function") {
-=======
-      if (!usesManagedMcpPipe(serverConfig) && typeof ctx.session?.hook === "function") {
-        const activeContextHooks = { count: 0 }
->>>>>>> origin/feat/git-change-intelligence
-=======
-      let routeRegistration = null
-      if (typeof ctx.session?.hook === "function") {
->>>>>>> codex/pr9-v4-completion
         try {
           contextRegistration = await ctx.session.hook("context", makeOpenCodeContextHook(ctx, serverConfig))
         } catch (error) {
           console.error("Local AI Hub OpenCode context hook registration failed", error)
         }
       }
-<<<<<<< HEAD
-<<<<<<< HEAD
       if (ctx.options?.hubURL !== undefined) {
         if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
         routeRegistration = await ctx.session.hook("http.request", async event => {
-<<<<<<< HEAD
           await routeHubModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
-=======
-          await routeHubAutoModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
->>>>>>> origin/feat/native-desktop-hub
         }, { providerID: "local-ai-hub" })
       }
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
-      if (ctx.options?.hubURL !== undefined) {
-        if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
-        routeRegistration = await ctx.session.hook("http.request", async event => {
-          await routeHubAutoModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
-        }, { providerID: "local-ai-hub" })
-      }
->>>>>>> codex/pr9-v4-completion
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {
         const activeStaticHooks = { count: 0 }
         const activePreToolHooks = { count: 0 }

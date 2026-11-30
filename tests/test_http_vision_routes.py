@@ -39,15 +39,8 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join(
-=======
         ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join(
->>>>>>> origin/feat/verified-execution-engine
             [
-                '[local_ai_hub]',
-                'config_schema_version = 1',
-                '',
                 '[server]',
                 'bind = "127.0.0.1"',
                 'port = 11498',
@@ -58,11 +51,7 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
                 'allowed_origins = ["chrome-extension://fixture"]',
                 'max_payload_bytes = 200000',
             ]
-<<<<<<< HEAD
-        )),
-=======
         ))),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -243,15 +232,8 @@ def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeyp
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join(
-=======
         ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join(
->>>>>>> origin/feat/verified-execution-engine
             [
-                '[local_ai_hub]',
-                'config_schema_version = 1',
-                '',
                 '[server]',
                 'bind = "127.0.0.1"',
                 'port = 11499',
@@ -261,11 +243,7 @@ def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeyp
                 'allowed_origins = ["chrome-extension://fixture"]',
                 'max_payload_bytes = 200000',
             ]
-<<<<<<< HEAD
-        )),
-=======
         ))),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -386,24 +364,11 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "\n".join([
-            "[local_ai_hub]", "config_schema_version = 1", "",
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join([
->>>>>>> origin/feat/git-change-intelligence
-            "[server]", 'bind = "127.0.0.1"', "port = 11499", f'state_dir = "{state_dir.as_posix()}"',
-            "[security]",
-            "[browser_bridge]", "enabled = true", 'allowed_origins = ["chrome-extension://token-only"]',
-        ])), encoding="utf-8"
-=======
         ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join([
             "[server]", 'bind = "127.0.0.1"', "port = 11499", f'state_dir = "{state_dir.as_posix()}"',
             "[security]",
             "[browser_bridge]", "enabled = true", 'allowed_origins = ["chrome-extension://token-only"]',
         ]))), encoding="utf-8"
->>>>>>> origin/feat/verified-execution-engine
     )
     app = LocalAIApp(str(config_path))
     previous_app = http_server.APP
@@ -476,7 +441,10 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
             )
         finally:
             app.services.vision = original_vision
-        assert review == {"success": True, "request_id": "t17-token-vision-review-route"}
+        assert review == {
+            "success": True,
+            "request_id": "t17-token-vision-review-route",
+        }
         denied = _post(
             f"{base}/api/task/vision",
             {"bundle_artifact_id": "frontend-review-bundle:artifact", "prompt": "Review"},

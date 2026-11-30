@@ -102,27 +102,14 @@ def inprocess_client(tmp_path, monkeypatch):
     run_state_migrations(state_dir)
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-        "[server]\n"
-=======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\n"
->>>>>>> origin/feat/git-change-intelligence
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[server]\n"
->>>>>>> origin/feat/verified-execution-engine
         'bind = "127.0.0.1"\n'
         "port = 11435\n"
         f'state_dir = "{state_dir.as_posix()}"\n'
         "[security]\n"
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'
         "rate_limit_requests = 600\n"
-<<<<<<< HEAD
         "rate_limit_window_seconds = 60.0\n"),
-=======
-        "rate_limit_window_seconds = 60.0\n")),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     set_operational_mode(state_dir, "active")

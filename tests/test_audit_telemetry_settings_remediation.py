@@ -51,7 +51,6 @@ def test_telemetry_mode_rejects_non_enum_values(hub_server, value):
     assert not config.with_name("config.runtime.toml").exists()
 
 
-<<<<<<< HEAD
 def test_dashboard_memory_options_match_the_canonical_enums():
     from local_ai_hub.agent_identity import AgentScope
     from local_ai_hub.agent_memory import MemoryKind
@@ -78,7 +77,6 @@ def test_dashboard_memory_options_match_the_canonical_enums():
     parser.feed(modal.group(1))
     assert parser.values["newMemScope"] == {scope.value for scope in AgentScope if scope is not AgentScope.REPOSITORY}
     assert parser.values["newMemKind"] == {kind.value for kind in MemoryKind}
-=======
 @pytest.mark.parametrize("requested, error", [
     (None, "settings must be an object"),
     ([("features.tasks", True)], "settings must be an object"),
@@ -99,7 +97,6 @@ def test_operator_settings_patch_rejects_invalid_requests_without_mutation(reque
 
     assert str(rejected.value) == error
     assert requested == original
->>>>>>> origin/feat/native-desktop-hub
 
 
 def test_operator_settings_patch_groups_typed_values_without_losing_false_toggles():

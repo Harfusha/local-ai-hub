@@ -49,9 +49,6 @@ def _compact(
                 memory_projection["reused"] = True
                 if profile == "delta":
                     memory_projection["unchanged"] = True
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
                     if isinstance(value.get("task"), dict):
                         memory_projection["task"] = services_module._task_private_state_projection(
                             {"task": value["task"]}
@@ -59,9 +56,6 @@ def _compact(
                         memory_projection.setdefault(
                             "task_id", memory_projection["task"].get("task_id")
                         )
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
         projected_memory = services_module.account_projection(value, memory_projection)
         services_module._restore_checkpoint_projection_fields(value, projected_memory)
         return services_module._normalize_task_memory_response(projected_memory)
@@ -71,7 +65,7 @@ def _compact(
     if tool == "local_ai_repo" and action == "code_index" and isinstance(raw_value, dict):
         error = services_module.validate_operation_output(tool, action, raw_value)
         if error is not None:
-            failure = {"success": False, "status_code": 500, "terminal": True, "retryable": False,
+            failure = {"success": False, "status_code": 502, "terminal": True, "retryable": False,
                        "error": f"MCP output contract failed: {error}", "failure_kind": "output_contract_violation"}
             if isinstance(raw_value, dict) and isinstance(raw_value.get("request_id"), str):
                 failure["request_id"] = raw_value["request_id"][:160]
@@ -422,50 +416,11 @@ def _compact(
             not isinstance(compacted, dict) or compacted.get("delta") != expected_context_delta
         ):
             return services_module._context_delta_budget_error(raw_value, requested, reuse_key)
-<<<<<<< HEAD
     if artifact_page and exact_artifact_text is not None:
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None
         marker = " […truncated…]"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        if isinstance(returned_text, str) and returned_text.endswith(marker):
-=======
-        if (
-            isinstance(returned_text, str)
-            and not exact_artifact_text.startswith(returned_text)
-            and returned_text.endswith(marker)
-        ):
->>>>>>> origin/feat/native-desktop-hub
-=======
-        if isinstance(returned_text, str) and returned_text.endswith(marker):
->>>>>>> codex/pr9-v4-snapshot
-=======
-        if isinstance(returned_text, str) and returned_text.endswith(marker):
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        if isinstance(returned_text, str) and returned_text.endswith(marker):
->>>>>>> codex/pr9-v4-completion
-=======
-<<<<<<< HEAD
-    if artifact_page and exact_artifact_text is not None and (
-        not isinstance(compacted, dict)
-        or compacted.get("text") != exact_artifact_text
-        or compacted.get("offset") != raw_value.get("offset")
-        or compacted.get("next_offset") != raw_value.get("next_offset")
-    ):
-        compacted = {
-            "success": False, "status_code": 413, "terminal": True, "retryable": False,
-            "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
-            "artifact_id": raw_value["artifact_id"],
-        }
-=======
-    if artifact_page and exact_artifact_text is not None:
-        returned_text = compacted.get("text") if isinstance(compacted, dict) else None
-        marker = " […truncated…]"
-        if isinstance(returned_text, str) and returned_text.endswith(marker):
->>>>>>> codex/pr9-v4-master-publish
+        if (isinstance(returned_text, str) and returned_text.endswith(marker)
+                and not exact_artifact_text.startswith(returned_text)):
             returned_text = returned_text[:-len(marker)]
         if (
             not isinstance(compacted, dict)
@@ -474,85 +429,44 @@ def _compact(
             or not exact_artifact_text.startswith(returned_text)
         ):
             compacted = {key: raw_value[key] for key in (
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-                "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
-            ) if key in raw_value}
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
-                "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
-            ) if key in raw_value}
->>>>>>> codex/pr9-v4-completion
-            compacted.update(text=exact_artifact_text[:max(1, requested // 16)],
-                             next_offset=raw_value["offset"] + min(len(exact_artifact_text), max(1, requested // 16)), partial=True,
-                             truncated=True, complete=False, has_more=True, budget_limited=True)
-        else:
-            compacted["text"] = returned_text
-<<<<<<< HEAD
-<<<<<<< HEAD
-            next_offset = raw_value["offset"] + len(returned_text)
-            raw_next_offset = raw_value.get("next_offset")
-            end_offset = raw_next_offset if type(raw_next_offset) is int else raw_value.get("total_chars")
-            has_more = type(end_offset) is int and next_offset < end_offset
-            compacted["next_offset"] = next_offset if has_more or type(raw_next_offset) is int else None
-            if has_more:
-                compacted.update(partial=True, truncated=True, complete=False, has_more=True)
-=======
-            returned_text = exact_artifact_text[:max(1, requested // 16)]
-            compacted["budget_limited"] = True
-        compacted["text"] = returned_text
-        if len(returned_text) < len(exact_artifact_text):
-            compacted["next_offset"] = raw_value["offset"] + len(returned_text)
-            compacted.update(partial=True, truncated=True, complete=False, has_more=True)
-        else:
-            # None is the artifact store's canonical EOF cursor. Preserve the
-            # source cursor once the entire source page has survived compaction.
-            compacted["next_offset"] = raw_value.get("next_offset")
-            for key in ("partial", "truncated", "complete", "has_more"):
-                if key in raw_value:
-                    compacted[key] = raw_value[key]
-            if compacted["next_offset"] is None and "has_more" in compacted:
-                compacted["has_more"] = False
->>>>>>> origin/feat/native-desktop-hub
-=======
-=======
-=======
->>>>>>> codex/pr9-v4-master-publish
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections",
                 "sections_truncated", "response_budget",
             ) if key in raw_value}
-            compacted.update(text="", next_offset=raw_value["offset"], partial=True,
-                             truncated=True, complete=False, has_more=True, budget_limited=True)
+            returned_text = exact_artifact_text[:max(1, requested // 16)]
+            compacted["text"] = returned_text
+            compacted["budget_limited"] = True
         else:
             compacted["text"] = returned_text
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-master-publish
-            if raw_value.get("next_offset") is None:
-                compacted["next_offset"] = None
-            else:
-                compacted["next_offset"] = raw_value["offset"] + len(returned_text)
-            if type(raw_value.get("next_offset")) is int and compacted["next_offset"] < raw_value["next_offset"]:
-                compacted.update(partial=True, truncated=True, complete=False, has_more=True)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
+        next_offset = raw_value["offset"] + len(returned_text)
+        raw_next_offset = raw_value.get("next_offset")
+        end_offset = raw_value.get("total_chars")
+        if type(end_offset) is not int:
+            end_offset = raw_next_offset
+        has_more = bool(raw_value.get("has_more")) or raw_next_offset is not None or (
+            type(end_offset) is int and next_offset < end_offset
+        )
+        shortened = len(returned_text) < len(exact_artifact_text)
+        if shortened:
+            compacted["next_offset"] = next_offset
+        else:
+            compacted["next_offset"] = raw_next_offset
+        if has_more and compacted["next_offset"] is None:
+            compacted["next_offset"] = next_offset
+        truncated = bool(raw_value.get("truncated") or shortened or has_more)
+        compacted["partial"] = bool(raw_value.get("partial") or truncated)
+        compacted["truncated"] = truncated
+        compacted["complete"] = bool(raw_value.get("complete", not has_more)) and not truncated
+        compacted["has_more"] = has_more
     if source_slice and raw_value.get("success") is True and exact_source_text is not None:
-        identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
+        identity_fields = tuple(
+            key for key in SOURCE_SLICE_FIELDS
+            if key not in {"text", "line_end", "truncated", "complete", "next_offset"}
+        )
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None
-        truncation_marker = " […truncated…]"
-        if isinstance(returned_text, str) and returned_text.endswith(truncation_marker):
-            returned_text = returned_text[:-len(truncation_marker)]
+        marker = " […truncated…]"
+        if (isinstance(returned_text, str) and returned_text.endswith(marker)
+                and not exact_source_text.startswith(returned_text)):
+            returned_text = returned_text[:-len(marker)]
         if (
             not isinstance(compacted, dict)
             or compacted.get("success") is not True
@@ -563,43 +477,55 @@ def _compact(
             requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
             returned_text = exact_source_text[:max(1, requested // 16)]
             compacted = {"success": True, **{key: raw_value[key] for key in SOURCE_SLICE_FIELDS if key in raw_value}}
-            prior_lines = len(exact_source_text.splitlines())
-            returned_lines = len(returned_text.splitlines())
+            omitted_lines = len(exact_source_text.splitlines()) - len(returned_text.splitlines())
             compacted.update(
                 text=returned_text,
-                line_end=raw_value["line_end"] - max(0, prior_lines - returned_lines),
-                next_offset=raw_value["offset"] + len(returned_text),
-                truncated=True,
-                complete=False,
+                line_end=raw_value["line_end"] - max(0, omitted_lines),
+                next_offset=(
+                    raw_value["offset"] + len(returned_text)
+                    if len(returned_text) < len(raw_value["text"])
+                    else raw_value.get("next_offset")
+                ),
+                truncated=bool(raw_value.get("truncated") or len(returned_text) < len(raw_value["text"])),
+                complete=bool(raw_value.get("complete", True)) and len(returned_text) == len(raw_value["text"]),
             )
+            if compacted["truncated"]:
+                compacted["partial"] = True
             if isinstance(value, dict) and isinstance(value.get("response_budget"), dict):
                 compacted["response_budget"] = value["response_budget"]
         else:
             compacted["text"] = returned_text
             compacted["line_end"] = raw_value["line_start"] + max(0, len(returned_text.splitlines()) - 1)
+            shortened = len(returned_text) < len(raw_value["text"])
             compacted["next_offset"] = (
                 raw_value["offset"] + len(returned_text)
-                if len(returned_text) < len(raw_value["text"])
-                else raw_value.get("next_offset")
+                if shortened else raw_value.get("next_offset")
             )
-            compacted["truncated"] = bool(raw_value.get("truncated") or len(returned_text) < len(raw_value["text"]))
-            compacted["complete"] = not compacted["truncated"]
-            if len(returned_text) < len(raw_value["text"]):
+            compacted["truncated"] = bool(raw_value.get("truncated") or shortened)
+            compacted["complete"] = bool(raw_value.get("complete", True)) and not compacted["truncated"]
+            if compacted["truncated"]:
                 compacted["partial"] = True
-<<<<<<< HEAD
-=======
-=======
->>>>>>> 4ff358ec (feat(agent-os): enforce git-first business contracts)
->>>>>>> codex/pr9-v4-master-publish
     if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
-        if any(compacted.get(key) != raw_value.get(key) for key in SOURCE_SLICE_FIELDS):
+        identity_fields = tuple(
+            key for key in SOURCE_SLICE_FIELDS
+            if key not in {"text", "line_end", "truncated", "complete", "next_offset"}
+        )
+        returned_text = compacted.get("text")
+        expected_next = (
+            raw_value["offset"] + len(returned_text)
+            if isinstance(returned_text, str) and returned_text != raw_value.get("text")
+            else raw_value.get("next_offset")
+        )
+        if (
+            not isinstance(returned_text, str)
+            or not exact_source_text.startswith(returned_text)
+            or any(compacted.get(key) != raw_value.get(key) for key in identity_fields)
+            or compacted.get("next_offset") != expected_next
+        ):
             compacted = {
                 "success": False, "status_code": 413, "terminal": True, "retryable": False,
                 "error": "Exact source slice exceeds response budget; increase max_response_tokens or reduce the range/max_chars",
             }
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
     if (
         task_kind == "code_index"
         and isinstance(raw_value, dict)

@@ -1,13 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-<<<<<<< HEAD
-<<<<<<< HEAD
 
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 

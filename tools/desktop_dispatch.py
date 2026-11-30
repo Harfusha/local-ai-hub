@@ -241,6 +241,7 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         page_args = (
             {key: args[key] for key in ("limit", "offset") if key in args}
             if view == "Search workspaces"
+            else {"offset": args["offset"]} if view == "Trace index" and "offset" in args
             else {}
         )
         return control.read(view, args.get("root", ""), args.get("period", "process"),

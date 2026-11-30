@@ -138,55 +138,50 @@ def test_selective_export_rejects_record_with_disallowed_scope(tmp_path: Path):
 
 
 def test_selective_export_and_import_valid_records(tmp_path: Path):
+    repository_root = tmp_path / "repo1"
+    repository_root.mkdir()
+    records = []
     with app_with_agent_state(tmp_path / "app1") as app1:
-        rec = MemoryRecord.create(
-            kind=MemoryKind.FACT,
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-clean-publish
-            scope=AgentScope.TASK,
-            key="repo_fact",
-            value={"architecture": "modular"},
-            scope_id="task-repo1",
-            status=MemoryStatus.CONFIRMED,
-            provenance={"root": str(repository_root)},
-<<<<<<< HEAD
-=======
-            scope=AgentScope.SESSION,
-            key="repo_fact",
-            value={"architecture": "modular"},
-            scope_id="session-repo1",
-            status=MemoryStatus.CONFIRMED,
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-        )
-        saved = app1.agent_memory.record(rec, actor="user")
+        for scope, scope_id, value in (
+            (AgentScope.TASK, "task-repo1", {"architecture": "modular"}),
+            (AgentScope.SESSION, "session-repo1", {"workflow": "review"}),
+        ):
+            record = MemoryRecord.create(
+                kind=MemoryKind.FACT,
+                scope=scope,
+                key="repo_fact",
+                value=value,
+                scope_id=scope_id,
+                status=MemoryStatus.CONFIRMED,
+                provenance={"root": str(repository_root)} if scope is AgentScope.TASK else {},
+            )
+            records.append(app1.agent_memory.record(record, actor="user"))
         bundle_bytes = app1.export_bundle(
-            agent_state_record_ids=[saved.record_id],
-            agent_state_contexts={saved.record_id: memory_export_context(saved)},
+            agent_state_record_ids=[record.record_id for record in records],
+            agent_state_contexts={
+                record.record_id: memory_export_context(record) for record in records
+            },
         )
         assert isinstance(bundle_bytes, bytes)
-        assert len(bundle_bytes) > 0
+        assert bundle_bytes
 
     with app_with_agent_state(tmp_path / "app2") as app2:
-        res = app2.import_bundle(bundle_bytes)
-        assert res["success"] is True
-        assert res["restored_records"] == 1
-<<<<<<< HEAD
-        found = app2.agent_memory.find(
+        result = app2.import_bundle(bundle_bytes)
+        assert result["success"] is True
+        assert result["restored_records"] == 2
+        task_record = app2.agent_memory.find(
             scope=AgentScope.TASK,
             scope_id="task-repo1",
             root=str(repository_root),
             key="repo_fact",
-=======
-        found = app2.agent_memory.get(
-            saved.record_id, scope=AgentScope.SESSION, session_id="session-repo1",
->>>>>>> codex/pr9-v4-snapshot
         )
-        assert found is not None
-        assert found.value == {"architecture": "modular"}
+        session_record = app2.agent_memory.get(
+            records[1].record_id, scope=AgentScope.SESSION, session_id="session-repo1",
+        )
+        assert len(task_record) == 1
+        assert task_record[0].value == {"architecture": "modular"}
+        assert session_record is not None
+        assert session_record.value == {"workflow": "review"}
 
 
 def test_selective_bundle_roundtrips_memory_metadata(tmp_path: Path):
@@ -454,29 +449,20 @@ def test_standalone_bundle_honors_json_and_compressed_limits(tmp_path: Path, mon
 
 
 
-def test_bundle_requires_exact_current_application_version(tmp_path: Path):
+@pytest.mark.parametrize("scope", [AgentScope.TASK, AgentScope.SESSION])
+def test_bundle_requires_exact_current_application_version(tmp_path: Path, scope: AgentScope):
     with app_with_agent_state(tmp_path / "source") as app:
+        repository_root = tmp_path / "source" / "repo"
+        repository_root.mkdir(parents=True)
+        scope_id = "task-version" if scope is AgentScope.TASK else "session-version"
         rec = MemoryRecord.create(
             kind=MemoryKind.FACT,
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-clean-publish
-            scope=AgentScope.TASK,
+            scope=scope,
             key="version_contract",
             value="current-only",
-            scope_id="task-version",
-<<<<<<< HEAD
-=======
-            scope=AgentScope.SESSION,
-            key="version_contract",
-            value="current-only",
-            scope_id="session-version",
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+            scope_id=scope_id,
             status=MemoryStatus.CONFIRMED,
-            provenance={"root": str(tmp_path / "source" / "repo")},
+            provenance={"root": str(repository_root)} if scope is AgentScope.TASK else {},
         )
         saved = app.agent_memory.record(rec, actor="user")
         raw = app.export_bundle(
@@ -519,24 +505,29 @@ def test_app_status_includes_agent_state_summary(tmp_path: Path, monkeypatch: py
 def test_t08_repository_sqlite_memory_write_is_rejected(tmp_path: Path):
     repository_root = tmp_path / "repository"
     repository_root.mkdir()
+    repository_id = "repo-t08"
     with app_with_agent_state(tmp_path / "source") as source:
-        with pytest.raises(ValueError, match="canonical Git knowledge"):
-            source.agent_memory.record(MemoryRecord.create(
-            kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
-            scope_id="repo-t08", key="t08-export", value="verified",
+        record = MemoryRecord.create(
+            kind=MemoryKind.FACT,
+            scope=AgentScope.REPOSITORY,
+            scope_id=repository_id,
+            key="t08-export",
+            value="verified",
             status=MemoryStatus.CONFIRMED,
-<<<<<<< HEAD
             provenance={"root": str(repository_root), "repository_id": repository_id},
-        ), actor="user")
+        )
+        with pytest.raises(ValueError, match="canonical Git knowledge"):
+            source.agent_memory.record(record, actor="user")
+
+        # Model a legacy SQLite row directly: canonical repository memory is
+        # now Git-owned, so even a pre-existing row cannot enter a bundle.
+        source.agent_memory._save_record(record)
         with pytest.raises(BundleValidationError, match="Git-owned"):
-            source.export_bundle(str(repository_root), agent_state_record_ids=[record.record_id])
-<<<<<<< HEAD
-=======
-            provenance={"root": str(repository_root)},
-            ), actor="user")
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+            source.export_bundle(
+                str(repository_root),
+                agent_state_record_ids=[record.record_id],
+                agent_state_contexts={record.record_id: memory_export_context(record)},
+            )
 
 
 def test_t08_root_export_global_with_project_root(tmp_path: Path):

@@ -1,12 +1,4 @@
-<<<<<<< HEAD
-<<<<<<< HEAD
-"""Shared agent response policy; detailed observations require the persistent diagnostics toggle."""
-=======
-"""Shared response policy; detailed observations require diagnostics to be enabled."""
->>>>>>> origin/feat/git-change-intelligence
-=======
-"""Shared agent response policy; detailed observations require full telemetry mode."""
->>>>>>> origin/feat/verified-execution-engine
+"""Shared agent response policy; detailed observations require explicit diagnostic opt-in."""
 from __future__ import annotations
 
 import tomllib
@@ -19,19 +11,7 @@ _DETAIL_FIELDS = frozenset({
     # Telemetry, debug, diagnostic traces and raw outputs
     "telemetry", "debug", "diagnostic_artifacts", "raw", "stdout", "stderr",
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    "reused",
-=======
-    "request_id", "reused", "original_tokens",
->>>>>>> origin/feat/native-desktop-hub
-=======
-    "response_budget", "reused",
->>>>>>> origin/feat/git-change-intelligence
-=======
-    "reused",
->>>>>>> origin/feat/verified-execution-engine
+    "request_id", "response_budget", "reused", "original_tokens",
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
@@ -214,7 +194,6 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
-<<<<<<< HEAD
         if not enabled and key == "response_budget":
             if value.get("error_code") == "response_budget_too_small" and isinstance(item, dict):
                 safe_budget = {
@@ -241,12 +220,11 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 }
                 if safe_budget:
                     projected[key] = safe_budget
-=======
+            continue
         if key == "request_id" and (
             type(item) is not str or not item or len(item) > 256
             or any(ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F for character in item)
         ):
->>>>>>> origin/feat/verified-execution-engine
             continue
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
@@ -282,13 +260,9 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"})
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-<<<<<<< HEAD
             if key == "request_id" and (value.get("outcome_unknown") is True or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:
-=======
-            if key == "selection_complete" and item is False:
->>>>>>> origin/feat/verified-execution-engine
                 pass
             elif key in {"review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded"} and value.get("review_scope_complete") is False:
                 if key == "untracked_inventory_complete" and type(item) is not bool:
@@ -421,16 +395,11 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             # Memory snapshots are canonical task inputs. Their instruction,
             # provenance and empty fields are part of the contract and must
             # survive response projection unchanged.
-<<<<<<< HEAD
         projected[key] = (
             item if key in _DOCUMENT_FIELDS else project_agent_response(
                 item, enabled=enabled, _aggregate=_aggregate,
                 extra_fields=extra_fields if key == "requests" else None,
             )
-=======
-        projected[key] = item if key in _DOCUMENT_FIELDS else project_agent_response(
-            item, enabled=enabled, _aggregate=_aggregate, extra_fields=extra_fields,
->>>>>>> origin/feat/git-change-intelligence
         )
     return projected
 
@@ -509,7 +478,6 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
             error = telemetry.get("error")
             projected["vram_telemetry"] = {
                 "available": telemetry.get("available") if type(telemetry.get("available")) is bool else None,
-<<<<<<< HEAD
                 "error": error if isinstance(error, str) and error in {
                     "sample_failed", "sample_wait_timeout", "sample_pending",
                     "sample_start_failed", "sample_invalid", "sample_unavailable",
@@ -518,15 +486,6 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
                     key: telemetry.get(key) if type(telemetry.get(key)) is bool else None
                     for key in ("sampling", "stale", "wait_timed_out")
                 },
-=======
-                "error": error if error in {
-                    "sample_failed", "sample_wait_timeout", "sample_pending",
-                    "sample_start_failed", "sample_invalid", "sample_unavailable",
-                } else None,
-                "sampling": telemetry.get("sampling") if type(telemetry.get("sampling")) is bool else None,
-                "stale": telemetry.get("stale") if type(telemetry.get("stale")) is bool else None,
-                "wait_timed_out": telemetry.get("wait_timed_out") if type(telemetry.get("wait_timed_out")) is bool else None,
->>>>>>> origin/feat/verified-execution-engine
             }
     dependencies = projected.get("dependency_status")
     if isinstance(dependencies, dict):

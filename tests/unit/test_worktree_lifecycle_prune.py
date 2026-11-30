@@ -14,11 +14,8 @@ from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStatus, T
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.app import LocalAIApp
-<<<<<<< HEAD
 from local_ai_hub.project_identity import persist_git_project_id
-=======
 from local_ai_hub.command_broker import CommandBroker
->>>>>>> origin/feat/verified-execution-engine
 
 
 @pytest.fixture(autouse=True)
@@ -56,12 +53,8 @@ def _create_owned_task(tmp_path):
     )
     subprocess.run(["git", "add", "README.md", "test_lifecycle.py"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
-<<<<<<< HEAD
     persist_git_project_id(repo, "00000000-0000-0000-0000-000000000001")
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite"))
-=======
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite", enabled=True))
->>>>>>> origin/feat/verified-execution-engine
     task = tasks.create(
         GoalContract(
             "finish task",

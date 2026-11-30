@@ -11,19 +11,9 @@ from local_ai_hub.repo_tools import RepositoryTools
 def _tools(tmp_path: Path) -> RepositoryTools:
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         '[hardware]\nprofile = "cpu"\n',
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
-        '[hardware]\nprofile = "cpu"\n'),
->>>>>>> origin/feat/git-change-intelligence
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
-        '[hardware]\nprofile = "cpu"\n')),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     return RepositoryTools(load_config(str(config_path)))

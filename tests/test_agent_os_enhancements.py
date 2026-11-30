@@ -290,10 +290,6 @@ allowed_roots = ["{tmp_path.as_posix()}"]
             {
                 "action": "create",
                 "task_id": "budget-too-small",
-<<<<<<< HEAD
-                "contract": {"goal": "Budget preflight"},
-                "response_budget_tokens": 128,
-=======
                 "contract": {
                     "goal": "Budget preflight",
                     "acceptance_criteria": ["task is not created"],
@@ -301,8 +297,7 @@ allowed_roots = ["{tmp_path.as_posix()}"]
                         "task is not created": {"evidence_type": "source_review"},
                     }}},
                 },
-                "response_budget_tokens": 1,
->>>>>>> origin/feat/verified-execution-engine
+                "response_budget_tokens": 128,
             },
         )
         assert budget_status == 413
@@ -332,10 +327,7 @@ allowed_roots = ["{tmp_path.as_posix()}"]
         assert r2["success"] is True
         assert r2["task"]["checkpoint"]["phase"] == "validation"
 
-<<<<<<< HEAD
-        # 3. Retired repository memory writes fail closed; Knowledge is canonical.
-        memory_status, memory_error = post_json_status(
-=======
+        # 3. Checkpoint aliases and retired repository memory writes fail closed.
         for checkpoint_action in ("checkpoint", "transition"):
             status, response = post_json_status(
                 "/api/agent-state/tasks",
@@ -353,10 +345,7 @@ allowed_roots = ["{tmp_path.as_posix()}"]
         )
         assert unchanged["task"]["status"] == "planned"
         assert unchanged["task"]["checkpoint"]["phase"] == "validation"
-
-        # 3. Flat memory_record
-        r3 = post_json(
->>>>>>> origin/feat/verified-execution-engine
+        memory_status, memory_error = post_json_status(
             "/api/agent-state/memory",
             {
                 "action": "record",

@@ -21,28 +21,8 @@ _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
 }
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
-<<<<<<< HEAD
-_ALLOWED_STATUSES = {status.value for status in TaskStatus}
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-_MAX_PROJECT_TASKS = 10000
->>>>>>> codex/pr9-v4-snapshot
-=======
-_MAX_PROJECT_TASKS = 10000
->>>>>>> codex/pr9-v4-clean-publish
-=======
-_MAX_PROJECT_TASKS = 10000
->>>>>>> codex/pr9-v4-completion
-=======
-<<<<<<< HEAD
-_ALLOWED_STATUSES = set(status.value for status in TaskStatus) | {"in_progress"}
-=======
 _ALLOWED_STATUSES = {status.value for status in TaskStatus}
 _MAX_PROJECT_TASKS = 10000
->>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
->>>>>>> codex/pr9-v4-master-publish
 
 
 def _reject(message: str = "Invalid canonical project task") -> RepoPlanValidationError:

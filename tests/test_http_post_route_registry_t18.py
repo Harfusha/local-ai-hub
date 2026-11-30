@@ -198,15 +198,11 @@ _CURRENT_ROUTE_PATHS = {
  'post_ingest_diagram_1': ['/api/rag/ingest_diagram'],
 }
 _CURRENT_ADDED_ROUTES = {
-<<<<<<< HEAD
     'post_updates_1': {'paths': ['/api/updates'], 'before': 'post_admin_mode_1'},
     'post_project_config_1': {'paths': ['/api/project/config'], 'before': 'post_browser_capability_1'},
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_recovery_journal_1': {'paths': ['/api/recovery-journal'], 'before': 'post_agent_state_tasks_1'},
-=======
-    'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_managed_updates_1': {'paths': ['/api/managed-updates'], 'before': 'post_admin_mode_1'},
->>>>>>> origin/feat/verified-execution-engine
  'post_laya_decision_1': {'paths': ['/api/laya/decision'], 'before': 'post_agent_state_memory_1'},
     'post_diagnostics_export_1': {'paths': ['/api/diagnostics/export'], 'before': 'post_benchmark_1'},
     'post_task_browser_1': {'paths': ['/api/task/browser'], 'before': 'post_repo_split_changes_1'},
@@ -242,12 +238,8 @@ _CURRENT_ADDED_ROUTES = {
  'post_repo_find_files_1': {'paths': ['/api/repo/find_files'], 'before': 'post_implementations_1'},
  'post_repo_file_info_1': {'paths': ['/api/repo/file_info'], 'before': 'post_implementations_1'},
  'post_telemetry_endpoint_stats_reset_1': {'paths': ['/api/telemetry/endpoint-stats/reset'], 'before': 'post_work_orders_1'},
-<<<<<<< HEAD
  'post_debug_trace_purge_1': {'paths': ['/api/debug-traces/purge'], 'before': 'post_maintenance_resolve_errors_1'},
 }
-=======
- 'post_debug_trace_purge_1': {'paths': ['/api/debug-traces/purge'], 'before': 'post_maintenance_resolve_errors_1'}}
->>>>>>> origin/feat/verified-execution-engine
 _ADDED_ROUTE_IDS = set(_CURRENT_ADDED_ROUTES)
 
 

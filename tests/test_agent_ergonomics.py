@@ -496,103 +496,44 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
         assert chk["next_action"] == "pytest passed"
         assert chk["affected_paths"] == ["src/a.py"]
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        local_ai_coord(action="negative_knowledge_preview", record={
-            "message": "bug in regex", "operation_class": "ValueError", "affected_paths": ["src/re.py"],
-=======
-        preview_result = local_ai_coord(action="negative_knowledge_preview", record={
-            "redacted_message": "bug in regex", "operation_class": "tool",
-            "error_class": "ValueError", "signature_hash": "a" * 16,
-            "affected_paths": ["src/re.py"], "resolved": False,
->>>>>>> origin/feat/native-desktop-hub
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-        project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
-        project_dir = tmp_path / ".local-ai-hub"
-        project_dir.mkdir()
-        (project_dir / "project.json").write_text(json.dumps({
-            "schema_version": 1, "project_id": project_id, "mode": "shared",
-        }), encoding="utf-8")
-        local_ai_coord(action="negative_knowledge_preview", record={
-            "operation_class": "agent", "error_class": "ValueError",
-            "signature_hash": "0123456789abcdef", "resolved": False,
-            "redacted_message": "bug in regex", "affected_paths": ["src/re.py"],
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
-=======
-        local_ai_coord(action="negative_knowledge_record", record={
-            "message": "bug in regex", "operation_class": "ValueError", "affected_paths": ["src/re.py"],
-=======
->>>>>>> codex/pr9-v4-master-publish
-        project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
-        project_dir = tmp_path / ".local-ai-hub"
-        project_dir.mkdir()
-        (project_dir / "project.json").write_text(json.dumps({
-            "schema_version": 1, "project_id": project_id, "mode": "shared",
-        }), encoding="utf-8")
-        local_ai_coord(action="negative_knowledge_preview", record={
-            "operation_class": "agent", "error_class": "ValueError",
-            "signature_hash": "0123456789abcdef", "resolved": False,
-            "redacted_message": "bug in regex", "affected_paths": ["src/re.py"],
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> 4ff358ec (feat(agent-os): enforce git-first business contracts)
->>>>>>> codex/pr9-v4-master-publish
-        }, root=str(tmp_path))
-        assert preview_result["success"] is True
-        assert mock_client.post.called
+        records = [
+            {
+                "redacted_message": "bug in regex", "operation_class": "tool",
+                "error_class": "ValueError", "signature_hash": "a" * 16,
+                "affected_paths": ["src/re.py"], "resolved": False,
+            },
+            {
+                "redacted_message": "bug in regex", "operation_class": "agent",
+                "error_class": "ValueError", "signature_hash": "0123456789abcdef",
+                "affected_paths": ["src/re.py"], "resolved": False,
+            },
+        ]
+        results = [
+            local_ai_coord(action="negative_knowledge_preview", record=record, root=str(tmp_path))
+            for record in records
+        ]
+        assert all(result["success"] for result in results)
         incident_calls = [
             call for call in mock_client.post.call_args_list
             if call.args[0] == "/api/repo/knowledge/manage"
         ]
-<<<<<<< HEAD
-        assert len(incident_calls) == 1
-        payload = incident_calls[0].args[1]
-        assert payload.get("root") == str(tmp_path), payload
-        assert payload["action"] == "preview_batch"
-        assert len(payload["records"]) == 1
-        entry = payload["records"][0]
-        assert entry["expected_revision"] == ""
-        record = entry["record"]
-        assert record["kind"] == "incident"
-        assert record["project_id"] == project_id
-        assert record["provenance"] == {"origin_kind": "agent_preview"}
-        assert record["payload"]["redacted_message"] == "bug in regex"
-        assert record["payload"]["operation_class"] == "tool"
-        assert record["payload"]["error_class"] == "ValueError"
-        assert record["payload"]["signature_hash"] == "a" * 16
-        assert record["payload"]["affected_paths"] == ["src/re.py"]
+        assert len(incident_calls) == len(records)
+        for call, expected in zip(incident_calls, records, strict=True):
+            payload = call.args[1]
+            assert payload["root"] == str(tmp_path)
+            assert payload["action"] == "preview_batch"
+            assert len(payload["records"]) == 1
+            entry = payload["records"][0]
+            assert entry["expected_revision"] == ""
+            canonical = entry["record"]
+            assert canonical["kind"] == "incident"
+            assert canonical["project_id"] == project_id
+            assert canonical["provenance"] == {"origin_kind": "agent_preview"}
+            for key, value in expected.items():
+                assert canonical["payload"][key] == value
         assert not any(call.args[0] == "/api/agent-state/incidents"
                        for call in mock_client.post.call_args_list)
         assert not (manifest.parent / "agent-os").exists()
-=======
-        assert incident_calls
-        payload = incident_calls[-1].args[1]
-        assert payload["action"] == "preview_batch"
-        assert payload.get("root") == str(tmp_path), payload
-        record = payload["records"][0]["record"]
-        assert record["payload"]["redacted_message"] == "bug in regex"
-        assert record["payload"]["operation_class"] == "agent"
-        assert record["payload"]["affected_paths"] == ["src/re.py"]
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-master-publish
 
 
 def test_task_compress_and_review_use_canonical_inputs():

@@ -35,21 +35,11 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     state_dir.mkdir()
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-clean-publish
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
->>>>>>> origin/feat/git-change-intelligence
         "\n[agent_state]\nenabled = true\n"
         '\n[security]\n'
-        f'allowed_roots = ["{project_root.as_posix()}"]\n'),
+        f'allowed_roots = ["{project_root.as_posix()}"]\n',
         encoding="utf-8",
     )
 
@@ -60,14 +50,9 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     session_id = "session-t09-http-receipts"
     app.agent_tasks.create(
         GoalContract(
-<<<<<<< HEAD
             goal=goal,
             acceptance_criteria=criteria,
-=======
-            goal="complete task through production HTTP route",
-            acceptance_criteria=("test",),
             slo_profile={"verified_execution": {"version": 1, "units": {"test": {"evidence_type": "test"}}}},
->>>>>>> origin/feat/verified-execution-engine
         ),
         ScopeContext(
             repository_id=coordination_id,

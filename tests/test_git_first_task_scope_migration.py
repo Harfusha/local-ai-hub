@@ -8,20 +8,10 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.state_lifecycle import read_state_version, write_state_version
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-from local_ai_hub.project_identity import repository_snapshot_id, unavailable_task_scope, worktree_scope_id
-=======
 from local_ai_hub.project_identity import repository_snapshot_id, worktree_scope_id
->>>>>>> origin/feat/native-desktop-hub
-=======
-from local_ai_hub.project_identity import repository_snapshot_id, worktree_scope_id
->>>>>>> codex/pr9-v4-snapshot
-=======
-from local_ai_hub.project_identity import repository_snapshot_id, worktree_scope_id
->>>>>>> codex/pr9-v4-clean-publish
 from tools.state_migrations import StateMigrationError, run_state_migrations
+
+from local_ai_hub.project_identity import repository_snapshot_id, unavailable_task_scope, worktree_scope_id
 
 
 def test_update_migrates_path_scoped_runtime_task_once(tmp_path: Path):
@@ -55,33 +45,9 @@ def test_update_migrates_path_scoped_runtime_task_once(tmp_path: Path):
     first = run_state_migrations(state, create_backup=False)
     second = run_state_migrations(state, create_backup=False)
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert first["version"] == 13
-    assert second["status"] == "current"
-    assert read_state_version(state) == 13
-=======
     assert first["version"] == 14
     assert second["status"] == "current"
     assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert first["version"] == 14
-    assert second["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert first["version"] == 14
-    assert second["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert first["version"] == 14
-    assert second["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     with closing(sqlite3.connect(db)) as con:
         status, lease_id, heartbeat, raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='legacy-task'"
@@ -120,9 +86,6 @@ def test_scope_cutover_failure_keeps_state_and_verified_backup(tmp_path: Path):
     assert db.read_bytes() == original
     with closing(sqlite3.connect(error.value.backup_path / "agent_state.sqlite")) as con:
         assert json.loads(con.execute("SELECT checkpoint FROM agent_tasks_projection").fetchone()[0]) == checkpoint
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 
 
 def test_missing_task_checkout_is_quarantined_during_scope_cutover(tmp_path: Path):
@@ -156,9 +119,3 @@ def test_missing_task_checkout_is_quarantined_during_scope_cutover(tmp_path: Pat
     assert migrated["blockers"][-1] == (
         "Historical checkout unavailable; task quarantined and cannot resume."
     )
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish

@@ -156,14 +156,8 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         "data/*.json",
     ]
     assert not (install_dir / "src" / "local_ai_hub" / "ui_static").exists()
-<<<<<<< HEAD
-<<<<<<< HEAD
     assert (install_dir / "desktop" / "Cargo.toml").is_file()
     assert (install_dir / "desktop" / "Cargo.lock").is_file()
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
     assert (install_dir / "src" / "local_ai_hub" / "automation_browser.js").read_bytes() == (
         ROOT / "src" / "local_ai_hub" / "automation_browser.js"
     ).read_bytes()

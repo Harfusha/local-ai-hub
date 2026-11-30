@@ -31,12 +31,7 @@ def test_hint_directory_candidates_filter_lexically_without_resolving(tmp_path, 
         raise AssertionError("inventory filtering must not resolve every file")
 
     monkeypatch.setattr(type(root), "resolve", unexpected_resolve)
-<<<<<<< HEAD
-    service = object.__new__(LocalAIServices)
-    candidates = list(service._hint_directory_candidates(
-=======
     candidates = list(_hint_directory_candidates(
->>>>>>> origin/feat/git-change-intelligence
         [inside, relative_inside, outside, escaped_relative, external],
         root,
         hinted_directory,

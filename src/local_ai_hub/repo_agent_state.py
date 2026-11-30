@@ -16,38 +16,6 @@ from typing import Any
 
 from .agent_incidents import _incident_scope_key
 from .agent_task_models import GoalContract, TaskCheckpoint
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-from .repo_project_tasks import list_project_tasks
-=======
-from .repo_project_tasks import competing_project_task_attempts, list_project_tasks
->>>>>>> codex/pr9-v4-completion
-=======
-from .repo_project_tasks import competing_project_task_attempts, list_project_tasks
->>>>>>> codex/pr9-v4-final-publish-20261130
-from .repo_project_memory import list_project_memory
-from .repo_project_incidents import list_project_incidents
-<<<<<<< HEAD
-from .repo_project_questions import list_project_questions
-=======
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-master-publish
-from .repo_knowledge import _git_checkout_generation
-from .repo_plan.schema_validation import RepoPlanValidationError
-from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
-from .json_utils import dumps as json_dumps
-<<<<<<< HEAD
-=======
->>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
->>>>>>> codex/pr9-v4-master-publish
-
-<<<<<<< HEAD
-<<<<<<< HEAD
-AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "handoffs", "verification")
-=======
 from .repo_project_tasks import competing_project_task_attempts, list_project_tasks
 from .repo_project_memory import list_project_memory
 from .repo_project_incidents import list_project_incidents
@@ -58,25 +26,6 @@ from .project_identity import project_scope_id, repository_snapshot_id, worktree
 from .json_utils import dumps as json_dumps
 
 AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
->>>>>>> codex/pr9-v4-snapshot
-=======
-from .repo_project_tasks import competing_project_task_attempts, list_project_tasks
-from .repo_project_memory import list_project_memory
-from .repo_project_incidents import list_project_incidents
-from .repo_project_questions import list_project_questions
-from .repo_knowledge import _git_checkout_generation
-from .repo_plan.schema_validation import RepoPlanValidationError
-from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
-from .json_utils import dumps as json_dumps
-
-AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
->>>>>>> codex/pr9-v4-clean-publish
-=======
-AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
->>>>>>> codex/pr9-v4-completion
-=======
-AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
->>>>>>> codex/pr9-v4-final-publish-20261130
 _MAX_PROJECT_RECORD_FILES = 10000
 _PROJECTION_GENERATION_VERSION = 3
 
@@ -155,10 +104,7 @@ def rebuild_agent_state_projection(
         tasks = list_project_tasks(root)
         memory_records = list_project_memory(root)
         incidents = list_project_incidents(root)
-<<<<<<< HEAD
         list_project_questions(root)
-=======
->>>>>>> codex/pr9-v4-master-publish
     except (OSError, ValueError, RepoPlanValidationError) as exc:
         return {"success": False, "error": f"Canonical Agent OS inventory is incomplete: {exc}"}
     db_path = Path(state_dir).resolve() / "agent_state.sqlite"
@@ -173,40 +119,12 @@ def rebuild_agent_state_projection(
         MemoryStore(local_state)
         IncidentStore(local_state)
     counts = {"tasks": 0, "memory": 0, "incidents": 0}
-    skipped_tasks: list[str] = []
     now = time.time()
 
     with closing(sqlite3.connect(str(db_path))) as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
         _ensure_projection_schema(con)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        con.execute("ATTACH DATABASE ? AS project_projection_meta", (str(ownership_db_path),))
-        con.execute(
-            """CREATE TABLE IF NOT EXISTS project_projection_meta.records (
-                repo_root TEXT NOT NULL,
-                record_kind TEXT NOT NULL,
-                record_id TEXT NOT NULL,
-                PRIMARY KEY (repo_root, record_kind, record_id)
-            )"""
-        )
-        con.execute(
-            """CREATE TABLE IF NOT EXISTS project_projection_meta.snapshots (
-                repo_root TEXT PRIMARY KEY,
-                generation TEXT NOT NULL
-            )"""
-        )
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         con.execute("BEGIN IMMEDIATE")
 
         # 1. Rebuild tasks projection
@@ -215,28 +133,9 @@ def rebuild_agent_state_projection(
             task_id = payload.get("task_id")
             if not task_id:
                 continue
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
             contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
             checkpoint_data = dict(payload.get("checkpoint", {}))
             checkpoint_data["state_data"] = {
-=======
-            contract_json = json.dumps(payload.get("contract", {}), ensure_ascii=False, separators=(",", ":"))
-            checkpoint = dict(payload.get("checkpoint", {}))
-            checkpoint["state_data"] = {
->>>>>>> origin/feat/git-change-intelligence
-=======
-            contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
-            checkpoint_data = dict(payload.get("checkpoint", {}))
-            checkpoint_data["state_data"] = {
->>>>>>> codex/pr9-v4-snapshot
-=======
-            contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
-            checkpoint_data = dict(payload.get("checkpoint", {}))
-            checkpoint_data["state_data"] = {
->>>>>>> codex/pr9-v4-clean-publish
                 "_agent_task_scope": {
                     "version": 4,
                     "project_id": project_id,
@@ -245,33 +144,11 @@ def rebuild_agent_state_projection(
                     "snapshot_id": repository_snapshot_id(root),
                 }
             }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
             if task_id in competing_attempts:
                 checkpoint_data["state_data"]["_agent_task_lineage"] = {
                     "schema_version": 1,
                     "competing_attempt_ids": competing_attempts[task_id],
                 }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
             checkpoint_projection = TaskCheckpoint.from_dict(checkpoint_data).to_dict()
             checkpoint_json = json_dumps(checkpoint_projection)
             branch = (
@@ -287,33 +164,6 @@ def rebuild_agent_state_projection(
                 "task_id": task_id,
                 "session_id": "",
             }, separators=(",", ":"))
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-            checkpoint_json = json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"))
->>>>>>> origin/feat/git-change-intelligence
-=======
-            project_contract = payload["contract"]
-            runtime_contract = GoalContract.from_dict({
-                **project_contract,
-                "scope": "task",
-                "slo_profile": {},
-            }).to_dict()
-            contract_json = json.dumps(runtime_contract, ensure_ascii=False)
-            project_checkpoint = payload["checkpoint"]
-            checkpoint = TaskCheckpoint.from_dict({
-                **project_checkpoint,
-                "evidence_ids": [],
-                "state_data": {
-                    "_agent_task_scope": {"version": 2, "repo_root": str(root)},
-                },
-            }).to_dict()
-            checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
             status = payload.get("status", "planned")
             # Canonical project records accept the plan-facing spelling, while
             # the runtime TaskStore uses TaskStatus.ACTIVE.
@@ -321,23 +171,7 @@ def rebuild_agent_state_projection(
                 status = "active"
 
             existing = con.execute(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-                "SELECT checkpoint, owner, contract FROM agent_tasks_projection WHERE task_id=?", (task_id,)
-=======
                 "SELECT checkpoint, owner, contract, status FROM agent_tasks_projection WHERE task_id=?", (task_id,)
->>>>>>> codex/pr9-v4-snapshot
-=======
-                "SELECT checkpoint, owner, contract, status FROM agent_tasks_projection WHERE task_id=?", (task_id,)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                "SELECT checkpoint, owner, contract, status FROM agent_tasks_projection WHERE task_id=?", (task_id,)
->>>>>>> codex/pr9-v4-completion
-=======
-                "SELECT checkpoint, owner, contract, status FROM agent_tasks_projection WHERE task_id=?", (task_id,)
->>>>>>> codex/pr9-v4-final-publish-20261130
             ).fetchone()
             owned = None
             if existing:
@@ -348,38 +182,16 @@ def rebuild_agent_state_projection(
                     existing_scope = {}
                 existing_root = existing_scope.get("repo_root")
                 existing_project_id = existing_scope.get("project_id")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
                 if existing_root and existing_root != str(root) and existing_project_id != project_id:
                     con.rollback()
                     return {"success": False, "error": f"Task ID is already projected from another repository: {task_id}"}
->>>>>>> origin/feat/native-desktop-hub
                 owned = con.execute(
                     "SELECT 1 FROM agent_project_projection_records WHERE repo_root=? AND record_kind='task' AND record_id=?",
                     (str(root), task_id),
                 ).fetchone()
                 if not owned and existing[1] != "canonical-git":
-                    skipped_tasks.append(task_id)
-                    continue
-                if existing_root and existing_root != str(root) and existing_project_id != project_id:
                     con.rollback()
-<<<<<<< HEAD
-                    return {"success": False, "error": f"Task ID is already projected from another repository: {task_id}"}
-=======
                     return {"success": False, "error": f"Task ID belongs to live runtime state and cannot be overwritten: {task_id}"}
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
                 if existing_root and existing_root != str(root):
                     existing_checkpoint["state_data"]["_agent_task_scope"]["repo_root"] = str(root)
                     existing_checkpoint["state_data"]["_agent_task_scope"]["worktree_id"] = worktree_id
@@ -405,18 +217,6 @@ def rebuild_agent_state_projection(
                     local_state_data = existing_checkpoint.get("state_data", {})
                     if isinstance(local_state_data, dict):
                         refreshed_state_data = dict(local_state_data)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-                        refreshed_state_data["_agent_task_scope"] = checkpoint_data["state_data"]["_agent_task_scope"]
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
                         current_scope = checkpoint_data["state_data"]["_agent_task_scope"]
                         if (
                             existing_root == str(root)
@@ -426,16 +226,6 @@ def rebuild_agent_state_projection(
                         ):
                             current_scope = existing_scope
                         refreshed_state_data["_agent_task_scope"] = current_scope
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
                         if "repo_root" in refreshed_state_data:
                             refreshed_state_data["repo_root"] = str(root)
                         checkpoint_data["state_data"] = refreshed_state_data
@@ -482,43 +272,17 @@ def rebuild_agent_state_projection(
                 con.rollback()
                 return {"success": False, "error": f"Unsupported canonical memory kind: {record_id}"}
             value_val = payload.get("value")
-            value_str = json.dumps(value_val, ensure_ascii=False, separators=(",", ":"))
+            value_str = json.dumps(value_val, ensure_ascii=False)
             runtime_sensitivity = "normal"
             provenance = json.dumps({
                 "repository_id": project_id,
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
                 "root": str(root),
                 **({"task_id": scope_id} if scope == "task" else {}),
                 **({"branch": scope_id} if scope == "branch" else {}),
->>>>>>> codex/pr9-v4-snapshot
-=======
-                "root": str(root),
-                **({"task_id": scope_id} if scope == "task" else {}),
-                **({"branch": scope_id} if scope == "branch" else {}),
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                "root": str(root),
-                **({"task_id": scope_id} if scope == "task" else {}),
-                **({"branch": scope_id} if scope == "branch" else {}),
->>>>>>> codex/pr9-v4-completion
-=======
-                "root": str(root),
-                **({"task_id": scope_id} if scope == "task" else {}),
-                **({"branch": scope_id} if scope == "branch" else {}),
->>>>>>> codex/pr9-v4-final-publish-20261130
                 "_agent_project_scope": {
                     "version": 2, "repo_root": str(root), "project_id": project_id,
                 },
             })
-=======
-                "_agent_project_scope": {"repo_root": str(root), "project_id": project_id},
-            }, separators=(",", ":"))
->>>>>>> origin/feat/git-change-intelligence
             existing = con.execute(
                 """SELECT kind, scope, scope_id, key, value, provenance
                    FROM agent_memory_records WHERE record_id=?""",
@@ -660,7 +424,7 @@ def rebuild_agent_state_projection(
                     1 if payload.get("resolved") else 0,
                     payload.get("redacted_message", ""), payload.get("root_cause", ""),
                     payload.get("verified_fix", ""), payload.get("confidence", 1.0),
-                    json.dumps(payload.get("affected_paths", []), ensure_ascii=False, separators=(",", ":")),
+                    json.dumps(payload.get("affected_paths", []), ensure_ascii=False),
                     payload.get("created_at", now),
                     payload.get("updated_at", now),
                     payload.get("state_revision", ""),
@@ -671,27 +435,9 @@ def rebuild_agent_state_projection(
             )
             counts["incidents"] += 1
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         # Remove stale projections only after the final local checkout owner
         # releases them; another checkout of this project may still need the row.
-<<<<<<< HEAD
-        task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks if str(row.get("payload", {}).get("task_id")) not in skipped_tasks}
-=======
-=======
-        # Track only records written by this Git projection; canonical TaskStore rows stay untouched.
->>>>>>> origin/feat/git-change-intelligence
-=======
-        # Remove stale projections only after the final local checkout owner
-        # releases them; another checkout of this project may still need the row.
->>>>>>> codex/pr9-v4-snapshot
-=======
-        # Remove stale projections only after the final local checkout owner
-        # releases them; another checkout of this project may still need the row.
->>>>>>> codex/pr9-v4-clean-publish
         task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks}
->>>>>>> origin/feat/native-desktop-hub
         memory_ids = {str(row.get("payload", {}).get("record_id")) for row in memory_records}
         incident_ids = {str(row.get("payload", {}).get("incident_id")) for row in incidents}
         current_ids = {"task": task_ids, "memory": memory_ids, "incident": incident_ids}
@@ -702,45 +448,13 @@ def rebuild_agent_state_projection(
             if record_id in current_ids.get(record_kind, set()):
                 continue
             other_owner = con.execute(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-                """SELECT 1 FROM project_projection_meta.records
-=======
                 """SELECT 1 FROM agent_project_projection_records
->>>>>>> codex/pr9-v4-snapshot
-=======
-                """SELECT 1 FROM agent_project_projection_records
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                """SELECT 1 FROM agent_project_projection_records
->>>>>>> codex/pr9-v4-completion
-=======
-                """SELECT 1 FROM agent_project_projection_records
->>>>>>> codex/pr9-v4-final-publish-20261130
                    WHERE record_kind=? AND record_id=? AND repo_root<>? LIMIT 1""",
                 (record_kind, record_id, str(root)),
             ).fetchone()
             if other_owner:
                 con.execute(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-                    "DELETE FROM project_projection_meta.records WHERE repo_root=? AND record_kind=? AND record_id=?",
-=======
                     "DELETE FROM agent_project_projection_records WHERE repo_root=? AND record_kind=? AND record_id=?",
->>>>>>> codex/pr9-v4-snapshot
-=======
-                    "DELETE FROM agent_project_projection_records WHERE repo_root=? AND record_kind=? AND record_id=?",
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                    "DELETE FROM agent_project_projection_records WHERE repo_root=? AND record_kind=? AND record_id=?",
->>>>>>> codex/pr9-v4-completion
-=======
-                    "DELETE FROM agent_project_projection_records WHERE repo_root=? AND record_kind=? AND record_id=?",
->>>>>>> codex/pr9-v4-final-publish-20261130
                     (str(root), record_kind, record_id),
                 )
                 continue
@@ -773,144 +487,26 @@ def rebuild_agent_state_projection(
                     (str(root), record_kind, record_id),
                 )
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         from .agent_tasks import TaskStore
 
         TaskStore._backfill_task_search_index(con)
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         if _projection_generation(root) != checkout_generation:
             con.rollback()
             return {"success": False, "error": "Git checkout changed during projection rebuild"}
         con.execute(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            "INSERT OR REPLACE INTO project_projection_meta.snapshots (repo_root, generation) VALUES (?, ?)",
-=======
             "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
->>>>>>> codex/pr9-v4-snapshot
-=======
-            "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
->>>>>>> codex/pr9-v4-clean-publish
-=======
-            "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
->>>>>>> codex/pr9-v4-completion
-=======
-            "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
->>>>>>> codex/pr9-v4-final-publish-20261130
             (str(root), json.dumps(checkout_generation, separators=(",", ":"))),
         )
 
         con.commit()
 
-    result = {
+    return {
         "success": True,
         "rebuilt": counts,
         "repo_root": str(root),
         "state_dir": str(state_dir),
     }
-    if skipped_tasks:
-        result.update(partial=True, complete=False, skipped_task_ids=skipped_tasks)
-    return result
-
-
-def ensure_agent_state_projection_current(
-    repo_root: Path | str, state_dir: Path | str,
-) -> dict[str, Any]:
-    """Refresh a checkout projection when its branch or HEAD changed."""
-    root = Path(repo_root).resolve(strict=True)
-    try:
-        generation = _projection_generation(root)
-    except (OSError, ValueError, RuntimeError) as exc:
-        return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    metadata_db = Path(state_dir).resolve() / "agent_state.sqlite"
-    try:
-        with closing(sqlite3.connect(str(metadata_db), timeout=2.0)) as con:
-            exists = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_snapshots'"
-            ).fetchone()
-            if exists:
-                row = con.execute(
-                    "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
-                ).fetchone()
-                if row and row[0] == json.dumps(generation, separators=(",", ":")):
-                    return {"success": True, "rebuilt": False, "repo_root": str(root)}
-    except sqlite3.Error as exc:
-        return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
-    return rebuild_agent_state_projection(root, state_dir)
-
-
-def ensure_agent_state_projection_current(
-    repo_root: Path | str, state_dir: Path | str,
-) -> dict[str, Any]:
-    """Refresh a checkout projection when its branch or HEAD changed."""
-    root = Path(repo_root).resolve(strict=True)
-    try:
-        generation = _projection_generation(root)
-    except (OSError, ValueError, RuntimeError) as exc:
-        return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    metadata_db = Path(state_dir).resolve() / "agent_state.sqlite"
-    try:
-        with closing(sqlite3.connect(str(metadata_db), timeout=2.0)) as con:
-            exists = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_snapshots'"
-            ).fetchone()
-            if exists:
-                row = con.execute(
-                    "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
-                ).fetchone()
-                if row and row[0] == json.dumps(generation, separators=(",", ":")):
-                    return {"success": True, "rebuilt": False, "repo_root": str(root)}
-    except sqlite3.Error as exc:
-        return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
-    return rebuild_agent_state_projection(root, state_dir)
-
-
-def ensure_agent_state_projection_current(
-    repo_root: Path | str, state_dir: Path | str,
-) -> dict[str, Any]:
-    """Refresh a checkout projection when its branch or HEAD changed."""
-    root = Path(repo_root).resolve(strict=True)
-    try:
-        generation = _projection_generation(root)
-    except (OSError, ValueError, RuntimeError) as exc:
-        return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    metadata_db = Path(state_dir).resolve() / "agent_state.sqlite"
-    try:
-        with closing(sqlite3.connect(str(metadata_db), timeout=2.0)) as con:
-            exists = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_snapshots'"
-            ).fetchone()
-            if exists:
-                row = con.execute(
-                    "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
-                ).fetchone()
-                if row and row[0] == json.dumps(generation, separators=(",", ":")):
-                    return {"success": True, "rebuilt": False, "repo_root": str(root)}
-    except sqlite3.Error as exc:
-        return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
-    return rebuild_agent_state_projection(root, state_dir)
 
 
 def ensure_agent_state_projection_current(

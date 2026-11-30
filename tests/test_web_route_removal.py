@@ -7,15 +7,7 @@ def test_native_desktop_discloses_trace_access_and_retention_policy():
     assert "separate local retention policy" in source
 
 
-<<<<<<<< HEAD:tests/test_desktop_operational_surfaces.py
-<<<<<<< HEAD:tests/test_dashboard_operational_surfaces.py
-def test_retired_dashboard_and_update_routes_have_no_compatibility_handler(monkeypatch) -> None:
-=======
 def test_retired_web_routes_return_json_not_found(monkeypatch) -> None:
->>>>>>> origin/feat/git-change-intelligence:tests/test_desktop_operational_surfaces.py
-========
-def test_removed_web_routes_return_json_not_found(monkeypatch) -> None:
->>>>>>>> origin/feat/verified-execution-engine:tests/test_web_route_removal.py
     import json
     import threading
     import urllib.error

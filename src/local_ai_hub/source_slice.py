@@ -35,26 +35,8 @@ def read_source_slice(
     requested_end = line_end or line_start + 79
     if requested_end < line_start or requested_end - line_start + 1 > MAX_SOURCE_LINES:
         return failure(f"source range must contain 1 through {MAX_SOURCE_LINES} lines")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     if type(max_chars) is not int or not 1 <= max_chars <= 50_000:
         return failure("max_chars must be between 1 and 50000")
-=======
-    if type(max_chars) is not int or max_chars < 0:
-        return failure("max_chars must be a non-negative integer")
-    max_chars = max(512, min(max_chars or 4000, 48_000))
->>>>>>> origin/feat/native-desktop-hub
-=======
-    if type(max_chars) is not int or max_chars < 0:
-        return failure("max_chars must be a non-negative integer")
-    max_chars = max(512, min(max_chars or 4000, 48_000))
->>>>>>> codex/pr9-v4-snapshot
-=======
-    if type(max_chars) is not int or max_chars < 0:
-        return failure("max_chars must be a non-negative integer")
-    max_chars = max(512, min(max_chars or 4000, 48_000))
->>>>>>> codex/pr9-v4-completion
     if type(offset) is not int or offset < 0:
         return failure("offset must be a non-negative integer")
     if not isinstance(expected_file_sha256, str):

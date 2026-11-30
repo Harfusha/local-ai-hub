@@ -12,11 +12,8 @@ from local_ai_hub.evaluation_quality import paired_retrieval_delta, retrieval_me
 from local_ai_hub.repo_tools import RepositoryTools
 
 GOLDSET_VERSION = 3
-<<<<<<< HEAD
 # v3 follows the actual callable definitions after the MCP module extraction.
 # v2 captures are not paired against a different source contract.
-=======
->>>>>>> origin/feat/git-change-intelligence
 GOLD = (
     ("mcp-entrypoint", "local_ai_status", "src/local_ai_hub/mcp_tools_status.py", "local_ai_status", "production"),
     ("http-deadline", "RequestHeadReader", "src/local_ai_hub/http_transport.py", "RequestHeadReader", "production"),
@@ -84,11 +81,8 @@ def run(root, baseline=None, baseline_source_root=None):
     if not root.is_absolute() or not root.is_dir():
         raise ValueError("authorized absolute repository root required")
     sources, hashes = {}, {}
-<<<<<<< HEAD
-    paths = sorted({path for _, _, path, _, _ in GOLD} | set(MCP_ENTRYPOINT_SOURCES) | {
-=======
-    paths = sorted({path for _, _, path, _, _ in GOLD} | {path for _, _, path in ARCHITECTURE_QUERIES} | {
->>>>>>> origin/feat/git-change-intelligence
+    paths = sorted({path for _, _, path, _, _ in GOLD} | set(MCP_ENTRYPOINT_SOURCES)
+                   | {path for _, _, path in ARCHITECTURE_QUERIES} | {
         "tests/test_audit_remediation.py", "tests/test_audit_transport_remediation.py",
         "src/local_ai_hub/mcp_server.py",
     })

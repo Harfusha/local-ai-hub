@@ -172,19 +172,8 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
             not isinstance(final, dict) or final.get("delta") != expected_context_delta
         ):
             return services_module._context_delta_budget_error(safe_value, requested, reuse_key)
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> origin/feat/verified-execution-engine
-        budget_meta = final.get("response_budget") if isinstance(final, dict) else None
-        if isinstance(budget_meta, dict) and "returned_tokens" in budget_meta:
-            budget_meta["returned_tokens"] = services_module.json_tokens(final)
-            if services_module.json_tokens(final) > requested:
-                return services_module._context_input_error("response budget metadata exceeds max_response_tokens")
-<<<<<<< HEAD
-=======
         if isinstance(final, dict):
-            budget_meta = final.get("response_budget") if isinstance(final, dict) else None
+            budget_meta = final.get("response_budget")
             if isinstance(budget_meta, dict) and "returned_tokens" in budget_meta:
                 for _ in range(16):
                     returned = services_module.json_tokens(final)
@@ -193,22 +182,18 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
                         break
                 if services_module.json_tokens(final) > requested:
                     return services_module._context_input_error("response budget metadata exceeds max_response_tokens")
-        if isinstance(final, dict) and "response_budget" not in (extra_fields or ()):
-            final.pop("response_budget", None)
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
+            if "response_budget" not in (extra_fields or ()):
+                final.pop("response_budget", None)
         pointer = safe_value.get("task_context_artifact_id")
-        if isinstance(pointer, str) and final.get("task_context_artifact_id") != pointer:
-<<<<<<< HEAD
-<<<<<<< HEAD
+        if isinstance(pointer, str) and (
+            not isinstance(final, dict) or final.get("task_context_artifact_id") != pointer
+        ):
             recovery = {
                 "success": False, "complete": False, "partial": True,
                 "error": "compiled context requires artifact retrieval",
                 "next_action": "read_task_context_artifact",
                 "task_context_artifact_id": pointer,
             }
-<<<<<<< HEAD
             if services_module.json_tokens(recovery) <= requested:
                 return recovery
             rejection = {
@@ -216,20 +201,6 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
                 "task_context_artifact_id": pointer,
                 "next_action": "read_task_context_artifact",
             }
-=======
-            rejection = {
-                "success": False, "complete": False, "partial": True,
-                "task_context_artifact_id": pointer,
-                "next_action": "read_task_context_artifact",
-            }
->>>>>>> codex/pr9-v4-snapshot
-=======
-            rejection = {
-                "success": False, "complete": False, "partial": True,
-                "task_context_artifact_id": pointer,
-                "next_action": "read_task_context_artifact",
-            }
->>>>>>> codex/pr9-v4-completion
             for key in ("context_id", "repo_revision", "evidence_ids", "task_id", "etag"):
                 if key in safe_value:
                     rejection[key] = safe_value[key]
@@ -237,11 +208,6 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
                 rejection["response_budget"] = {
                     "requested_tokens": requested, "returned_tokens": 0, "rejected": True,
                 }
-=======
-            rejection["response_budget"] = {
-                "requested_tokens": requested, "returned_tokens": 0, "rejected": True,
-            }
->>>>>>> origin/feat/verified-execution-engine
             return rejection
         return final
     return services_module._normalize_deterministic(final)

@@ -362,17 +362,15 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     from local_ai_hub import trace_context
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
+    from local_ai_hub.agent_context import ContextRequest, _canonical_project_memory_records
+    from local_ai_hub.project_config import resolve_project_context
 
     app = app_with_agent_state(tmp_path)
     root, _ = make_trusted_repository(tmp_path, "")
-    from local_ai_hub.project_config import resolve_project_context
     repository_id = resolve_project_context(root, Path(app.agent_state.db_path).parent).coordination_id
     assert app.agent_tasks.state_store is app.agent_memory.state_store
     store = RepoKnowledgeStore(root)
-<<<<<<< HEAD
-<<<<<<< HEAD
 
-<<<<<<< HEAD
     def record_memory(key: str, record_id: str) -> dict:
         record = build_project_memory_record(store, {
             "record_id": record_id, "kind": "fact", "scope": "project",
@@ -386,9 +384,9 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
                         "user.email=fixture@example.invalid", "commit", "--quiet", "-m", record_id],
                        check=True)
         return record
-=======
+
     def memory_contract(goal: str) -> GoalContract:
-        criterion = "memory context delivered"
+        criterion = "Use relevant project memory"
         return GoalContract(
             goal=goal,
             acceptance_criteria=(criterion,),
@@ -397,55 +395,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
             }},
         )
 
-    def record_memory(key: str, idempotency_key: str) -> MemoryRecord:
-        record = MemoryRecord.create(
-            kind=MemoryKind.FACT,
-            scope=AgentScope.REPOSITORY,
-            scope_id=repository_id,
-            key=key,
-            value=key,
-            status=MemoryStatus.CONFIRMED,
-            source="user",
-            provenance={"root": str(root), "repository_id": repository_id},
-        )
-        return app.agent_memory.record(record, actor="user", idempotency_key=idempotency_key)
->>>>>>> origin/feat/verified-execution-engine
-=======
-
-    def record_memory(key: str, record_id: str) -> dict:
-        record = build_project_memory_record(store, {
-            "record_id": record_id, "kind": "fact", "scope": "project",
-            "key": key, "value": key, "source": "user",
-        }, provenance={"origin_kind": "acceptance_fixture", "version": record_id})
-        path = memory_file_path(root, record_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
-        subprocess.run(["git", "-C", str(root), "add", str(path.relative_to(root))], check=True)
-        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", record_id],
-                       check=True)
-        return record
->>>>>>> codex/pr9-v4-snapshot
-
-=======
-
-    def record_memory(key: str, record_id: str) -> dict:
-        record = build_project_memory_record(store, {
-            "record_id": record_id, "kind": "fact", "scope": "project",
-            "key": key, "value": key, "source": "user",
-        }, provenance={"origin_kind": "acceptance_fixture", "version": record_id})
-        path = memory_file_path(root, record_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
-        subprocess.run(["git", "-C", str(root), "add", str(path.relative_to(root))], check=True)
-        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", record_id],
-                       check=True)
-        return record
-
->>>>>>> codex/pr9-v4-clean-publish
     first = record_memory("matching parser fact", "mem-app-memory-first")
-    from local_ai_hub.agent_context import ContextRequest, _canonical_project_memory_records
     canonical = _canonical_project_memory_records(
         ContextRequest(task_id="app-memory-task", root=str(root), coordination_id=repository_id)
     )
@@ -453,40 +403,22 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     token = trace_context.set_context(agent="agent-a", request_id="req-a", trace_id="trace-a")
     try:
         task = app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
-=======
             memory_contract("matching parser fact"),
->>>>>>> origin/feat/verified-execution-engine
-=======
-            GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
->>>>>>> codex/pr9-v4-snapshot
-=======
-            GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
->>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-task"),
             task_id="app-memory-task",
             repo_root=str(root),
-    )
+        )
         initial_ids = {
             item["id"] for item in task.checkpoint.state_data["memory_context"]["items"]
         }
         assert initial_ids == {first["id"]}
 
         app.agent_tasks.transition(
-            task.task_id,
-            TaskStatus.ACTIVE,
-            reason="start",
-            actor="test",
+            task.task_id, TaskStatus.ACTIVE, reason="start", actor="test",
             idempotency_key="app-memory-start",
         )
         app.agent_tasks.transition(
-            task.task_id,
-            TaskStatus.BLOCKED,
-            reason="wait",
-            actor="test",
+            task.task_id, TaskStatus.BLOCKED, reason="wait", actor="test",
             idempotency_key="app-memory-block",
         )
         later = record_memory("matching parser follow-up", "mem-app-memory-later")
@@ -511,10 +443,6 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
             item["id"] for item in stored.checkpoint.state_data["memory_context"]["items"]
         } == resumed_ids
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         completed = app.agent_tasks.complete(
             task.task_id,
             reason="task completed before confirming its learning",
@@ -527,11 +455,6 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         )
         assert completed.status is TaskStatus.COMPLETED
 
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         learned = record_memory(
             "confirmed post-task learning sentinel",
             "mem-app-memory-post-task-learning",
@@ -541,28 +464,14 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         )
         assert learned["id"] in {record.record_id for record in canonical_after}
         follow_up = app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
-=======
             memory_contract("confirmed post-task learning sentinel"),
->>>>>>> origin/feat/verified-execution-engine
-=======
-            GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
->>>>>>> codex/pr9-v4-snapshot
-=======
-            GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
->>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-follow-up"),
             task_id="app-memory-follow-up",
             repo_root=str(root),
-    )
+        )
         follow_up_ids = {
             item["id"] for item in follow_up.checkpoint.state_data["memory_context"]["items"]
         }
-        # The follow-up needs the confirmed learning, not unrelated parser facts.
-        # Require exact IDs so relevance filtering cannot silently add noise.
         assert follow_up_ids == {learned["id"]}, follow_up.checkpoint.state_data["memory_context"]
     finally:
         trace_context.reset_context(token)

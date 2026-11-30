@@ -1,6 +1,6 @@
 {
   "default_target_ref": "refs/heads/master",
-  "description": "Reconcile local master with PR #9; preserve and inspect dirty overlay, restore required Git-first implementation, repair reproducible failures, validate, commit and push verified work.",
+  "description": "Reconcile local master with PR #9; preserve and inspect dirty overlay, restore required Git-first implementation, repair reproducible failures, validate, commit and push verified work. 2026-11-30 user steering expands the integration scope to every local and remote branch, worktree change, and open GitHub PR, including broken changes; preserve all content and commit worktree edits on source branches before merging.",
   "id": "plan_764751f56a60",
   "lifecycle": "active",
   "schema_version": 1,
@@ -8,65 +8,43 @@
   "tasks": {
     "task_pr9_complete": {
       "acceptance_criteria": [
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         "Inventory every local and remote branch, registered worktree, stash, and currently open GitHub PR.",
         "Commit tracked worktree changes on source branches; preserve runtime files pending the operator's classification.",
         "Integrate all selected branch and open PR changes into master, even if validation fails.",
-        "Push master and record exact final commit and actual validation status."
-=======
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+        "Push master and record exact final commit and actual validation status.",
         "Same project identity and canonical records work across moved clones and linked worktrees without checkout path becoming durable identity.",
         "Repeated checkout and branch changes refresh the local projection and fence stale writers.",
         "Same-checkout concurrent writes use revision checks, atomic publication, and explicit conflicts; independent records remain isolated.",
         "Offline clone claims remain advisory; synchronized competing attempts trigger conflict handling and re-review; private leases and receipts never enter Git.",
         "Updater performs bounded, restartable, idempotent, snapshot-validated one-time migration with recoverable cutover.",
         "After cutover, no legacy runtime readers/writers, fallbacks, dual writes, manual batch operations, or compatibility shims remain.",
-        "Real Git tests cover moved checkouts, linked worktrees, independent clones, stale/disjoint concurrent writes, branch-switch fencing, migration resume/rollback, and rejection of legacy runtime paths."
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+        "Real Git tests cover moved checkouts, linked worktrees, independent clones, stale/disjoint concurrent writes, branch-switch fencing, migration resume/rollback, and rejection of legacy runtime paths.",
+        "Two project roots preserve distinct task, memory, and incident records; duplicate IDs across roots fail closed without overwriting existing records.",
+        "Task checkpoints and attempt ancestry survive canonical write/read; malformed or stale ancestry is rejected.",
+        "Shared memory supports reusable rules while session, credential, and private receipt data cannot be published.",
+        "Incident signatures remain stable; resolved records require a concrete verified fix.",
+        "A clean clone without an existing SQLite database can rebuild; repeated rebuild is idempotent; Git updates and deletions reconcile per project scope.",
+        "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record.",
+        "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks."
       ],
-      "blocker": "Agent OS task has no persisted session_id, so receipt-gated completion and plan_reconcile_steering remain unavailable. Continue implementation and validation; do not claim plan completion without authentic receipts.",
+      "blocker": "Agent OS task has no persisted session_id, so receipt-gated completion and plan_reconcile_steering remain unavailable. Continue implementation and validation; do not claim plan completion without authentic receipts. Historical acceptance evidence: candidate ca1b9f6d was committed and pushed; PR9 matrix 367 passed, critical 2031 passed/14 skipped with one timing flake passing isolated rerun, and staged install/runtime healthy. Main checkout still had an active OpenCode merge. Authentic CommandBroker receipts were unavailable. Previous 17 creation-only projection restores remain documented; 575 changed-history streams remain skipped by explicit approval.",
       "clarifications": [],
       "depends_on": [],
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-      "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope.",
+      "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Commit dirty source worktrees, resolve the in-progress merge without dropping either side, then integrate local and remote branches and all open PRs into master.",
-=======
-      "description": "Implement the user clarification for PR #9: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior.",
-      "kind": "code",
-      "next_action": "Verify project identity bootstrap on the actual release updater; cover old checkout safety, actual clone/worktree portability, and stale/disjoint writes with real Git tests; then commit, push, and verify the complete acceptance.",
->>>>>>> origin/feat/native-desktop-hub
-=======
-      "description": "Implement the user clarification for PR #9: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior.",
-      "kind": "code",
-      "next_action": "Verify project identity bootstrap on the actual release updater; cover old checkout safety, actual clone/worktree portability, and stale/disjoint writes with real Git tests; then commit, push, and verify the complete acceptance.",
->>>>>>> codex/pr9-v4-snapshot
-=======
-      "description": "Implement the user clarification for PR #9: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior.",
-      "kind": "code",
-      "next_action": "Verify project identity bootstrap on the actual release updater; cover old checkout safety, actual clone/worktree portability, and stale/disjoint writes with real Git tests; then commit, push, and verify the complete acceptance.",
->>>>>>> codex/pr9-v4-clean-publish
+      "next_action": "Commit dirty source worktrees, resolve the in-progress merge without dropping either side, then integrate local and remote branches and all open PRs into master. Preserve the PR #9 acceptance follow-up: after the active OpenCode merge releases the main checkout, safely install/restart there and verify live projections; collect authentic task-bound receipts if an exposed CommandBroker command_id becomes available. Candidate branch was origin/codex/pr9-acceptance at ca1b9f6d.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",
           "revision": {
-<<<<<<< HEAD
             "content_sha256": "b42aaad9dfbdeafa15963093e844f3f41dd6f353d46c2852a3761bb7db1e62e7",
-=======
-            "content_sha256": "99caaeccac82b819fc4f4f257bc9ae1a09e79efb06ffd9ddddf316f38780e7f9",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
+          "revision": {
+            "content_sha256": "eeca64ef70bfd76ed9f63ba84858f0307ed3a354138a4cc91a49ad4f667f3e33",
             "kind": "working"
           }
         },
@@ -80,19 +58,12 @@
         {
           "path": "docs/superpowers/specs/2026-11-26-pr9-practical-business-acceptance.md",
           "revision": {
-            "content_sha256": "072e38551830a4ded95b251de1ddd91509deda6f916fc8b7619fb57f6350fc76",
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+            "content_sha256": "fe725caadb6b89251db1d9eba452c6332872bee184976f71741db41b76536e09",
             "kind": "working"
           }
         }
       ],
-      "title": "Integrate all branches and open PRs",
+      "title": "Integrate all branches and PRs; complete PR #9 acceptance",
       "work_status": "in_progress"
     }
   },

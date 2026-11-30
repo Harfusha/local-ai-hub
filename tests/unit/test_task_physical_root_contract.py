@@ -61,11 +61,7 @@ def test_auto_worktree_requires_explicit_physical_root_before_prepare(tmp_path, 
     prepare_calls = []
     monkeypatch.setattr(
         git_worktrees,
-<<<<<<< HEAD
         "prepare_git_worktree",
-=======
-        "create_git_worktree",
->>>>>>> origin/feat/verified-execution-engine
         lambda *args, **kwargs: prepare_calls.append((args, kwargs)),
     )
 

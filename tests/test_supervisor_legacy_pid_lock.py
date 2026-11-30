@@ -10,12 +10,7 @@ def test_supervisor_preserves_unstructured_lock_without_owner_proof(tmp_path, mo
     state_dir = tmp_path / "state"
     config = tmp_path / "hub.toml"
     config.write_text(
-<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n',
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n'
-        f'[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n',
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     monkeypatch.setattr(supervisor_module, "OllamaRuntime", lambda _config: object())
@@ -54,12 +49,7 @@ def test_supervisor_reclaims_structured_owner_proven_stale(tmp_path, monkeypatch
     state_dir = tmp_path / "state"
     config = tmp_path / "hub.toml"
     config.write_text(
-<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n',
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n'
-        f'[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n',
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     monkeypatch.setattr(supervisor_module, "OllamaRuntime", lambda _config: object())

@@ -756,18 +756,6 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         **_enriched_card(),
         "purpose": "Payment retry identity",
         "side_effects": ["Payment retries reuse the same idempotency key."],
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         "process_flow": {
             "entry": "payment_check",
             "steps": [
@@ -776,50 +764,14 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
             ],
             "transitions": [{"from": "payment_check", "to": "charge", "condition": "retry is allowed"}],
         },
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         "evidence": [{
             "field": "side_effects",
             "value": "Payment retries reuse the same idempotency key.",
             "quote": "idempotency_key=idempotency_key",
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         }, {
             "field": "process_flow",
             "value": "Payment retry passes the same request identity to the gateway.",
             "quote": "return gateway.charge(order_id, idempotency_key=idempotency_key)",
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         }],
     }
     config = {
@@ -841,33 +793,9 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
     try:
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
                                      capture_output=True, text=True).stdout.strip()
         index_before = (root / ".git" / "index").read_bytes()
->>>>>>> codex/pr9-v4-snapshot
-=======
-        head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
-                                     capture_output=True, text=True).stdout.strip()
-        index_before = (root / ".git" / "index").read_bytes()
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
-                                     capture_output=True, text=True).stdout.strip()
-        index_before = (root / ".git" / "index").read_bytes()
->>>>>>> codex/pr9-v4-completion
-=======
-        head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
-                                     capture_output=True, text=True).stdout.strip()
-        index_before = (root / ".git" / "index").read_bytes()
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         digest = _card_ref(prep, root, "billing.py", (root / "billing.py").read_bytes())
         assert prep._file_card_enrichment_enabled()
         with closing(prep._connect()) as con:
@@ -882,18 +810,6 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         records = RepoKnowledgeStore(root).catalog()["records"]
         observations = [row for row in records if row["record"]["kind"] == "observation"]
         assert len(observations) == 1
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         processes = [row for row in records if row["record"]["kind"] == "process"]
         assert len(processes) == 1
         assert processes[0]["record"]["payload"]["flow"] == card["process_flow"]
@@ -901,18 +817,6 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip() == head_before
         assert (root / ".git" / "index").read_bytes() == index_before
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         observation = observations[0]["record"]
         assert observation["payload"]["layer"] == "interpretation"
         assert observation["evidence"][0]["content_digest"] == digest
@@ -927,83 +831,23 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert len(business_context) == 1
         assert "unreviewed" in business_context[0].content.casefold()
         assert "idempotency key" in business_context[0].content.casefold()
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         process_context = context.get_elements_by_kind("business_process")
         assert len(process_context) == 1
         assert "interpretation" in process_context[0].content.casefold()
         assert "Check payment retry" in process_context[0].content
         assert process_context[0].element_id == f"business_process_{processes[0]['record']['id']}"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         unrelated_context = ContextCompiler(AgentStateStore(tmp_path / "context-unrelated.sqlite")).compile(
             ContextRequest(task_id="css-only", root=str(root), changed_paths=("styles.css",)),
         )
         assert not unrelated_context.get_elements_by_kind("business_observation")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         assert not unrelated_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-snapshot
-=======
-        assert not unrelated_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        assert not unrelated_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-completion
-=======
-        assert not unrelated_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         (root / "billing.py").write_text(source.replace("idempotency_key=idempotency_key", "idempotency_key=other_key"),
                                           encoding="utf-8")
         stale_context = ContextCompiler(AgentStateStore(tmp_path / "context-stale.sqlite")).compile(ContextRequest(
             task_id="payment-retry-stale", root=str(root), changed_paths=("billing.py",),
         ))
         assert not stale_context.get_elements_by_kind("business_observation")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         assert not stale_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-snapshot
-=======
-        assert not stale_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        assert not stale_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-completion
-=======
-        assert not stale_context.get_elements_by_kind("business_process")
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         (root / "billing.py").write_text(source, encoding="utf-8")
         publish_files = subprocess.run(git_args + ["add", "-f", ".local-ai-hub/project.json",
                                                    ".local-ai-hub/knowledge"], capture_output=True)
@@ -1020,18 +864,6 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert len(clone_observations) == 1, (clone_context.warnings, RepoKnowledgeStore(clone).catalog(),
                                               hashlib.sha256((clone / "billing.py").read_bytes()).hexdigest(), digest)
         assert clone_observations[0].element_id == business_context[0].element_id
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         clone_processes = [row for row in RepoKnowledgeStore(clone).catalog()["records"]
                            if row["record"]["kind"] == "process"]
         assert len(clone_processes) == 1
@@ -1039,18 +871,6 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         clone_process_context = clone_context.get_elements_by_kind("business_process")
         assert len(clone_process_context) == 1
         assert clone_process_context[0].element_id == process_context[0].element_id
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
     finally:
         prep.close()
 
@@ -1729,24 +1549,25 @@ def test_card_publication_and_claim_completion_roll_back_together(tmp_path):
         prep.close()
 
 
-def test_enrichment_rows_keep_existing_attempts_and_retry(tmp_path, monkeypatch):
+def test_legacy_enrichment_rows_keep_existing_attempts_and_retry(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
+    with closing(sqlite3.connect(state / "preprocess.sqlite3")) as con, con:
+        con.execute("""CREATE TABLE file_card_enrichment (
+            content_hash TEXT NOT NULL, model TEXT NOT NULL, pipeline_version TEXT NOT NULL,
+            status TEXT NOT NULL, attempts INTEGER NOT NULL, retry_after REAL NOT NULL,
+            lease_until REAL NOT NULL, last_error TEXT, updated_at REAL NOT NULL,
+            PRIMARY KEY(content_hash,model,pipeline_version)
+        )""")
+        con.execute("""INSERT INTO file_card_enrichment VALUES
+            ('running-hash','configured-model','legacy-test','running',1,0,?,NULL,0),
+            ('failed-hash','configured-model','legacy-test','failed',2,?,0,'timeout',0)""",
+            (time.time() + 120, time.time() + 120),
+        )
     config = {"server": {"state_dir": str(state)}, "preprocessing": {"enabled": False}}
     prep = ProjectPreprocessor(config, None, None, None, None, RepositoryTools(config))
     try:
-        monkeypatch.setattr(prep, "_file_card_pipeline_version", lambda: "current-test")
-        with closing(prep._connect()) as con, con:
-            con.executemany(
-                """INSERT INTO file_card_enrichment(
-                    content_hash,model,pipeline_version,status,attempts,retry_after,
-                    lease_until,last_error,updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?)""",
-                (
-                    ("running-hash", "configured-model", "current-test", "running", 1, 0, time.time() + 120, None, 0),
-                    ("failed-hash", "configured-model", "current-test", "failed", 2, time.time() + 120, 0, "timeout", 0),
-                ),
-            )
+        monkeypatch.setattr(prep, "_file_card_pipeline_version", lambda: "legacy-test")
         assert prep._claim_file_card_enrichment("running-hash", "configured-model") is None
         assert prep._claim_file_card_enrichment("failed-hash", "configured-model") is None
         with closing(prep._connect()) as con, con:

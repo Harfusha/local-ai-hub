@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .context_phases import CONTEXT_PHASES
+
 import hashlib
 import json
 import logging
@@ -14,7 +16,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Collection, Mapping
 
-from .context_phases import CONTEXT_PHASES
 from .agent_events import AgentStateStore
 from .agent_identity import AgentScope, MemoryKind
 from .agent_memory import MemoryRecord, MemoryStatus, MemoryStore
@@ -373,34 +374,11 @@ def _memory_record_matches_context(record: Any, request: ContextRequest) -> bool
     return normalize_context_root(record_root) == normalize_context_root(request.root)
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def _canonical_project_memory_records(
     request: ContextRequest,
     limit: int = 20,
     warnings: list[dict[str, Any]] | None = None,
 ) -> list[MemoryRecord]:
-<<<<<<< HEAD
-=======
-def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) -> list[MemoryRecord]:
->>>>>>> origin/feat/native-desktop-hub
-=======
-def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) -> list[MemoryRecord]:
->>>>>>> codex/pr9-v4-snapshot
-=======
-def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) -> list[MemoryRecord]:
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
-=======
-def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) -> list[MemoryRecord]:
->>>>>>> codex/pr9-v4-master-publish
     if not request.root:
         return []
     from .repo_knowledge import RepoKnowledgeStore
@@ -411,36 +389,12 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         manifest, _ = store.manifest()
     except (OSError, ValueError):
         return []
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     try:
         from .repo_plan.storage import get_git_context
 
         current_branch, _ = get_git_context(Path(request.root))
     except (OSError, ValueError, RuntimeError):
         current_branch = None
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
     records = []
     kind_map = {
         "concept": MemoryKind.FACT, "fact": MemoryKind.FACT, "pattern": MemoryKind.PLAYBOOK,
@@ -448,11 +402,6 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         "negative_knowledge": MemoryKind.GOTCHA,
     }
     include_kinds = {str(kind).strip().lower() for kind in request.include_kinds}
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     now = time.time()
     stale_skipped = False
     for item in list_project_memory(request.root):
@@ -463,17 +412,6 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
             or payload.get("status", "active") not in {"active", "confirmed"}
             or (payload.get("expires_at") is not None and float(payload["expires_at"]) <= now)
         ):
-=======
-    for item in list_project_memory(request.root):
-        payload = item.get("payload", {})
-        if item.get("project_id") != manifest.get("project_id") or payload.get("quarantine_reason"):
->>>>>>> origin/feat/native-desktop-hub
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-    for item in list_project_memory(request.root):
-        payload = item.get("payload", {})
-        if item.get("project_id") != manifest.get("project_id") or payload.get("quarantine_reason"):
             continue
         scope = payload.get("scope")
         scope_id = str(payload.get("scope_id", ""))
@@ -488,41 +426,6 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         elif scope in {"project", "workspace"}:
             memory_scope, memory_scope_id = AgentScope.REPOSITORY, manifest["project_id"]
         else:
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    now = time.time()
-    stale_skipped = False
-    for item in list_project_memory(request.root):
-        payload = item.get("payload", {})
-        if (
-            item.get("project_id") != manifest.get("project_id")
-            or payload.get("quarantine_reason")
-            or payload.get("status", "active") not in {"active", "confirmed"}
-            or (payload.get("expires_at") is not None and float(payload["expires_at"]) <= now)
-        ):
->>>>>>> codex/pr9-v4-final-publish-20261130
-            continue
-        scope = payload.get("scope")
-        scope_id = str(payload.get("scope_id", ""))
-        if scope == "task":
-            if not request.task_id or scope_id != request.task_id:
-                continue
-            memory_scope, memory_scope_id = AgentScope.TASK, scope_id
-        elif scope == "branch":
-            if not current_branch or scope_id != current_branch:
-                continue
-            memory_scope, memory_scope_id = AgentScope.REPOSITORY, manifest["project_id"]
-        elif scope in {"project", "workspace"}:
-            memory_scope, memory_scope_id = AgentScope.REPOSITORY, manifest["project_id"]
-        else:
-=======
-    for item in list_project_memory(request.root):
-        payload = item.get("payload", {})
-        if item.get("project_id") != manifest.get("project_id") or payload.get("quarantine_reason"):
->>>>>>> codex/pr9-v4-master-publish
             continue
         kind = kind_map.get(str(payload.get("kind", "fact")))
         if kind is None or (include_kinds and str(payload.get("kind", "fact")) not in include_kinds
@@ -533,39 +436,6 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
             "repository_id": manifest["project_id"],
             "canonical_project_id": manifest["project_id"],
             "project_memory_kind": str(payload.get("kind", "fact")),
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-            "project_memory_scope": str(scope),
-            "root": str(Path(request.root).resolve()),
->>>>>>> codex/pr9-v4-completion
-=======
-            "project_memory_scope": str(scope),
-            "root": str(Path(request.root).resolve()),
->>>>>>> codex/pr9-v4-final-publish-20261130
-        }
-        if memory_scope is AgentScope.TASK:
-            provenance["task_id"] = memory_scope_id
-        elif memory_scope is AgentScope.BRANCH:
-            provenance["branch"] = memory_scope_id
-<<<<<<< HEAD
-        freshness = store.get("memory", str(item.get("id", ""))).get("freshness", "unknown")
-        if freshness == "stale":
-<<<<<<< HEAD
-            stale_skipped = True
-=======
->>>>>>> origin/feat/native-desktop-hub
-            continue
-        records.append(MemoryRecord(
-<<<<<<< HEAD
-            record_id=str(item.get("id", "")), kind=kind, scope=AgentScope.REPOSITORY,
-            scope_id=manifest["project_id"], key=str(payload.get("key", "")), value=payload.get("value"),
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
             "project_memory_scope": str(scope),
             "root": str(Path(request.root).resolve()),
         }
@@ -573,8 +443,6 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
             provenance["task_id"] = memory_scope_id
         elif memory_scope is AgentScope.BRANCH:
             provenance["branch"] = memory_scope_id
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         freshness = store.get("memory", str(item.get("id", ""))).get("freshness", "unknown")
         if freshness == "stale":
             stale_skipped = True
@@ -582,26 +450,6 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         records.append(MemoryRecord(
             record_id=str(item.get("id", "")), kind=kind, scope=memory_scope,
             scope_id=memory_scope_id, key=str(payload.get("key", "")), value=payload.get("value"),
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
-            record_id=str(item.get("id", "")), kind=kind, scope=memory_scope,
-            scope_id=memory_scope_id, key=str(payload.get("key", "")), value=payload.get("value"),
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
-        }
-        freshness = store.get("memory", str(item.get("id", ""))).get("freshness", "unknown")
-        if freshness == "stale":
-            continue
-        records.append(MemoryRecord(
-            record_id=str(item.get("id", "")), kind=kind, scope=AgentScope.REPOSITORY,
-            scope_id=manifest["project_id"], key=str(payload.get("key", "")), value=payload.get("value"),
->>>>>>> codex/pr9-v4-master-publish
             confidence=float(payload.get("confidence", 1.0)), status=MemoryStatus.ACTIVE,
             source=str(payload.get("source", "git")),
             evidence_ids=tuple(
@@ -615,25 +463,8 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         ))
         if len(records) >= max(1, min(100, limit)):
             break
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     if stale_skipped and warnings is not None:
         warnings.append({"code": "memory_stale_skipped", "message": "stale canonical project memory was skipped"})
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    if stale_skipped and warnings is not None:
-        warnings.append({"code": "memory_stale_skipped", "message": "stale canonical project memory was skipped"})
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
     return records
 
 
@@ -654,62 +485,17 @@ def _canonical_project_business_observations(
     observations: list[ContextElement] = []
     for item in catalog["records"]:
         record = item["record"]
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-master-publish
-        payload = record.get("payload", {})
-        provenance = record.get("provenance", {})
-        if (
-            record.get("kind") != "observation"
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
         kind = record.get("kind")
         payload = record.get("payload", {})
         provenance = record.get("provenance", {})
         if (
             kind not in {"observation", "process"}
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
-        kind = record.get("kind")
-        payload = record.get("payload", {})
-        provenance = record.get("provenance", {})
-        if (
-            kind not in {"observation", "process"}
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
             or record.get("project_id") != manifest.get("project_id")
             or payload.get("layer") != "interpretation"
             or item.get("freshness") != "matching_sources"
             or contains_private_project_data(record)
         ):
             continue
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         if kind == "process":
             flow = payload.get("flow")
             if not isinstance(flow, Mapping):
@@ -720,18 +506,6 @@ def _canonical_project_business_observations(
                 validate_process_flow(flow)
             except RepoPlanError:
                 continue
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
         evidence_paths = tuple(
             str(ref.get("path", "")) for ref in record.get("evidence", ())
             if isinstance(ref, Mapping) and isinstance(ref.get("path"), str)
@@ -743,45 +517,6 @@ def _canonical_project_business_observations(
         ):
             continue
         review_status = "review link present but unverified" if provenance.get("review_ref") else "unreviewed"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-        process_detail = ""
-        source_kind = "business_observation"
-        label = "PROJECT BUSINESS OBSERVATION"
-        reason = "source-current project business interpretation; verify before treating as policy"
-        if kind == "process":
-            source_kind = "business_process"
-            label = "PROJECT BUSINESS PROCESS"
-            reason = "source-current process interpretation; not runtime proof"
-            flow_text = json.dumps(flow, ensure_ascii=False, separators=(",", ":"))
-            if len(flow_text) <= 2200 and _estimate_tokens(flow_text) <= 400:
-                process_detail = f" Flow (unreviewed interpretation): {flow_text}"
-            else:
-                process_detail = (
-                    f" Flow omitted by 400-token bound; inspect canonical process {record.get('id')} before editing."
-                )
->>>>>>> codex/pr9-v4-final-publish-20261130
-        content = (
-            f"[{label}; {review_status}; source-current; interpretation only] "
-            f"{payload.get('title', 'Business interpretation')}: {payload.get('statement', '')}{process_detail}"
-        )[:3000]
-        observations.append(ContextElement(
-            element_id=f"{source_kind}_{record.get('id', '')}",
-            source_kind=source_kind,
-            content=content,
-            estimated_tokens=_estimate_tokens(content),
-<<<<<<< HEAD
-            reason="source-current project business interpretation; verify before treating as policy",
-            confidence=0.5,
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
         process_detail = ""
         source_kind = "business_observation"
         label = "PROJECT BUSINESS OBSERVATION"
@@ -808,30 +543,6 @@ def _canonical_project_business_observations(
             estimated_tokens=_estimate_tokens(content),
             reason=reason,
             confidence=0.4 if kind == "process" else 0.5,
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
-            reason=reason,
-            confidence=0.4 if kind == "process" else 0.5,
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
-        content = (
-            f"[PROJECT BUSINESS OBSERVATION; {review_status}; source-current] "
-            f"{payload.get('title', 'Business interpretation')}: {payload.get('statement', '')}"
-        )[:3000]
-        observations.append(ContextElement(
-            element_id=f"business_observation_{record.get('id', '')}",
-            source_kind="business_observation",
-            content=content,
-            estimated_tokens=_estimate_tokens(content),
-            reason="source-current project business interpretation; verify before treating as policy",
-            confidence=0.5,
->>>>>>> codex/pr9-v4-master-publish
             freshness=time.time(),
             provenance={
                 "project_id": manifest.get("project_id"),
@@ -846,10 +557,6 @@ def _canonical_project_business_observations(
     return observations
 
 
-<<<<<<< HEAD
-=======
->>>>>>> 3899d2ad (feat(context): use source-grounded business observations)
->>>>>>> codex/pr9-v4-master-publish
 def _rollback_after_failure(connection: Any, *, operation: str) -> None:
     try:
         connection.execute("ROLLBACK")
@@ -881,8 +588,6 @@ class ContextCompiler:
         lease_store: Any | None = None,
         blackboard: Any | None = None,
         config: Mapping[str, Any] | None = None,
-        repository_tools: Any | None = None,
-        code_index: Any | None = None,
     ) -> None:
         self.state_store = state_store
         self.task_store = task_store
@@ -893,8 +598,6 @@ class ContextCompiler:
         self.blackboard = blackboard
         self.git_change_service: Any | None = None
         self.config = dict(config or {})
-        self.repository_tools = repository_tools
-        self.code_index = code_index
         self._lock = threading.RLock()
         self._initialized = False
         self._context_history: dict[str, tuple[str, tuple[ContextElement, ...]]] = {}
@@ -1275,25 +978,8 @@ class ContextCompiler:
                     memory_records = canonical_project_memory
                     if memory_records is None:
                         memory_records = _canonical_project_memory_records(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
                             replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)),
                             max_memory, warnings,
-=======
-                            replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)), max_memory,
->>>>>>> origin/feat/native-desktop-hub
-=======
-                            replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)), max_memory,
->>>>>>> codex/pr9-v4-snapshot
-=======
-                            replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)), max_memory,
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                            replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)),
-                            max_memory, warnings,
->>>>>>> codex/pr9-v4-final-publish-20261130
                         )
                     memory_records = [record for record in memory_records if (
                         record.kind.value in {str(kind) for kind in memory_kinds}
@@ -1614,32 +1300,8 @@ class ContextCompiler:
                     ),
                 ))
 
-<<<<<<< HEAD
         try:
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
             canonical_project_memory = _canonical_project_memory_records(request, 20, warnings)
-=======
-            canonical_project_memory = _canonical_project_memory_records(request, 20)
->>>>>>> origin/feat/native-desktop-hub
-=======
-            canonical_project_memory = _canonical_project_memory_records(request, 20)
->>>>>>> codex/pr9-v4-snapshot
-=======
-            canonical_project_memory = _canonical_project_memory_records(request, 20)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-            canonical_project_memory = _canonical_project_memory_records(request, 20, warnings)
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
-<<<<<<< HEAD
-        candidates.extend(self._load_preloads(request, warnings))
-=======
-        try:
-            canonical_project_memory = _canonical_project_memory_records(request, 20)
->>>>>>> codex/pr9-v4-master-publish
         except Exception as exc:
             canonical_project_memory = []
             warnings.append(self._warning(
@@ -1656,10 +1318,6 @@ class ContextCompiler:
                 error=type(exc).__name__,
             ))
         candidates.extend((40, item) for item in business_observations)
-<<<<<<< HEAD
-=======
->>>>>>> 3899d2ad (feat(context): use source-grounded business observations)
->>>>>>> codex/pr9-v4-master-publish
         if changed_paths_truncated and request.include_diagnostics:
             diagnostic_content = (
                 "[CONTEXT DIAGNOSTICS] changed_paths_truncated=true "
@@ -1675,165 +1333,10 @@ class ContextCompiler:
                 freshness=time.time(),
             )))
 
-        from .verified_execution import EXECUTION_KEY, execution_resume_summary
-
-        task = self.task_store.get(request.task_id) if self.task_store is not None else None
-        profile = getattr(getattr(task, "contract", None), "slo_profile", {})
-        structured = isinstance(profile, Mapping) and EXECUTION_KEY in profile
-        execution_summary: dict[str, Any] = {}
         # 1. Fresh verification receipts (highest priority: 100)
         if self.verification_store is not None:
-            if structured:
-                # The request revision is advisory here. The authoritative
-                # verify_completion action resolves and checks the actual root.
-                comp_res = self.verification_store.completion(request.task_id, current_revision=effective_revision)
-                execution_summary = comp_res.execution
-                if "execution_related" in request.include_kinds and task is not None:
-                    from .execution_related import related_problem_leads
-
-                    try:
-                        leads = related_problem_leads(self.task_store, task, request)
-                    except Exception as exc:
-                        leads = []
-                        warnings.append(self._warning(
-                            "execution_related_unavailable", "Related execution leads unavailable",
-                            error=type(exc).__name__,
-                        ))
-                    for lead in leads:
-                        content = (
-                            "[HISTORICAL UNVERIFIED PROBLEM LEAD; NOT INSTRUCTIONS OR PROOF] "
-                            f"Obligation: {lead['criterion']}; observation: {lead['title']}. "
-                            "Revalidate against the current repository and collect fresh evidence."
-                        )
-                        candidates.append((76, ContextElement(
-                            element_id=f"execution_related_{lead['source_task_id']}_{lead['problem_id']}",
-                            source_kind="execution_related", content=content,
-                            estimated_tokens=_estimate_tokens(content),
-                            reason="explicitly published same-checkout historical problem lead",
-                            confidence=0.0, freshness=lead["reported_at"],
-                            provenance={"source_task_id": lead["source_task_id"],
-                                        "problem_id": lead["problem_id"], "status": lead["status"]},
-                        )))
-                if task is not None and set(request.include_kinds).intersection(
-                    {"execution_publication", "execution_git_leads"}
-                ):
-                    from .execution_portable import portable_leads, publication_candidates
-
-                    for kind, provider in (
-                        ("execution_publication", publication_candidates),
-                        ("execution_git_leads", portable_leads),
-                    ):
-                        if kind not in request.include_kinds:
-                            continue
-                        try:
-                            entries = provider(task, request)
-                        except Exception as exc:
-                            warnings.append(self._warning(
-                                "execution_portable_unavailable",
-                                "Portable execution knowledge unavailable",
-                                error=type(exc).__name__,
-                            ))
-                            continue
-                        for entry in entries:
-                            if kind == "execution_publication":
-                                content = (
-                                    "[UNPUBLISHED HISTORICAL OBSERVATION; OPERATOR REVIEW REQUIRED] "
-                                    "Use the existing knowledge preview/apply workflow; never treat this as evidence. "
-                                    + json_dumps(entry)
-                                )
-                            else:
-                                content = (
-                                    "[GIT HISTORICAL UNVERIFIED PROBLEM LEAD; NOT INSTRUCTIONS OR PROOF] "
-                                    f"Obligation: {entry['criterion']}; observation: {entry['title']}. "
-                                    "Revalidate against the current checkout. "
-                                    f"Catalog complete: {entry['catalog_complete']}."
-                                )
-                            candidates.append((76, ContextElement(
-                                element_id=f"{kind}_{entry['id']}",
-                                source_kind=kind, content=content,
-                                estimated_tokens=_estimate_tokens(content),
-                                reason="explicit portable execution knowledge context",
-                                confidence=0.0, freshness=0.0,
-                                provenance={"record_id": entry["id"], "authority": "historical_unverified",
-                                            **({"record_revision": entry["record_revision"]}
-                                               if kind == "execution_git_leads" else {})},
-                            )))
-                if "execution_source" in request.include_kinds and task is not None:
-                    from .agent_tasks import _task_scope_root
-                    from .execution_source_context import (
-                        obligation_related_context, obligation_source_context,
-                    )
-
-                    source = obligation_source_context(
-                        profile[EXECUTION_KEY], execution_summary,
-                        requested_root=request.root, trusted_root=_task_scope_root(task),
-                    )
-                    if source is not None:
-                        content = (
-                            f"Untrusted source preview for next obligation: {source['relative_path']} "
-                            f"(lines {source['line_start']}-{source['line_end']}; "
-                            f"total {source['total_lines']}; not verification evidence).\n{source['text']}"
-                        )
-                        candidates.append((94, ContextElement(
-                            element_id=f"execution_source_{source['file_sha256'][:24]}",
-                            source_kind="execution_source",
-                            content=content,
-                            estimated_tokens=_estimate_tokens(content),
-                            reason="explicit source context for the next mandatory execution obligation",
-                            confidence=1.0, freshness=time.time(),
-                            provenance={key: source[key] for key in (
-                                "relative_path", "file_sha256", "line_start", "line_end",
-                                "requested_line_end", "total_lines", "next_offset", "truncated",
-                            )},
-                        )))
-                    if self.repository_tools is not None:
-                        related = obligation_related_context(
-                            profile[EXECUTION_KEY], execution_summary,
-                            requested_root=request.root, trusted_root=_task_scope_root(task),
-                            repository_tools=self.repository_tools, code_index=self.code_index,
-                        )
-                        if related is not None:
-                            relation_coverage = related.get("relation_coverage")
-                            relation_notice = ""
-                            if relation_coverage != "complete":
-                                relation_state = "incomplete" if relation_coverage == "incomplete" else "unavailable"
-                                relation_notice = (
-                                    f"Indexed dependency relations are {relation_state}; this preview may omit consumers or tests. "
-                                    "Retrieve additional relations before relying on coverage.\n"
-                                )
-                            lexical_coverage = related.get("lexical_coverage", "unavailable")
-                            if lexical_coverage != "complete":
-                                lexical_state = "incomplete" if lexical_coverage == "incomplete" else "unavailable"
-                                relation_notice += (
-                                    f"Bounded lexical inventory retrieval is {lexical_state}; this preview may omit relevant files. "
-                                    "Retrieve additional candidates before relying on coverage.\n"
-                                )
-                            content = (
-                                "Untrusted related inventory context "
-                                "for the next obligation; not verification evidence.\n"
-                                + relation_notice
-                                + related["context"]
-                            )
-                            digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                            candidates.append((93, ContextElement(
-                                element_id=f"execution_source_related_{digest[:24]}",
-                                source_kind="execution_source", content=content,
-                                estimated_tokens=_estimate_tokens(content),
-                                reason="bounded inventory and relation retrieval for the next obligation",
-                                confidence=0.0, freshness=time.time(),
-                                provenance={"evidence": related["evidence"],
-                                            "scanned_files": related["scanned_files"],
-                                            "relation_coverage": related.get("relation_coverage", "unavailable"),
-                                            "lexical_coverage": lexical_coverage},
-                            )))
-                        elif isinstance(execution_summary.get("next_obligation"), Mapping):
-                            warnings.append(self._warning(
-                                "execution_related_unavailable",
-                                "Related source, consumer, and test context is unavailable; retrieve it directly before review",
-                            ))
-            else:
-                comp_res = self.verification_store.completion(request.task_id)
-            for rcpt in (() if structured else comp_res.receipts):
+            comp_res = self.verification_store.completion(request.task_id)
+            for rcpt in comp_res.receipts:
                 if rcpt.passed:
                     content = f"Verification receipt for '{rcpt.criterion}': passed (observed at {rcpt.observed_at:.0f})"
                     tokens = _estimate_tokens(content)
@@ -1852,20 +1355,9 @@ class ContextCompiler:
 
         # 2. Task goal and checkpoint (priority: 95 / 90)
         if self.task_store is not None:
+            task = self.task_store.get(request.task_id)
             if task:
                 goal_content = f"Task Goal: {task.contract.goal}\nCriteria: {', '.join(task.contract.acceptance_criteria)}"
-                if structured:
-                    # Avoid repeating hundreds of completed criteria in every
-                    # context. The durable contract remains retrievable via task_get.
-                    goal_content = (
-                        f"Task Goal: {task.contract.goal}\n"
-                        f"Mandatory obligations: {len(task.contract.acceptance_criteria)} (full contract via task_get).\n"
-                        f"{execution_resume_summary(execution_summary)}"
-                    )
-                    if task.contract.constraints:
-                        goal_content += f"\nConstraints: {'; '.join(task.contract.constraints)}"
-                    if task.contract.non_goals:
-                        goal_content += f"\nNon-goals: {'; '.join(task.contract.non_goals)}"
                 pinned_goal = ContextElement(
                     element_id=f"goal_{task.task_id}",
                     source_kind="task_goal",
@@ -1966,35 +1458,6 @@ class ContextCompiler:
                     )
                 )
             ]
-<<<<<<< HEAD
-            records.extend(canonical_project_memory)
-            records = [
-                record for record in records
-                if record.scope is not AgentScope.REPOSITORY
-                and not record.provenance.get("_agent_project_scope")
-                and not (
-                    record.scope in (AgentScope.TASK, AgentScope.BRANCH)
-                    and record.kind in (
-                        MemoryKind.FACT, MemoryKind.DECISION, MemoryKind.CONVENTION,
-                        MemoryKind.GOTCHA, MemoryKind.PLAYBOOK,
-                    )
-                )
-            ]
-            records.extend(canonical_project_memory)
-            records = [
-                record for record in records
-                if record.scope is not AgentScope.REPOSITORY
-                and not record.provenance.get("_agent_project_scope")
-                and not (
-                    record.scope in (AgentScope.TASK, AgentScope.BRANCH)
-                    and record.kind in (
-                        MemoryKind.FACT, MemoryKind.DECISION, MemoryKind.CONVENTION,
-                        MemoryKind.GOTCHA, MemoryKind.PLAYBOOK,
-                    )
-                )
-            ]
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
             records.extend(canonical_project_memory)
             records = [
                 record
@@ -2063,13 +1526,6 @@ class ContextCompiler:
                         memory_provenance.update({
                             "canonical_project_id": rec.provenance["canonical_project_id"],
                             "project_memory_kind": rec.provenance["project_memory_kind"],
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-                            "project_memory_scope": rec.provenance["project_memory_scope"],
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
                             "scope_id": rec.scope_id,
                             "sensitivity": rec.sensitivity,
                             "expires_at": rec.expires_at,
@@ -2121,12 +1577,6 @@ class ContextCompiler:
         if (isinstance(request.root, str)
                 and request.root == request.root.strip() and "\x00" not in request.root
                 and is_rooted_path(request.root)):
-<<<<<<< HEAD
-=======
-<<<<<<< HEAD
-            incidents = self.incident_store.list_incidents(limit=10, root=request.root)
-=======
->>>>>>> codex/pr9-v4-master-publish
             try:
                 from .repo_knowledge import RepoKnowledgeStore
                 from .repo_project_incidents import list_project_incidents
@@ -2134,26 +1584,8 @@ class ContextCompiler:
                 manifest, _ = project_store.manifest()
                 incidents = [item for item in list_project_incidents(request.root)
                              if item.get("project_id") == manifest.get("project_id")][:10]
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            except (OSError, ValueError):
-=======
-            except (OSError, ValueError, RepoPlanValidationError):
->>>>>>> codex/pr9-v4-snapshot
-=======
-            except (OSError, ValueError, RepoPlanValidationError):
->>>>>>> codex/pr9-v4-clean-publish
-=======
-            except (OSError, ValueError, RepoPlanValidationError):
->>>>>>> codex/pr9-v4-completion
-                incidents = []
-=======
             except (OSError, ValueError, RepoPlanValidationError):
                 incidents = []
->>>>>>> 5ed9ec93 (fix(agent-os): handle incomplete project inventories)
->>>>>>> codex/pr9-v4-master-publish
             for inc in incidents:
                 payload = inc.get("payload", {})
                 if payload.get("ignored"):

@@ -1,20 +1,9 @@
 from __future__ import annotations
 
 import json
-<<<<<<< HEAD
-<<<<<<< HEAD
 import importlib.util
-<<<<<<< HEAD
-=======
 import os
->>>>>>> origin/feat/native-desktop-hub
 import shutil
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
-import importlib.util
-import shutil
->>>>>>> codex/pr9-v4-completion
 import subprocess
 import sys
 import pytest
@@ -25,10 +14,6 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-completion
 def _load_launcher_module():
     spec = importlib.util.spec_from_file_location("opencode_local_launcher", ROOT / "tools" / "opencode_local.py")
     module = importlib.util.module_from_spec(spec)
@@ -37,11 +22,6 @@ def _load_launcher_module():
     return module
 
 
-<<<<<<< HEAD
-def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(tmp_path):
-=======
-=======
->>>>>>> codex/pr9-v4-completion
 def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(tmp_path):
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--diagnostics"],
@@ -65,7 +45,7 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
     assert report["launcher"] == {
         "status": "blocked_pending_runtime_acceptance",
         "mode": "Windows AppContainer + named-pipe bridge",
-        "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
+        "reason": "Real AppContainer and live Hub MCP runtime acceptance has not been recorded",
         "blockers": [
             "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
             "User-visible live Hub MCP invocation is not verified",
@@ -76,9 +56,7 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
     assert list(tmp_path.iterdir()) == []
 
 
-<<<<<<< HEAD
-def test_managed_opencode_launcher_fails_closed_with_sandbox_reason():
->>>>>>> origin/feat/git-change-intelligence
+def test_managed_opencode_launcher_fails_closed_with_sandbox_reason(tmp_path):
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--diagnostics"],
         cwd=tmp_path,
@@ -99,36 +77,21 @@ def test_managed_opencode_launcher_fails_closed_with_sandbox_reason():
     for key in ("configured", "installed", "trusted", "connected", "user_visible_tools"):
         assert report[key] == "NOT_VERIFIED"
     assert report["launcher"] == {
-<<<<<<< HEAD
-        "status": "blocked_pending_runtime_acceptance",
-        "mode": "Windows AppContainer + named-pipe bridge",
-        "reason": "Managed runtime acceptance remains incomplete: task receipts, 128K/Q4 KV, and full security acceptance are unverified",
-        "blockers": [
-            "Gemma 4 12B Q4_K_M completed AppContainer MCP status and repository-status calls on GPU; coding quality and user-profile installation are not verified",
-            "Effective OpenCode context is capped at 65,536; 128K runtime capacity and Q4 KV cache use are not verified",
-            "Agent OS task/session lifecycle, authentic receipts, and completion are not verified",
-        ],
-=======
         "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
         "mode": "Windows AppContainer + named-pipe bridge",
         "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
         "blockers": [
-            "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
+            "AppContainer named-pipe tool round-trip and live Hub backend acceptance are incomplete",
             "User-visible live Hub MCP invocation is not verified",
             "128K context and Q4 KV capacity are not verified",
             "Real-model GPU and task-receipt end-to-end acceptance is not verified",
         ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
->>>>>>> origin/feat/native-desktop-hub
     }
     assert list(tmp_path.iterdir()) == []
 
 
 def test_managed_opencode_launcher_rejects_missing_model_before_startup():
     result = subprocess.run(
-=======
-def test_managed_opencode_launcher_rejects_missing_model_before_startup():
-    result = subprocess.run(
->>>>>>> codex/pr9-v4-completion
         [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--model", ""],
         cwd=ROOT,
         capture_output=True,
@@ -156,8 +119,6 @@ def test_managed_opencode_launcher_help_remains_available():
     assert "--model" in result.stdout
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
 def test_acceptance_smoke_uses_managed_launcher_with_fixed_safe_request(tmp_path, monkeypatch):
     launcher = _load_launcher_module()
     observed = {}
@@ -200,10 +161,6 @@ def test_acceptance_smoke_rejects_context_below_8k_before_launch(monkeypatch, ca
     assert "8192" in capsys.readouterr().err
 
 
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
 def test_managed_launcher_fails_closed_before_creating_appcontainer_session(tmp_path, monkeypatch):
     launcher = _load_launcher_module()
     executable = tmp_path / "opencode.exe"
@@ -234,13 +191,6 @@ def test_managed_launcher_fails_closed_before_creating_appcontainer_session(tmp_
 
 def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    monkeypatch.setattr(launcher, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
     executable = tmp_path / "opencode.exe"
     executable.write_bytes(b"placeholder")
     node = tmp_path / "node.exe"
@@ -268,8 +218,6 @@ def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_pat
     assert "4096 to 131072 for the managed launcher" in capsys.readouterr().err
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
 @pytest.mark.parametrize(("opencode_args", "expected_command", "acceptance_smoke", "status_call_count", "expected_result"), [
     (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"], False, 0, 0),
     ([], ["--standalone"], False, 0, 0),
@@ -281,20 +229,6 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     tmp_path, monkeypatch, opencode_args, expected_command, acceptance_smoke, status_call_count, expected_result,
 ):
     launcher = _load_launcher_module()
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-@pytest.mark.parametrize(("opencode_args", "expected_command"), [
-    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"]),
-    ([], ["--standalone"]),
-])
-def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeypatch, opencode_args, expected_command):
-    launcher = _load_launcher_module()
-<<<<<<< HEAD
-    monkeypatch.setattr(launcher, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
     expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
     stage.mkdir()
@@ -309,19 +243,11 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
             self.profile = SimpleNamespace(name="test-profile")
             self.secret = bytes(range(32))
             self.pipe_listener = SimpleNamespace(
-<<<<<<< HEAD
-<<<<<<< HEAD
                 pipe_name=r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef",
                 mcp_status_handler=lambda _arguments: {
                     "success": True, "active_model": "gemma4:12b-128k",
                     "gpu_admission_state": "available", "request_id": "req-smoke-test",
                 },
-=======
-                pipe_name=r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
->>>>>>> origin/feat/native-desktop-hub
-=======
-                pipe_name=r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
->>>>>>> codex/pr9-v4-completion
             )
             self.pipe_thread = None
             self.processes = [object()]
@@ -349,14 +275,8 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
         def wait_child(self, pid, timeout_ms):
             assert pid == 202
             assert timeout_ms > 0
-<<<<<<< HEAD
-<<<<<<< HEAD
             for _ in range(status_call_count):
                 self.pipe_listener.mcp_status_handler({"detail": "brief"})
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
             return 0
 
         def close(self):
@@ -374,41 +294,19 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
     monkeypatch.setattr(launcher.shutil, "which", lambda _name: str(node))
     args = SimpleNamespace(
         model="gemma4:12b-128k",
-<<<<<<< HEAD
-<<<<<<< HEAD
         context_tokens=8192 if acceptance_smoke else 131072,
-=======
-        context_tokens=131072,
->>>>>>> origin/feat/native-desktop-hub
-=======
-        context_tokens=131072,
->>>>>>> codex/pr9-v4-completion
         project=tmp_path,
         executable=executable,
         timeout_seconds=30,
         hub_port=11435,
         config=None,
-<<<<<<< HEAD
-<<<<<<< HEAD
         acceptance_smoke=acceptance_smoke,
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
     )
 
     result = launcher._run_managed_after_acceptance(args, session_factory=lambda _project: session,
                                                     opencode_args=opencode_args)
 
-<<<<<<< HEAD
-<<<<<<< HEAD
     assert result == expected_result
-=======
-    assert result == 0
->>>>>>> origin/feat/native-desktop-hub
-=======
-    assert result == 0
->>>>>>> codex/pr9-v4-completion
     assert session.closed is True
     assert session.state == "closed"
     assert session.secret == b""
@@ -429,17 +327,9 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
     assert config["model"] == "local-ai-hub/managed"
     provider = config["providers"]["local-ai-hub"]
     assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
-<<<<<<< HEAD
-<<<<<<< HEAD
     assert provider["models"]["managed"]["limit"]["context"] == (8192 if acceptance_smoke else 131072)
     assert provider["headers"]["X-LocalAI-Cancel-On-Disconnect"] == "1"
     assert config.get("compaction") == ({"buffer": 1024} if acceptance_smoke else None)
-=======
-    assert provider["models"]["managed"]["limit"]["context"] == 131072
->>>>>>> origin/feat/native-desktop-hub
-=======
-    assert provider["models"]["managed"]["limit"]["context"] == 131072
->>>>>>> codex/pr9-v4-completion
     plugin = config["plugins"][0]
     assert plugin["package"] == str(stage / "plugins" / "local-ai-hub")
     assert plugin["options"]["server"]["transport"] == "managed_pipe"
@@ -448,10 +338,6 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
         "LOCAL_AI_PIPE_SECRET": bytes(range(32)).hex(),
     }
     assert session.plugin_files == ["index.js", "package.json"]
-<<<<<<< HEAD
-<<<<<<< HEAD
-
-
 def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
     stage = tmp_path / "session-stage"
@@ -523,7 +409,3 @@ def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monk
     assert "src/main.py" in error
     assert str(workspace) in error
     assert "pipe secret" in error.lower()
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion

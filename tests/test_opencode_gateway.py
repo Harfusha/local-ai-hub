@@ -1,14 +1,8 @@
 from __future__ import annotations
 
 import json
-<<<<<<< HEAD
-<<<<<<< HEAD
 import socket
 import threading
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
 import tomllib
 from pathlib import Path
 
@@ -191,10 +185,6 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
     assert handler.response[0] == 200
     assert service.scheduled_models == [expected_model]
     assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
-<<<<<<< HEAD
-<<<<<<< HEAD
-
-
 def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch):
     from types import SimpleNamespace
 
@@ -416,10 +406,6 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
 
     assert result["message"]["content"] == "fresh model response"
     assert observed == {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 1}
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
 
 
 def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):

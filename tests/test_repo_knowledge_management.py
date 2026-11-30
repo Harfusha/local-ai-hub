@@ -1,34 +1,9 @@
 from __future__ import annotations
 
 import json
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
 import subprocess
 import sys
->>>>>>> origin/feat/native-desktop-hub
 from pathlib import Path
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-from pathlib import Path
-import subprocess
-import sys
->>>>>>> codex/pr9-v4-snapshot
-=======
-from pathlib import Path
-import subprocess
-import sys
->>>>>>> codex/pr9-v4-clean-publish
-=======
-import subprocess
-import sys
->>>>>>> codex/pr9-v4-completion
-=======
-import subprocess
-import sys
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
@@ -46,7 +21,6 @@ def _canonical_task_contract(goal: str, criterion: str, evidence_type: str = "so
     ).to_dict()
 
 
-<<<<<<< HEAD
 def test_old_checkout_can_be_explicitly_bootstrapped_once(tmp_path):
     import shutil
     import subprocess
@@ -234,7 +208,8 @@ def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
     git("switch", "-c", "other-branch")
     with pytest.raises(RepoPlanConflictError, match="checkout changed"):
         store._require_local_journal_ignored()
-=======
+
+
 def test_repository_knowledge_rejects_retired_legacy_record_publication(tmp_path):
     result = manage_repository_knowledge(
         {"server": {"state_dir": str(tmp_path / "state")}},
@@ -249,388 +224,6 @@ def test_repository_knowledge_rejects_retired_legacy_record_publication(tmp_path
     assert result["success"] is False
     assert result["status_code"] == 400
     assert result["error"] == "Invalid knowledge management action or fields"
->>>>>>> origin/feat/git-change-intelligence
-
-
-def test_old_checkout_can_be_explicitly_bootstrapped_once(tmp_path):
-    import shutil
-    import subprocess
-
-    import pytest
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "old-repo"
-    local = root / ".local-ai-hub"
-    local.mkdir(parents=True)
-    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
-                   check=True, timeout=15)
-    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
-    request = {
-        "action": "bootstrap", "root": str(root), "project_id": project_id,
-        "mode": "shared", "operation_id": "bootstrap-old-checkout", "apply": True,
-    }
-
-    result = manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)
-
-    assert result["success"] is True, result
-    assert json.loads((local / "project.json").read_text(encoding="utf-8")) == {
-        "schema_version": 1, "project_id": project_id, "mode": "shared",
-    }
-    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "project identity"],
-                   check=True, timeout=15)
-    from local_ai_hub.project_identity import project_scope_id
-
-    clone = tmp_path / "relocated-clone"
-    linked = tmp_path / "linked-worktree"
-    subprocess.run(["git", "clone", "--quiet", str(root), str(clone)], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "worktree", "add", "--quiet", "-b", "linked-agent",
-                    str(linked)], check=True, timeout=15)
-    assert project_scope_id(clone) == project_id
-    assert project_scope_id(linked) == project_id
-    retry = manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)
-    assert retry["success"] is True
-    assert json.loads((local / "project.json").read_text(encoding="utf-8"))["project_id"] == project_id
-    conflict = manage_repository_knowledge(
-        {}, {**request, "project_id": "874b3b8d-2d4c-40d5-8d28-c6cf23a0f469",
-             "operation_id": "bootstrap-competing-agent"},
-        authorize_operator_write=lambda: True,
-    )
-    assert conflict["status_code"] == 409
-
-
-def test_concurrent_bootstrap_agents_cannot_publish_different_project_ids(tmp_path):
-    import shutil
-    import subprocess
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    import pytest
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "old-repo"
-    local = root / ".local-ai-hub"
-    local.mkdir(parents=True)
-    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
-                   check=True, timeout=15)
-    barrier = Barrier(2)
-
-    def bootstrap(project_id: str, operation_id: str) -> dict:
-        barrier.wait(timeout=10)
-        return manage_repository_knowledge(
-            {}, {"action": "bootstrap", "root": str(root), "project_id": project_id,
-                 "mode": "shared", "operation_id": operation_id, "apply": True},
-            authorize_operator_write=lambda: True,
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda args: bootstrap(*args), [
-            ("41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "bootstrap-agent-a"),
-            ("874b3b8d-2d4c-40d5-8d28-c6cf23a0f469", "bootstrap-agent-b"),
-        ]))
-
-    assert sum(result.get("success") is True for result in results) == 1
-    assert sorted(result.get("status_code") for result in results if result.get("success") is False) == [409]
-    manifest = json.loads((local / "project.json").read_text(encoding="utf-8"))
-    assert manifest["project_id"] in {
-        "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "874b3b8d-2d4c-40d5-8d28-c6cf23a0f469",
-    }
-
-
-def test_cli_initializes_an_existing_git_checkout(tmp_path):
-    import shutil
-    import subprocess
-    import sys
-
-    import pytest
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "old-cli-repo"
-    local = root / ".local-ai-hub"
-    local.mkdir(parents=True)
-    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
-                   check=True, timeout=15)
-    project_id = "8fc42db9-b988-4c52-8b27-0d285b3a2928"
-    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
-
-    result = subprocess.run(
-        [sys.executable, str(cli), "knowledge", "init", "--root", str(root),
-         "--project-id", project_id, "--operation-id", "cli-bootstrap", "--apply"],
-        capture_output=True, text=True, timeout=30,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads((local / "project.json").read_text(encoding="utf-8"))["project_id"] == project_id
-
-
-def test_legacy_record_publish_is_not_a_runtime_knowledge_action(tmp_path):
-    response = manage_repository_knowledge(
-        {"server": {"state_dir": str(tmp_path / "state")}},
-        {
-            "action": "publish_legacy_record",
-            "root": str(tmp_path),
-            "kind": "task",
-            "record_id": "old-task",
-            "expected_snapshot": "0" * 64,
-            "operation_id": "migration-op",
-            "apply": True,
-        },
-        authorize_operator_write=lambda: True,
-    )
-    assert response["status_code"] == 400
-    assert response["error"] == "Invalid knowledge management action or fields"
-
-
-def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
-    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
-    for command in ("legacy-memory-batch", "legacy-incident-batch"):
-        result = subprocess.run(
-            [sys.executable, str(cli), "knowledge", command, "--root", str(tmp_path)],
-            capture_output=True, text=True, timeout=15,
-        )
-        assert result.returncode == 2
-        assert "knowledge requires catalog" in result.stderr
-
-
-<<<<<<< HEAD
-def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
-    import shutil
-    import subprocess
-
-    import pytest
-
-    from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "repo"
-    (root / ".local-ai-hub").mkdir(parents=True)
-    (root / ".local-ai-hub/project.json").write_text(json.dumps({
-        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
-    }), encoding="utf-8")
-    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
-    def git(*args):
-        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=15)
-
-    git("init")
-    git("config", "user.name", "Fixture")
-    git("config", "user.email", "fixture@example.invalid")
-    git("add", ".")
-    git("commit", "-m", "base")
-    store = RepoKnowledgeStore(root)
-    git("switch", "-c", "other-branch")
-    with pytest.raises(RepoPlanConflictError, match="checkout changed"):
-        store._require_local_journal_ignored()
-
-
-def test_old_checkout_can_be_explicitly_bootstrapped_once(tmp_path):
-    import shutil
-    import subprocess
-
-    import pytest
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "old-repo"
-    local = root / ".local-ai-hub"
-    local.mkdir(parents=True)
-    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
-                   check=True, timeout=15)
-    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
-    request = {
-        "action": "bootstrap", "root": str(root), "project_id": project_id,
-        "mode": "shared", "operation_id": "bootstrap-old-checkout", "apply": True,
-    }
-
-    result = manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)
-
-    assert result["success"] is True, result
-    assert json.loads((local / "project.json").read_text(encoding="utf-8")) == {
-        "schema_version": 1, "project_id": project_id, "mode": "shared",
-    }
-    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "project identity"],
-                   check=True, timeout=15)
-    from local_ai_hub.project_identity import project_scope_id
-
-    clone = tmp_path / "relocated-clone"
-    linked = tmp_path / "linked-worktree"
-    subprocess.run(["git", "clone", "--quiet", str(root), str(clone)], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "worktree", "add", "--quiet", "-b", "linked-agent",
-                    str(linked)], check=True, timeout=15)
-    assert project_scope_id(clone) == project_id
-    assert project_scope_id(linked) == project_id
-    retry = manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)
-    assert retry["success"] is True
-    assert json.loads((local / "project.json").read_text(encoding="utf-8"))["project_id"] == project_id
-    conflict = manage_repository_knowledge(
-        {}, {**request, "project_id": "874b3b8d-2d4c-40d5-8d28-c6cf23a0f469",
-             "operation_id": "bootstrap-competing-agent"},
-        authorize_operator_write=lambda: True,
-    )
-    assert conflict["status_code"] == 409
-
-
-def test_concurrent_bootstrap_agents_cannot_publish_different_project_ids(tmp_path):
-    import shutil
-    import subprocess
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    import pytest
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "old-repo"
-    local = root / ".local-ai-hub"
-    local.mkdir(parents=True)
-    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
-                   check=True, timeout=15)
-    barrier = Barrier(2)
-
-    def bootstrap(project_id: str, operation_id: str) -> dict:
-        barrier.wait(timeout=10)
-        return manage_repository_knowledge(
-            {}, {"action": "bootstrap", "root": str(root), "project_id": project_id,
-                 "mode": "shared", "operation_id": operation_id, "apply": True},
-            authorize_operator_write=lambda: True,
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda args: bootstrap(*args), [
-            ("41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "bootstrap-agent-a"),
-            ("874b3b8d-2d4c-40d5-8d28-c6cf23a0f469", "bootstrap-agent-b"),
-        ]))
-
-    assert sum(result.get("success") is True for result in results) == 1
-    assert sorted(result.get("status_code") for result in results if result.get("success") is False) == [409]
-    manifest = json.loads((local / "project.json").read_text(encoding="utf-8"))
-    assert manifest["project_id"] in {
-        "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "874b3b8d-2d4c-40d5-8d28-c6cf23a0f469",
-    }
-
-
-def test_cli_initializes_an_existing_git_checkout(tmp_path):
-    import shutil
-    import subprocess
-    import sys
-
-    import pytest
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "old-cli-repo"
-    local = root / ".local-ai-hub"
-    local.mkdir(parents=True)
-    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
-                   check=True, timeout=15)
-    project_id = "8fc42db9-b988-4c52-8b27-0d285b3a2928"
-    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
-
-    result = subprocess.run(
-        [sys.executable, str(cli), "knowledge", "init", "--root", str(root),
-         "--project-id", project_id, "--operation-id", "cli-bootstrap", "--apply"],
-        capture_output=True, text=True, timeout=30,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads((local / "project.json").read_text(encoding="utf-8"))["project_id"] == project_id
-
-
-def test_legacy_record_publish_is_not_a_runtime_knowledge_action(tmp_path):
-    response = manage_repository_knowledge(
-        {"server": {"state_dir": str(tmp_path / "state")}},
-        {
-            "action": "publish_legacy_record",
-            "root": str(tmp_path),
-            "kind": "task",
-            "record_id": "old-task",
-            "expected_snapshot": "0" * 64,
-            "operation_id": "migration-op",
-            "apply": True,
-        },
-        authorize_operator_write=lambda: True,
-    )
-    assert response["status_code"] == 400
-    assert response["error"] == "Invalid knowledge management action or fields"
-
-
-def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
-    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
-    for command in ("legacy-memory-batch", "legacy-incident-batch"):
-        result = subprocess.run(
-            [sys.executable, str(cli), "knowledge", command, "--root", str(tmp_path)],
-            capture_output=True, text=True, timeout=15,
-        )
-        assert result.returncode == 2
-        assert "knowledge requires catalog" in result.stderr
-
-
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
-    import shutil
-    import subprocess
-
-    import pytest
-
-    from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
-
-    if shutil.which("git") is None:
-        pytest.skip("Git unavailable")
-    root = tmp_path / "repo"
-    (root / ".local-ai-hub").mkdir(parents=True)
-    (root / ".local-ai-hub/project.json").write_text(json.dumps({
-        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
-    }), encoding="utf-8")
-    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
-    def git(*args):
-        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=15)
-
-    git("init")
-    git("config", "user.name", "Fixture")
-    git("config", "user.email", "fixture@example.invalid")
-    git("add", ".")
-    git("commit", "-m", "base")
-    store = RepoKnowledgeStore(root)
-    git("switch", "-c", "other-branch")
-    with pytest.raises(RepoPlanConflictError, match="checkout changed"):
-        store._require_local_journal_ignored()
 
 
 def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path):
@@ -808,18 +401,10 @@ def test_handoff_inventory_includes_only_valid_project_records(tmp_path):
     assert not (root / ".local-ai-hub/local").exists()
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-def test_handoff_preflight_is_scoped_read_only_and_never_imports_runtime_state(tmp_path):
-=======
 def test_handoff_preflight_rejects_vee_tasks_without_publishing(tmp_path):
     import pytest
 
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
->>>>>>> origin/feat/verified-execution-engine
     from local_ai_hub.repo_task_handoff import build_task_handoff, preflight_task_handoffs
 
     root = tmp_path / "repo"
@@ -847,7 +432,6 @@ def test_handoff_preflight_rejects_vee_tasks_without_publishing(tmp_path):
     assert not (root / ".local-ai-hub/local").exists()
 
 
-<<<<<<< HEAD
 def test_handoff_preflight_rejects_unbounded_inventory_and_unknown_completeness(tmp_path):
     import pytest
 
@@ -928,19 +512,8 @@ def test_handoff_preflight_rejects_a_changed_publication_epoch(tmp_path, monkeyp
     assert not (root / ".local-ai-hub/local").exists()
 
 
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-def test_portable_handoff_receipt_summary_never_grants_current_verification(tmp_path):
-    from local_ai_hub.repo_task_handoff import (
-        attach_historical_verification, build_task_handoff, handoff_resume_contract,
-    )
-=======
 def test_vee_portable_handoff_rejects_before_receipt_projection(tmp_path):
     from local_ai_hub.repo_task_handoff import build_task_handoff
->>>>>>> origin/feat/verified-execution-engine
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
     import pytest
 
@@ -959,13 +532,17 @@ def test_vee_portable_handoff_rejects_before_receipt_projection(tmp_path):
         build_task_handoff(store, task)
 
 
-def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
+def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
     import shutil
     import subprocess
+    from types import SimpleNamespace
+
     import pytest
 
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
-    from local_ai_hub.repo_task_handoff import build_task_handoff
+    from local_ai_hub.repo_task_handoff import attach_source_dependencies, inspect_handoff_dependencies
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
@@ -973,89 +550,85 @@ def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
     root.mkdir()
 
     def git(*args):
-        return subprocess.run(["git", "-C", str(root), *args], check=True,
-                              capture_output=True, timeout=15).stdout
+        return subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True, timeout=15,
+        ).stdout
 
     git("init")
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.invalid")
-    (root / ".local-ai-hub").mkdir()
-    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
     }), encoding="utf-8")
-<<<<<<< HEAD
-    (origin / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
-    (origin / "order.py").write_bytes(b"paid = False\n")
-    git(origin, "add", ".")
-    git(origin, "commit", "-m", "base")
-    (origin / "order.py").write_bytes(b"paid = True\n")
-    before = git(origin, "status", "--porcelain")
-    store = RepoKnowledgeStore(origin)
-    task = {"task_id": "task-1", "repo_root": str(origin), "status": "blocked",
-            "contract": {"goal": "Fix order", "acceptance_criteria": ["Correct order state"]},
-            "checkpoint": {"affected_paths": ["order.py"]}}
-    legacy = build_task_handoff(store, task)
-    assert inspect_handoff_dependencies(store, legacy)["resume_allowed"] is False
-    record = attach_source_dependencies(store, legacy)
-    assert inspect_handoff_dependencies(store, record)["resume_allowed"] is True
-    assert before == git(origin, "status", "--porcelain")
-    store.save(record, expected_revision="", owner="operator",
-               idempotency_key="handoff", authorize_write=lambda: True)
-    git(origin, "add", ".local-ai-hub/agent-os/handoffs")
-    git(origin, "commit", "-m", "handoff only")
-    clone = tmp_path / "clone"
-    git(tmp_path, "clone", str(origin), str(clone))
-    copy = RepoKnowledgeStore(clone)
-    item = copy.get("handoff", record["id"], verify_sources=False)
-    request = {"root": str(clone), "action": "preview_handoff_resume",
-               "handoff_id": record["id"], "expected_revision": item["revision"]}
-    blocked = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
-    assert blocked["success"] is True
-    assert blocked["resume_allowed"] is False
-    assert blocked["dependencies"]["paths"][0]["status"] == "different"
-    assert blocked["dependencies"]["runtime_verified"] is False
-    (clone / "order.py").write_bytes(b"paid = True\n")
-    allowed = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
-    assert allowed["resume_allowed"] is True
-    assert allowed["preview_digest"] != blocked["preview_digest"]
-    assert allowed["dependencies"]["coverage"] == "declared_affected_paths_only"
-    from local_ai_hub.repo_task_handoff import validate_resume_creation
-
-    creation = {
-        "action": "create", "root": str(clone), "repo_root": str(clone),
-        "task_id": "task-new", "contract": allowed["contract"],
-        "handoff_resume": {"handoff_id": record["id"], "revision": allowed["revision"],
-                           "preview_digest": allowed["preview_digest"]},
-=======
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     source = root / "order.py"
     source.write_bytes(b"paid = False\n")
     git("add", ".")
     git("commit", "-m", "base")
     source.write_bytes(b"paid = True\n")
     before = git("status", "--porcelain")
+    store = RepoKnowledgeStore(root)
     task = {
         "task_id": "task-1", "repo_root": str(root), "status": "blocked",
-        "contract": _canonical_task_contract("Fix order", "inspect order behavior"),
+        "contract": {"goal": "Fix order", "acceptance_criteria": ["Correct order state"]},
         "checkpoint": {"affected_paths": ["order.py"]},
->>>>>>> origin/feat/verified-execution-engine
     }
+    legacy = build_task_handoff(store, task)
+    assert inspect_handoff_dependencies(store, legacy)["resume_allowed"] is False
+    record = attach_source_dependencies(store, legacy)
+    assert inspect_handoff_dependencies(store, record)["resume_allowed"] is True
+    assert before == git("status", "--porcelain")
+    store.save(record, expected_revision="", owner="operator",
+               idempotency_key="handoff", authorize_write=lambda: True)
+    git("add", ".local-ai-hub/agent-os/handoffs")
+    git("commit", "-m", "handoff only")
 
-    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
-        build_task_handoff(RepoKnowledgeStore(root), task)
-    assert git("status", "--porcelain") == before
-    assert source.read_bytes() == b"paid = True\n"
-    assert not (root / ".local-ai-hub/agent-os/handoffs").exists()
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "--quiet", str(root), str(clone)], check=True, timeout=15)
+    copy = RepoKnowledgeStore(clone)
+    item = copy.get("handoff", record["id"], verify_sources=False)
+    request = {
+        "root": str(clone), "action": "preview_handoff_resume",
+        "handoff_id": record["id"], "expected_revision": item["revision"],
+    }
+    blocked = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
+    assert blocked["success"] is True
+    assert blocked["resume_allowed"] is False
+    assert blocked["dependencies"]["paths"][0]["status"] == "different"
+    assert blocked["dependencies"]["runtime_verified"] is False
 
-<<<<<<< HEAD
+    (clone / "order.py").write_bytes(b"paid = True\n")
+    allowed = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
+    assert allowed["resume_allowed"] is True
+    assert allowed["preview_digest"] != blocked["preview_digest"]
+    assert allowed["dependencies"]["coverage"] == "declared_affected_paths_only"
+    creation = {
+        "action": "create", "root": str(clone), "repo_root": str(clone),
+        "task_id": "task-new", "contract": allowed["contract"],
+        "handoff_resume": {
+            "handoff_id": record["id"], "revision": allowed["revision"],
+            "preview_digest": allowed["preview_digest"],
+        },
+    }
     created = []
     responses = []
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
-        agent_tasks=SimpleNamespace(state_store=SimpleNamespace(enabled=True),
-                                    create=lambda *args, **kwargs: created.append((args, kwargs))),
-    ))
-    handler = SimpleNamespace(_agent=lambda: "agent", _authorization_root=str(clone),
-                              _send=lambda status, body: responses.append((status, body)))
-    handle_agent_state_tasks(handler, creation)
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+            agent_tasks=SimpleNamespace(
+                state_store=SimpleNamespace(enabled=True),
+                create=lambda *args, **kwargs: created.append((args, kwargs)),
+            ),
+        ))
+        handler = SimpleNamespace(
+            _agent=lambda: "agent", _authorization_root=str(clone),
+            _send=lambda status, body: responses.append((status, body)),
+        )
+        handle_agent_state_tasks(handler, creation)
+    finally:
+        monkeypatch.undo()
     assert responses[0][0] == 409
     assert responses[0][1]["operation_not_started"] is True
     assert not created
@@ -1073,14 +646,14 @@ def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
     from local_ai_hub.agent_tasks import TaskStore
 
     resumed = TaskStore(AgentStateStore(tmp_path / "resume-state" / "agent_state.sqlite")).create(
-        GoalContract.from_dict(allowed["contract"]),
+        GoalContract.from_dict(reallowed["contract"]),
         ScopeContext(repository_id=record["project_id"], task_id="task-new"),
         task_id="task-new", repo_root=str(clone),
         _handoff_resume=creation["handoff_resume"],
     )
     canonical_attempt = RepoKnowledgeStore(clone).get("task", "task-new", verify_sources=False)["record"]
     assert canonical_attempt["payload"]["previous_attempt"] == {
-        "attempt_id": record["payload"]["origin_task_id"], "parent_revision": allowed["revision"],
+        "attempt_id": record["payload"]["origin_task_id"], "parent_revision": reallowed["revision"],
     }
     assert "repo_root" not in json.dumps(canonical_attempt)
     assert resumed.task_id == "task-new"
@@ -1090,10 +663,52 @@ def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
         inspect_handoff_dependencies(store, bad)
 
 
-def test_handoff_untracked_private_and_unsafe_dependency_is_not_hashed(tmp_path):
-=======
+def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+    from local_ai_hub.repo_task_handoff import build_task_handoff
+
+    if shutil.which("git") is None:
+        pytest.skip("Git unavailable")
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True, timeout=15,
+        ).stdout
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (root / ".local-ai-hub").mkdir()
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    source = root / "order.py"
+    source.write_bytes(b"paid = False\n")
+    git("add", ".")
+    git("commit", "-m", "base")
+    source.write_bytes(b"paid = True\n")
+    before = git("status", "--porcelain")
+    task = {
+        "task_id": "task-1", "repo_root": str(root), "status": "blocked",
+        "contract": _canonical_task_contract("Fix order", "inspect order behavior"),
+        "checkpoint": {"affected_paths": ["order.py"]},
+    }
+
+    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
+        build_task_handoff(RepoKnowledgeStore(root), task)
+    assert git("status", "--porcelain") == before
+    assert source.read_bytes() == b"paid = True\n"
+    assert not (root / ".local-ai-hub/agent-os/handoffs").exists()
+
+
 def test_vee_handoff_rejects_before_private_source_export(tmp_path):
->>>>>>> origin/feat/verified-execution-engine
     import shutil
     import subprocess
     import pytest

@@ -12,11 +12,7 @@ from local_ai_hub.operation_contracts import operation_actions, validate_operati
 
 @pytest.fixture(autouse=True)
 def _active_task_mode(monkeypatch, tmp_path):
-<<<<<<< HEAD
-    # Exercise canonical dispatch after the operator diagnostics opt-in.
-=======
     # Exercise canonical dispatch after the diagnostics opt-in.
->>>>>>> origin/feat/verified-execution-engine
     diagnostic_config = tmp_path / "diagnostic-config.toml"
     diagnostic_config.write_text('[telemetry]\nmode="full"\n', encoding="utf-8")
     monkeypatch.setattr(mcp_server, "CFG", {
@@ -200,7 +196,6 @@ def test_hardware_benchmark_projection_keeps_measurements_inside_response_budget
 
     monkeypatch.setattr(mcp_server, "CLIENT", BenchmarkClient())
     monkeypatch.setattr(mcp_server, "TaskAction", Literal["hardware_benchmark"])
-    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda *_args: True)
 
     result = mcp_server.local_ai_task(
         action="hardware_benchmark", model="qwen3.5:4b-nvfp4", prompt="measure",
@@ -303,9 +298,8 @@ def test_task_action_contract_accepts_canonical_task_inputs_and_rejects_aliases(
         assert validate_operation_arguments("local_ai_task", action, {**canonical, **alias}) is not None
 
 
-def test_benchmark_rejects_fields_outside_its_action_contract():
+def test_benchmark_ignores_tool_schema_defaults_but_rejects_overrides():
     assert validate_operation_arguments("local_ai_task", "benchmark", {}) is None
-<<<<<<< HEAD
     assert validate_operation_arguments("local_ai_task", "benchmark", {"path": ""}) is None
     assert validate_operation_arguments("local_ai_task", "benchmark", {"audio_path": ""}) is not None
     assert validate_operation_arguments("local_ai_task", "benchmark", {"cloud_fallback": False}) is None
@@ -322,10 +316,6 @@ def test_benchmark_rejects_fields_outside_its_action_contract():
     assert validate_operation_arguments(
         "local_ai_task", "benchmark", {"complexity": "hard"},
     ) is not None
-=======
-    for field, value in (("path", ""), ("audio_path", ""), ("cloud_fallback", False), ("complexity", "auto")):
-        assert validate_operation_arguments("local_ai_task", "benchmark", {field: value}) is not None
->>>>>>> origin/feat/git-change-intelligence
 
 
 def test_candidate_action_schema_requires_canonical_inputs():
@@ -347,3 +337,9 @@ def test_hardware_benchmark_context_window_schema_is_bounded_and_strict():
         assert validate_operation_arguments("local_ai_task", "hardware_benchmark", {
             "prompt": "measure", "context_tokens": invalid,
         }) is not None
+
+
+def test_benchmark_rejects_fields_outside_its_action_contract():
+    assert validate_operation_arguments("local_ai_task", "benchmark", {}) is None
+    for field, value in (("path", ""), ("audio_path", ""), ("cloud_fallback", False), ("complexity", "auto")):
+        assert validate_operation_arguments("local_ai_task", "benchmark", {field: value}) is not None

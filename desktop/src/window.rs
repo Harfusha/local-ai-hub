@@ -845,6 +845,16 @@ impl Desktop {
                             for (key, value) in fields { ui.label(format!("{key}: {value}")); }
                         });
                     }
+                    if payload["op"] == "change_transaction" {
+                        ui.collapsing("Exact reviewed Git transaction", |ui| {
+                            for key in ["expected_tree", "expected_change_set_id", "operation_id", "paths", "hunk_ids", "message", "sequence", "record", "allow_mixed_staged", "verification_manifest"] {
+                                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                                    ui.label(key);
+                                    ui.monospace(serde_json::to_string_pretty(value).unwrap_or_default());
+                                }
+                            }
+                        });
+                    }
                 });
                 ui.small("Escape cancels without applying changes.");
                 ui.horizontal(|ui| {
@@ -855,6 +865,7 @@ impl Desktop {
             if let Some(accepted) = decision {
                 if let Some(pending) = self.pending.take() {
                     if accepted {
+                        self.changes.confirmed(&pending.label);
                         self.submit(ctx, pending.label, pending.payload);
                     }
                 }

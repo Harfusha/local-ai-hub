@@ -1,20 +1,6 @@
 from __future__ import annotations
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 from collections.abc import Mapping, Sequence
-=======
-_PLAN_RECONCILIATION_AUTHORITY = object()
-
-from collections.abc import Mapping
->>>>>>> origin/feat/verified-execution-engine
-=======
-from collections.abc import Mapping, Sequence
->>>>>>> codex/pr9-v4-snapshot
-=======
-from collections.abc import Mapping, Sequence
->>>>>>> codex/pr9-v4-completion
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
@@ -46,6 +32,9 @@ from .json_utils import dumps as json_dumps
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 from .task_memory_wire import task_memory_wire_tokens
 from .work_fencing import FencingLeaseStore
+
+
+_PLAN_RECONCILIATION_AUTHORITY = object()
 
 
 TaskStore = None
@@ -376,9 +365,6 @@ class TaskLifecycleMixin:
         expected_criteria: Sequence[str] | None = None,
         checkpoint: TaskCheckpoint | None = None,
         response_budget_tokens: int | None = None,
-        expected_binding: Any = None,
-        expected_root: Any = None,
-        expected_criteria: Any = None,
         _allow_server_memory_refresh: bool = False,
         _expected_reap: tuple[str, TaskStatus, float, float] | None = None,
         _prepared_updated_at: float | None = None,
@@ -428,33 +414,8 @@ class TaskLifecycleMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-        if expected_binding is not None and (
-            not _task_matches_scope(current, expected_root, task_id)
-            or current.owner != actor
-            or current.contract.goal != expected_binding["goal"]
-            or current.context.session_id != expected_binding["session_id"]
-            or current.contract.acceptance_criteria != tuple(expected_criteria)
-        ):
-            raise ConcurrentTaskUpdateError("task session binding does not match")
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-        if current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
+        if target is TaskStatus.COMPLETED and current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
             raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
         from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
         validate_task_mutation_binding(
             current,
@@ -463,7 +424,6 @@ class TaskLifecycleMixin:
             expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
             expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
         )
->>>>>>> codex/pr9-v4-final-publish-20261130
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -1236,44 +1196,36 @@ class TaskLifecycleMixin:
     def revise_contract(
         self,
         task_id: str,
-        contract: GoalContract,
+        contract: GoalContract | list[str] | tuple[str, ...] | None = None,
         *,
         actor: str,
         reason: str,
         expected_revision: int,
-<<<<<<< HEAD
+        acceptance_criteria: list[str] | tuple[str, ...] | None = None,
         session_id: str | None = None,
-=======
         execution_patch: dict[str, Any] | None = None,
         response_budget_tokens: int | None = None,
         _plan_reconciliation_authority: object | None = None,
->>>>>>> origin/feat/verified-execution-engine
     ) -> TaskState:
         """Persist an owner-bound contract revision and invalidate prior receipts by CAS."""
         if type(expected_revision) is not int or expected_revision < 1:
             raise ValueError("expected_revision must be a positive contract revision")
         if type(reason) is not str or not reason.strip() or "\x00" in reason:
             raise ValueError("reason must be a nonempty string")
-<<<<<<< HEAD
-        if type(contract) is not GoalContract:
-            raise ValueError("contract must be a canonical GoalContract")
+        if contract is not None and acceptance_criteria is not None:
+            raise ValueError("provide either contract or acceptance_criteria, not both")
+        contract_input = contract if contract is not None else acceptance_criteria
+        candidate_contract = contract_input if type(contract_input) is GoalContract else None
+        if candidate_contract is None and type(contract_input) not in (list, tuple):
+            raise ValueError("contract must be a canonical GoalContract or acceptance criteria array")
         if session_id is not None and type(session_id) is not str:
             raise ValueError("session_id must be a string")
-        current = self.get(task_id)
-=======
-        if type(acceptance_criteria) not in (list, tuple):
-            raise ValueError("acceptance_criteria must be an array of strings")
+        if execution_patch is not None and type(execution_patch) is not dict:
+            raise ValueError("execution_patch must be an object")
+        acceptance_criteria = (
+            candidate_contract.acceptance_criteria if candidate_contract is not None else tuple(contract_input)
+        )
         current = self._task_for_mutation(task_id)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         if current is None:
             raise KeyError(f"Task {task_id} not found")
         if actor != current.owner:
@@ -1286,7 +1238,17 @@ class TaskLifecycleMixin:
         if type(revision) is not int or revision != expected_revision:
             raise ConcurrentTaskUpdateError("contract revision changed; reload and retry")
         context = replace(current.context, session_id=session_id) if session_id is not None else current.context
-        if contract == current.contract and context == current.context:
+        if candidate_contract is None:
+            candidate_contract = replace(current.contract, acceptance_criteria=acceptance_criteria)
+        elif execution_patch is not None:
+            comparable = replace(
+                candidate_contract,
+                acceptance_criteria=current.contract.acceptance_criteria,
+                slo_profile=current.contract.slo_profile,
+            )
+            if comparable != current.contract:
+                raise ValueError("execution_patch cannot revise non-criteria contract fields")
+        if execution_patch is None and candidate_contract == current.contract and context == current.context:
             raise ValueError("task contract revision has no changes")
         history = state_data.get("contract_history", [])
         if not isinstance(history, list) or len(history) >= 100:
@@ -1299,13 +1261,13 @@ class TaskLifecycleMixin:
             "recorded_at": time.time(),
             "reason": reason.strip(),
         }]
-<<<<<<< HEAD
-=======
-        criteria = tuple(acceptance_criteria)
         from .verified_execution import validate_criteria_revision
 
+        criteria = tuple(acceptance_criteria)
         retained: dict[str, str] = {}
         retired: set[str] = set()
+        revised_at = time.time()
+        checkpoint_blockers = current.checkpoint.blockers
         if execution_patch is not None:
             from .execution_steering import revise_graph
             from .execution_problems import PROBLEM_STATE_KEY
@@ -1316,20 +1278,21 @@ class TaskLifecycleMixin:
             if (root and TaskBindingManager(root).get_binding(task_id) is not None
                     and _plan_reconciliation_authority is not _PLAN_RECONCILIATION_AUTHORITY):
                 raise ValueError("plan-bound graph amendments require plan reconciliation")
-            contract, retired = revise_graph(current.contract, execution_patch,
-                                             problems=state_data.get(PROBLEM_STATE_KEY, {}))
-            if criteria not in (current.contract.acceptance_criteria, tuple(contract.acceptance_criteria)):
+            revised_contract, retired = revise_graph(
+                current.contract, execution_patch, problems=state_data.get(PROBLEM_STATE_KEY, {}),
+            )
+            if criteria not in (current.contract.acceptance_criteria, tuple(revised_contract.acceptance_criteria)):
                 raise ValueError("graph amendment must use add_criteria")
+            candidate_contract = replace(
+                candidate_contract,
+                acceptance_criteria=revised_contract.acceptance_criteria,
+                slo_profile=revised_contract.slo_profile,
+            )
             validate_criteria_revision(
-                current.contract, contract.acceptance_criteria, candidate_contract=contract,
+                current.contract, candidate_contract.acceptance_criteria, candidate_contract=candidate_contract,
             )
             retained = {name: receipt for name, receipt in current.verification_receipts.items()
                         if name in current.contract.acceptance_criteria and name not in retired}
-        else:
-            validate_criteria_revision(current.contract, criteria)
-            contract = replace(current.contract, acceptance_criteria=criteria)
-        revised_at = time.time()
-        if execution_patch is not None:
             history[-1]["retired_criteria"] = sorted(retired)
             history[-1]["recorded_at"] = revised_at
             migration_state = state_data.get("vee_migration")
@@ -1340,7 +1303,7 @@ class TaskLifecycleMixin:
                 if type(unit_patch) is not dict or any(
                     type(unit_patch.get(criterion)) is not dict
                     or unit_patch[criterion].get("evidence_type") not in EVIDENCE_TYPES
-                    for criterion in contract.acceptance_criteria
+                    for criterion in candidate_contract.acceptance_criteria
                 ):
                     raise ValueError("migration recovery must explicitly set evidence_type for every criterion")
                 state_data.pop("vee_migration", None)
@@ -1348,38 +1311,29 @@ class TaskLifecycleMixin:
                     blocker for blocker in current.checkpoint.blockers
                     if blocker != "vee_migration_review_required"
                 )
-            else:
-                checkpoint_blockers = current.checkpoint.blockers
         else:
-            checkpoint_blockers = current.checkpoint.blockers
->>>>>>> origin/feat/verified-execution-engine
+            validate_criteria_revision(
+                current.contract, candidate_contract.acceptance_criteria, candidate_contract=candidate_contract,
+            )
+        if candidate_contract == current.contract and context == current.context:
+            raise ValueError("task contract revision has no changes")
         state_data["contract_history"] = history
         state_data["contract_revision"] = revision + 1
         checkpoint = replace(current.checkpoint, state_data=state_data, blockers=checkpoint_blockers)
         status = TaskStatus.VERIFYING if current.status == TaskStatus.COMPLETED else current.status
-<<<<<<< HEAD
-        updated = replace(current, contract=contract, context=context, checkpoint=checkpoint,
-                          verification_receipts={}, status=status, updated_at=time.time())
-=======
-        updated = replace(current, contract=contract, checkpoint=checkpoint,
+        updated = replace(current, contract=candidate_contract, context=context, checkpoint=checkpoint,
                           verification_receipts=retained, status=status, updated_at=revised_at)
         self._preflight_response_budget(updated, response_budget_tokens)
->>>>>>> origin/feat/verified-execution-engine
         event = AgentEvent.create(
             stream_id=f"task:{task_id}",
             kind="task.contract_revised",
             payload={"task_id": task_id, "contract_revision": revision + 1,
-<<<<<<< HEAD
-                     "contract": contract.to_dict(), "session_id": context.session_id,
-                     "reason": reason.strip()},
-=======
-                     "acceptance_criteria": list(contract.acceptance_criteria),
+                     "contract": candidate_contract.to_dict(), "session_id": context.session_id,
+                     "acceptance_criteria": list(candidate_contract.acceptance_criteria),
                      "reason": reason.strip(),
-                     **({"contract": contract.to_dict(), "retired_criteria": sorted(retired),
-                         "retained_receipt_ids": retained, "revised_at": revised_at} if execution_patch is not None else {})},
->>>>>>> origin/feat/verified-execution-engine
+                     **({"retired_criteria": sorted(retired), "retained_receipt_ids": retained,
+                         "revised_at": revised_at} if execution_patch is not None else {})},
             idempotency_key=f"contract_revision_{task_id}_{revision + 1}",
             actor=actor,
         )
         return self._commit_update(current, updated, event)
-

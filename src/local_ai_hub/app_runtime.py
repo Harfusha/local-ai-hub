@@ -13,11 +13,8 @@ from .app import (
     CommandBroker as CommandBroker,
     ContextCompiler as ContextCompiler,
     DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
-<<<<<<< HEAD
     DesktopUpdates as DesktopUpdates,
-=======
     ReleaseUpdates as ReleaseUpdates,
->>>>>>> origin/feat/verified-execution-engine
     DebugTraceStore as DebugTraceStore,
     DeterministicEngine as DeterministicEngine,
     EmbeddingModel as EmbeddingModel,
@@ -83,11 +80,8 @@ LocalAIApp = None
 class AppRuntimeMixin:
     def __init__(self, config_path: str | None = None):
         self.config = load_config(config_path)
-<<<<<<< HEAD
         self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
-=======
         self.release_updates = ReleaseUpdates(self.config.get("_config_path"))
->>>>>>> origin/feat/verified-execution-engine
         state_dir = Path(self.config["server"]["state_dir"])
         state_initialization = ensure_state_version(state_dir)
         from .change_snapshot_sessions import ensure_fresh_install_schema
@@ -328,15 +322,7 @@ class AppRuntimeMixin:
         self.code_index.set_reindex_callback(self.preprocessor.notify_path_changed)
         try:
             self._recover_pending_bundle_imports()
-<<<<<<< HEAD
-<<<<<<< HEAD
         except BaseException:
-=======
-        except Exception:
->>>>>>> origin/feat/git-change-intelligence
-=======
-        except Exception:
->>>>>>> origin/feat/verified-execution-engine
             self.close()
             raise
         self.token_router = LosslessTokenRouter(self.config, self.services)
@@ -428,16 +414,8 @@ class AppRuntimeMixin:
             from .hardware import detect_hardware
             threading.Thread(target=detect_hardware, name="local-ai-hardware-warmup", daemon=True).start()
             def _status_ticker() -> None:
-<<<<<<< HEAD
-<<<<<<< HEAD
-                # Avoid making periodic refreshes compete with MCP/native desktop
-=======
-                # Avoid making periodic refreshes compete with MCP/desktop
->>>>>>> origin/feat/git-change-intelligence
-=======
-                # Avoid making periodic refreshes compete with MCP/operator
->>>>>>> origin/feat/verified-execution-engine
-                # callers when a status collection runs longer than its cache TTL.
+                # Avoid making periodic refreshes compete with MCP, desktop, or operator callers
+                # when a status collection runs longer than its cache TTL.
                 while not self._shutdown.wait(30.0):
                     try:
                         self.realtime_status(light=True)

@@ -51,13 +51,9 @@ from .sqlite_support import (
 )
 from .worktrees import discover_worktree_roots  # noqa: F401
 from .preprocess_lexical import (
-<<<<<<< HEAD
-    SHARED_FTS_ROWS, advance_fts_migration, delete_fts_rows, fts_layout, has_retired_fts,  # noqa: F401
-=======
     SHARED_FTS_ROWS, delete_fts_rows,  # noqa: F401
->>>>>>> origin/feat/verified-execution-engine
     has_canonical_shared_fts as has_canonical_shared_fts,
-    initialize_fts_rows, insert_fts_rows, require_canonical_fts_layout, writable_fts_layout,  # noqa: F401
+    initialize_fts_rows, insert_fts_rows, writable_fts_layout,  # noqa: F401
 )
 from .preprocess_write_actor import WriteQueueTimeout  # noqa: F401
 from .process_utils import (
@@ -758,7 +754,6 @@ __all__ = [
     'initialize_fts_rows',
     'initialize_wal',
     'insert_fts_rows',
-    'require_canonical_fts_layout',
     'is_busy_error',
     'is_rooted_path',
     'is_safe_path',

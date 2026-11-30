@@ -2,15 +2,7 @@
 
 `defaults.toml` is the authoritative reference. `config.toml` should contain only overrides. User values are merged after the auto-selected hardware profile, so explicit settings always win. Malformed explicit TOML and invalid transport/resource limits fail fast.
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-Runtime accepts only config files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup migrates config and runtime overrides only when updating an existing installation, verifies adjacent recovery copies, and stamps the current version. A fresh installation rejects unversioned or retired settings; run the updater for an existing installation before starting it. Native desktop runtime overrides are written with the current schema marker.
-=======
-Runtime accepts only config files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup/update migrates unversioned config and runtime overrides before launch, verifies adjacent recovery copies, and stamps the current version. Run the updater before starting an unversioned config.
->>>>>>> origin/feat/git-change-intelligence
-=======
-Runtime accepts only config files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup/update migrates unversioned config and runtime overrides before launch, verifies adjacent recovery copies, and stamps the current version. Run the updater before starting an unversioned config. New operator runtime overrides are written with the current schema marker.
->>>>>>> origin/feat/verified-execution-engine
+Runtime accepts only configuration files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup creates a current-schema file for a fresh installation. When updating an existing installation, Setup migrates config and runtime overrides, verifies adjacent recovery copies, and stamps the current version. A fresh installation rejects unversioned or retired settings; run the updater before starting an existing installation with an unversioned config. Native desktop runtime overrides use the current schema marker.
 
 ## HTTP authentication
 
@@ -18,15 +10,7 @@ The HTTP server accepts loopback peers only and binds to `127.0.0.1`. Hub API cr
 
 ## Telemetry and trace detail
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-`[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. The native desktop writes the canonical `telemetry.mode` setting (`full` or `minimal`). Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
-=======
-`[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. Set the canonical `telemetry.mode` value (`full` or `minimal`) in the active configuration. Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
->>>>>>> origin/feat/git-change-intelligence
-=======
-`[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. Desktop and CLI controls write the canonical `telemetry.mode` setting (`full` or `minimal`). Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
->>>>>>> origin/feat/verified-execution-engine
+`[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. The native desktop writes the canonical `telemetry.mode` setting (`full` or `minimal`); operators can also set that value in the active configuration. Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
 
 The retired `[debug_traces]` and `[observability.debug_traces]` tables are converted during setup/update into `[telemetry]`; each changed config is first copied to a verified adjacent backup. Runtime config loading rejects these retired tables. Run the installer/update before starting a config that still contains them.
 
@@ -159,15 +143,8 @@ reviewer-1 = "BASE64_RAW_ED25519_PUBLIC_KEY"
 
 - Governed promotion: Global memory and learned policy promotion strictly require explicit user approval.
 
-<<<<<<< HEAD
 ## Runtime override sidecar
-
-Runtime overrides live in `config.runtime.toml` next to the active primary configuration. They do not rewrite `config.toml`, preserving comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a Hub restart to take effect. Removing the sidecar resets only runtime overrides.
-=======
-## Operator-managed overrides
-
-Desktop and CLI write only `config.runtime.toml` next to the active primary configuration. They never rewrite `config.toml`; this preserves comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a hub restart to take effect. Resetting operator overrides deletes only the sidecar.
->>>>>>> origin/feat/verified-execution-engine
+Runtime overrides live in `config.runtime.toml` next to the active primary configuration. Desktop and CLI controls write only this sidecar; they do not rewrite `config.toml`, preserving comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a Hub restart to take effect. Removing the sidecar resets only runtime overrides.
 
 ## Modular Features and Dynamic Generation
 

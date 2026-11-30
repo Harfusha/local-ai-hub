@@ -227,8 +227,78 @@ pub fn count(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64)
 }
 
-<<<<<<< HEAD
-<<<<<<< HEAD
+fn one_line(value: &Value, maximum: usize) -> Option<String> {
+    let text = value.as_str()?;
+    let text = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(maximum)
+        .collect::<String>();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+pub fn change_draft_text(snapshot: &Value) -> Option<String> {
+    let (label, kind) = match snapshot["summary_kind"].as_str()? {
+        "pr_draft" => ("Pull request", "PR"),
+        "release_draft" => ("Release notes", "release"),
+        _ => return None,
+    };
+    let draft = snapshot.get("draft_summary")?;
+    if draft["advisory_only"].as_bool() != Some(true) {
+        return None;
+    }
+    let title = one_line(&draft["title"], 200)?;
+    let items = draft["items"].as_array()?;
+    let mut text = format!("# {label} draft\n\n{title}\n");
+    for item in items.iter().take(8) {
+        let group = one_line(&item["group"], 120)?;
+        let description = one_line(&item["description"], 500)?;
+        text.push_str(&format!("\n- {group}: {description}"));
+        if let Some(heading) = one_line(&item["suggested_heading"], 120) {
+            text.push_str(&format!("\n  Suggested commit: {heading}"));
+        }
+    }
+    if let Some(remaining) = draft["remaining_groups"].as_u64().filter(|n| *n > 0) {
+        text.push_str(&format!(
+            "\n\n{remaining} more groups are not shown on this page."
+        ));
+    }
+    if let Some(verification) = one_line(&draft["verification"], 240) {
+        text.push_str(&format!("\n\nVerification: {verification}"));
+    }
+    text.push_str(&format!("\n\nAdvisory {kind} draft; review before use."));
+    Some(text)
+}
+
+fn command_lines(snapshot: &Value) -> Vec<String> {
+    let Some(commands) = snapshot.get("commands").and_then(Value::as_object) else {
+        return vec!["Command broker details unavailable".into()];
+    };
+    let mut lines = vec![format!(
+        "Broker: {} · executed: {} · blocked: {}",
+        commands.get("enabled").and_then(Value::as_bool)
+            .map(|enabled| if enabled { "enabled" } else { "disabled" }).unwrap_or("unknown"),
+        commands.get("executed").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
+        commands.get("blocked").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
+    )];
+    if let Some(active) = commands.get("active").and_then(Value::as_array) {
+        lines.push(format!("Active executions: {}", active.len()));
+        for item in active.iter().take(24) {
+            let id = item.get("execution_id").and_then(Value::as_str).unwrap_or("Unknown ID");
+            let class = item.get("class").and_then(Value::as_str).unwrap_or("Unknown class");
+            let age = item.get("age_ms").map(crate::records::display).unwrap_or_else(|| "Unknown age".into());
+            lines.push(format!("{id} · {class} · {age} ms"));
+        }
+    } else {
+        lines.push("Active executions: Unavailable".into());
+    }
+    if let Some(blocked) = commands.get("blocked_by_reason").and_then(Value::as_object) {
+        lines.extend(blocked.iter().take(12).map(|(reason, count)| format!("Blocked · {reason}: {count}")));
+    }
+    lines
+}
+
 fn workload_count(snapshot: &Value, total_key: &str, rows_key: &str) -> Option<(u64, bool)> {
     let scheduler = snapshot.get("scheduler")?;
     if let Some(total) = count(scheduler.get(total_key)) {
@@ -781,82 +851,8 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
                 });
         },
     );
-=======
-fn one_line(value: &Value, maximum: usize) -> Option<String> {
-    let text = value.as_str()?;
-    let text = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(maximum)
-        .collect::<String>();
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!text.is_empty()).then_some(text)
 }
 
-pub fn change_draft_text(snapshot: &Value) -> Option<String> {
-    let (label, kind) = match snapshot["summary_kind"].as_str()? {
-        "pr_draft" => ("Pull request", "PR"),
-        "release_draft" => ("Release notes", "release"),
-        _ => return None,
-    };
-    let draft = snapshot.get("draft_summary")?;
-    if draft["advisory_only"].as_bool() != Some(true) {
-        return None;
-    }
-    let title = one_line(&draft["title"], 200)?;
-    let items = draft["items"].as_array()?;
-    let mut text = format!("# {label} draft\n\n{title}\n");
-    for item in items.iter().take(8) {
-        let group = one_line(&item["group"], 120)?;
-        let description = one_line(&item["description"], 500)?;
-        text.push_str(&format!("\n- {group}: {description}"));
-        if let Some(heading) = one_line(&item["suggested_heading"], 120) {
-            text.push_str(&format!("\n  Suggested commit: {heading}"));
-        }
-    }
-    if let Some(remaining) = draft["remaining_groups"].as_u64().filter(|n| *n > 0) {
-        text.push_str(&format!(
-            "\n\n{remaining} more groups are not shown on this page."
-        ));
-    }
-    if let Some(verification) = one_line(&draft["verification"], 240) {
-        text.push_str(&format!("\n\nVerification: {verification}"));
-    }
-    text.push_str(&format!("\n\nAdvisory {kind} draft; review before use."));
-    Some(text)
->>>>>>> origin/feat/git-change-intelligence
-}
-
-=======
-fn command_lines(snapshot: &Value) -> Vec<String> {
-    let Some(commands) = snapshot.get("commands").and_then(Value::as_object) else {
-        return vec!["Command broker details unavailable".into()];
-    };
-    let mut lines = vec![format!(
-        "Broker: {} · executed: {} · blocked: {}",
-        commands.get("enabled").and_then(Value::as_bool)
-            .map(|enabled| if enabled { "enabled" } else { "disabled" }).unwrap_or("unknown"),
-        commands.get("executed").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
-        commands.get("blocked").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
-    )];
-    if let Some(active) = commands.get("active").and_then(Value::as_array) {
-        lines.push(format!("Active executions: {}", active.len()));
-        for item in active.iter().take(24) {
-            let id = item.get("execution_id").and_then(Value::as_str).unwrap_or("Unknown ID");
-            let class = item.get("class").and_then(Value::as_str).unwrap_or("Unknown class");
-            let age = item.get("age_ms").map(crate::records::display).unwrap_or_else(|| "Unknown age".into());
-            lines.push(format!("{id} · {class} · {age} ms"));
-        }
-    } else {
-        lines.push("Active executions: Unavailable".into());
-    }
-    if let Some(blocked) = commands.get("blocked_by_reason").and_then(Value::as_object) {
-        lines.extend(blocked.iter().take(12).map(|(reason, count)| format!("Blocked · {reason}: {count}")));
-    }
-    lines
-}
-
->>>>>>> origin/feat/verified-execution-engine
 pub fn project_progress(project: &Value) -> Option<f32> {
     project["overall_progress_pct"]
         .as_f64()
@@ -898,7 +894,6 @@ pub fn resident_inventory(snapshot: &Value) -> &'static str {
     }
 }
 
-<<<<<<< HEAD
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveTelemetrySample {
     pub scope: String,
@@ -1109,91 +1104,6 @@ pub fn render_live_telemetry(ui: &mut egui::Ui, samples: &[LiveTelemetrySample],
             crate::theme::badge(ui, if sampling { "Sampling enabled" } else { "Paused" }, if sampling { accent } else { muted });
             if let Some(latest) = samples.last() {
                 ui.small(format!("{} samples · {} scope", samples.len(), latest.scope));
-=======
-fn recent_durations(snapshot: &Value) -> Vec<f64> {
-    snapshot
-        .pointer("/observability/recent_http")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .take(200)
-                .filter_map(|row| row["duration_ms"].as_f64())
-                .filter(|ms| ms.is_finite() && *ms >= 0.0)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
-<<<<<<< HEAD
-    if view == "Changes & commits" {
-        if let Some(text) = change_draft_text(snapshot) {
-            ui.group(|ui| {
-                ui.heading(if snapshot["summary_kind"] == "pr_draft" {
-                    "Pull request draft"
-                } else {
-                    "Release notes draft"
-                });
-                ui.label(&text);
-                if ui.button("Copy displayed draft page").clicked() {
-                    ui.ctx().copy_text(text.clone());
-                }
-            });
-        }
-=======
-    if view == "Commands" {
-        ui.heading("Command broker · read-only status");
-        for line in command_lines(snapshot) { ui.label(line); }
->>>>>>> origin/feat/verified-execution-engine
-    }
-    if matches!(view, "Overview" | "Runtime health") {
-        let (label, notes) = health(snapshot);
-        ui.group(|ui| {
-            ui.heading(format!("Hub health: {label}"));
-            for note in notes {
-                ui.label(note);
-            }
-            let active = snapshot
-                .pointer("/observability/active_requests")
-                .and_then(Value::as_array)
-                .map(Vec::len);
-            ui.label(format!(
-                "Active API requests: {}",
-                active
-                    .map(|n| n.to_string())
-                    .unwrap_or("Unavailable".into())
-            ));
-        });
-        ui.collapsing("Recent request durations (ms)", |ui| {
-            let samples = recent_durations(snapshot);
-            if samples.is_empty() {
-                ui.label("No recorded duration samples in this response");
-                return;
-            }
-            let max = samples.iter().copied().fold(0.0, f64::max).max(1.0);
-            ui.label(format!(
-                "{} recorded samples · max {:.2} ms · server response window",
-                samples.len(),
-                max
-            ));
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width().max(100.0), 85.0),
-                egui::Sense::hover(),
-            );
-            let width = rect.width() / samples.len() as f32;
-            let color = ui.visuals().selection.bg_fill;
-            for (index, duration) in samples.iter().enumerate() {
-                let height = (duration / max) as f32 * rect.height();
-                let x = rect.left() + index as f32 * width;
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(x, rect.bottom() - height),
-                        egui::pos2(x + width * 0.8, rect.bottom()),
-                    ),
-                    0.0,
-                    color,
-                );
->>>>>>> origin/feat/git-change-intelligence
             }
         });
         if !sampling {
@@ -1361,20 +1271,12 @@ fn gpu_reservation_lines(status: &Value) -> Vec<String> {
     if status["success"] != true {
         return vec!["GPU reservation status unavailable".into()];
     }
-<<<<<<< HEAD
     let mut lines = vec![format!(
         "State: {}",
         status["state"].as_str().unwrap_or("unknown")
     )];
     if let Some(owner) = status["owner"].as_str() {
         lines.push(format!("Owner: {owner}"));
-=======
-    if view == "Resident inventory" {
-        ui.heading(format!(
-            "Resident model inventory: {}",
-            resident_inventory(snapshot)
-        ));
->>>>>>> origin/feat/git-change-intelligence
     }
     if let Some(generation) = status["generation"].as_str() {
         lines.push(format!("Generation: {generation}"));
@@ -1870,7 +1772,6 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
                     } else {
                         count(project.get("files"))
                     };
-<<<<<<< HEAD
                     ui.horizontal_wrapped(|ui| {
                         for (label, key) in [
                             ("Hashed", "hashed_files"),
@@ -2130,6 +2031,25 @@ pub fn render(
     request_period: &mut String,
 ) -> bool {
     let mut open_filtered_requests = false;
+    if view == "Changes & commits" {
+        if let Some(text) = change_draft_text(snapshot) {
+            section_card(
+                ui,
+                if snapshot["summary_kind"] == "pr_draft" {
+                    "Pull request draft"
+                } else {
+                    "Release notes draft"
+                },
+                "Advisory draft; review it before use",
+                |ui| {
+                    ui.add(egui::Label::new(&text).wrap());
+                    if ui.button("Copy displayed draft page").clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                },
+            );
+        }
+    }
     if matches!(view, "Overview" | "Runtime health") {
         render_health_workload(ui, snapshot, view == "Overview");
         open_filtered_requests = render_request_durations(ui, snapshot, request_period);
@@ -2187,45 +2107,51 @@ pub fn render(
             "Command runtime",
             "Execution, reuse and blocked commands",
             |ui| {
-                let command = snapshot
+                if let Some(command) = snapshot
                     .pointer("/runtime_stats/commands")
-                    .unwrap_or(&Value::Null);
-                let values: Vec<_> = [
-                    ("Active", "active_count"),
-                    ("Executed", "executed"),
-                    ("Cache hits", "hits"),
-                    ("Cache misses", "misses"),
-                    ("Coalesced waiters", "coalesced_waiters"),
-                    ("Blocked", "blocked"),
-                ]
-                .into_iter()
-                .map(|(label, key)| {
-                    (
-                        label,
-                        crate::records::display(&command[key]),
-                        "Reported count",
-                    )
-                })
-                .collect();
-                metric_grid(ui, &values);
-                if let Some(reasons) = command["blocked_by_reason"].as_object() {
-                    if !reasons.is_empty() {
-                        crate::theme::section(ui, "Blocked by reason");
-                        let measured: Vec<_> = reasons
-                            .iter()
-                            .filter_map(|(reason, count)| {
-                                numeric(count)
-                                    .filter(|value| *value >= 0.0)
-                                    .map(|count| (reason.clone(), count))
-                            })
-                            .collect();
-                        comparison_bars(ui, &measured, "commands");
-                        for (reason, count) in reasons
-                            .iter()
-                            .filter(|(_, count)| numeric(count).is_none_or(|value| value < 0.0))
-                        {
-                            ui.label(format!("{reason}: {count}"));
+                    .filter(|command| command.is_object())
+                {
+                    let values: Vec<_> = [
+                        ("Active", "active_count"),
+                        ("Executed", "executed"),
+                        ("Cache hits", "hits"),
+                        ("Cache misses", "misses"),
+                        ("Coalesced waiters", "coalesced_waiters"),
+                        ("Blocked", "blocked"),
+                    ]
+                    .into_iter()
+                    .map(|(label, key)| {
+                        (
+                            label,
+                            crate::records::display(&command[key]),
+                            "Reported count",
+                        )
+                    })
+                    .collect();
+                    metric_grid(ui, &values);
+                    if let Some(reasons) = command["blocked_by_reason"].as_object() {
+                        if !reasons.is_empty() {
+                            crate::theme::section(ui, "Blocked by reason");
+                            let measured: Vec<_> = reasons
+                                .iter()
+                                .filter_map(|(reason, count)| {
+                                    numeric(count)
+                                        .filter(|value| *value >= 0.0)
+                                        .map(|count| (reason.clone(), count))
+                                })
+                                .collect();
+                            comparison_bars(ui, &measured, "commands");
+                            for (reason, count) in reasons
+                                .iter()
+                                .filter(|(_, count)| numeric(count).is_none_or(|value| value < 0.0))
+                            {
+                                ui.label(format!("{reason}: {count}"));
+                            }
                         }
+                    }
+                } else {
+                    for line in command_lines(snapshot) {
+                        ui.add(egui::Label::new(line).wrap());
                     }
                 }
             },
@@ -2265,26 +2191,6 @@ pub fn render(
         let obs = &snapshot["observability"];
         if aggregate_stale(snapshot) || obs["data_available"] != true {
             ui.colored_label(ui.visuals().warn_fg_color, "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence.");
-=======
-                    for (label, key) in [
-                        ("Hashed", "hashed_files"),
-                        ("Code index", "code_index_files"),
-                        ("RAG", "rag_files"),
-                    ] {
-                        let done = count(project.get(key));
-                        let text = match (done, total) {
-                            (Some(done), Some(total)) => format!("{done} / {total} files"),
-                            (Some(done), None) => format!("{done} files · total pending"),
-                            _ => "Unavailable".into(),
-                        };
-                        ui.small(format!("{label}: {text}"));
-                    }
-                }
-                if projects.len() > 100 {
-                    ui.label("Progress preview limited to 100 projects");
-                }
-            });
->>>>>>> origin/feat/git-change-intelligence
         }
         ui.small(format!(
             "Server metric scope: {}",
@@ -2816,18 +2722,13 @@ mod tests {
     fn chart_excludes_missing_and_invalid_samples() {
         assert_eq!(
             recent_durations(
-<<<<<<< HEAD
                 &json!({"observability":{"recent_http":[{"duration_ms":0.25},{},{"duration_ms":-1},{"duration_ms":"unknown"}]}}),
                 "",
                 0.0
-=======
-                &json!({"observability":{"recent_http":[{"duration_ms":0.25},{},{"duration_ms":-1},{"duration_ms":"unknown"}]}})
->>>>>>> origin/feat/git-change-intelligence
             ),
             vec![0.25]
         );
     }
-<<<<<<< HEAD
 
     #[test]
     fn duration_chart_filters_loaded_samples_by_selected_time_window() {
@@ -3103,7 +3004,8 @@ mod tests {
             open_requests,
             "button click requests filtered Requests view"
         );
-=======
+    }
+
     #[test]
     fn change_draft_text_labels_scope_and_omitted_groups() {
         let snapshot = json!({
@@ -3128,8 +3030,8 @@ mod tests {
         assert!(text.contains("2 more groups are not shown on this page"));
         assert!(text.contains("Not assessed for the compared commit range."));
         assert!(text.contains("Advisory PR draft; review before use."));
->>>>>>> origin/feat/git-change-intelligence
     }
+
     #[test]
     fn command_summary_shows_bounded_metadata_and_hides_raw_command() {
         let lines = command_lines(&json!({"commands":{

@@ -41,13 +41,7 @@ def _mcp_wire_view(value: Any, *, structured: bool) -> dict[str, Any]:
         wire["isError"] = False
     return wire
 
-<<<<<<< HEAD
-def _mcp_task_memory_wire(
-    value: dict[str, Any], requested: int, *, include_original_tokens: bool = False,
-) -> Any:
-=======
 def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diagnostics: bool = False) -> Any:
->>>>>>> origin/feat/git-change-intelligence
     """Fit complete adoption advice or explicitly reject its delivery."""
     services_module = _get_services_module()
     sanitized_value = services_module._task_private_state_projection(value)
@@ -96,16 +90,10 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
     services_module._restore_checkpoint_projection_fields(value, essential)
     for source in (safe_value, essential):
         candidate = services_module.copy.deepcopy(source)
-<<<<<<< HEAD
         candidate["response_budget"] = {
             "requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens",
         }
-        if include_original_tokens:
-=======
-        candidate["response_budget"] = {"requested_tokens": requested, "returned_tokens": 0,
-                                         "unit": "estimated_tokens"}
         if include_diagnostics:
->>>>>>> origin/feat/git-change-intelligence
             candidate["response_budget"]["original_tokens"] = original
         fitted = emit(candidate)
         if fitted is not None:
@@ -132,7 +120,7 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
     partial["complete"] = False
     partial["omitted_fields"] = ["checkpoint.state_data"]
     partial["response_budget"] = {
-        "requested_tokens": requested, "original_tokens": original,
+        "requested_tokens": requested, **({"original_tokens": original} if include_diagnostics else {}),
         "returned_tokens": 0, "unit": "estimated_tokens",
     }
     fitted = emit(partial)
@@ -164,7 +152,7 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
             candidate.update(partial=True, truncated=True, complete=False,
                              omitted_fields=["tasks.checkpoint"])
             candidate["response_budget"] = {
-                "requested_tokens": requested, "original_tokens": original,
+                "requested_tokens": requested, **({"original_tokens": original} if include_diagnostics else {}),
                 "returned_tokens": 0, "unit": "estimated_tokens",
             }
             fitted = emit(candidate)
@@ -178,7 +166,7 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
     minimal.update(partial=True, truncated=True, complete=False,
                    omitted_fields=["task.checkpoint"])
     minimal["response_budget"] = {
-        "requested_tokens": requested, "original_tokens": original,
+        "requested_tokens": requested, **({"original_tokens": original} if include_diagnostics else {}),
         "returned_tokens": 0, "unit": "estimated_tokens",
     }
     fitted = emit(minimal)
@@ -263,7 +251,7 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
             return fitted
     raise ValueError("Task-memory budget cannot represent the rejection envelope")
 
-def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
+def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget: bool = False) -> Any:
     services_module = _get_services_module()
     command_failure = value.get("success") is False and (
         "execution_id" in value or value.get("exit_code") not in (None, 0)
@@ -271,31 +259,34 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
     if not command_failure:
         if value.get("next_action") == "request_larger_response_budget":
             rejection = dict(value)
-            rejection["response_budget"] = {
-                "requested_tokens": requested, "returned_tokens": 0, "rejected": True,
-            }
+            if include_budget:
+                rejection["response_budget"] = {
+                    "requested_tokens": requested, "returned_tokens": 0, "rejected": True,
+                }
+            else:
+                rejection.pop("response_budget", None)
             content = [services_module.mcp_types.TextContent(type="text", text="Increase max_response_tokens.")]
             wire = {
                 "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
                 "structuredContent": rejection, "isError": False,
             }
-            for _ in range(16):
-                returned = services_module.json_tokens(wire)
-                rejection["response_budget"]["returned_tokens"] = returned
-                if services_module.json_tokens(wire) == returned:
-                    break
+            if include_budget:
+                for _ in range(16):
+                    returned = services_module.json_tokens(wire)
+                    rejection["response_budget"]["returned_tokens"] = returned
+                    if services_module.json_tokens(wire) == returned:
+                        break
             if services_module.json_tokens(wire) <= requested:
                 return content, rejection
         # Preserve the existing context/evidence projection for other tools;
         # the compact command envelope below must not consume their fields.
         error = str(value.get("error") or "tool failed")
-        detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
         budget = value.get("response_budget") if isinstance(value, dict) else None
         original_tokens = (
             budget.get("original_tokens")
-            if isinstance(budget, dict) and type(budget.get("original_tokens")) is int
+            if include_budget and isinstance(budget, dict) and type(budget.get("original_tokens")) is int
             else services_module.json_tokens(services_module._mcp_wire_view(value, structured=True))
-            if detail_checker and detail_checker(services_module.CFG, {}) else None
+            if include_budget else None
         )
         for include_optional in (True, False):
             for dropped in ((), ("status_code",), ("status_code", "terminal", "retryable")):
@@ -311,21 +302,7 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
                                         "hub_online", "degraded",
                                         "mutation_applied", "operation_not_started", "outcome_unknown",
                                         "request_not_sent", "in_progress", "output_artifact_id",
-<<<<<<< HEAD
                                         "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded",
-=======
-                                        "review_scope_complete", "untracked_inventory_complete",
-                                        "untracked_files_excluded",
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-master-publish
                                         "total_matches", "has_more", "offset", "limit",
                                         "task_context_artifact_id", "next_action",
                                         "plan_id", "file_revision", "rel_path", "task_id", "plan_task_id")
@@ -338,16 +315,11 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
                                 candidate[key] = value[key]
                     for text_mode in ("full", "compact", "minimal"):
                         for metadata in (
-<<<<<<< HEAD
                             (
-                                {"requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens"},
+                                {"requested_tokens": requested, **({"original_tokens": original_tokens} if original_tokens is not None else {}), "returned_tokens": 0, "unit": "estimated_tokens"},
                                 {"requested_tokens": requested, "returned_tokens": 0},
                             )
                             if include_budget else ({},)
-=======
-                            {"requested_tokens": requested, **({"original_tokens": original_tokens} if original_tokens is not None else {}), "returned_tokens": 0, "unit": "estimated_tokens"},
-                            {"requested_tokens": requested, **({"original_tokens": original_tokens} if original_tokens is not None else {}), "returned_tokens": 0},
->>>>>>> origin/feat/native-desktop-hub
                         ):
                             trial = dict(candidate)
                             if metadata:
@@ -452,22 +424,20 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
 
 def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any:
     services_module = _get_services_module()
-<<<<<<< HEAD
     if services_module._explicit_budget_rejection(arguments) is not None:
         arguments = {**arguments, "max_response_tokens": None}
     original_value = value
     if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
         value = services_module._task_private_state_projection(value)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
     projection_source = value
-    value = services_module._agent_output(value, name, arguments)
-    services_module._restore_checkpoint_projection_fields(projection_source, value)
+    task_memory_call = (
+        name == "local_ai_coord"
+        and str(arguments.get("action") or "").startswith("task_")
+        and str(arguments.get("response_profile") or "").strip().lower() != "minimal"
+    )
+    if not task_memory_call:
+        value = services_module._agent_output(value, name, arguments)
+        services_module._restore_checkpoint_projection_fields(projection_source, value)
     if isinstance(original_value, dict) and isinstance(value, dict):
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             if isinstance(original_value.get(field), str):
@@ -476,69 +446,20 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             items = original_value.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
                 value[field] = items
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    task_memory_call = (
-        name == "local_ai_coord"
-        and str(arguments.get("action") or "").startswith("task_")
-        and str(arguments.get("response_profile") or "").strip().lower() != "minimal"
-    )
-    if not task_memory_call:
-        value = services_module._agent_output(value, name, arguments)
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
-    raw_value = value
-    is_task_response = name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
-    if is_task_response:
-        projected = services_module._task_private_state_projection(value)
-        services_module._restore_checkpoint_projection_fields(value, projected)
-        value = projected
-    value = services_module._agent_output(value, name, arguments)
-    if is_task_response:
-        services_module._restore_checkpoint_projection_fields(raw_value, value)
->>>>>>> codex/pr9-v4-final-publish-20261130
     options = {
         "max_response_tokens": arguments.get("max_response_tokens", 0),
         "response_profile": arguments.get("response_profile", ""),
         "reuse_key": arguments.get("reuse_key", ""),
         "tool": name,
     }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    requested, profile, reuse_key, enabled = services_module._response_budget(
-        str(arguments.get("action") or name), options
-    )
-=======
-    try:
-        explicit_limit = int(options["max_response_tokens"] or 0)
-    except (TypeError, ValueError, OverflowError):
-        explicit_limit = 0
     rejection = services_module._subminimum_budget_rejection(options)
     if rejection is not None:
         return ([services_module.mcp_types.TextContent(
             type="text", text=services_module.json_dumps(rejection),
         )], rejection)
-    else:
-        requested, profile, reuse_key, enabled = services_module._response_budget(
-            str(arguments.get("action") or name), options
-        )
->>>>>>> origin/feat/git-change-intelligence
-=======
     requested, profile, reuse_key, enabled = services_module._response_budget(
         str(arguments.get("action") or name), options
     )
->>>>>>> codex/pr9-v4-snapshot
-=======
-    requested, profile, reuse_key, enabled = services_module._response_budget(
-        str(arguments.get("action") or name), options
-    )
->>>>>>> codex/pr9-v4-completion
     action = str(arguments.get("action") or "").lower()
     if not enabled:
         return ([services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(value))], value)
@@ -589,15 +510,9 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
 
     if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
         detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
-<<<<<<< HEAD
-        detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
-        memory_wire = services_module._mcp_task_memory_wire(
-            value, requested, include_original_tokens=detail_enabled,
-=======
         include_diagnostics = bool(detail_checker and detail_checker(services_module.CFG, arguments))
         memory_wire = services_module._mcp_task_memory_wire(
             value, requested, include_diagnostics=include_diagnostics,
->>>>>>> origin/feat/git-change-intelligence
         )
         if memory_wire is not None:
             return memory_wire
@@ -622,10 +537,11 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             or (value.get("next_action") == "request_larger_response_budget" and metadata_wire_exceeds_budget)
         )
     ):
+        detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
+        include_budget = bool(detail_checker and detail_checker(services_module.CFG, arguments))
         bounded_error = services_module._mcp_bounded_error(
-            value, requested,
+            value, requested, include_budget=include_budget,
         )
-        print("WIRE_DEBUG", sorted(value), sorted(bounded_error) if isinstance(bounded_error, dict) else type(bounded_error).__name__)
         if bounded_error is not None:
             return bounded_error
 
@@ -652,9 +568,6 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
 
     if (name == "local_ai_coord" and action == "plan_get" and isinstance(value, dict)
             and value.get("success") is True):
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         protected_plan = ("success", "partial", "truncated", "complete", "plan_id", "file_revision", "rel_path", "next_action")
 
         def plan_wire(candidate: dict[str, Any]) -> dict[str, Any]:
@@ -672,25 +585,6 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 if isinstance(plan_id, str) and plan_id:
                     text_result["plan_id"] = plan_id
             wire["content"][0]["text"] = services_module.json_dumps(text_result)
-=======
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-        protected_plan = ("success", "partial", "truncated", "complete", "plan_id", "file_revision", "rel_path")
-
-        def plan_wire(candidate: dict[str, Any]) -> dict[str, Any]:
-            wire = services_module._mcp_wire_view(candidate, structured=True)
-            wire["content"][0]["text"] = services_module.json_dumps({
-                key: candidate[key] for key in ("success", "partial") if key in candidate
-            })
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
             return wire
 
         for inner_limit in dict.fromkeys((requested, max(64, requested - 32), max(64, requested // 2), 64)):
@@ -701,9 +595,6 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             )
             if not isinstance(candidate, dict) or candidate.get("success") is not True:
                 continue
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
             candidate_plan = candidate.get("plan")
             compacted_plan = services_module.copy.deepcopy(candidate_plan)
             restored_spec_paths = []
@@ -725,25 +616,10 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                             restored_spec_paths.append(f"tasks.{task_id}.spec_refs")
             candidate["partial"] = bool(candidate.get("partial")) or candidate.get("plan") != value.get("plan")
             candidate["truncated"] = bool(candidate.get("truncated")) or candidate.get("plan") != value.get("plan")
-=======
-            candidate["partial"] = bool(candidate.get("partial")) or candidate.get("plan") != value.get("plan")
-            candidate["truncated"] = bool(candidate.get("truncated")) or candidate["partial"]
->>>>>>> origin/feat/native-desktop-hub
-=======
-            candidate["partial"] = bool(candidate.get("partial")) or candidate.get("plan") != value.get("plan")
-            candidate["truncated"] = bool(candidate.get("truncated")) or candidate["partial"]
->>>>>>> codex/pr9-v4-snapshot
-=======
-            candidate["partial"] = bool(candidate.get("partial")) or candidate.get("plan") != value.get("plan")
-            candidate["truncated"] = bool(candidate.get("truncated")) or candidate["partial"]
->>>>>>> codex/pr9-v4-completion
             candidate["complete"] = not candidate["partial"]
             candidate["response_budget"] = {
                 "requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens",
             }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
             if (restored_spec_paths and services_module.json_tokens(plan_wire(candidate)) > requested):
                 candidate["plan"] = compacted_plan
                 candidate["partial"] = True
@@ -753,12 +629,6 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                     *(candidate.get("omitted_fields") if isinstance(candidate.get("omitted_fields"), list) else []),
                     *restored_spec_paths,
                 ]))
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
             for _ in range(16):
                 returned = services_module.json_tokens(plan_wire(candidate))
                 candidate["response_budget"]["returned_tokens"] = returned
@@ -1171,10 +1041,10 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             projector = services_module.project_wait_event_response
         else:
             projector = services_module.project_agent_response
-<<<<<<< HEAD
         detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
         detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
-        safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+        if projector is not None:
+            safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
         checkpoint_source = (
             services_module._task_private_state_projection(value)
             if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
@@ -1183,7 +1053,10 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
         if isinstance(safe, dict):
             if isinstance(structured.get("response_budget"), dict):
-                safe["response_budget"] = structured["response_budget"]
+                budget = services_module.copy.deepcopy(structured["response_budget"])
+                if not detail_enabled:
+                    budget.pop("original_tokens", None)
+                safe["response_budget"] = budget
             for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
                 if isinstance(structured.get(field), str):
                     safe[field] = structured[field]
@@ -1191,41 +1064,18 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 items = structured.get(field)
                 if isinstance(items, list) and all(isinstance(item, str) for item in items):
                     safe[field] = items
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-        if projector is not None:
-            detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
-            detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
-            safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
         if name == "local_ai_status" and len(contents) == 1:
             try:
                 text_value = services_module.json.loads(contents[0].text)
             except (AttributeError, TypeError, ValueError):
                 text_value = None
             if isinstance(text_value, dict):
-<<<<<<< HEAD
                 safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
-<<<<<<< HEAD
                 services_module._restore_checkpoint_projection_fields(value, safe_text)
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-                safe_text = projector(text_value, enabled=detail_enabled, extra_fields=projection_extra_fields)
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
                 if isinstance(text_value.get("response_budget"), dict):
                     safe_text["response_budget"] = services_module.copy.deepcopy(text_value["response_budget"])
->>>>>>> codex/pr9-v4-final-publish-20261130
+                    if not detail_enabled:
+                        safe_text["response_budget"].pop("original_tokens", None)
                 if safe_text != text_value:
                     contents = [services_module.mcp_types.TextContent(
                         type="text", text=services_module.json_dumps(safe_text),
@@ -1487,11 +1337,6 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         if recovery is not None:
             return project_early_result(recovery)
     contents, structured = services_module._build_mcp_budget_payload(name, arguments, value)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
     # The generic compactor can create a minimum-budget rejection even from
     # a successful context. Retain the actionable protocol decision at the
     # final boundary, after all compaction, without relying on diagnostics.
@@ -1537,11 +1382,6 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     break
             if services_module.json_tokens(wire) <= requested:
                 return text_content, decision
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
     if (name == "local_ai_artifact" and arguments.get("action") == "source"
             and isinstance(value, dict) and value.get("success") is True
             and isinstance(value.get("text"), str)):
@@ -1561,9 +1401,6 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 "success": False, "status_code": 413, "terminal": True,
                 "retryable": False, "error": "Source identity exceeds response budget",
             }))
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
     if (name == "local_ai_coord" and arguments.get("action") == "context_compile"
             and type(arguments.get("max_response_tokens")) is int
             and arguments["max_response_tokens"] >= 128 and isinstance(value, dict)):
@@ -1620,11 +1457,6 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                         candidate["response_budget"]["returned_tokens"] = returned
                     if services_module.json_tokens(wire) <= requested:
                         return content, candidate
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
     if (name == "local_ai_coord" and arguments.get("action") == "wait_for_event"
             and isinstance(value, dict) and value.get("success") is True):
         try:
@@ -1660,109 +1492,37 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
                          "error": "The first complete pubsub message exceeds response budget; increase max_response_tokens"}
             return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
-<<<<<<< HEAD
-<<<<<<< HEAD
-    if (name == "local_ai_artifact" and arguments.get("action") in {None, "get"}
-            and isinstance(value, dict) and value.get("success") is True
-            and isinstance(value.get("text"), str) and isinstance(structured, dict)
-            and isinstance(structured.get("text"), str)
-            and structured.get("offset") == value.get("offset")
-            and len(structured["text"]) < len(value["text"])
-            and value["text"].startswith(structured["text"])):
-        structured = dict(structured)
-        structured["next_offset"] = structured.get("offset", 0) + len(structured["text"])
-        structured.update(partial=True, truncated=True, complete=False)
-        if "has_more" in structured:
-            structured["has_more"] = True
-        contents = [services_module.mcp_types.TextContent(
-            type="text", text=services_module.json_dumps(structured),
-        )]
-<<<<<<< HEAD
-    if (name == "local_ai_artifact" and arguments.get("action") == "get"
-            and isinstance(value, dict) and value.get("success") is True
-            and isinstance(value.get("text"), str) and isinstance(structured, dict)
-            and isinstance(structured.get("text"), str)
-            and structured.get("offset") == value.get("offset")
-            and len(structured["text"]) < len(value["text"])
-            and value["text"].startswith(structured["text"])):
-        structured = dict(structured)
-        structured["next_offset"] = structured.get("offset", 0) + len(structured["text"])
-        structured.update(partial=True, truncated=True, complete=False)
-        if "has_more" in structured:
-            structured["has_more"] = True
-        contents = [services_module.mcp_types.TextContent(
-            type="text", text=services_module.json_dumps(structured),
-        )]
-    if (name == "local_ai_artifact" and arguments.get("action") == "get"
-            and isinstance(value, dict) and value.get("success") is True
-            and isinstance(value.get("text"), str) and isinstance(structured, dict)
-            and isinstance(structured.get("text"), str)
-            and structured.get("offset") == value.get("offset")
-            and len(structured["text"]) < len(value["text"])
-            and value["text"].startswith(structured["text"])):
-        structured = dict(structured)
-        structured["next_offset"] = structured.get("offset", 0) + len(structured["text"])
-        structured.update(partial=True, truncated=True, complete=False)
-        if "has_more" in structured:
-            structured["has_more"] = True
-        contents = [services_module.mcp_types.TextContent(
-            type="text", text=services_module.json_dumps(structured),
-        )]
-    if (name == "local_ai_artifact" and arguments.get("action") == "get"
-            and isinstance(value, dict) and value.get("success") is True
-            and isinstance(value.get("text"), str)
-            and (not isinstance(structured, dict)
-                 or structured.get("offset") != value.get("offset")
-                 or not isinstance(structured.get("text"), str)
-                 or not value["text"].startswith(structured["text"])
-                 or (structured.get("text") == value["text"] and structured.get("next_offset") != value.get("next_offset"))
-                 or (structured.get("text") != value["text"]
-                     and structured.get("next_offset") != structured.get("offset", 0) + len(structured["text"])) )):
-        partial_page = artifact_page_prefix()
-        if partial_page is not None:
-            return partial_page
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    artifact_fields = (
-        ("text", "offset", "next_offset")
-        if isinstance(value, dict) and isinstance(value.get("text"), str)
-        else ("slices", "truncated", "budget_limited")
-        if isinstance(value, dict) and isinstance(value.get("slices"), list)
-        else ()
-    )
-    if (name == "local_ai_artifact" and arguments.get("action") in {None, "get", "slice"}
-            and isinstance(value, dict) and value.get("success") is True and artifact_fields
-            and (not isinstance(structured, dict)
-                 or any(structured.get(key) != value.get(key) for key in artifact_fields))):
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-        rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
-                     "error": "Artifact page could not be serialized as an exact bounded prefix",
-                     "artifact_id": value.get("artifact_id", "")}
-        return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
-=======
-    if (name == "local_ai_artifact" and arguments.get("action") in {None, "get", "slice"}
+    artifact_action = str(arguments.get("action") or "get").lower()
+    if (name == "local_ai_artifact" and artifact_action in {"get", "slice"}
             and isinstance(value, dict) and value.get("success") is True):
         if isinstance(value.get("text"), str):
-            text_is_exact = (
-                isinstance(structured, dict)
-                and structured.get("text") == value.get("text")
-                and structured.get("offset") == value.get("offset")
-                and structured.get("next_offset") == value.get("next_offset")
+            def exact_or_partial(candidate: Any) -> bool:
+                if not isinstance(candidate, dict) or not isinstance(candidate.get("text"), str):
+                    return False
+                exact = (
+                    candidate["text"] == value["text"]
+                    and candidate.get("offset") == value.get("offset")
+                    and candidate.get("next_offset") == value.get("next_offset")
+                )
+                partial = (
+                    candidate.get("partial") is True and candidate.get("truncated") is True
+                    and candidate.get("complete") is False
+                    and value["text"].startswith(candidate["text"])
+                    and candidate.get("offset") == value.get("offset")
+                    and candidate.get("next_offset") == candidate.get("offset", 0) + len(candidate["text"])
+                )
+                return exact or partial
+
+            try:
+                text_value = services_module.json.loads(contents[0].text) if len(contents) == 1 else None
+            except (AttributeError, TypeError, ValueError):
+                text_value = None
+            mirrored = (
+                isinstance(structured, dict) and isinstance(text_value, dict)
+                and all(structured.get(key) == text_value.get(key)
+                        for key in ("text", "offset", "next_offset", "partial", "truncated", "complete"))
             )
-            text_is_valid_partial = (
-                isinstance(structured, dict) and structured.get("partial") is True
-                and structured.get("truncated") is True and structured.get("complete") is False
-                and isinstance(structured.get("text"), str)
-                and value["text"].startswith(structured["text"])
-                and structured.get("offset") == value.get("offset")
-                and structured.get("next_offset") == structured.get("offset", 0) + len(structured["text"])
-            )
-            if not (text_is_exact or text_is_valid_partial):
+            if not (exact_or_partial(structured) and exact_or_partial(text_value) and mirrored):
                 partial_page = artifact_page_prefix()
                 if partial_page is not None:
                     return partial_page
@@ -1771,9 +1531,14 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                              "artifact_id": value.get("artifact_id", "")}
                 return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
         elif isinstance(value.get("slices"), list):
-            if not isinstance(structured, dict) or any(
-                structured.get(key) != value.get(key) for key in ("slices", "truncated", "budget_limited")
-            ):
+            fields = ("slices", "truncated", "budget_limited")
+            try:
+                text_value = services_module.json.loads(contents[0].text) if len(contents) == 1 else None
+            except (AttributeError, TypeError, ValueError):
+                text_value = None
+            if (not isinstance(structured, dict) or not isinstance(text_value, dict)
+                    or any(candidate.get(key) != value.get(key)
+                           for candidate in (structured, text_value) for key in fields)):
                 rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
                              "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
                              "artifact_id": value.get("artifact_id", "")}
@@ -1783,28 +1548,6 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                          "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
                          "artifact_id": value.get("artifact_id", "")}
             return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
->>>>>>> origin/feat/native-desktop-hub
-=======
-    artifact_action = str(arguments.get("action") or "get").lower()
-    artifact_page_fields = (
-        ("slices", "truncated", "budget_limited")
-        if isinstance(arguments.get("slices"), list)
-        else ("text", "offset", "next_offset")
-    )
-    if (name == "local_ai_artifact" and artifact_action in {"get", "slice"}
-            and isinstance(value, dict) and value.get("success") is True):
-        try:
-            text_value = services_module.json.loads(contents[0].text) if len(contents) == 1 else None
-        except (AttributeError, TypeError, ValueError):
-            text_value = None
-        if (not isinstance(structured, dict) or not isinstance(text_value, dict)
-                or any(candidate.get(key) != value.get(key)
-                       for candidate in (structured, text_value) for key in artifact_page_fields)):
-            rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
-                         "error": "Reduce the artifact page or increase max_response_tokens: exact page exceeds response budget",
-                         "artifact_id": value.get("artifact_id", "")}
-            return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
->>>>>>> origin/feat/git-change-intelligence
     if name == "local_ai_task" and arguments.get("action") == "batch" and isinstance(value, dict):
         original_items = value.get("results")
         returned_items = structured.get("results") if isinstance(structured, dict) else None
@@ -1835,43 +1578,28 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 )
     if not isinstance(structured, dict):
         return contents, structured
+    is_task_response = name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
     projector = (services_module.project_status_response if name == "local_ai_status"
                  else services_module.project_pubsub_poll_response if name == "local_ai_coord" and arguments.get("action") == "pubsub_poll"
                  else services_module.project_wait_event_response if name == "local_ai_coord" and arguments.get("action") == "wait_for_event"
                  else services_module.project_agent_response)
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
-    # Full telemetry capture is internal. It must not enable diagnostics on
-    # ordinary MCP responses; only explicit agent-output diagnostics do that.
-<<<<<<< HEAD
-    safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
-<<<<<<< HEAD
+    safe = (
+        services_module._task_private_state_projection(structured)
+        if is_task_response
+        else projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+    )
     checkpoint_source = (
-        services_module._task_private_state_projection(value)
-        if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
-        else value
+        services_module._task_private_state_projection(value) if is_task_response else value
     )
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     if isinstance(safe, dict):
         if isinstance(structured.get("response_budget"), dict):
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            budget = dict(structured["response_budget"])
-            if not detail_enabled and not (
-                name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
-            ):
+            budget = services_module.copy.deepcopy(structured["response_budget"])
+            if not detail_enabled:
                 budget.pop("original_tokens", None)
             safe["response_budget"] = budget
-=======
-            safe["response_budget"] = structured["response_budget"]
->>>>>>> origin/feat/native-desktop-hub
-=======
-            safe["response_budget"] = structured["response_budget"]
->>>>>>> codex/pr9-v4-snapshot
-=======
-            safe["response_budget"] = structured["response_budget"]
->>>>>>> codex/pr9-v4-completion
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             if isinstance(structured.get(field), str):
                 safe[field] = structured[field]
@@ -1879,59 +1607,37 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             items = structured.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
                 safe[field] = items
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    safe = (
-        services_module._task_private_state_projection(structured)
-        if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
-        else projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
-    )
-    if isinstance(safe, dict):
         if name == "local_ai_task" and arguments.get("action") == "hardware_benchmark":
             safe.update({
                 key: structured[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
                 if key in structured
             })
-            if "response_budget" in structured:
-                safe["response_budget"] = structured["response_budget"]
         compact_response = str(arguments.get("response_profile") or "").strip().lower() == "compact"
         if (not compact_response and safe.get("success") is False
                 and isinstance(structured.get("request_id"), str)):
             safe["request_id"] = structured["request_id"][:160]
-        # Explicitly requested budgets are public accounting. The original
-        # wire already fit; restoring the measured metadata cannot enlarge it.
         if (type(arguments.get("max_response_tokens")) is int
-                and arguments["max_response_tokens"] >= 128
-                and not compact_response
+                and arguments["max_response_tokens"] >= 128 and not compact_response
                 and isinstance(structured.get("response_budget"), dict)):
-            safe["response_budget"] = services_module.copy.deepcopy(structured["response_budget"])
-        if (arguments.get("action") == "context_compile" and name == "local_ai_coord"
+            budget = services_module.copy.deepcopy(structured["response_budget"])
+            if not detail_enabled:
+                budget.pop("original_tokens", None)
+            safe["response_budget"] = budget
+        if (name == "local_ai_coord" and arguments.get("action") == "context_compile"
                 and type(arguments.get("max_response_tokens")) is int
                 and arguments["max_response_tokens"] > 0
                 and isinstance(structured.get("response_budget"), dict)):
-            safe["response_budget"] = services_module.copy.deepcopy(structured["response_budget"])
+            budget = services_module.copy.deepcopy(structured["response_budget"])
+            if not detail_enabled:
+                budget.pop("original_tokens", None)
+            safe["response_budget"] = budget
             for key in ("next_action", "task_context_artifact_id"):
                 if isinstance(structured.get(key), str):
                     safe[key] = structured[key]
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
-    if isinstance(structured.get("response_budget"), dict):
-        safe["response_budget"] = services_module.copy.deepcopy(structured["response_budget"])
-    if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
-        services_module._restore_checkpoint_projection_fields(value, safe)
->>>>>>> codex/pr9-v4-final-publish-20261130
-    if safe == structured:
-=======
     if safe == structured and not (
-        arguments.get("action") == "context" and isinstance(safe.get("response_budget"), dict)
+        arguments.get("action") == "context" and isinstance(safe, dict)
+        and isinstance(safe.get("response_budget"), dict)
     ):
->>>>>>> origin/feat/native-desktop-hub
         return contents, structured
     try:
         mirror = len(contents) == 1 and services_module.json.loads(contents[0].text) == structured
@@ -1944,12 +1650,11 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             text_value = None
         if isinstance(text_value, dict):
             safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
-<<<<<<< HEAD
-            services_module._restore_checkpoint_projection_fields(value, safe_text)
-=======
             if isinstance(text_value.get("response_budget"), dict):
-                safe_text["response_budget"] = services_module.copy.deepcopy(text_value["response_budget"])
->>>>>>> codex/pr9-v4-final-publish-20261130
+                budget = services_module.copy.deepcopy(text_value["response_budget"])
+                if not detail_enabled:
+                    budget.pop("original_tokens", None)
+                safe_text["response_budget"] = budget
             if safe_text != text_value:
                 contents = [services_module.mcp_types.TextContent(
                     type="text", text=services_module.json_dumps(safe_text),
@@ -1995,27 +1700,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     services_module = _get_services_module()
     call_started = time.monotonic()
     arguments = dict(arguments)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     # Normalize free-form argument strings, but preserve exact file content.
     for k, v in list(arguments.items()):
         if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
-=======
-    # Preserve exact file content; canonicalize other MCP strings at the boundary.
-    for k, v in list(arguments.items()):
-        if isinstance(v, str) and k != "spec_content":
->>>>>>> origin/feat/native-desktop-hub
-=======
-    # Normalize free-form argument strings, but preserve exact file content.
-    for k, v in list(arguments.items()):
-        if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
->>>>>>> codex/pr9-v4-snapshot
-=======
-    # Normalize free-form argument strings, but preserve exact file content.
-    for k, v in list(arguments.items()):
-        if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
->>>>>>> codex/pr9-v4-clean-publish
             arguments[k] = v.strip()
     # Resolve relative roots gracefully to avoid artificial 'must be absolute' rejections
     if "root" in arguments and isinstance(arguments["root"], str):
@@ -2211,32 +1898,18 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
         output_error = services_module.validate_operation_output(name, action, raw)
         if output_error is not None:
             payload = {
-                "success": False, "status_code": 500,
+                "success": False, "status_code": (
+                    502 if name == "local_ai_repo" and action == "code_index" else 500
+                ),
                 "terminal": True, "retryable": False,
                 "error": f"MCP output contract failed: {output_error}",
             }
-<<<<<<< HEAD
-<<<<<<< HEAD
-            # Keep validated correlation metadata for diagnostic-mode callers.
-            # Do not echo malformed output or fabricate a request identity.
+            # Keep a safe correlation ID on failures; never echo malformed output.
             request_id = raw.get("request_id") if isinstance(raw, dict) else None
-            if isinstance(request_id, str) and 0 < len(request_id) <= 200 and not any(
-                ord(char) < 32 or ord(char) == 127 for char in request_id
+            if isinstance(request_id, str) and 0 < len(request_id) <= 160 and all(
+                32 <= ord(char) < 127 for char in request_id
             ):
                 payload["request_id"] = request_id
-=======
-            if isinstance(raw, dict) and isinstance(raw.get("request_id"), str):
-                payload["request_id"] = raw["request_id"][:160]
->>>>>>> origin/feat/git-change-intelligence
-=======
-            # Preserve a validated correlation identifier without forwarding
-            # any other fields from a malformed tool response.
-            if isinstance(raw, dict):
-                request_id = raw.get("request_id")
-                if (isinstance(request_id, str) and 0 < len(request_id) <= 160
-                        and all(32 <= ord(char) < 127 for char in request_id)):
-                    payload["request_id"] = request_id
->>>>>>> origin/feat/verified-execution-engine
             return finalize(services_module._mcp_budget_payload(name, arguments, payload), account_unwrapped_error=True)
         if isinstance(raw, (dict, list)):
             return finalize(services_module._mcp_budget_payload(name, arguments, raw))

@@ -22,10 +22,7 @@ def test_prompt_role_matrix_matches_hardware_profiles() -> None:
         "integrated": ("qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:3b", "qwen3-vl:4b"),
         "low": ("qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:3b", "qwen3-vl:4b"),
         "balanced": ("qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen2.5-coder:7b", "minicpm-v:8b"),
-<<<<<<< HEAD
-=======
         "medium": ("qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen3.5:9b", "minicpm-v:8b"),
->>>>>>> origin/feat/git-change-intelligence
         "high": ("qwen2.5-coder:3b-instruct-q4_K_M", "qwen2.5-coder:7b-instruct-q4_K_M", "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M", "qwen3.5:9b-q4_K_M", "minicpm-v:8b"),
         "max": ("qwen2.5-coder:7b-instruct-q4_K_M", "qwen2.5-coder:7b-instruct-q4_K_M", "qwen2.5-coder:14b-instruct-q4_K_M", "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M", "minicpm-v:8b"),
     }

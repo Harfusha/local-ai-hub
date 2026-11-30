@@ -116,13 +116,10 @@ class HTTPPostRoutesMixin:
             return
         if not self._require_authorized():
             return
-<<<<<<< HEAD
         if path == "/api/updates":
             self._handle_desktop_updates(mutate=True)
-=======
         if path == "/api/managed-updates":
             self._handle_managed_updates(mutate=True)
->>>>>>> origin/feat/verified-execution-engine
             return
         early_mode_rejection = None
         if path != "/api/context/pack":
@@ -271,28 +268,19 @@ class HTTPPostRoutesMixin:
         root_scoped_repo_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
             "/api/repo/state", "/api/repo/hotspots",
-<<<<<<< HEAD
             "/api/hotspots", "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
-            "/api/repo/topology", "/api/test_matrix",
-=======
-            "/api/repo/generate_tests_for_diff", "/api/repo/affected_tests",
             "/api/repo/topology", "/api/git/synthesize_commit", "/api/test_matrix",
->>>>>>> origin/feat/verified-execution-engine
             "/api/security_audit", "/api/code-intelligence/query",
             "/api/code-intelligence/reset", "/api/repo/dead_code",
             "/api/symbol_callgraph",
             "/api/repo/call_graph_diff", "/api/bundle/export",
-<<<<<<< HEAD
             "/api/reachability_dead_code", "/api/mutation_test",
             "/api/type_stubs", "/api/synthesize_rules",
             "/api/code_invariants", "/api/generate_dataset", "/api/callers",
             "/api/secret_scan", "/api/schema_inspect", "/api/explain_query",
             "/api/env_compat", "/api/worktree_lease", "/api/worktree_release",
             "/api/worktree_prune", "/api/lint_fix",
-=======
-            "/api/lint_fix",
->>>>>>> origin/feat/verified-execution-engine
             "/api/rag/index", "/api/rag/search", "/api/rag/docset/index",
             "/api/rag/ingest_document", "/api/rag/ingest_diagram",
         }
@@ -546,8 +534,6 @@ class HTTPPostRoutesMixin:
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
-<<<<<<< HEAD
-=======
             if 'post_git_synthesize_commit_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 hint = str(payload.get("hint", ""))
@@ -557,7 +543,6 @@ class HTTPPostRoutesMixin:
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
->>>>>>> origin/feat/verified-execution-engine
             if 'post_affected_tests_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 paths = payload.get("paths")
@@ -827,28 +812,14 @@ class HTTPPostRoutesMixin:
             if 'post_repo_knowledge_manage_1' in post_route_ids:
                 from .repo_knowledge_management import manage_repository_knowledge
                 def knowledge_operator_write() -> bool:
-<<<<<<< HEAD
-<<<<<<< HEAD
-                    # Native-owner trust requires loopback and the desktop client marker.
-                    return (
-                        getattr(self, "_authorization_actor", "") == "local"
-                        and self.headers.get("X-LocalAI-Client", "") == "desktop"
-                        and not self.headers.get("Origin")
-                        and not any(self.headers.get(name) for name in (
-                            "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
-=======
-                    # Native desktop mutations must not arrive with browser-origin headers.
+                    # Native desktop writes must not carry browser-origin headers.
                     return (
                         getattr(self, "_authorization_actor", "") == "local"
                         and self.headers.get("X-LocalAI-Client", "") == "desktop"
                         and not any(self.headers.get(name, "") for name in (
                             "Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
->>>>>>> origin/feat/git-change-intelligence
                         ))
                     )
-=======
-                    return getattr(self, "_authorization_actor", "") == "local"
->>>>>>> origin/feat/verified-execution-engine
                 result = manage_repository_knowledge(
                     services_module.APP.config, payload, authorize_operator_write=knowledge_operator_write,
                     task_store=getattr(services_module.APP, "agent_tasks", None),
@@ -1122,13 +1093,10 @@ class HTTPPostRoutesMixin:
                 self._send(200, result); return
             if 'post_task_automation_1' in post_route_ids:
                 self._handle_task_automation(payload); return
-<<<<<<< HEAD
-=======
             if 'post_repo_split_changes_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 paths = payload.get("changed_files")
                 self._send(200, services_module.APP.services.split_changes(root, paths)); return
->>>>>>> origin/feat/verified-execution-engine
             if 'post_repo_synthesize_rules_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 10))

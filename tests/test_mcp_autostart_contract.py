@@ -96,19 +96,8 @@ def test_daemon_off_concurrent_mcp_clients_share_cold_start(tmp_path, monkeypatc
     state_dir = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "[local_ai_hub]\nconfig_schema_version=1\n\n"
-        + "[server]\nport=39123\nstate_dir='" + state_dir.as_posix() + "'\n"
-=======
-        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
         "[server]\nport=39123\nstate_dir='" + state_dir.as_posix() + "'\n"
->>>>>>> origin/feat/verified-execution-engine
         "[client]\nmax_request_timeout_seconds=5\n",
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=39123\nstate_dir='" + state_dir.as_posix() + "'\n"
-        "[client]\nmax_request_timeout_seconds=5\n"),
->>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     clients = [HubClient(config_path=str(config)), HubClient(config_path=str(config))]
@@ -172,19 +161,8 @@ def test_daemon_off_start_timeout_is_bounded_and_retains_cooldown_lock(tmp_path,
     state_dir = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "[local_ai_hub]\nconfig_schema_version=1\n\n"
-        + "[server]\nport=39124\nstate_dir='" + state_dir.as_posix() + "'\n"
-=======
-        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
         "[server]\nport=39124\nstate_dir='" + state_dir.as_posix() + "'\n"
->>>>>>> origin/feat/verified-execution-engine
         "[client]\nmax_request_timeout_seconds=5\n",
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=39124\nstate_dir='" + state_dir.as_posix() + "'\n"
-        "[client]\nmax_request_timeout_seconds=5\n"),
->>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config))

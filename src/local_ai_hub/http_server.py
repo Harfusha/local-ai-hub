@@ -337,15 +337,7 @@ _GAMING_DRAIN_TIMEOUT_SECONDS = 4.5
 
 
 # Monitoring/control reads must never appear as workload. Keep this hard safety set
-<<<<<<< HEAD
-<<<<<<< HEAD
-# independent of user config so a UI refresh cannot create immortal active jobs.
-=======
-# independent of user config so a desktop status refresh cannot create immortal active jobs.
->>>>>>> origin/feat/git-change-intelligence
-=======
-# independent of user config so repeated status reads cannot create immortal active jobs.
->>>>>>> origin/feat/verified-execution-engine
+# independent of user config so UI and status refreshes cannot create immortal active jobs.
 MONITOR_PATHS = {
     "/health", "/ready", "/api/live", "/api/live/status",
     "/api/status", "/api/mode", "/api/capabilities", "/api/metrics", "/api/adoption",
@@ -513,10 +505,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             return "maintenance"
         return {
             "/api/admin/mode": "mode.control",
-<<<<<<< HEAD
-=======
             "/api/managed-updates": "maintenance",
->>>>>>> origin/feat/verified-execution-engine
             "/api/bundle/import": "bundle.import",
             "/api/config": "config.write",
             "/api/config/update": "config.write",
@@ -555,12 +544,8 @@ def _apply_live_debug_trace_toggle(app: Any, settings: dict[str, Any]) -> bool:
         return False
     store.enabled = enabled
 
-<<<<<<< HEAD
-    # Desktop status is cached for a short interval. Keep its copy of the
-=======
-    # Operator status is cached for a short interval. Keep its copy of the
->>>>>>> origin/feat/verified-execution-engine
-    # live switch coherent so the post-update poll cannot immediately redraw
+    # Desktop and operator status caches are short-lived. Keep both coherent
+    # with the live switch so the post-update poll cannot immediately redraw
     # the old value over the server-confirmed setting.
     status_cache = getattr(app, "_live_status_cache", None)
     status_lock = getattr(app, "_live_status_lock", None)

@@ -540,13 +540,7 @@ def test_sync_antigravity_hooks_json_preserves_custom_and_is_idempotent(tmp_path
         assert 'case "${1-}" in' in runner_text
         assert "PreToolUse)" in runner_text
         assert "printf '{}\\n'" in runner_text
-<<<<<<< HEAD
-<<<<<<< HEAD
         assert 'printf \'{"decision":"allow"}\\n\'' in runner_text
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
     hub_hook = data["local-ai-hub"]
     assert hub_hook["enabled"] is True
     assert "PreInvocation" not in hub_hook
@@ -704,7 +698,6 @@ def test_remove_duplicate_antigravity_hooks_removes_only_exact_generated_group(t
     import os
     runner = "local-ai-hook.cmd" if os.name == "nt" else "./local-ai-hook.sh"
     hooks_file = tmp_path / "hooks.json"
-<<<<<<< HEAD
     runner = "local-ai-hook.cmd" if os.name == "nt" else "./local-ai-hook.sh"
     matcher = "edit_file|write_file" if legacy else (
         "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content"
@@ -734,29 +727,6 @@ def test_remove_duplicate_antigravity_hooks_removes_only_exact_generated_group(t
     assert json.loads(hooks_file.read_text(encoding="utf-8"))["local-ai-hub"] == hook
     hook["SessionStart"][0]["timeout"] = 10
     hooks_file.write_text(json.dumps({"custom": custom, "local-ai-hub": hook}), encoding="utf-8")
-=======
-    hooks_file.write_text(json.dumps({
-        "custom": {"enabled": True, "PreInvocation": []},
-        "local-ai-hub": {
-            "enabled": True,
-            "SessionStart": [{
-                "type": "command", "command": f"{runner} SessionStart", "timeout": 10,
-            }],
-            "PreToolUse": [{
-                "matcher": "read_file|run_command",
-                "hooks": [{
-                    "type": "command", "command": f"{runner} PreToolUse", "timeout": 15,
-                }],
-            }],
-            "PostToolUse": [{
-                "matcher": "edit_file|write_file",
-                "hooks": [{
-                    "type": "command", "command": f"{runner} PostToolUse", "timeout": 15,
-                }],
-            }],
-        },
-    }), encoding="utf-8")
->>>>>>> origin/feat/git-change-intelligence
 
     assert setup._remove_duplicate_antigravity_hooks(hooks_file, False) is True
     data = json.loads(hooks_file.read_text(encoding="utf-8"))

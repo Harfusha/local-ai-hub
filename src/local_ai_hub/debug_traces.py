@@ -138,15 +138,7 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 
 
 class DebugTraceStore:
-<<<<<<< HEAD
-<<<<<<< HEAD
-    """Bounded, desktop-only execution traces kept apart from telemetry."""
-=======
-    """Bounded operator-only execution traces kept apart from telemetry."""
->>>>>>> origin/feat/git-change-intelligence
-=======
-    """Bounded execution traces kept apart from aggregate telemetry."""
->>>>>>> origin/feat/verified-execution-engine
+    """Bounded desktop/operator traces kept apart from aggregate telemetry."""
 
     TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
     JSON_FIELDS = {"request", "effective_payload", "response"}

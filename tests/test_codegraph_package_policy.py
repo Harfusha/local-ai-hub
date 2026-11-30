@@ -77,13 +77,9 @@ def test_runtime_has_no_managed_codegraph_or_kuzu_references():
             ROOT / "src" / "local_ai_hub" / "repo_tools_constants.py",
             ROOT / "src" / "local_ai_hub" / "repo_tools_inventory.py",
         }:
-<<<<<<< HEAD
             assert '".codegraphcontext"' in content
-            content = content.replace('".codegraphcontext"', "")
-=======
             assert content.count(".codegraphcontext") == 1
-            content = content.replace(".codegraphcontext", "", 1)
->>>>>>> origin/feat/git-change-intelligence
+            content = content.replace('".codegraphcontext"', "")
         if "codegraph" in content or "kuzu" in content:
             offenders.append(str(path.relative_to(ROOT)))
 

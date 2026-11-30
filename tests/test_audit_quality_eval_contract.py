@@ -88,11 +88,7 @@ def test_derivative_requires_all_architecture_captures_and_preserves_query_targe
     assert evaluator.ARCHITECTURE_TARGETS["mcp-architecture"][0] == ("_classify_mcp_operation",)
 
 
-<<<<<<< HEAD
-def test_current_contract_binds_explicit_test_target_and_mcp_recall_k():
-=======
 def test_v3_contract_binds_current_explicit_test_target_and_mcp_entrypoints():
->>>>>>> origin/feat/git-change-intelligence
     contract = evaluator.goldset_contract()
     by_case = {row["case"]: row for row in contract}
     assert evaluator.GOLDSET_VERSION == 3

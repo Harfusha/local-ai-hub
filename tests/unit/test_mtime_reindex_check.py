@@ -6,15 +6,7 @@ from pathlib import Path
 
 import pytest
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-import local_ai_hub.repo_tools as repo_tools_module
 import local_ai_hub.repo_tools_inventory as repo_tools_inventory_module
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
-import local_ai_hub.repo_tools_inventory as repo_tools_inventory_module
->>>>>>> origin/feat/verified-execution-engine
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.repo_tools import RepositoryTools
 
@@ -66,15 +58,7 @@ def _track_snapshot_work(monkeypatch, payloads: dict[Path, bytes]) -> dict[Path,
             return CountingReader(reader, resolved)
         return reader
 
-<<<<<<< HEAD
-<<<<<<< HEAD
     real_sha256 = repo_tools_inventory_module.hashlib.sha256
-=======
-    real_sha256 = hashlib.sha256
->>>>>>> origin/feat/git-change-intelligence
-=======
-    real_sha256 = repo_tools_inventory_module.hashlib.sha256
->>>>>>> origin/feat/verified-execution-engine
 
     def tracked_sha256(data=b"", *args, **kwargs):
         for path, payload in targets.items():
@@ -84,15 +68,7 @@ def _track_snapshot_work(monkeypatch, payloads: dict[Path, bytes]) -> dict[Path,
         return real_sha256(data, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", tracked_open)
-<<<<<<< HEAD
-<<<<<<< HEAD
     monkeypatch.setattr(repo_tools_inventory_module.hashlib, "sha256", tracked_sha256)
-=======
-    monkeypatch.setattr(hashlib, "sha256", tracked_sha256)
->>>>>>> origin/feat/git-change-intelligence
-=======
-    monkeypatch.setattr(repo_tools_inventory_module.hashlib, "sha256", tracked_sha256)
->>>>>>> origin/feat/verified-execution-engine
     return work
 
 

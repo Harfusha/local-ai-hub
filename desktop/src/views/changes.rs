@@ -1,0 +1,913 @@
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+#[derive(Clone, Default)]
+struct CommitStepUi {
+    paths: Vec<String>,
+    hunks: BTreeMap<String, Vec<String>>,
+    message: String,
+}
+
+pub(crate) struct State {
+    change_offset: i64,
+    change_mode: String,
+    change_base: String,
+    change_head: String,
+    change_expected: String,
+    selected_change_paths: BTreeSet<String>,
+    change_path_catalog: BTreeMap<String, String>,
+    change_catalog_revision: String,
+    change_stage_hunks: BTreeMap<String, BTreeSet<String>>,
+    change_revision: String,
+    change_tree: String,
+    change_mixed: bool,
+    change_operation: String,
+    selected_annotation_atoms: BTreeSet<String>,
+    change_annotation_actor: String,
+    change_annotation_task: String,
+    change_annotation_status: String,
+    change_sequence_steps: Vec<CommitStepUi>,
+    change_staged_hunk_catalog: BTreeMap<String, Vec<String>>,
+    change_unstaged_hunk_catalog: BTreeMap<String, Vec<String>>,
+    change_verification_environment: String,
+    change_verification_commands: Vec<Vec<String>>,
+    change_preview_digest: String,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            change_offset: 0,
+            change_mode: "summary".into(),
+            change_base: String::new(),
+            change_head: "HEAD".into(),
+            change_expected: String::new(),
+            selected_change_paths: BTreeSet::new(),
+            change_path_catalog: BTreeMap::new(),
+            change_catalog_revision: String::new(),
+            change_stage_hunks: BTreeMap::new(),
+            change_revision: String::new(),
+            change_tree: String::new(),
+            change_mixed: false,
+            change_operation: String::new(),
+            selected_annotation_atoms: BTreeSet::new(),
+            change_annotation_actor: String::new(),
+            change_annotation_task: String::new(),
+            change_annotation_status: "reviewed".into(),
+            change_sequence_steps: Vec::new(),
+            change_staged_hunk_catalog: BTreeMap::new(),
+            change_unstaged_hunk_catalog: BTreeMap::new(),
+            change_verification_environment: String::new(),
+            change_verification_commands: Vec::new(),
+            change_preview_digest: String::new(),
+        }
+    }
+}
+
+impl State {
+    pub(crate) fn has_draft(&self) -> bool {
+        self.change_mode != "summary"
+            || self.change_base != ""
+            || self.change_head != "HEAD"
+            || self.change_mixed
+            || !self.change_operation.is_empty()
+            || !self.selected_change_paths.is_empty()
+            || !self.change_stage_hunks.is_empty()
+            || !self.selected_annotation_atoms.is_empty()
+            || !self.change_annotation_actor.is_empty()
+            || !self.change_annotation_task.is_empty()
+            || self.change_annotation_status != "reviewed"
+            || !self.change_sequence_steps.is_empty()
+            || !self.change_verification_environment.is_empty()
+            || !self.change_verification_commands.is_empty()
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.change_base.len()
+            + self.change_head.len()
+            + self.change_expected.len()
+            + self.change_mode.len()
+            + self.change_operation.len()
+            + self.change_revision.len()
+            + self.change_tree.len()
+            + self.change_catalog_revision.len()
+            + self.change_annotation_actor.len()
+            + self.change_annotation_task.len()
+            + self.change_annotation_status.len()
+            + self.change_verification_environment.len()
+            + self.change_preview_digest.len()
+            + self
+                .change_path_catalog
+                .iter()
+                .map(|(path, status)| path.len() + status.len())
+                .sum::<usize>()
+            + self
+                .change_staged_hunk_catalog
+                .iter()
+                .chain(&self.change_unstaged_hunk_catalog)
+                .map(|(path, ids)| path.len() + ids.iter().map(String::len).sum::<usize>())
+                .sum::<usize>()
+            + self
+                .change_stage_hunks
+                .iter()
+                .map(|(path, ids)| path.len() + ids.iter().map(String::len).sum::<usize>())
+                .sum::<usize>()
+            + self
+                .selected_change_paths
+                .iter()
+                .chain(&self.selected_annotation_atoms)
+                .map(String::len)
+                .sum::<usize>()
+            + self
+                .change_sequence_steps
+                .iter()
+                .map(|step| {
+                    step.message.len()
+                        + step.paths.iter().map(String::len).sum::<usize>()
+                        + step
+                            .hunks
+                            .iter()
+                            .map(|(path, ids)| {
+                                path.len() + ids.iter().map(String::len).sum::<usize>()
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+            + self
+                .change_verification_commands
+                .iter()
+                .flatten()
+                .map(String::len)
+                .sum::<usize>()
+    }
+
+    pub(crate) fn observe(&mut self, label: &str, value: &Value) {
+        if label == "Changes & commits" {
+            if let Some(revision) = value["observed_change_set_id"].as_str() {
+                if self.change_catalog_revision != revision {
+                    self.change_path_catalog.clear();
+                    self.change_staged_hunk_catalog.clear();
+                    self.change_unstaged_hunk_catalog.clear();
+                    self.selected_change_paths.clear();
+                    self.change_stage_hunks.clear();
+                    self.selected_annotation_atoms.clear();
+                    self.change_sequence_steps.clear();
+                    self.change_preview_digest.clear();
+                    self.change_tree = value["prospective_index_tree_oid"]
+                        .as_str()
+                        .or_else(|| {
+                            value
+                                .pointer("/git_snapshot_metadata/index_tree_oid")
+                                .and_then(Value::as_str)
+                        })
+                        .unwrap_or("")
+                        .into();
+                }
+                self.change_catalog_revision = revision.into();
+                self.change_revision = revision.into();
+                if self.change_mode == "details" {
+                    self.change_path_catalog.extend(change_path_catalog(value));
+                    self.change_staged_hunk_catalog
+                        .extend(hunk_catalog(value, "staged"));
+                    self.change_unstaged_hunk_catalog
+                        .extend(hunk_catalog(value, "unstaged"));
+                }
+            }
+        } else if label == "Stage preview" && value["success"] == true {
+            self.change_tree = value["prospective_tree_oid"].as_str().unwrap_or("").into();
+        }
+        if let Some(digest) = value["preview_digest"].as_str() {
+            self.change_preview_digest = digest.into();
+        }
+    }
+
+    pub(crate) fn request(&self, root: &str, path: &str) -> Value {
+        request(
+            "change_plan",
+            json!({
+                "root": root, "mode": self.change_mode, "base": self.change_base,
+                "head": self.change_head, "path": path, "offset": self.change_offset,
+                "expected_revision": self.change_expected,
+            }),
+        )
+    }
+
+    pub(crate) fn confirmed(&mut self, label: &str) {
+        invalidate_commit_preview_for_operation(&mut self.change_preview_digest, label);
+    }
+}
+
+fn sequence_steps(value: &Value) -> Vec<CommitStepUi> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| {
+            let paths = step
+                .get("paths")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let hunks = step
+                .get("hunks")
+                .and_then(Value::as_object)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|(path, ids)| {
+                            (
+                                path.clone(),
+                                ids.as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(CommitStepUi {
+                paths,
+                hunks,
+                message: step.get("message")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+fn change_path_catalog(value: &Value) -> BTreeMap<String, String> {
+    let mut paths = BTreeMap::new();
+    for group in value["clusters"].as_array().into_iter().flatten() {
+        for change in group["changes"].as_array().into_iter().flatten() {
+            if let (Some(path), Some(status)) = (change["path"].as_str(), change["status"].as_str())
+            {
+                paths.insert(path.to_owned(), status.to_owned());
+            }
+        }
+    }
+    paths
+}
+fn hunk_catalog(value: &Value, scope: &str) -> BTreeMap<String, Vec<String>> {
+    let mut catalog = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+    for group in value["clusters"].as_array().into_iter().flatten() {
+        for change in group["changes"].as_array().into_iter().flatten() {
+            let Some(path) = change["path"].as_str() else {
+                continue;
+            };
+            for atom in change["atoms"].as_array().into_iter().flatten() {
+                if atom["scope"] != scope
+                    || atom["content_kind"] != "text"
+                    || atom["hunks_truncated"] != false
+                {
+                    continue;
+                }
+                let Some(hunks) = atom["hunks"].as_array() else {
+                    continue;
+                };
+                let ids: Vec<String> = hunks
+                    .iter()
+                    .filter_map(|hunk| hunk["hunk_id"].as_str())
+                    .filter(|id| {
+                        id.len() == 64
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                if atom["hunk_count"].as_u64() == Some(ids.len() as u64)
+                    && !ids.is_empty()
+                    && ids.len() <= 64
+                    && !ambiguous.contains(path)
+                    && catalog.insert(path.to_owned(), ids).is_some()
+                {
+                    catalog.remove(path);
+                    ambiguous.insert(path.to_owned());
+                }
+            }
+        }
+    }
+    catalog
+}
+fn selected_stage_hunks(
+    paths: &BTreeSet<String>,
+    selected: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<Vec<String>> {
+    let has_hunks = selected.values().any(|ids| !ids.is_empty());
+    if has_hunks && paths.len() != 1 {
+        return None;
+    }
+    Some(
+        paths
+            .iter()
+            .next()
+            .and_then(|path| selected.get(path))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+    )
+}
+fn build_verification_manifest(environment_id: &str, commands: &[Vec<String>]) -> Option<Value> {
+    if environment_id.len() != 64
+        || !environment_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !(1..=4).contains(&commands.len())
+        || commands.iter().any(|argv| {
+            !(1..=32).contains(&argv.len())
+                || !PathBuf::from(&argv[0]).is_absolute()
+                || argv
+                    .iter()
+                    .any(|arg| arg.is_empty() || arg.len() > 4096 || arg.contains('\0'))
+        })
+    {
+        return None;
+    }
+    Some(json!({"environment_id": environment_id, "commands": commands}))
+}
+fn verification_commands(value: &Value) -> Vec<Vec<String>> {
+    value["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|command| {
+            Some(
+                command
+                    .as_array()?
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        })
+        .collect()
+}
+fn annotation_atom_catalog(value: &Value) -> Vec<(String, String, String)> {
+    value["clusters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["changes"].as_array().into_iter().flatten())
+        .flat_map(|change| {
+            let path = change["path"].as_str().unwrap_or("").to_owned();
+            change["atoms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |atom| {
+                    let id = atom["atom_id"].as_str()?;
+                    let scope = atom["scope"].as_str()?;
+                    (id.len() == 64
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        && matches!(scope, "staged" | "unstaged" | "untracked"))
+                    .then(|| (id.to_owned(), path.clone(), scope.to_owned()))
+                })
+        })
+        .collect()
+}
+fn review_annotation_record(
+    atom_ids: &BTreeSet<String>,
+    actor: &str,
+    task_id: &str,
+    status: &str,
+) -> Option<Value> {
+    let actor = actor.trim();
+    let task_id = task_id.trim();
+    if atom_ids.is_empty()
+        || atom_ids.len() > 64
+        || atom_ids.iter().any(|id| {
+            id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        || actor.is_empty()
+        || actor.len() > 128
+        || task_id.len() > 128
+        || actor.chars().chain(task_id.chars()).any(char::is_control)
+        || !matches!(
+            status,
+            "assigned" | "reviewed" | "needs_review" | "withdrawn"
+        )
+    {
+        return None;
+    }
+    Some(json!({"atom_ids": atom_ids, "actor": actor, "task_id": task_id, "status": status}))
+}
+fn invalidate_commit_preview_for_operation(preview_digest: &mut String, label: &str) {
+    if label == "Record local review declaration" {
+        preview_digest.clear();
+    }
+}
+
+impl Desktop {
+    pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label("Commit planning and explicitly approved local Git transactions.");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("View");
+            if egui::ComboBox::from_id_salt("change_mode")
+                .selected_text(&self.changes.change_mode)
+                .show_ui(ui, |ui| {
+                    let mut changed = false;
+                    for mode in ["summary", "details", "semantic", "pr", "release"] {
+                        changed |= ui
+                            .selectable_value(&mut self.changes.change_mode, mode.into(), mode)
+                            .changed();
+                    }
+                    changed
+                })
+                .inner
+                .unwrap_or(false)
+            {
+                self.changes.change_offset = 0;
+                self.changes.change_expected.clear();
+                self.clear_response();
+            }
+            ui.label("Base (optional)");
+            if ui
+                .text_edit_singleline(&mut self.changes.change_base)
+                .changed()
+            {
+                self.changes.change_offset = 0;
+                self.changes.change_expected.clear();
+                self.clear_response();
+            }
+            ui.label("Head");
+            if ui
+                .text_edit_singleline(&mut self.changes.change_head)
+                .changed()
+            {
+                self.changes.change_offset = 0;
+                self.changes.change_expected.clear();
+                self.clear_response();
+            }
+        });
+        ui.label("Optional repository-relative file (details)");
+        if ui.text_edit_singleline(&mut self.entity).changed() {
+            self.changes.change_offset = 0;
+            self.changes.change_expected.clear();
+            self.clear_response();
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Refresh plan").clicked() {
+                self.changes.change_offset = 0;
+                self.changes.change_expected.clear();
+                self.refresh(ctx);
+            }
+            if ui
+                .add_enabled(
+                    !self.repo.trim().is_empty(),
+                    egui::Button::new("List repository worktrees"),
+                )
+                .clicked()
+            {
+                self.submit(
+                    ctx,
+                    "Git worktrees".into(),
+                    request("worktrees", json!({"root": self.repo})),
+                );
+            }
+            let revision = self
+                .snapshot
+                .as_ref()
+                .and_then(|v| v["observed_change_set_id"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            let next = self
+                .snapshot
+                .as_ref()
+                .and_then(|v| v["next_offset"].as_i64());
+            if ui
+                .add_enabled(
+                    next.is_some() && !revision.is_empty(),
+                    egui::Button::new("Next groups"),
+                )
+                .clicked()
+            {
+                if let Some(offset) = next {
+                    self.changes.change_offset = offset;
+                    self.changes.change_expected = revision;
+                    self.refresh(ctx);
+                }
+            }
+        });
+        ui.small("For PR/release choose the explicit base. Semantic mode uses local advisory messages only. Refresh after any repository edit.");
+        ui.separator();
+        ui.collapsing("Stage and commit reviewed changes", |ui| {
+            ui.small("Local only. No push. Confirm the exact paths, revision and tree; a successful transaction is not proof of verification.");
+            ui.label("Select observed repository paths");
+            if self.changes.change_path_catalog.is_empty() {
+                ui.small("Refresh Details to load paths and selectable hunks.");
+            }
+            let path_catalog = self.changes.change_path_catalog.clone();
+            let mut selection_changed = false;
+            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                for (path, status) in &path_catalog {
+                    let mut selected = self.changes.selected_change_paths.contains(path);
+                    if ui.checkbox(&mut selected, format!("{status}  {path}")).changed() {
+                        if selected {
+                            self.changes.selected_change_paths.insert(path.clone());
+                        } else {
+                            self.changes.selected_change_paths.remove(path);
+                            self.changes.change_stage_hunks.remove(path);
+                        }
+                        selection_changed = true;
+                    }
+                }
+            });
+            let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
+            let multiple_paths = paths.len() != 1;
+            if multiple_paths && paths.len() > 1 {
+                ui.small("Partial staging selects hunks from one path at a time.");
+            }
+            let unstaged_hunks = self.changes.change_unstaged_hunk_catalog.clone();
+            for path in &paths {
+                if let Some(ids) = unstaged_hunks.get(path) {
+                    ui.collapsing(format!("Unstaged hunks: {path}"), |ui| {
+                        for (index, id) in ids.iter().enumerate() {
+                            let mut selected = self.changes.change_stage_hunks.get(path)
+                                .is_some_and(|items| items.contains(id));
+                            if ui.add_enabled_ui(!multiple_paths, |ui| {
+                                ui.checkbox(&mut selected, format!("Hunk {} ({})", index + 1, &id[..8]))
+                            }).inner.changed() {
+                                let items = self.changes.change_stage_hunks.entry(path.clone()).or_default();
+                                if selected { items.insert(id.clone()); } else { items.remove(id); }
+                                if items.is_empty() { self.changes.change_stage_hunks.remove(path); }
+                                selection_changed = true;
+                            }
+                        }
+                    });
+                }
+            }
+            if selection_changed {
+                self.changes.change_sequence_steps.clear();
+                self.changes.change_preview_digest.clear();
+                self.changes.change_tree.clear();
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Observed change-set ID");
+                ui.monospace(if self.changes.change_revision.is_empty() { "unknown" } else { &self.changes.change_revision });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Approved tree ID");
+                ui.monospace(if self.changes.change_tree.is_empty() { "unknown" } else { &self.changes.change_tree });
+            });
+            if ui.checkbox(&mut self.changes.change_mixed, "Explicitly leave remaining hunks unstaged").changed() {
+                self.changes.change_preview_digest.clear();
+            }
+            let hunks = selected_stage_hunks(
+                &self.changes.selected_change_paths,
+                &self.changes.change_stage_hunks,
+            );
+            let ready = !paths.is_empty() && self.changes.change_revision.len() == 64
+                && hunks.is_some();
+            let tree_ready = self.changes.change_tree.len() == 40 || self.changes.change_tree.len() == 64;
+            let payload = |action: &str, confirmed: bool| request("change_transaction", json!({
+                "action": action, "root": self.repo, "paths": paths, "hunk_ids": hunks.clone().unwrap_or_default(),
+                "expected_revision": self.changes.change_revision, "expected_tree": self.changes.change_tree,
+                "allow_mixed_staged": self.changes.change_mixed, "confirmed": confirmed
+            }));
+            let preview = payload("stage-preview", false);
+            let stage = payload("stage-apply", true);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(ready, egui::Button::new("Preview staging")).clicked() {
+                    self.submit(ctx, "Stage preview".into(), preview);
+                }
+                if ui.add_enabled(ready && tree_ready, egui::Button::new("Apply reviewed staging")).clicked() {
+                    self.confirm("Apply reviewed staging", stage);
+                }
+            });
+            ui.small("After staging, refresh the plan and use the new observed revision and staged tree ID. Publish only through the verified sequence panel below.");
+        });
+        ui.collapsing("Review and assign observed atoms", |ui| {
+            ui.small("Local declarations only; not authenticated ownership or verification. Use the observed revision above.");
+            ui.label("Actor");
+            ui.text_edit_singleline(&mut self.changes.change_annotation_actor);
+            ui.label("Optional task ID");
+            ui.text_edit_singleline(&mut self.changes.change_annotation_task);
+            egui::ComboBox::from_id_salt("change_annotation_status")
+                .selected_text(&self.changes.change_annotation_status)
+                .show_ui(ui, |ui| {
+                    for status in ["assigned", "reviewed", "needs_review", "withdrawn"] {
+                        ui.selectable_value(&mut self.changes.change_annotation_status, status.into(), status);
+                    }
+                });
+            let atom_options = self.snapshot.as_ref()
+                .map(annotation_atom_catalog).unwrap_or_default();
+            ui.small("Choose up to 64 atoms from the displayed observation.");
+            for (id, path, scope) in atom_options {
+                let mut selected = self.changes.selected_annotation_atoms.contains(&id);
+                let enabled = selected || self.changes.selected_annotation_atoms.len() < 64;
+                if ui.add_enabled_ui(enabled, |ui| {
+                    ui.checkbox(&mut selected, format!("{path} [{scope}] ({})", &id[..8]))
+                }).inner.changed() {
+                    if selected { self.changes.selected_annotation_atoms.insert(id); }
+                    else { self.changes.selected_annotation_atoms.remove(&id); }
+                }
+            }
+            let record = review_annotation_record(
+                &self.changes.selected_annotation_atoms,
+                &self.changes.change_annotation_actor,
+                &self.changes.change_annotation_task,
+                &self.changes.change_annotation_status,
+            );
+            if ui.add_enabled(record.is_some() && self.changes.change_revision.len() == 64, egui::Button::new("Record declaration")).clicked() {
+                if let Some(record) = record {
+                    self.confirm("Record local review declaration", request("change_transaction", json!({
+                        "action": "annotate", "root": self.repo, "expected_revision": self.changes.change_revision,
+                        "record": record, "confirmed": true
+                    })));
+                }
+            }
+        });
+        ui.collapsing("Ordered staged commit sequence", |ui| {
+            ui.small("Use the exact staged paths, revision and tree above. Preview first. Inspect receipt status or explicitly run configured git_commit policy checks. For other local checks use hubctl sequence-verify. Checks run as your OS user, not in a security sandbox.");
+            if ui.button("Suggest sequence from staged changes").clicked() {
+                self.submit(ctx, "Sequence suggestion".into(), request("change_transaction", json!({
+                    "action": "sequence-suggest", "root": self.repo
+                })));
+            }
+            if ui.button("Load displayed suggestion").clicked() {
+                if let Some(value) = self.snapshot.as_ref() {
+                    if let (Some(sequence), Some(paths), Some(revision), Some(tree)) = (
+                        value["sequence"].as_array(), value["selected_paths"].as_array(),
+                        value["observed_change_set_id"].as_str(), value["tree_oid"].as_str()
+                    ) {
+                        self.changes.change_sequence_steps = sequence_steps(&Value::Array(sequence.clone()));
+                        self.changes.selected_change_paths = paths.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                        self.changes.change_revision = revision.into();
+                        self.changes.change_tree = tree.into();
+                        self.changes.change_preview_digest.clear();
+                    }
+                }
+            }
+            let mut sequence_changed = false;
+            if ui.button("Add commit step").clicked() {
+                self.changes.change_sequence_steps.push(CommitStepUi {
+                    paths: Vec::new(), hunks: BTreeMap::new(),
+                    message: "chore: reviewed changes".into(),
+                });
+                sequence_changed = true;
+            }
+            ui.small("Select whole staged paths or assign each observed staged hunk to one step. Load Details to enable hunk selection.");
+            if let Some(rows) = self.snapshot.as_ref().and_then(|value| value["atom_accounting"].as_array()) {
+                ui.collapsing("Change atom accounting", |ui| {
+                    for row in rows {
+                        let path = row["path"].as_str().unwrap_or("unknown path");
+                        let scope = row["scope"].as_str().unwrap_or("unknown scope");
+                        let disposition = row["disposition"].as_str().unwrap_or("unknown");
+                        ui.label(format!("{path} · {scope} · {disposition}"));
+                        if let Some(atom_id) = row["atom_id"].as_str() {
+                            ui.monospace(atom_id);
+                        }
+                        if let Some(reason) = row["reason"].as_str() {
+                            ui.small(format!("Reason: {reason}"));
+                        }
+                        if let Some(steps) = row["step_numbers"].as_array() {
+                            let numbers = steps.iter().filter_map(Value::as_u64)
+                                .map(|number| number.to_string()).collect::<Vec<_>>().join(", ");
+                            ui.small(format!("Commit steps: {numbers}"));
+                        }
+                        if let Some(hunks) = row["hunk_ids"].as_array() {
+                            for hunk in hunks.iter().filter_map(Value::as_str) {
+                                ui.monospace(hunk);
+                            }
+                        }
+                    }
+                });
+            }
+            let selected_paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
+            let mut remove_step = None;
+            let mut move_step = None;
+            for step_index in 0..self.changes.change_sequence_steps.len() {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("Commit {}", step_index + 1));
+                        if ui.add_enabled(step_index > 0, egui::Button::new("Move up")).clicked() {
+                            move_step = Some((step_index, step_index - 1));
+                        }
+                        if ui.add_enabled(step_index + 1 < self.changes.change_sequence_steps.len(),
+                            egui::Button::new("Move down")).clicked() {
+                            move_step = Some((step_index, step_index + 1));
+                        }
+                        if ui.button("Remove").clicked() {
+                            remove_step = Some(step_index);
+                        }
+                    });
+                    let mut message = self.changes.change_sequence_steps[step_index].message.clone();
+                    if ui.text_edit_singleline(&mut message).changed() {
+                        self.changes.change_sequence_steps[step_index].message = message;
+                        sequence_changed = true;
+                    }
+                    for path in &selected_paths {
+                        let mut whole = self.changes.change_sequence_steps[step_index].paths.contains(path);
+                        let whole_here = whole;
+                        let assigned_elsewhere = self.changes.change_sequence_steps.iter().enumerate().any(|(owner, step)| {
+                            owner != step_index && (step.paths.contains(path) || step.hunks.contains_key(path))
+                        });
+                        let response = ui.add_enabled_ui(!assigned_elsewhere || whole_here, |ui| {
+                            ui.checkbox(&mut whole, format!("Whole file: {path}"))
+                        });
+                        if response.inner.changed() {
+                            if whole {
+                                for step in &mut self.changes.change_sequence_steps {
+                                    step.paths.retain(|item| item != path);
+                                    step.hunks.remove(path);
+                                }
+                                self.changes.change_sequence_steps[step_index].paths.push(path.clone());
+                            } else {
+                                self.changes.change_sequence_steps[step_index].paths.retain(|item| item != path);
+                            }
+                            sequence_changed = true;
+                        }
+                        if let Some(ids) = self.changes.change_staged_hunk_catalog.get(path).cloned() {
+                            for (hunk_index, hunk_id) in ids.iter().enumerate() {
+                                let assigned_elsewhere = self.changes.change_sequence_steps.iter().enumerate().any(|(owner, step)| {
+                                    owner != step_index && (step.paths.contains(path)
+                                        || step.hunks.get(path).is_some_and(|items| items.contains(hunk_id)))
+                                });
+                                let whole_here = self.changes.change_sequence_steps[step_index].paths.contains(path);
+                                let mut selected = self.changes.change_sequence_steps[step_index].hunks.get(path)
+                                    .is_some_and(|items| items.contains(hunk_id));
+                                let response = ui.add_enabled_ui(!assigned_elsewhere && !whole_here, |ui| {
+                                    ui.checkbox(&mut selected, format!("Hunk {} ({})", hunk_index + 1, &hunk_id[..8]))
+                                });
+                                if response.inner.changed() {
+                                    if selected {
+                                        for step in &mut self.changes.change_sequence_steps {
+                                            step.paths.retain(|item| item != path);
+                                        }
+                                        self.changes.change_sequence_steps[step_index].hunks
+                                            .entry(path.clone()).or_default().push(hunk_id.clone());
+                                    } else if let Some(items) = self.changes.change_sequence_steps[step_index].hunks.get_mut(path) {
+                                        items.retain(|item| item != hunk_id);
+                                        if items.is_empty() {
+                                            self.changes.change_sequence_steps[step_index].hunks.remove(path);
+                                        }
+                                    }
+                                    sequence_changed = true;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            if let Some(index) = remove_step {
+                self.changes.change_sequence_steps.remove(index);
+                sequence_changed = true;
+            } else if let Some((from, to)) = move_step {
+                self.changes.change_sequence_steps.swap(from, to);
+                sequence_changed = true;
+            }
+            if sequence_changed {
+                self.changes.change_preview_digest.clear();
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Reviewed preview digest");
+                ui.monospace(if self.changes.change_preview_digest.is_empty() { "not previewed" } else { &self.changes.change_preview_digest });
+            });
+            if ui.button("Resolve configured verification policy").clicked() {
+                self.submit(ctx, "Project verification policy".into(), request("change_transaction", json!({
+                    "action": "verification-policy", "root": self.repo
+                })));
+            }
+            if ui.button("Load displayed policy manifest template").clicked() {
+                if let Some(value) = self.snapshot.as_ref().and_then(|v| v.get("verification_manifest")) {
+                    self.changes.change_verification_commands = verification_commands(value);
+                    self.changes.change_verification_environment = value["environment_id"].as_str().unwrap_or("").into();
+                    self.changes.change_preview_digest.clear();
+                }
+            }
+            ui.small("Supply the actual environment capsule SHA-256; the template never generates or certifies it.");
+            ui.label("Environment capsule SHA-256");
+            if ui.text_edit_singleline(&mut self.changes.change_verification_environment).changed() {
+                self.changes.change_preview_digest.clear();
+            }
+            let mut manifest_changed = false;
+            if ui.add_enabled(self.changes.change_verification_commands.len() < 4,
+                egui::Button::new("Add verification command")).clicked() {
+                self.changes.change_verification_commands.push(vec![String::new()]);
+                manifest_changed = true;
+            }
+            let mut remove_command = None;
+            for command_index in 0..self.changes.change_verification_commands.len() {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("Command {}", command_index + 1));
+                        if ui.button("Remove command").clicked() {
+                            remove_command = Some(command_index);
+                        }
+                    });
+                    for argument_index in 0..self.changes.change_verification_commands[command_index].len() {
+                        let mut argument = self.changes.change_verification_commands[command_index][argument_index].clone();
+                        ui.horizontal(|ui| {
+                            ui.label(if argument_index == 0 { "Executable" } else { "Argument" });
+                            if ui.text_edit_singleline(&mut argument).changed() {
+                                self.changes.change_verification_commands[command_index][argument_index] = argument;
+                                manifest_changed = true;
+                            }
+                            if argument_index > 0 && ui.button("Remove").clicked() {
+                                self.changes.change_verification_commands[command_index].remove(argument_index);
+                                manifest_changed = true;
+                            }
+                        });
+                    }
+                    if ui.add_enabled(self.changes.change_verification_commands[command_index].len() < 32,
+                        egui::Button::new("Add argument")).clicked() {
+                        self.changes.change_verification_commands[command_index].push(String::new());
+                        manifest_changed = true;
+                    }
+                });
+            }
+            if let Some(index) = remove_command {
+                self.changes.change_verification_commands.remove(index);
+                manifest_changed = true;
+            }
+            if manifest_changed {
+                self.changes.change_preview_digest.clear();
+            }
+            let sequence = json!(self.changes.change_sequence_steps.iter().map(|step| json!({
+                "paths": step.paths, "hunks": step.hunks, "message": step.message
+            })).collect::<Vec<_>>());
+            let manifest = build_verification_manifest(
+                &self.changes.change_verification_environment,
+                &self.changes.change_verification_commands,
+            );
+            let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
+            let sequence_ready = !self.changes.change_sequence_steps.is_empty()
+                && self.changes.change_sequence_steps.iter().all(|step| {
+                    (!step.paths.is_empty() || !step.hunks.is_empty()) && !step.message.trim().is_empty()
+                });
+            let ready = !paths.is_empty() && self.changes.change_revision.len() == 64
+                && (self.changes.change_tree.len() == 40 || self.changes.change_tree.len() == 64) && sequence_ready;
+            let common = json!({
+                "root": self.repo, "paths": paths, "expected_revision": self.changes.change_revision,
+                "expected_tree": self.changes.change_tree, "sequence": sequence,
+                "allow_mixed_staged": self.changes.change_mixed
+            });
+            if ui.add_enabled(ready, egui::Button::new("Preview ordered commits")).clicked() {
+                let mut args = common.clone();
+                args["action"] = json!("sequence-preview");
+                self.submit(ctx, "Sequence preview".into(), request("change_transaction", args));
+            }
+            let verified_input = ready && manifest.is_some() && self.changes.change_preview_digest.len() == 64;
+            if ui.add_enabled(verified_input, egui::Button::new("Inspect exact-tree receipt status")).clicked() {
+                let mut args = common.clone();
+                args["action"] = json!("sequence-status");
+                args["verification_manifest"] = json!(manifest.clone());
+                args["preview_digest"] = json!(self.changes.change_preview_digest);
+                self.submit(ctx, "Verification receipt status".into(), request("change_transaction", args));
+            }
+            if ui.add_enabled(verified_input, egui::Button::new("Run configured project checks")).clicked() {
+                let mut args = common.clone();
+                args["action"] = json!("sequence-verify-policy");
+                args["verification_manifest"] = json!(manifest.clone());
+                args["preview_digest"] = json!(self.changes.change_preview_digest);
+                args["confirmed"] = json!(true);
+                self.confirm("Run reviewed project policy commands as local user (not sandboxed)", request("change_transaction", args));
+            }
+            if ui.add_enabled(verified_input,
+                egui::Button::new("Publish verified sequence (no push)")).clicked() {
+                let mut args = common;
+                args["action"] = json!("sequence-apply");
+                args["verification_manifest"] = json!(manifest);
+                args["preview_digest"] = json!(self.changes.change_preview_digest);
+                args["confirmed"] = json!(true);
+                self.confirm("Publish exact verified commit sequence (no push)", request("change_transaction", args));
+            }
+        });
+        ui.collapsing("Commit recovery", |ui| {
+            if ui.button("List recent local operations").clicked() {
+                self.submit(ctx, "Commit operations".into(), request("change_transaction",
+                    json!({"action":"commit-list", "root": self.repo})));
+            }
+            ui.label("Operation ID");
+            ui.text_edit_singleline(&mut self.changes.change_operation);
+            if ui.button("Inspect operation (no retry)").clicked() {
+                self.submit(ctx, "Commit inspection".into(), request("change_transaction",
+                    json!({"action":"commit-inspect", "root": self.repo, "operation_id": self.changes.change_operation})));
+            }
+            let reconcile_ready = self.snapshot.as_ref().is_some_and(|value| {
+                value["operation_id"].as_str() == Some(self.changes.change_operation.as_str())
+                    && value["state"] == "prepared"
+                    && value["recovery_status"] == "candidate_is_branch_tip"
+            });
+            if ui.add_enabled(reconcile_ready, egui::Button::new("Reconcile published operation")).clicked() {
+                self.confirm("Mark the already-published candidate as complete (no Git retry)", request("change_transaction",
+                    json!({"action":"commit-reconcile", "root": self.repo,
+                        "operation_id": self.changes.change_operation, "confirmed": true})));
+            }
+            ui.small("Reconciliation changes only the local journal, and only when inspection shows that exact candidate is already the branch tip.");
+        });
+    }
+}

@@ -61,10 +61,7 @@ def test_hubctl_mode_rejects_invalid_mode_before_request(monkeypatch, capsys):
         _run_hubctl(monkeypatch, ["mode", "turbo"])
 
     assert exit_info.value.code == 2
-<<<<<<< HEAD
     assert "MODE must be one of: active, gaming, maintenance, preprocessing" in capsys.readouterr().err
-=======
-    assert "MODE must be one of" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["legacy-task-batch", "legacy-memory-batch", "legacy-incident-batch"])
@@ -75,7 +72,6 @@ def test_hubctl_rejects_retired_legacy_migration_commands(monkeypatch, capsys, t
 
     assert exit_info.value.code == 2
     assert "knowledge requires" in capsys.readouterr().err
->>>>>>> origin/feat/git-change-intelligence
 
 
 @pytest.mark.parametrize(("argv", "expected_mode"), [

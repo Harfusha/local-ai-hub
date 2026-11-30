@@ -21,11 +21,7 @@ def test_release_metadata_and_documentation_are_current():
     assert f'placeholder: "{__version__}"' in (ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").read_text(encoding="utf-8")
     required = {
         "ARCHITECTURE.md", "INSTALLATION.md", "CONFIGURATION.md", "MCP_AND_AGENTS.md",
-<<<<<<< HEAD
         "HTTP_API.md", "DESKTOP_PARITY.md", "OPERATIONS.md", "SECURITY_MODEL.md",
-=======
-        "HTTP_API.md", "OPERATIONS.md", "SECURITY_MODEL.md",
->>>>>>> origin/feat/verified-execution-engine
         "TESTING.md", "TROUBLESHOOTING.md",
     }
     assert required <= {p.name for p in (ROOT / "docs").glob("*.md")}
@@ -155,15 +151,10 @@ def test_canonical_prompts_share_profile_and_installation_docs_own_standalone_se
 
 def test_active_docs_do_not_claim_codegraph_as_hub_backend():
     architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
-<<<<<<< HEAD
     desktop = (ROOT / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8")
     mcp = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
     assert not (ROOT / "docs" / "DASHBOARD.md").exists()
     assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + desktop + mcp
-=======
-    mcp = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
-    assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + mcp
->>>>>>> origin/feat/verified-execution-engine
 
 
 def test_python_sdk_documents_seven_common_workflows():

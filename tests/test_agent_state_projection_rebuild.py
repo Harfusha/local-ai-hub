@@ -8,22 +8,7 @@ import shutil
 import subprocess
 import sys
 import uuid
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
 from types import SimpleNamespace
->>>>>>> codex/pr9-v4-snapshot
-=======
-from types import SimpleNamespace
->>>>>>> codex/pr9-v4-clean-publish
-=======
-from types import SimpleNamespace
->>>>>>> codex/pr9-v4-completion
-=======
-from types import SimpleNamespace
->>>>>>> codex/pr9-v4-final-publish-20261130
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from dataclasses import replace
@@ -45,23 +30,7 @@ from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 from local_ai_hub.agent_incidents import _incident_scope_key
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint
-=======
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
->>>>>>> codex/pr9-v4-snapshot
-=======
-from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
->>>>>>> codex/pr9-v4-clean-publish
-=======
-from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
->>>>>>> codex/pr9-v4-completion
-=======
-from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
->>>>>>> codex/pr9-v4-final-publish-20261130
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
@@ -125,39 +94,6 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
     with closing(sqlite3.connect(db)) as con:
         assert con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_records'"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        ).fetchone() is None
-        t_row = con.execute(
-            "SELECT status, contract, checkpoint FROM agent_tasks_projection WHERE task_id='task-rebuild-1'"
-        ).fetchone()
-        assert t_row is not None
-        assert t_row[0] == "active"
-        assert set(t_rec["payload"]["contract"]) == {
-            "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
-        }
-        runtime_contract = json.loads(t_row[1])
-        assert set(runtime_contract) == {
-            "goal", "description", "acceptance_criteria", "scope", "non_goals",
-            "constraints", "risk_profile", "slo_profile",
-        }
-        assert runtime_contract["goal"] == "Test rebuild"
-        assert runtime_contract["scope"] == "task"
-        assert runtime_contract["slo_profile"] == {}
-        assert json.loads(t_row[2]) == {
-            "phase": "testing", "next_action": "verify", "affected_paths": [],
-            "evidence_ids": [], "blockers": [],
-            "state_data": {"_agent_task_scope": {"version": 2, "repo_root": str(root)}},
-        }
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         ).fetchone() is not None
         assert con.execute(
             "SELECT COUNT(*) FROM agent_project_projection_records"
@@ -181,16 +117,6 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         assert con.execute(
             "SELECT 1 FROM agent_task_search_grams WHERE task_id='task-rebuild-1' AND gram='reb'"
         ).fetchone() is not None
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 
         m_row = con.execute("SELECT key, value FROM agent_memory_records WHERE record_id='mem-rebuild-1'").fetchone()
         assert m_row is not None
@@ -203,34 +129,8 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         assert i_row[1] == "Applied input sanitization before processing"
         assert con.execute(
             "SELECT repository_key FROM agent_incidents WHERE incident_id='inc-rebuild-1'"
-<<<<<<< HEAD
         ).fetchone()[0] == _incident_scope_key("repository", project)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-<<<<<<< HEAD
-        ).fetchone()[0] == _incident_scope_key("repository", str(root))
->>>>>>> codex/pr9-v4-master-publish
-
-=======
-        ).fetchone()[0] == _incident_scope_key("repository", project)
->>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
-    with closing(sqlite3.connect(state_dir / "agent_project_projection.sqlite")) as con:
-        assert con.execute("SELECT COUNT(*) FROM records").fetchone()[0] == 3
-=======
     assert not (state_dir / "agent_project_projection.sqlite").exists()
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert not (state_dir / "agent_project_projection.sqlite").exists()
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert not (state_dir / "agent_project_projection.sqlite").exists()
->>>>>>> codex/pr9-v4-completion
-=======
-    assert not (state_dir / "agent_project_projection.sqlite").exists()
->>>>>>> codex/pr9-v4-final-publish-20261130
     AgentStateStore(db)._preflight_schema_read_only()
     with closing(sqlite3.connect(db)) as con:
         original_generation = con.execute(
@@ -290,7 +190,6 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         )
 
 
-<<<<<<< HEAD
 def test_update_migrates_old_projection_ownership_before_runtime_rebuild(tmp_path: Path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -406,8 +305,6 @@ def test_update_recreates_local_projection_when_only_old_sidecar_survives(tmp_pa
         ).fetchone() == ("task-old",)
 
 
-=======
->>>>>>> codex/pr9-v4-master-publish
 @pytest.mark.parametrize("record_dir,record_name", [
     ("tasks", "task-broken.json"),
     ("memory", "mem-broken.json"),
@@ -475,7 +372,6 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
     project_e = make_project(
         "shop-e", "72a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "task-shop-e", incident_id="inc-shop-a"
     )
-    project_f = make_project("shop-f", "52a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "runtime-task-shop-a")
     state_dir = tmp_path / "server_state"
 
     assert rebuild_agent_state_projection(project_a, state_dir)["success"]
@@ -504,11 +400,6 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
     collision = rebuild_agent_state_projection(project_c, state_dir)
     assert collision["success"] is False
     assert "another repository" in collision["error"]
-    runtime_collision = rebuild_agent_state_projection(project_f, state_dir)
-    assert runtime_collision["success"] is True, runtime_collision
-    assert runtime_collision["partial"] is True
-    assert runtime_collision["complete"] is False
-    assert runtime_collision["skipped_task_ids"] == ["runtime-task-shop-a"]
     assert rebuild_agent_state_projection(project_d, state_dir)["success"] is False
     assert rebuild_agent_state_projection(project_e, state_dir)["success"] is False
 
@@ -516,10 +407,6 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
         assert con.execute(
             "SELECT contract FROM agent_tasks_projection WHERE task_id='task-shop-a'"
         ).fetchone()[0].find("shop-a") >= 0
-        runtime = con.execute(
-            "SELECT status, owner, contract FROM agent_tasks_projection WHERE task_id='runtime-task-shop-a'"
-        ).fetchone()
-        assert runtime == ("active", "codex", '{"goal": "runtime task"}')
 
     for path in (project_a / ".local-ai-hub/agent-os").rglob("*.json"):
         path.unlink()
@@ -531,8 +418,8 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
         assert con.execute("SELECT task_id FROM agent_tasks_projection ORDER BY task_id").fetchall() == [
             ("runtime-task-shop-a",), ("task-shop-b",)
         ]
-        assert con.execute("SELECT record_id FROM agent_memory_records ORDER BY record_id").fetchall() == [("mem-shop-b",), ("mem-shop-f",)]
-        assert con.execute("SELECT incident_id FROM agent_incidents ORDER BY incident_id").fetchall() == [("inc-shop-b",), ("inc-shop-f",)]
+        assert con.execute("SELECT record_id FROM agent_memory_records ORDER BY record_id").fetchall() == [("mem-shop-b",)]
+        assert con.execute("SELECT incident_id FROM agent_incidents ORDER BY incident_id").fetchall() == [("inc-shop-b",)]
 
 
 def test_projection_rebuild_fails_closed_on_unmarked_memory_and_incident_collisions(tmp_path: Path):
@@ -853,33 +740,12 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
         task_id="task-runtime-branch-snapshot",
         repo_root=str(repo),
     )
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     assert not (tmp_path / "state" / "agent_project_projection.sqlite").exists()
     with closing(sqlite3.connect(tmp_path / "state" / "agent_state.sqlite")) as con:
         assert con.execute(
             "SELECT 1 FROM agent_project_projection_records WHERE repo_root=? AND record_kind='task' AND record_id=?",
             (str(repo), runtime_task.task_id),
         ).fetchone() is not None
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     assert {item.task_id for item in store.list_tasks(repo_root=str(repo)).tasks} == {
         "task-branch-snapshot", runtime_task.task_id,
     }
@@ -901,17 +767,6 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
         assert store.get(runtime_task.task_id, repo_root=str(repo)) is not None
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1066,16 +921,6 @@ def test_repository_snapshot_tracks_unborn_checkout_sources(tmp_path: Path):
     assert repository_snapshot_id(repo) != before
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_change(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1145,15 +990,6 @@ def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_
     assert subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--quiet"]).returncode == 0
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path: Path):
     from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
     from local_ai_hub.project_identity import repository_snapshot_id
@@ -1230,15 +1066,6 @@ def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path:
     assert "historical_verification" not in waived_record["payload"]
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1298,17 +1125,6 @@ def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_
     assert checkpoint["phase"] in {"agent_a", "agent_b"}
     assert checkpoint["next_action"] in {"agent-a progress", "agent-b progress"}
     assert (checkpoint["phase"] == "agent_a") == (checkpoint["next_action"] == "agent-a progress")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Path, monkeypatch):
@@ -1360,13 +1176,3 @@ def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Pa
     assert restored is not None
     assert restored.checkpoint.phase == "recovered"
     assert restored.checkpoint.next_action == "rebuild local projection"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130

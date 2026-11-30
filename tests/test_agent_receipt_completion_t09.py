@@ -3,18 +3,8 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-=======
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-from contextlib import closing
->>>>>>> origin/feat/native-desktop-hub
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -66,19 +56,9 @@ def task_ready_for_completion(
     repo_root.mkdir(parents=True, exist_ok=True)
     local_hub = repo_root / ".local-ai-hub"
     local_hub.mkdir()
-<<<<<<< HEAD
-<<<<<<< HEAD
-    (local_hub / "project.json").write_text(
-        json.dumps({"schema_version": 1, "project_id": str(uuid.uuid4()), "mode": "shared"}),
-=======
     project_id = str(uuid.uuid4())
     (local_hub / "project.json").write_text(
         json.dumps({"schema_version": 1, "project_id": project_id, "mode": "shared"}),
->>>>>>> codex/pr9-v4-snapshot
-=======
-    (local_hub / "project.json").write_text(
-        json.dumps({"schema_version": 1, "project_id": str(uuid.uuid4()), "mode": "shared"}),
->>>>>>> codex/pr9-v4-clean-publish
         encoding="utf-8",
     )
     (local_hub / ".gitignore").write_text("local/\n", encoding="utf-8")

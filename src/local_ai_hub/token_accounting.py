@@ -25,12 +25,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-<<<<<<< HEAD
 from typing import Any, Callable, Mapping, Protocol, cast
-=======
-from typing import Any, Mapping
-from importlib import import_module
->>>>>>> origin/feat/git-change-intelligence
 
 from .budget import estimate_tokens
 
@@ -42,16 +37,7 @@ class _Orjson(Protocol):
 
 
 try:
-<<<<<<< HEAD
-<<<<<<< HEAD
-    import importlib
     _orjson: _Orjson | None = cast(_Orjson, importlib.import_module("orjson"))
-=======
-    _orjson: Any = import_module("orjson")
->>>>>>> origin/feat/git-change-intelligence
-=======
-    _orjson: Any = importlib.import_module("orjson")
->>>>>>> origin/feat/verified-execution-engine
 except ImportError:  # pragma: no cover
     _orjson = None
 
@@ -213,15 +199,7 @@ def _orjson_matches_canonical(value: Any, *, max_depth: int = 128) -> bool:
             return True
         if kind is float:
             try:
-<<<<<<< HEAD
-<<<<<<< HEAD
                 return serializer.dumps(current) == repr(current).encode("ascii")
-=======
-                return bool(_orjson.dumps(current) == repr(current).encode("ascii"))
->>>>>>> origin/feat/git-change-intelligence
-=======
-                return bool(_orjson.dumps(current) == repr(current).encode("ascii"))
->>>>>>> origin/feat/verified-execution-engine
             except (TypeError, ValueError, OverflowError):
                 return False
         if kind not in (dict, list, tuple):

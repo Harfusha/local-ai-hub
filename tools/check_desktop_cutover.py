@@ -31,13 +31,9 @@ def violations(root: Path = ROOT) -> list[str]:
     paths = tracked.decode("utf-8", errors="surrogateescape").split("\0")
     problems = []
     for name in paths:
-<<<<<<< HEAD
-        if (name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/")) and (root / name).exists():
-=======
         working_path = root / name
         if ((name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/"))
                 and working_path.exists()):
->>>>>>> origin/feat/verified-execution-engine
             problems.append(f"Retired frontend source: {name}")
         if not name.endswith(".py") or not name.startswith(("src/", "tools/", "tests/")):
             continue

@@ -30,7 +30,6 @@ MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_VISION_IMAGE_DIMENSION = 8192
 MAX_VISION_IMAGE_PIXELS = 16_000_000
 VIEWS = {
-<<<<<<< HEAD
     "Overview": "/api/live/status?light=1&scope=1h",
     "Requests": "/api/live/status?light=1&scope=1h",
     "Active requests": "/api/live/status?light=1&scope=1h",
@@ -51,17 +50,6 @@ VIEWS = {
     "Execution routes": "/api/live/status?light=1&scope=1h",
     "Laya capture": "/api/live/status?light=1&scope=1h",
     "Runtime health": "/api/live/status?light=1&scope=1h",
-=======
-    "Overview": "/api/live/status?light=1&scope=process",
-    "Requests": "/api/live/status?light=1&scope=process",
-    "Active requests": "/api/live/status?light=1&scope=process",
-    "Async jobs": "/api/live/status?light=1&scope=process",
-    "Work orders": "/api/live/status?light=1&scope=process",
-    "Laya": "/api/live/status?light=1&scope=process",
-    "Commands": "/api/live/status?scope=process",
-    "Models & search": "/api/live/status?light=1&scope=process",
-    "Runtime health": "/api/live/status?light=1&scope=process",
->>>>>>> origin/feat/verified-execution-engine
     "Settings": "/api/config",
     "Trace index": "/api/debug-traces?limit=100",
     "Projects": "/api/live/status",
@@ -166,7 +154,6 @@ class HubControl:
         finally:
             client.close()
 
-<<<<<<< HEAD
     def read(
         self,
         view: str,
@@ -179,16 +166,25 @@ class HubControl:
     ) -> dict[str, Any]:
         path = VIEWS[view]
         if limit is not None or offset is not None:
-            if view != "Search workspaces":
-                raise ValueError("Paging is only supported for Search workspaces")
-            if (
-                type(limit) is not int
-                or not 1 <= limit <= _RAG_WORKSPACE_PAGE_MAX_LIMIT
-                or type(offset) is not int
-                or not 0 <= offset <= _RAG_WORKSPACE_PAGE_MAX_OFFSET
-            ):
-                raise ValueError("Invalid Search workspaces page")
-            path += "?" + urlencode({"limit": limit, "offset": offset})
+            if view == "Trace index" and limit is None:
+                if type(offset) is not int or not 0 <= offset < (1 << 63):
+                    raise ValueError("Trace index offset is invalid")
+                path += "&offset=" + str(offset)
+            elif view == "Search workspaces":
+                if (
+                    type(limit) is not int
+                    or not 1 <= limit <= _RAG_WORKSPACE_PAGE_MAX_LIMIT
+                    or type(offset) is not int
+                    or not 0 <= offset <= _RAG_WORKSPACE_PAGE_MAX_OFFSET
+                ):
+                    raise ValueError("Invalid Search workspaces page")
+                path += "?" + urlencode({"limit": limit, "offset": offset})
+            else:
+                raise ValueError("Paging is only supported for Search workspaces and Trace index")
+        elif view == "Trace index" and offset is not None:
+            if type(offset) is not int or not 0 <= offset < (1 << 63):
+                raise ValueError("Trace index offset is invalid")
+            path += "&offset=" + str(offset)
         if period not in {"process", "window"}:
             raise ValueError("Invalid metrics period")
         if view == "Activity":
@@ -205,16 +201,6 @@ class HubControl:
             path = "/api/live/status?" + urlencode({"light": 1, "scope": period})
         elif view == "Process sessions":
             path = "/api/metrics?" + urlencode({"scope": period})
-=======
-    def read(self, view: str, root: str = "", *, offset: int = 0) -> dict[str, Any]:
-        path = VIEWS[view]
-        if view == "Trace index":
-            if type(offset) is not int or not 0 <= offset < (1 << 63):
-                raise ValueError("Trace index offset is invalid")
-            path += "&offset=" + str(offset)
-        elif offset != 0:
-            raise ValueError("Page offset is supported only by Trace index")
->>>>>>> origin/feat/verified-execution-engine
         if view in SCOPED or (view == "Endpoint analytics" and root.strip()):
             if not root.strip():
                 raise ValueError("Select an explicit repository root first.")
@@ -637,13 +623,6 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         client.close()
 
 
-<<<<<<< HEAD
-def dispatch(control: HubControl, request: dict[str, Any], progress=None) -> Any:
-    from tools.desktop_dispatch import dispatch as run_operation
-
-    return run_operation(sys.modules[__name__], control, request, progress)
-
-=======
 def change_transaction(control: HubControl, args: dict[str, Any]) -> dict[str, Any]:
     """Local-only named Git operations; never dispatch arbitrary CLI arguments."""
     from local_ai_hub.change_commit_execution import execute_staged_commit
@@ -754,9 +733,14 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
     args = request.get("args", {})
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
+    from tools.desktop_dispatch import dispatch as run_operation
+    try:
+        return run_operation(sys.modules[__name__], control, request)
+    except ValueError as exc:
+        if str(exc) != "Unsupported desktop operation":
+            raise
     if op in {"bundle_import", "bundle_export", "diagnostics_export"}:
         return transfer(control, op, args)
-<<<<<<< HEAD
     if op == "change_transaction":
         return change_transaction(control, args)
     if op == "change_plan":
@@ -783,7 +767,6 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             payload["head"] = args.get("head") or "HEAD"
         return checked_post(control, "/api/repo/split_changes", payload,
                             timeout=1800.0 if mode == "semantic" else 120.0, cancel_on_disconnect=True)
-=======
     if op == "execution_status":
         from local_ai_hub.verified_execution import MAX_PREVIEW
 
@@ -846,7 +829,6 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             "root": explicit_root(args.get("root")), "plan_id": text_field(args, "id", 200),
             "include": ["execution"], "task_offset": task_offset, "task_limit": task_limit,
         }, timeout=30.0)
->>>>>>> origin/feat/verified-execution-engine
     if op == "task_page":
         root = explicit_root(args.get("root"))
         offset = args.get("offset", 0)
@@ -996,13 +978,8 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             raise ValueError("Explicit confirmation required")
         key = text_field(args, "key", 100)
         value = args.get("value")
-<<<<<<< HEAD
         from local_ai_hub.operator_settings import operator_settings_patch
         operator_settings_patch({key: value})
-=======
-        from local_ai_hub.settings_contracts import settings_patch
-        settings_patch({key: value})
->>>>>>> origin/feat/verified-execution-engine
         return checked_post(control, "/api/config/update", {"action": "update", "settings": {key: value}})
     if op == "trace_detail":
         trace_id = text_field(args, "id", 200)
@@ -1354,7 +1331,6 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             results[tier] = {"elapsed_seconds": time.monotonic() - start, "result": result}
         return results
     raise ValueError("Unsupported desktop operation")
->>>>>>> origin/feat/git-change-intelligence
 
 
 def main() -> int:

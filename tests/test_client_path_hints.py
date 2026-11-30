@@ -9,17 +9,8 @@ from local_ai_hub.client import HubClient
 def _client(tmp_path, port=39123):
     config = tmp_path / "config.toml"
     config.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "[local_ai_hub]\nconfig_schema_version=1\n\n"
-        + f"[server]\nport={port}\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n",
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport={port}\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"),
->>>>>>> origin/feat/git-change-intelligence
-=======
         "[local_ai_hub]\nconfig_schema_version = 1\n\n"
         f"[server]\nport={port}\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n",
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     return HubClient(config_path=str(config), auto_start=False)

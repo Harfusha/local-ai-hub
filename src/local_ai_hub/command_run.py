@@ -747,10 +747,6 @@ class CommandRunMixin:
                     pass
 
             if not expected_no_match:
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
                 if not result.get("success") and self.incident_store is not None:
                     try:
                         find_negative_knowledge = getattr(self.incident_store, "find_negative_knowledge", None)
@@ -772,11 +768,6 @@ class CommandRunMixin:
                                 ]
                     except Exception:
                         pass
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
                 try:
                     from .repo_project_incidents import find_project_incidents
                     target_paths = set(diag_paths)

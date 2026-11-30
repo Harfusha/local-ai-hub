@@ -2,14 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from .repo_plan.schema_validation import RepoPlanValidationError
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+
 def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_incidents import list_project_incidents
@@ -35,9 +30,8 @@ def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -
         if len(results) >= max(1, min(100, limit)):
             break
     return results
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
+
+
 def _completion_obligation_page(payload: dict[str, Any]) -> tuple[int, int]:
     from .verified_execution import MAX_PREVIEW
 
@@ -173,11 +167,6 @@ def build_execution_critic_review(
         "observed_at": float(time.time() if now is None else now),
         "reason": reason, "findings": findings,
     }
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
 
 
 def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
@@ -185,19 +174,7 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
     if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    if action not in {"decision", "find"}:
-=======
-    if action not in {"decision", "find", "inventory"}:
->>>>>>> origin/feat/native-desktop-hub
-=======
-    if action not in {"decision", "find"}:
->>>>>>> codex/pr9-v4-snapshot
-=======
-    if action not in {"decision", "find"}:
->>>>>>> codex/pr9-v4-clean-publish
+    if action not in {"decision", "record", "find", "inventory"}:
         self._send(403, {"success": False, "error": "incident action requires a scoped mutation contract", "terminal": True, "retryable": False}); return
     if action == "decision":
         fp = services_module.IncidentFingerprint.from_dict(payload["fingerprint"])
@@ -208,23 +185,64 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
             root=str(payload.get("root", "")),
         )
         self._send(200, {"success": True, "decision": decision.to_dict()}); return
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-    if action == "find":
-        root = str(payload.get("root", "")).strip()
-        if not root:
-            self._send(400, {"success": False, "error": "canonical incident lookup requires root", "terminal": True, "retryable": False}); return
+    if action == "record":
+        allowed = {
+            "action", "root", "operation_class", "message", "root_cause", "verified_fix",
+            "state_revision", "evidence_ids", "affected_paths", "exit_code",
+        }
+        if set(payload) - allowed:
+            self._send(400, {"success": False, "error": "incident record contains unsupported fields", "terminal": True, "retryable": False}); return
         try:
-            scoped = _canonical_project_incidents(
-                root, str(payload.get("query", "")), int(payload.get("limit", 100)),
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
+            root = services_module.authorized_repository_root(
+                services_module.APP.config, payload.get("root"),
+            )
+            from .repo_knowledge import RepoKnowledgeStore
+
+            manifest, _ = RepoKnowledgeStore(root).manifest()
+            if manifest.get("mode") != "shared":
+                self._send(403, {"success": False, "error": "incident recording requires shared project storage", "terminal": True, "retryable": False}); return
+        except (OSError, ValueError, RepoPlanValidationError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+
+        operation_class = payload.get("operation_class", "agent")
+        message = payload.get("message", "recorded incident")
+        root_cause = payload.get("root_cause", "")
+        verified_fix = payload.get("verified_fix", "")
+        state_revision = payload.get("state_revision", "")
+        evidence_ids = payload.get("evidence_ids", ())
+        affected_paths = payload.get("affected_paths", ())
+        exit_code = payload.get("exit_code", 1)
+        if (
+            not isinstance(operation_class, str) or not operation_class.strip() or len(operation_class) > 128
+            or not isinstance(message, str) or len(message) > 4000
+            or not isinstance(root_cause, str) or len(root_cause) > 1500
+            or not isinstance(verified_fix, str) or len(verified_fix) > 1500
+            or not isinstance(state_revision, str) or len(state_revision) > 256
+            or not isinstance(evidence_ids, (list, tuple)) or len(evidence_ids) > 64
+            or not all(isinstance(item, str) and 0 < len(item) <= 256 for item in evidence_ids)
+            or not isinstance(affected_paths, (list, tuple)) or len(affected_paths) > 64
+            or not all(isinstance(item, str) and 0 < len(item) <= 512 for item in affected_paths)
+            or type(exit_code) is not int or not -(1 << 31) <= exit_code <= (1 << 31) - 1
+        ):
+            self._send(400, {"success": False, "error": "incident record fields are invalid", "terminal": True, "retryable": False}); return
+        if verified_fix.strip().casefold() == "resolved":
+            self._send(400, {"success": False, "error": "verified_fix must describe a verified fix", "terminal": True, "retryable": False}); return
+        try:
+            outcome = services_module.ToolOutcome(
+                tool_name=operation_class, error=message or "recorded incident", exit_code=exit_code,
+                state_revision=state_revision, evidence_ids=tuple(evidence_ids),
+                metadata={"root_cause": root_cause, "verified_fix": verified_fix},
+                affected_paths=tuple(affected_paths), repository_root=root,
+            )
+            inc = services_module.APP.agent_incidents.capture(outcome)
+            if inc is not None and verified_fix.strip():
+                inc = services_module.APP.agent_incidents.resolve(
+                    inc.incident_id, verified_fix=verified_fix,
+                    root_cause=root_cause or None, root=root,
+                )
+        except (TypeError, ValueError, OSError, RuntimeError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        self._send(200, {"success": True, "incident": inc.to_dict() if inc else None}); return
     if action in {"find", "inventory"}:
         root = str(payload.get("root", "")).strip()
         if not root:
@@ -233,13 +251,8 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
         try:
             scoped = _canonical_project_incidents(
                 root, query, int(payload.get("limit", 100)),
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RepoPlanValidationError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         self._send(200, {"success": True, "negative_knowledge": scoped, "incidents": scoped}); return
 

@@ -708,34 +708,10 @@ class PreprocessCardsMixin:
             publish_file_card_candidate(
                 self.config, root, str(item["path"]), source_hash, grounded_data, generated_model,
             )
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
             from .repo_knowledge_discovery import publish_process_card_candidate
             publish_process_card_candidate(
                 self.config, root, str(item["path"]), source_hash, grounded_data, generated_model,
             )
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
             progressed = True
             with self._stats_lock:
                 self._stats["file_card_generations"] = self._stats.get("file_card_generations", 0) + 1

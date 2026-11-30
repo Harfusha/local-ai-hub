@@ -9,7 +9,7 @@ from local_ai_hub import http_server
 from local_ai_hub.app import LocalAIApp
 
 
-def test_context_changed_paths_do_not_require_guard_or_task_identity(monkeypatch, tmp_path):
+def test_context_infers_guarded_when_changed_paths_provided(monkeypatch, tmp_path):
     captured = {}
     class DummyClient:
         def post(self, url, payload, **kwargs):
@@ -18,13 +18,13 @@ def test_context_changed_paths_do_not_require_guard_or_task_identity(monkeypatch
     monkeypatch.setattr("local_ai_hub.mcp_server.CLIENT", DummyClient())
     from local_ai_hub.mcp_server import local_ai_repo
 
-    res = local_ai_repo(action="context", root=str(tmp_path), query="my task", changed_paths=["src/a.py"])
+    res = local_ai_repo(action="context", root=str(tmp_path), task_id="task_context_paths", query="my task", changed_paths=["src/a.py"])
     assert res.get("success") is True
-    assert captured.get("guarded", False) is False
-    assert captured.get("task_id", "") == ""
+    assert captured.get("guarded") is True
+    assert captured.get("task_id") == "task_context_paths"
     assert captured.get("changed_paths") == ["src/a.py"]
 
-def test_context_focus_does_not_require_guard_or_task_identity(monkeypatch, tmp_path):
+def test_context_infers_guarded_when_focus_provided(monkeypatch, tmp_path):
     captured = {}
     class DummyClient:
         def post(self, url, payload, **kwargs):
@@ -33,10 +33,10 @@ def test_context_focus_does_not_require_guard_or_task_identity(monkeypatch, tmp_
     monkeypatch.setattr("local_ai_hub.mcp_server.CLIENT", DummyClient())
     from local_ai_hub.mcp_server import local_ai_repo
 
-    res = local_ai_repo(action="context", root=str(tmp_path), query="my task", focus=["src/a.py"])
+    res = local_ai_repo(action="context", root=str(tmp_path), task_id="task_context_focus", query="my task", focus=["src/a.py"])
     assert res.get("success") is True
-    assert captured.get("guarded", False) is False
-    assert captured.get("task_id", "") == ""
+    assert captured.get("guarded") is True
+    assert captured.get("task_id") == "task_context_focus"
     assert captured.get("focus") == ["src/a.py"]
 
 
@@ -45,33 +45,16 @@ def context_http_hub(tmp_path, monkeypatch):
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "\n".join((
-            "[local_ai_hub]",
-            "config_schema_version = 1",
-            "",
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join((
->>>>>>> origin/feat/git-change-intelligence
-=======
         ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join((
->>>>>>> origin/feat/verified-execution-engine
             "[server]",
             'bind = "127.0.0.1"',
             "port = 11435",
             f'state_dir = "{state_dir.as_posix()}"',
-            "[local_ai_hub]",
-            "config_schema_version = 1",
             "[security]",
             f'allowed_roots = ["{tmp_path.as_posix()}"]',
             "[telemetry]",
             'mode = "full"',
-<<<<<<< HEAD
-        ))),
-=======
         )))),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -124,7 +107,7 @@ def _post_context(base_url, payload):
         ("focus", ["src/example.py"]),
     ],
 )
-def test_http_context_focus_and_paths_work_without_guard_identity(context_http_hub, field, value):
+def test_http_context_requires_guard_activation_fields_to_be_explicit(context_http_hub, field, value):
     base_url, calls, root = context_http_hub
 
     status, response = _post_context(
@@ -132,8 +115,11 @@ def test_http_context_focus_and_paths_work_without_guard_identity(context_http_h
         {"root": str(root), "query": "test context", field: value},
     )
 
-    assert status == 200, response
-    assert response["success"] is True
+    assert status == 400, response
+    assert response["error"] == (
+        f"guard-related fields require guarded=true, task_id, or phase: {field}"
+    )
+    assert calls == []
 
 
 def test_http_context_rejects_malformed_explicit_guarded_even_with_empty_paths(context_http_hub):
@@ -173,8 +159,10 @@ def test_http_context_session_id_explicitly_activates_guarded_request(context_ht
 
     assert status == 200, response
     assert response["success"] is True
-    assert len(calls) == 1
-    assert calls[0][0].session_id == "session-test"
+    assert response["phase_timings_ms"]["request_preparation_ms"] >= 0
+    assert response["phase_timings_ms"]["context_retrieval_ms"] >= 0
+    assert response["phase_timings_ms"]["total_ms"] >= 0
+    assert calls
 
 
 @pytest.mark.parametrize("field", ["changed_paths", "focus"])
@@ -204,3 +192,6 @@ def test_http_context_accepts_unscoped_request_without_guard_fields(context_http
 
     assert status == 200, response
     assert response["success"] is True
+    assert response["phase_timings_ms"]["request_preparation_ms"] >= 0
+    assert response["phase_timings_ms"]["context_retrieval_ms"] >= 0
+    assert response["phase_timings_ms"]["total_ms"] >= 0

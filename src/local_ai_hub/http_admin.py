@@ -70,15 +70,7 @@ class HTTPAdminMixin:
 
     def _handle_post_config_update(self, payload: dict[str, Any]) -> None:
         from . import http_server as services_module
-<<<<<<< HEAD
-<<<<<<< HEAD
         from .operator_settings_contracts import operator_settings_patch
-=======
-        from .operator_settings import operator_settings_patch
->>>>>>> origin/feat/git-change-intelligence
-=======
-        from .settings_contracts import settings_patch
->>>>>>> origin/feat/verified-execution-engine
 
         app = services_module.APP
         action = str(payload.get("action", "update")).strip().lower()
@@ -117,11 +109,7 @@ class HTTPAdminMixin:
             self._send(400, {"success": False, "error": "settings must be an object"})
             return
         try:
-<<<<<<< HEAD
             patch = operator_settings_patch(requested)
-=======
-            patch = settings_patch(requested)
->>>>>>> origin/feat/verified-execution-engine
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc)})
             return
@@ -444,44 +432,11 @@ class HTTPAdminMixin:
                     if self._task_matches_request(task, scoped_root)
                 ]
                 active_tasks = [getattr(t, "task_id", "") for t in scoped_tasks if getattr(t, "status", None) == services_module.TaskStatus.ACTIVE]
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
                 scoped_incidents = read_agent_detail(
-=======
-                incidents = read_agent_detail(
->>>>>>> codex/pr9-v4-snapshot
-=======
-                incidents = read_agent_detail(
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                incidents = read_agent_detail(
->>>>>>> codex/pr9-v4-completion
-=======
-                incidents = read_agent_detail(
->>>>>>> codex/pr9-v4-final-publish-20261130
                     "incidents",
                     lambda: services_module.APP.agent_incidents.list_incidents(root=scoped_root),
                     [],
                 ) if getattr(services_module.APP, "agent_incidents", None) else []
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-                repository_key = services_module._incident_scope_key("repository", scoped_root)
-                scoped_incidents = [
-                    incident for incident in incidents
-                    if getattr(incident, "repository_key", "") == repository_key
-                ]
->>>>>>> codex/pr9-v4-snapshot
                 # Candidates lack repository provenance; do not project
                 # the owner's global candidates into a repository view.
                 scoped_candidates: list[services_module.Any] = []

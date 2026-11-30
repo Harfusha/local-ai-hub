@@ -31,8 +31,6 @@ def test_hubctl_clean_dispatches_cleanup_and_json_output(monkeypatch, capsys, tm
     }
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
 def test_retired_caveman_compress_alias_is_rejected(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["hubctl.py", "caveman-compress"])
     monkeypatch.setattr(hubctl, "load_config", lambda *_: pytest.fail("retired alias was accepted"))
@@ -43,10 +41,6 @@ def test_retired_caveman_compress_alias_is_rejected(monkeypatch):
     assert raised.value.code == 2
 
 
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
 def test_hubctl_generate_dispatches_writers_and_optional_agent_install(
     monkeypatch, capsys, tmp_path
 ):

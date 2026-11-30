@@ -141,19 +141,8 @@ def environment(tmp_path: Path):
     criteria = ["tests pass"]
     contract = _verified_contract("Verify real work", criteria)
     task = tasks.create(
-<<<<<<< HEAD
-        GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
-        context=ScopeContext(repository_id=project_id, session_id="session_a"),
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         contract,
-        context=ScopeContext(repository_id=str(root), session_id="session_a"),
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
+        context=ScopeContext(repository_id=project_id, session_id="session_a"),
         actor="agent_a", repo_root=str(root), task_id="execution_a",
     )
     storage = RepoPlanStorage(root)

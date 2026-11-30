@@ -49,26 +49,10 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
     assert isinstance(coordination_id, str) and coordination_id
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
->>>>>>> origin/feat/git-change-intelligence
-        "\n[agent_state]\nenabled = true\n"
-        "\n[telemetry]\nmode = \"full\"\n"),
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n"
-        "\n[telemetry]\nmode = \"full\"\n")),
->>>>>>> origin/feat/verified-execution-engine
+        '\n[agent_state]\nenabled = true\n'
+        '\n[telemetry]\nmode = "full"\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -167,28 +151,8 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
 
         assert result["success"] is True
         assert result["task_context"]["complete"] is True
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        assert "repository fresh value" not in result["task_context"]["text"]
-=======
-        assert "repository fresh value" in result["task_context"]["text"]
->>>>>>> codex/pr9-v4-completion
-=======
-        assert "repository fresh value" in result["task_context"]["text"]
->>>>>>> codex/pr9-v4-final-publish-20261130
-        assert "repository evidence" in result["task_context"]["text"]
-=======
-        assert "repository fresh" in result["task_context"]["text"]
->>>>>>> origin/feat/verified-execution-engine
-=======
         assert "repository fresh value" in result["task_context"]["text"]
         assert "repository evidence" in result["task_context"]["text"]
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         assert "old changed-path value" not in result["task_context"]["text"]
         assert "session-b private value" not in result["task_context"]["text"]
         assert len(result["task_context"]["text"]) <= 128 * 4
@@ -246,34 +210,9 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
         assert unavailable["stop_code"] == "context_task_context_incomplete"
         assert "Resume scoped context task" in unavailable["task_context"]["text"]
         assert unavailable["task_context"]["repository"]["degraded"] is True
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        assert not any(
-            element["element_id"] == safe.record_id
-            for element in result["task_context"]["agent_state"]["elements"]
-        )
-=======
         memory_elements = result["task_context"]["agent_state"]["elements"]
         assert any(element["element_id"] == "mem-fresh-context" for element in memory_elements)
         assert not any(element["element_id"] == "mem-stale-context" for element in memory_elements)
->>>>>>> codex/pr9-v4-snapshot
-=======
-        memory_elements = result["task_context"]["agent_state"]["elements"]
-        assert any(element["element_id"] == "mem-fresh-context" for element in memory_elements)
-        assert not any(element["element_id"] == "mem-stale-context" for element in memory_elements)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        memory_elements = result["task_context"]["agent_state"]["elements"]
-        assert any(element["element_id"] == "mem-fresh-context" for element in memory_elements)
-        assert not any(element["element_id"] == "mem-stale-context" for element in memory_elements)
->>>>>>> codex/pr9-v4-completion
-=======
-        memory_elements = result["task_context"]["agent_state"]["elements"]
-        assert any(element["element_id"] == "mem-fresh-context" for element in memory_elements)
-        assert not any(element["element_id"] == "mem-stale-context" for element in memory_elements)
->>>>>>> codex/pr9-v4-final-publish-20261130
         task = app.agent_tasks.get(task_id)
         evidence_id = app.artifacts.put_json(
             {

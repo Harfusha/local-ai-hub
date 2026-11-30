@@ -36,12 +36,8 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
         + json.dumps(str(root)) + "]\n[hardware]\nprofile = \"high\"\n"
-<<<<<<< HEAD
-        + "[features]\nbounded_local_work = true\n[work_orchestrator]\nenabled = true\n"
-        + "[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8",
-=======
-        + "[features]\nbounded_local_work = true\nrag = false\nreranker = false\n[work_orchestrator]\nenabled = true\n", encoding="utf-8",
->>>>>>> origin/feat/verified-execution-engine
+        + "[features]\nbounded_local_work = true\nrag = false\nreranker = false\n[work_orchestrator]\nenabled = true\n"
+        + "[prewarm]\nenabled = false\n", encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
@@ -757,15 +753,7 @@ def test_task_bound_rollback_conflict_preserves_foreign_change_and_barrier(tmp_p
     app = LocalAIApp(str(config))
     try:
         store = app.work_orchestrator.verification_store.task_store
-<<<<<<< HEAD
-<<<<<<< HEAD
-        task = store.create(GoalContract(goal="change", acceptance_criteria=("preserve foreign change",)), ScopeContext(task_id="task"),
-=======
         task = store.create(_contract("change", "a.txt updated"), ScopeContext(task_id="task"),
->>>>>>> origin/feat/verified-execution-engine
-=======
-        task = store.create(GoalContract(goal="change", acceptance_criteria=("preserve foreign change",)), ScopeContext(task_id="task"),
->>>>>>> codex/pr9-v4-clean-publish
                             task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         calls = []
@@ -819,11 +807,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
             from local_ai_hub.agent_identity import ScopeContext
             from local_ai_hub.agent_tasks import GoalContract, TaskStatus
             store = app.work_orchestrator.verification_store.task_store
-<<<<<<< HEAD
-            task = store.create(GoalContract(goal="bounded task", acceptance_criteria=("broker command returns failure",)), ScopeContext(task_id="bounded-task"),
-=======
             task = store.create(_contract("bounded task", "a.txt updated"), ScopeContext(task_id="bounded-task"),
->>>>>>> origin/feat/verified-execution-engine
                                 task_id="bounded-task", actor="owner", repo_root=str(root))
             task_id = task.task_id
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")

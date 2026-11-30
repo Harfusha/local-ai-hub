@@ -1032,11 +1032,7 @@ class ServiceRepositoryMixin:
         """Cache expensive deterministic analyses by repository fingerprint.
 
         These operations are pure derived views of repository state. Sharing the same
-<<<<<<< HEAD
-        cache with search/context prevents HTTP, MCP and local-model callers from
-=======
-        cache with search/context prevents desktop, MCP and local-model callers from
->>>>>>> origin/feat/verified-execution-engine
+        cache with search/context prevents HTTP, desktop, MCP and local-model callers from
         independently repeating AST/security/test/dependency scans.
         """
         def wrapped_compute() -> dict[str, Any]:

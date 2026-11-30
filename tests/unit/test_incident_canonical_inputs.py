@@ -280,20 +280,14 @@ def test_sdk_incident_actions_reject_ignored_aliases_before_dispatch():
     invalid = [
         {"action": "incident_decision", "fingerprint": FINGERPRINT, "state_revision": "r1", "revision": "old"},
         {"action": "negative_knowledge_find", "query": "timeout", "key": "old"},
-<<<<<<< HEAD
-<<<<<<< HEAD
         {"action": "negative_knowledge_preview", "record": {"message": "x", "reason": "old"}},
-=======
         {"action": "negative_knowledge_record", "record": {"message": "x", "reason": "old"}},
         {"action": "negative_knowledge_record", "record": {"description": "old"}},
         {"action": "negative_knowledge_record", "record": {"fix": "old"}},
         {"action": "negative_knowledge_record", "record": {"error_class": "old"}},
         {"action": "negative_knowledge_record", "record": {"paths": ["src/a.py"]}},
         {"action": "negative_knowledge_record", "record": {"message": "x"}, "paths": ["src/a.py"]},
->>>>>>> origin/feat/verified-execution-engine
-=======
         {"action": "negative_knowledge_preview", "record": {"message": "x", "reason": "old"}},
->>>>>>> codex/pr9-v4-clean-publish
     ]
     for arguments in invalid:
         result = HubClient.coord(client, **arguments)

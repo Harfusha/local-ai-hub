@@ -27,26 +27,6 @@ from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 @pytest.fixture
 def isolated_hub(tmp_path, monkeypatch):
     roots = [tmp_path / "repository-a", tmp_path / "repository-b"]
-<<<<<<< HEAD
-    for index, root in enumerate(roots):
-        root.mkdir()
-<<<<<<< HEAD
-        metadata = root / ".local-ai-hub"
-        metadata.mkdir()
-        project_id = f"00000000-0000-0000-0000-{index + 1:012d}"
-        (metadata / "project.json").write_text(json.dumps({
-            "schema_version": 1,
-            "project_id": project_id,
-            "mode": "read_only",
-        }), encoding="utf-8")
-=======
-        subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, capture_output=True)
-        subprocess.run([
-            "git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "commit", "--allow-empty", "--quiet", "-m", "fixture base",
-        ], check=True, capture_output=True)
->>>>>>> origin/feat/verified-execution-engine
-=======
     project_ids = (
         "7a80ee2d-f32a-43fc-9fc6-5f76121b18f4",
         "cb6b3b0d-6d10-4c0f-a0de-4c32dc4c5485",
@@ -75,7 +55,6 @@ def isolated_hub(tmp_path, monkeypatch):
             project_id, mode="shared", owner="fixture",
             idempotency_key=f"fixture-bootstrap-{project_id}", authorize_write=lambda: True,
         )
->>>>>>> codex/pr9-v4-final-publish-20261130
     config = tmp_path / "config.toml"
 
     def write_config(port):
@@ -141,27 +120,15 @@ def isolated_hub(tmp_path, monkeypatch):
     try:
         for index, root in enumerate(roots):
             payload = {
-<<<<<<< HEAD
-<<<<<<< HEAD
-                "root": str(root), "action": "create", "task_id": f"isolated-task-{index}",
-=======
                 "root": str(root), "repo_root": str(root), "action": "create",
-                "task_id": f"isolated-task-{index}",
->>>>>>> origin/feat/native-desktop-hub
-                "context": {"session_id": f"isolated-chat-{index}"},
-                "contract": {
-                    "goal": "Isolated fixture task",
-                    "acceptance_criteria": ["fixture isolation"],
-                    "slo_profile": {"verified_execution": {"version": 1, "units": {
-                        "fixture isolation": {"evidence_type": "test"},
-                    }}},
-=======
-                "root": str(root), "action": "create", "task_id": f"task_isolated_{index}",
+                "task_id": f"task_isolated_{index}",
                 "context": {"session_id": f"isolated-chat-{index}"},
                 "contract": {
                     "goal": "Isolated fixture task",
                     "acceptance_criteria": ["Keep task scope isolated to this repository and session."],
->>>>>>> codex/pr9-v4-final-publish-20261130
+                    "slo_profile": {"verified_execution": {"version": 1, "units": {
+                        "Keep task scope isolated to this repository and session.": {"evidence_type": "test"},
+                    }}},
                 },
             }
             status, created = post("/api/agent-state/tasks", payload)
@@ -274,26 +241,17 @@ def test_fresh_mcp_sessions_after_rejected_task_completion_keep_explicit_scope(i
         await asyncio.gather(request(0), request(1))
 
     asyncio.run(parallel_sessions())
-<<<<<<< HEAD
     status, verifying = post("/api/agent-state/tasks", {
-        "root": str(roots[0]), "action": "transition", "task_id": "isolated-task-0",
+        "root": str(roots[0]), "action": "transition", "task_id": "task_isolated_0",
         "status": "verifying", "reason": "isolated fixture work complete",
     })
     assert status == 200 and verifying["success"] is True, verifying
     status, completed = post("/api/agent-state/tasks", {
-        "root": str(roots[0]), "action": "transition", "task_id": "isolated-task-0",
+        "root": str(roots[0]), "action": "transition", "task_id": "task_isolated_0",
         "status": "completed", "reason": "isolated fixture work complete",
     })
     assert status == 400 and completed["success"] is False, completed
-    assert _app.agent_tasks.get("isolated-task-0").status.value == "verifying"
-=======
-    for phase in ("verifying", "completed"):
-        status, completed = post("/api/agent-state/tasks", {
-            "root": str(roots[0]), "action": "transition", "task_id": "task_isolated_0",
-            "status": phase, "reason": "isolated fixture work complete",
-        })
-        assert status == 200 and completed["success"] is True, completed
->>>>>>> codex/pr9-v4-final-publish-20261130
+    assert _app.agent_tasks.get("task_isolated_0").status.value == "verifying"
     # Both sessions are closed; initialize two genuinely new MCP connections.
     asyncio.run(parallel_sessions())
 
@@ -326,14 +284,6 @@ def test_repository_memory_direct_write_is_blocked_for_two_active_chats(isolated
             "root": str(root), "action": "find", "scope": "repository",
             "query": "isolation-marker", "semantic": False, "limit": 10,
         })
-<<<<<<< HEAD
-        assert status == 400 and found["success"] is False, found
-        assert found["error"] == "Knowledge file unavailable", found
-=======
         assert status == 200 and found["success"] is True, found
         assert found["records"] == []
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-clean-publish
         assert f"repository-{1 - index}-private-value" not in json.dumps(found)

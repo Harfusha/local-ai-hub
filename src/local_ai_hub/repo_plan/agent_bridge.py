@@ -722,12 +722,8 @@ def reconcile_contract_revision(
             idempotency_key=storage_key,
         )
     try:
-<<<<<<< HEAD
         from local_ai_hub.agent_tasks import GoalContract
-=======
         from local_ai_hub.agent_task_lifecycle import _PLAN_RECONCILIATION_AUTHORITY
-
->>>>>>> origin/feat/verified-execution-engine
         revised = task_store.revise_contract(
             binding.task_id,
             GoalContract.from_dict({

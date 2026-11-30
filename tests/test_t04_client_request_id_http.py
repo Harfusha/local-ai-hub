@@ -44,19 +44,9 @@ def test_safe_http_retry_reuses_explicit_request_id(tmp_path) -> None:
     thread.start()
     config_path = tmp_path / "client.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind="127.0.0.1"\nport={server.server_port}\n'
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind="127.0.0.1"\nport={server.server_port}\n'
->>>>>>> origin/feat/git-change-intelligence
         f'state_dir="{(tmp_path / "state").as_posix()}"\n'
-        "[client]\nmax_request_timeout_seconds=5\n"),
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind="127.0.0.1"\nport={server.server_port}\n'
-        f'state_dir="{(tmp_path / "state").as_posix()}"\n'
-        "[client]\nmax_request_timeout_seconds=5\n")),
->>>>>>> origin/feat/verified-execution-engine
+        "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config_path), auto_start=False)

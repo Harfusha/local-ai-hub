@@ -109,12 +109,7 @@ def test_plan_list_returns_truthful_partial_page_within_response_budget(
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({"success": True, "plans": plans}))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
-<<<<<<< HEAD
     monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda _cfg, _args=None: diagnostics_enabled)
-=======
-    monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: diagnostics_enabled)
-    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda _cfg, _arguments: diagnostics_enabled)
->>>>>>> origin/feat/native-desktop-hub
     content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_list",
         "root": str(tmp_path),
@@ -123,7 +118,6 @@ def test_plan_list_returns_truthful_partial_page_within_response_budget(
         "max_response_tokens": requested,
         "response_profile": "minimal",
     }))
-<<<<<<< HEAD
     assert result["success"] is True, result
     assert 0 < len(result["plans"]) <= plan_count
     assert result["has_more"] is (len(result["plans"]) < plan_count)
@@ -137,13 +131,6 @@ def test_plan_list_returns_truthful_partial_page_within_response_budget(
     assert result.get("next_offset") == (len(result["plans"]) if result["has_more"] else None)
     assert [item["id"] for item in result["plans"]] == [
         plan["id"] for plan in plans[:len(result["plans"])]]
-=======
-
-    assert result["success"] is False, result
-    assert result.get("status_code") == 413, repr(result)
-    assert "Reduce limit or narrow query" in result["error"]
-    assert "plans" not in result
->>>>>>> origin/feat/native-desktop-hub
     budget = result["response_budget"]
     assert budget["requested_tokens"] == requested
     assert budget.get("rejected", False) is False

@@ -8,13 +8,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
 from contextlib import closing
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-clean-publish
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1273,26 +1267,10 @@ def test_work_order_http_post_transport_routes_to_orchestrator(tmp_path):
     state_dir = tmp_path / "state"
     cfg = tmp_path / "config.toml"
     cfg.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-clean-publish
         f'''[local_ai_hub]
 config_schema_version = 1
 
 [server]
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-clean-publish
 bind = "127.0.0.1"
 port = 11435
 state_dir = "{state_dir.as_posix()}"
@@ -1322,7 +1300,7 @@ enabled = false
 
 [work_orchestrator]
 enabled = true
-'''),
+''',
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg))

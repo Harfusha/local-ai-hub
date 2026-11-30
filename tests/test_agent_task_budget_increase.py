@@ -25,7 +25,6 @@ def budget_case(tmp_path):
     state = AgentStateStore(tmp_path / "agent-state.sqlite", enabled=True)
     tasks = TaskStore(state)
     tasks.create(
-<<<<<<< HEAD
         GoalContract(
             goal="Existing task",
             acceptance_criteria=("validated",),
@@ -33,11 +32,7 @@ def budget_case(tmp_path):
                 "validated": {"evidence_type": "test"},
             }}},
         ),
-        ScopeContext(repository_id="repository", task_id="existing"),
-=======
-        GoalContract(goal="Existing task", acceptance_criteria=("validated",)),
         ScopeContext(repository_id=project_id, task_id="existing"),
->>>>>>> codex/pr9-v4-final-publish-20261130
         task_id="existing", actor="owner", repo_root=str(root),
     )
     policy = PolicyEngine(state)

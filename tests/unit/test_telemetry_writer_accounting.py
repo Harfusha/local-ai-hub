@@ -150,25 +150,43 @@ def test_event_report_and_realtime_cache_hits_refresh_writer_status(tmp_path: Pa
         "scope": "window",
     }
     key = (30, "window")
-<<<<<<< HEAD
-    store._report_cache[key] = {"summary": summary}
-    store._report_cache_at[key] = time.monotonic()
-=======
     store._event_report_cache[key] = {"summary": summary}
     store._event_report_cache_at[key] = time.monotonic()
->>>>>>> origin/feat/verified-execution-engine
     for index in range(100):
         store._queue.put_nowait(("test", {"index": index}))
     assert store._enqueue("test", {"overflow": True}) is False
 
-<<<<<<< HEAD
-    dashboard = store.telemetry_report(30, scope="window")
-=======
     report = store.cached_event_report(30, scope="window")
->>>>>>> origin/feat/verified-execution-engine
     live = store.realtime_summary(scope="window")
 
     assert report["summary"]["summary_cache_stale"] is True
     assert report["summary"]["detail"]["status"] == "incomplete"
+    assert live["summary_cache_stale"] is True
+    assert live["detail"]["status"] == "incomplete"
+
+
+def test_dashboard_and_realtime_cache_hits_refresh_writer_status(tmp_path: Path) -> None:
+    store = _store_without_writer(tmp_path)
+    with store._stats_lock:
+        store._stats.update(attempted=1, accepted=1, queued=1, processed=1, written=1)
+    previous = store._writer_snapshot()
+    summary = {
+        "writer": previous,
+        "detail": store._detail_status(truncated=False, flush_complete=True, writer=previous),
+        "decision_grade": {"detail": {}},
+        "scope": "window",
+    }
+    key = (30, "window")
+    store._dashboard_cache[key] = {"summary": summary}
+    store._dashboard_cache_at[key] = time.monotonic()
+    for index in range(100):
+        store._queue.put_nowait(("test", {"index": index}))
+    assert store._enqueue("test", {"overflow": True}) is False
+
+    dashboard = store.dashboard_report(30, scope="window")
+    live = store.realtime_summary(scope="window")
+
+    assert dashboard["summary"]["summary_cache_stale"] is True
+    assert dashboard["summary"]["detail"]["status"] == "incomplete"
     assert live["summary_cache_stale"] is True
     assert live["detail"]["status"] == "incomplete"

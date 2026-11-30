@@ -99,48 +99,31 @@ def test_cross_origin_requests_are_rejected():
     assert handler_external._require_authorized() is False
     assert handler_external.responses[0][0] == 403
 
-<<<<<<< HEAD
-<<<<<<< HEAD
     # Desktop clients reject browser metadata.
     handler_cross_site = _create_test_handler(
         headers={
             "Host": "127.0.0.1:11435",
             "X-LocalAI-Client": "desktop",
-=======
-    # Cross-site browser requests without an Origin are rejected.
-    handler_cross_site = _create_test_handler(
-        headers={
-            "Host": "127.0.0.1:11435",
->>>>>>> origin/feat/git-change-intelligence
             "Sec-Fetch-Site": "cross-site",
         },
     )
     assert handler_cross_site._require_authorized() is False
     assert handler_cross_site.responses[0][0] == 403
 
-<<<<<<< HEAD
     # Desktop mutation with browser metadata rejected.
-=======
-    # Browser mutations without an Origin are rejected.
->>>>>>> origin/feat/git-change-intelligence
     handler_no_origin_mut = _create_test_handler(
         command="POST",
         headers={
             "Host": "127.0.0.1:11435",
-<<<<<<< HEAD
             "X-LocalAI-Client": "desktop",
-=======
->>>>>>> origin/feat/git-change-intelligence
             "Sec-Fetch-Site": "same-origin",
         },
     )
     assert handler_no_origin_mut._require_authorized() is False
     assert handler_no_origin_mut.responses[0][0] == 403
-=======
     # Native loopback clients use canonical local authorization without Origin.
-    handler_no_origin_mut = _create_test_handler(command="POST", headers={"Host": "127.0.0.1:11435"})
-    assert handler_no_origin_mut._require_authorized() is True
->>>>>>> origin/feat/verified-execution-engine
+    handler_native = _create_test_handler(command="POST", headers={"Host": "127.0.0.1:11435"})
+    assert handler_native._require_authorized() is True
 
 
 def test_unauthorized_agent_cannot_complete_other_agent_task(tmp_path):

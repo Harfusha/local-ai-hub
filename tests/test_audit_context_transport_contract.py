@@ -81,7 +81,6 @@ def test_http_and_mcp_reject_invalid_identity_without_context_compilation(isolat
 @pytest.mark.parametrize("detailed", [False, True])
 def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated_hub, monkeypatch, detailed):
     app, roots, _post, _retrievals = isolated_hub
-<<<<<<< HEAD
     # Budget instrumentation is diagnostic-only; the actual wire bound and
     # recoverability must hold with and without that instrumentation.
     monkeypatch.setattr(mcp_server, "CFG", {
@@ -99,23 +98,11 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
         return response
 
     monkeypatch.setattr(mcp_server.CLIENT, "post", capture_context_request)
-    original = app.agent_tasks.get("isolated-task-0")
-    large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(1100))
-    task = app.agent_tasks.create(
-        GoalContract(
-            goal=large_goal,
-            acceptance_criteria=("context transport",),
-            slo_profile={"verified_execution": {"version": 1, "units": {
-                "context transport": {"evidence_type": "test"},
-            }}},
-        ),
-=======
     original = app.agent_tasks.get("task_isolated_0")
     large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(50))
     criteria = tuple(f"Criterion {index}: " + "detail " * 35 for index in range(32))
     task = app.agent_tasks.create(
         GoalContract(goal=large_goal, acceptance_criteria=criteria),
->>>>>>> codex/pr9-v4-final-publish-20261130
         ScopeContext(repository_id=original.context.repository_id, session_id="large-context-session"),
         repo_root=str(roots[0]),
     )
@@ -137,59 +124,25 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                             "structuredContent": result.structuredContent, "isError": result.isError}
                     if result.structuredContent is None:
                         wire.pop("structuredContent")
-<<<<<<< HEAD
-                    assert json_tokens(wire) <= budget, value
-<<<<<<< HEAD
-<<<<<<< HEAD
-                    assert not {"token_efficiency", "reused"}.intersection(value)
-                    if "response_budget" in value:
-                        assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
-=======
-                    assert isinstance(value.get("response_budget"), dict), value
-                    assert value["response_budget"]["requested_tokens"] == budget
-                    assert value["response_budget"]["returned_tokens"] == json_tokens(wire) <= budget
-                    assert not {"token_efficiency", "reused"}.intersection(value)
-                    # Correlation identity is retained independently of optional
-                    # diagnostics, as on task-memory and context-delta responses.
-                    if "request_id" in value:
-                        assert value["request_id"] == context_identities[-1][0]
-                    if budget > 128:
-                        assert value["request_id"] == context_identities[-1][0]
->>>>>>> origin/feat/native-desktop-hub
-=======
                     returned_tokens = json_tokens(wire)
                     assert returned_tokens <= budget, value
                     response_budget = value.get("response_budget")
                     assert isinstance(response_budget, dict), value
                     assert response_budget.get("requested_tokens") == budget, value
                     assert response_budget.get("returned_tokens") == returned_tokens, value
-                    if "request_id" in value:
-                        assert isinstance(value["request_id"], str) and value["request_id"], value
                     assert not {"token_efficiency", "reused"}.intersection(value)
->>>>>>> origin/feat/git-change-intelligence
-=======
-                    response_budget = value.get("response_budget")
-                    if response_budget is not None:
-                        assert isinstance(response_budget, dict)
-                        assert response_budget.get("requested_tokens") == budget
-                        assert response_budget.get("returned_tokens", budget + 1) <= budget
                     if "request_id" in value:
-                        assert isinstance(value["request_id"], str) and value["request_id"]
-                    assert "token_efficiency" not in value and "reused" not in value
->>>>>>> origin/feat/verified-execution-engine
+                        assert value["request_id"] == context_identities[-1][0], value
+                    if budget > 128:
+                        assert value.get("request_id") == context_identities[-1][0], value
                     artifact_id = value.get("task_context_artifact_id")
                     if not artifact_id:
                         artifact_id = (value.get("task_context") or {}).get("artifact_id")
                     if budget == 128 and not artifact_id:
                         assert value["success"] is False
-<<<<<<< HEAD
                         assert value["error"] == "max_response_tokens too small", value
-                        assert value.get("next_action") == "request_larger_response_budget", value
-=======
-                        assert value["error"] == "max_response_tokens too small"
-                        assert value["next_action"] == "request_larger_response_budget"
-                        assert value["response_budget"]["rejected"] is True
->>>>>>> origin/feat/native-desktop-hub
+                        assert value["next_action"] == "request_larger_response_budget", value
+                        assert value["response_budget"]["rejected"] is True, value
                         continue
                     if not isinstance(artifact_id, str) or not artifact_id:
                         pytest.fail(f"{profile}/{budget}: {json.dumps(value)}", pytrace=False)
@@ -203,13 +156,9 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         })
                         assert not recovered.isError, recovered
                         page = _value(recovered)
-<<<<<<< HEAD
                         assert page["success"] is True, page.get("error", page)
-=======
-                        assert page["success"] is True, page
                         assert page["artifact_id"] == artifact_id
                         assert page["offset"] == offset
->>>>>>> origin/feat/native-desktop-hub
                         pages.append(page["text"])
                         if page["next_offset"] is None:
                             break
@@ -223,14 +172,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert stored["root"] == str(roots[0].resolve())
                     assert stored["session_id"] == "large-context-session"
                     assert stored["success"] is True and stored["complete"] is True
-<<<<<<< HEAD
-                    assert stored["omitted_task_goal"].startswith(
-                        f"Task Goal: {large_goal}\nMandatory obligations: 1 (full contract via task_get)."
-                    )
-                    assert "coverage 0/1" in stored["omitted_task_goal"]
-=======
                     assert stored["omitted_task_goal"] == f"Task Goal: {large_goal}\nCriteria: {', '.join(criteria)}"
->>>>>>> codex/pr9-v4-final-publish-20261130
                     assert stored["truncated"] is True
                     assert stored["context_id"] and stored["etag"]
 

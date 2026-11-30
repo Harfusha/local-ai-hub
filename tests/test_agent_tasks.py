@@ -598,19 +598,7 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
-=======
-    subprocess.run(["git", "add", ".local-ai.toml", "test_smoke.py"], cwd=root, check=True)
->>>>>>> origin/feat/verified-execution-engine
-=======
-    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
->>>>>>> codex/pr9-v4-snapshot
-=======
-    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
->>>>>>> codex/pr9-v4-clean-publish
+    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub", "test_smoke.py"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "test project config"], cwd=root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
@@ -636,14 +624,6 @@ def bootstrap_shared_task_project(root: Path) -> None:
 def record_test_receipt(
     store: TaskStore,
     task: TaskState,
-<<<<<<< HEAD
-) -> tuple[ArtifactStore, CommandBroker]:
-    artifacts = ArtifactStore(store.state_store.db_path.parent / "artifacts")
-    verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
-    broker = CommandBroker(
-        {"server": {"state_dir": str(store.state_store.db_path.parent / "command-broker")}, "commands": {"enabled": True}},
-        artifacts=artifacts,
-=======
     *,
     criterion: str = "tests",
     repository_revision: str = "rev-1",
@@ -678,7 +658,19 @@ def record_test_receipt(
             mutation_generation=mutation_generation,
             evidence_type="test",
         )
->>>>>>> codex/pr9-v4-snapshot
+    )
+    return artifacts
+
+
+def record_command_test_receipt(
+    store: TaskStore,
+    task: TaskState,
+) -> tuple[ArtifactStore, CommandBroker]:
+    artifacts = ArtifactStore(store.state_store.db_path.parent / "artifacts")
+    verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
+    broker = CommandBroker(
+        {"server": {"state_dir": str(store.state_store.db_path.parent / "command-broker")}, "commands": {"enabled": True}},
+        artifacts=artifacts,
     )
     broker.set_task_store(store)
     broker.set_verification_store(verifier)
@@ -1153,9 +1145,7 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
         actor="agent",
         idempotency_key="verify-revision",
     )
-<<<<<<< HEAD
-<<<<<<< HEAD
-    artifacts, broker = record_test_receipt(store, task)
+    artifacts, broker = record_command_test_receipt(store, task)
     from local_ai_hub.project_config import resolve_project_context
 
     actual_config = resolve_project_context(str(repo_root), str(store.state_store.db_path.parent))
@@ -1167,17 +1157,39 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
             verification_rules={"tests: test_smoke.py": ("test",)},
             commands=actual_config.settings.commands,
         ),
-=======
-    receipt = VerificationReceipt.create(
-        task.task_id, "tests", evidence_id="ev-tests", evidence_type="source_review",
-        repository_revision=revision,
->>>>>>> codex/pr9-v4-final-publish-20261130
     )
     monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
 
     verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
     verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
-=======
+    store.set_verification_store(verifier)
+    with pytest.raises(CompletionGateError, match="criterion 'test' receipt"):
+        store.complete(task.task_id, actor="release-agent", idempotency_key="complete")
+
+    current = store.get(task.task_id)
+    assert current is not None and current.status is TaskStatus.VERIFYING
+
+
+
+
+def test_repeated_complete_revalidates_completed_task_with_trusted_project_evaluator(
+    store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo_root, revision = make_trusted_repository(tmp_path)
+    task = store.create(
+        contract_with_criteria("tests"),
+        ScopeContext(repository_id=str(repo_root), branch="main", task_id="revalidate-complete"),
+        repo_root=str(repo_root),
+        repository_revision=revision,
+    )
+    store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
+    store.transition(task.task_id, TaskStatus.VERIFYING, reason="ready", actor="agent", idempotency_key="v")
+    store.checkpoint(
+        task.task_id,
+        TaskCheckpoint(state_data={"repository_revision": revision, "mutation_generation": 0}),
+        actor="agent",
+        idempotency_key="verify-revision",
+    )
     artifact_store = record_test_receipt(store, task, repository_revision=revision)
     project_config = ModuleType("local_ai_hub.project_config")
     project_config.ProjectSettings = SimpleNamespace
@@ -1227,13 +1239,18 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
             return CompletionResult(task_id, False, (), ("tests",), (), ())
 
     verifier = ChangingVerifier()
->>>>>>> codex/pr9-v4-snapshot
     store.set_verification_store(verifier)
-    with pytest.raises(CompletionGateError, match="criterion 'test' receipt"):
+    completed = store.complete(task.task_id, actor="release-agent", idempotency_key="complete")
+    assert completed.status is TaskStatus.COMPLETED
+    events_before_retry = store.state_store.events(f"task:{task.task_id}")
+
+    with pytest.raises(CompletionGateError, match="tests"):
         store.complete(task.task_id, actor="release-agent", idempotency_key="complete")
 
     current = store.get(task.task_id)
-    assert current is not None and current.status is TaskStatus.VERIFYING
+    assert current is not None and current.status is TaskStatus.COMPLETED
+    assert verifier.calls == 2
+    assert store.state_store.events(f"task:{task.task_id}") == events_before_retry
 
 
 def test_historical_transition_idempotency_reuse_by_different_actor_is_rejected(store: TaskStore):

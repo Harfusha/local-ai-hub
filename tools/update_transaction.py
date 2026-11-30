@@ -206,13 +206,9 @@ def replace_install_payload(
     config_source: Path,
     file_names: tuple[str, ...],
     *,
-<<<<<<< HEAD
-    ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache", "target"),
-=======
     retired_files: tuple[str, ...] = (),
     retired_file_digests: dict[str, str] | None = None,
-    ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache"),
->>>>>>> origin/feat/git-change-intelligence
+    ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache", "target"),
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
     before_rollback: Callable[[], tuple[bool, str]] | None = None,

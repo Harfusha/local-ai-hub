@@ -1407,36 +1407,14 @@ def scoped_reaper_store(tmp_path, monkeypatch, shared_project_templates):
         try:
             store.create(GoalContract(
                 goal="Recover scoped expired work",
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-                acceptance_criteria=("reap stale task",),
+                acceptance_criteria=(
+                    "reap stale task", "Expired task recovery preserves its repository scope",
+                ),
                 slo_profile={"verified_execution": {"version": 1, "units": {
                     "reap stale task": {"evidence_type": "test"},
                 }}},
             ), ScopeContext(
-                repository_id=coordination_id, session_id=session_id, task_id=task_id,
-=======
-                acceptance_criteria=("Expired task recovery preserves its repository scope",),
-            ), ScopeContext(
                 repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
->>>>>>> codex/pr9-v4-snapshot
-=======
-                acceptance_criteria=("Expired task recovery preserves its repository scope",),
-            ), ScopeContext(
-                repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
->>>>>>> codex/pr9-v4-clean-publish
-=======
-                acceptance_criteria=("Expired task recovery preserves its repository scope",),
-            ), ScopeContext(
-                repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
->>>>>>> codex/pr9-v4-completion
-=======
-                acceptance_criteria=("Expired task recovery preserves its repository scope",),
-            ), ScopeContext(
-                repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
->>>>>>> codex/pr9-v4-final-publish-20261130
             ), task_id=task_id, repo_root=str(task_root), actor="owner")
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key=f"start-{task_id}")
         finally:
@@ -2127,14 +2105,7 @@ def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, t
     app = SimpleNamespace(
         config={
             "security": {},
-<<<<<<< HEAD
-<<<<<<< HEAD
-            "features": {"status": True},
-=======
-            "features": {"rag": True},
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
+            "features": {"status": True, "rag": True},
             "_config_path": str(tmp_path / "hub.toml"),
         },
         recovery=None,
@@ -2166,15 +2137,7 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     responses = _dispatch_post(
         monkeypatch,
         "/api/config/update",
-<<<<<<< HEAD
-<<<<<<< HEAD
-        {"settings": {"features.status": False}, "expected_revision": hashlib.sha256(b"").hexdigest()},
-=======
-        {"settings": {"features.rag": False}},
->>>>>>> origin/feat/git-change-intelligence
-=======
-        {"settings": {"features.status": False}},
->>>>>>> origin/feat/verified-execution-engine
+        {"settings": {"features.status": False, "features.rag": False}},
         app,
     )
 
@@ -2382,18 +2345,6 @@ def test_authenticated_learning_route_dispatches_candidate_mutation(monkeypatch)
     assert saved[0].name == "bounded-candidate"
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatch, tmp_path):
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, tmp_path, shared_project_templates):
     root = tmp_path / "project"
     _copy_shared_project(shared_project_templates[0], root)
@@ -2413,16 +2364,6 @@ def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, 
         record, expected_revision="", owner="fixture",
         idempotency_key="incident-timeout-fixture", authorize_write=lambda: True,
     )["success"] is True
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     calls = []
     incidents = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
@@ -2451,27 +2392,8 @@ def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, 
     )
 
     assert responses[0][0] == 200
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert calls == [("TimeoutError", 100, str(tmp_path.resolve()))]
-=======
     assert calls == []
     assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert calls == []
-    assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert calls == []
-    assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
->>>>>>> codex/pr9-v4-completion
-=======
-    assert calls == []
-    assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_debug_trace_keeps_user_facing_error_but_not_internal_exception_text(monkeypatch):

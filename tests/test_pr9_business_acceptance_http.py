@@ -21,70 +21,23 @@ from local_ai_hub.repo_project_tasks import build_project_task_record
 from local_ai_hub.sqlite_support import connect_sqlite
 
 _HTTP_REQUEST_TIMEOUT_SECONDS = 15
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
-=======
-
->>>>>>> codex/pr9-v4-final-publish-20261130
-
->>>>>>> codex/pr9-v4-completion
-
->>>>>>> codex/pr9-v4-clean-publish
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-def _post(base_url: str, path: str, payload: dict, *, desktop: bool = False):
-=======
-def _post(base_url: str, path: str, payload: dict, *, client: str | None = None):
->>>>>>> origin/feat/git-change-intelligence
-=======
-def _post(base_url: str, path: str, payload: dict):
->>>>>>> origin/feat/verified-execution-engine
+def _post(base_url: str, path: str, payload: dict, *, dashboard: bool = False):
     headers = {
         "Content-Type": "application/json",
+        "Origin": base_url,
+        "Sec-Fetch-Site": "same-origin",
         "Connection": "close",
     }
-<<<<<<< HEAD
-<<<<<<< HEAD
-    if desktop:
-        headers.pop("Origin")
-        headers.pop("Sec-Fetch-Site")
-        headers["X-LocalAI-Client"] = "desktop"
-=======
-    if client is not None:
-        headers["X-LocalAI-Client"] = client
-    else:
-        headers["Origin"] = base_url
-        headers["Sec-Fetch-Site"] = "same-origin"
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
+    if dashboard:
+        headers["X-LocalAI-Client"] = "dashboard"
     request = Request(
         f"{base_url}{path}", data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
     )
     try:
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        with urlopen(request, timeout=15) as response:
-=======
         with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
->>>>>>> codex/pr9-v4-snapshot
-=======
-        with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
->>>>>>> codex/pr9-v4-completion
-=======
-        with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
->>>>>>> codex/pr9-v4-final-publish-20261130
             return response.status, json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         with exc:
@@ -112,30 +65,9 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
     import subprocess
 
     (control / ".gitignore").write_text("local/\n", encoding="utf-8")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
     (root / "billing-policy.md").write_text(
         "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
     )
->>>>>>> codex/pr9-v4-snapshot
-=======
-    (root / "billing-policy.md").write_text(
-        "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
-    )
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    (root / "billing-policy.md").write_text(
-        "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
-    )
->>>>>>> codex/pr9-v4-completion
-=======
-    (root / "billing-policy.md").write_text(
-        "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
-    )
->>>>>>> codex/pr9-v4-final-publish-20261130
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -205,11 +137,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-<<<<<<< HEAD
-=======
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-master-publish
         ordinary_contract = {
             "goal": "Keep billing retries idempotent", "description": "",
             "acceptance_criteria": ["Only one charge is created per request key"],
@@ -233,18 +160,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             "task_id": "task-ordinary-billing", "contract": ordinary_contract,
         })
         assert status == 200 and replayed_task["success"] is True, replayed_task
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         status, progressed = _post(base_url, "/api/agent-state/tasks", {
             "action": "checkpoint", "root": str(root), "task_id": "task-ordinary-billing",
             "checkpoint": {"phase": "implementation", "next_action": "verify retry behavior"},
@@ -256,18 +171,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         })
         assert status == 200 and resumed["task"]["checkpoint"]["phase"] == "implementation", resumed
         assert resumed["task"]["checkpoint"]["next_action"] == "verify retry behavior"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-=======
->>>>>>> codex/pr9-v4-master-publish
 
         from concurrent.futures import ThreadPoolExecutor
 
@@ -330,23 +233,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             },
         })
         assert status == 400 and uninitialized_task["success"] is False
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        assert "stable project_id" in uninitialized_task["error"]
-=======
         assert "stable project identity" in uninitialized_task["error"]
->>>>>>> codex/pr9-v4-snapshot
-=======
-        assert "stable project identity" in uninitialized_task["error"]
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        assert "stable project identity" in uninitialized_task["error"]
->>>>>>> codex/pr9-v4-completion
-=======
-        assert "stable project identity" in uninitialized_task["error"]
->>>>>>> codex/pr9-v4-master-publish
         assert not app.agent_tasks.has_task("task-uninitialized-project")
 
         readonly_root = tmp_path / "readonly-project"
@@ -371,37 +258,11 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
                 "non_goals": [], "constraints": [], "risk_profile": "normal",
             },
         })
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        assert status == 200 and readonly_task["success"] is True, readonly_task
-        assert app.agent_tasks.has_task("task-readonly-project")
-=======
-        assert status == 400 and readonly_task["success"] is False, readonly_task
-        assert "shared Git-backed Agent OS storage" in readonly_task["error"]
-        assert not app.agent_tasks.has_task("task-readonly-project")
->>>>>>> codex/pr9-v4-snapshot
-=======
-        assert status == 400 and readonly_task["success"] is False, readonly_task
-        assert "shared Git-backed Agent OS storage" in readonly_task["error"]
-        assert not app.agent_tasks.has_task("task-readonly-project")
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        assert status == 400 and readonly_task["success"] is False, readonly_task
-        assert "shared Git-backed Agent OS storage" in readonly_task["error"]
-        assert not app.agent_tasks.has_task("task-readonly-project")
->>>>>>> codex/pr9-v4-completion
-        assert not (readonly_control / "agent-os/tasks/task-readonly-project.json").exists()
-
-=======
         assert status == 400 and readonly_task["success"] is False, readonly_task
         assert "shared Git-backed Agent OS storage" in readonly_task["error"]
         assert not app.agent_tasks.has_task("task-readonly-project")
         assert not (readonly_control / "agent-os/tasks/task-readonly-project.json").exists()
 
->>>>>>> d44d9c42 (test(agent-os): align business acceptance with Git ownership)
->>>>>>> codex/pr9-v4-master-publish
         status, preview = _post(base_url, "/api/repo/knowledge/manage", batch)
         assert status == 200 and preview["success"] is True
 
@@ -409,21 +270,11 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             **batch, "action": "save_batch", "preview_digest": preview["preview_digest"],
             "operation_id": "publish-billing-v1", "apply": True,
         }
-<<<<<<< HEAD
         status, denied = _post(base_url, "/api/repo/knowledge/manage", save)
         assert status == 403 and denied["success"] is False
         assert not (control / "agent-os/tasks/task-idempotent-billing.json").exists()
 
-<<<<<<< HEAD
-        status, published = _post(base_url, "/api/repo/knowledge/manage", save, desktop=True)
-=======
-        status, retired_dashboard = _post(base_url, "/api/repo/knowledge/manage", save, client="dashboard")
-        assert status == 403 and retired_dashboard["success"] is False
-        status, published = _post(base_url, "/api/repo/knowledge/manage", save, client="desktop")
->>>>>>> origin/feat/git-change-intelligence
-=======
-        status, published = _post(base_url, "/api/repo/knowledge/manage", save)
->>>>>>> origin/feat/verified-execution-engine
+        status, published = _post(base_url, "/api/repo/knowledge/manage", save, dashboard=True)
         assert status == 200 and published["success"] is True
         assert len(published["file_revisions"]) == 4
 
@@ -431,88 +282,19 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             "root": str(root), "action": "rebuild_projection",
         })
         assert status == 200 and rebuilt["success"] is True
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         assert rebuilt["rebuilt"] == {"tasks": 3, "memory": 1, "incidents": 1}
         assert [item.incident_id for item in app.agent_incidents.list_incidents(root=str(root))] == [
             "inc-billing-timeout",
         ]
 
-=======
-        assert rebuilt["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
->>>>>>> origin/feat/verified-execution-engine
         status, task_result = _post(base_url, "/api/agent-state/tasks", {
             "action": "get", "root": str(root), "task_id": "task-idempotent-billing",
         })
         assert status == 200 and task_result["success"] is True, task_result
         assert task_result["task"]["status"] == "active"
         assert task_result["task"]["checkpoint"]["next_action"] == "verify retry behavior"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-        status, task_memory = _post(base_url, "/api/agent-state/memory", {
-            "action": "record", "root": str(root), "task_id": "task-idempotent-billing",
-            "record": {
-                "kind": "fact", "scope": "task", "key": "billing_retry_idempotency",
-                "value": "Reuse the same idempotency key while retrying.",
-                "status": "confirmed", "source": "human",
-                "evidence_ids": ["billing-policy.md"],
-            },
-        }, dashboard=True)
-        assert status == 200 and task_memory["success"] is True, task_memory
-        git_memory = control / "agent-os/memory" / f"{task_memory['record']['record_id']}.json"
-        assert git_memory.is_file()
-        stored_memory = json.loads(git_memory.read_text(encoding="utf-8"))
-        assert stored_memory["payload"]["scope"] == "task"
-        assert stored_memory["evidence"][0]["path"] == "billing-policy.md"
-        assert str(root) not in git_memory.read_text(encoding="utf-8")
-        status, memory_get = _get(base_url, "/api/agent-state/memory", {
-            "record_id": task_memory["record"]["record_id"], "scope": "task",
-            "task_id": "task-idempotent-billing", "root": str(root),
-        })
-        assert status == 200 and memory_get["record"]["scope"] == "task", memory_get
-        status, memory_find = _get(base_url, "/api/agent-state/memory", {
-            "scope": "task", "task_id": "task-idempotent-billing", "root": str(root),
-            "query": "billing_retry_idempotency",
-        })
-        assert status == 200 and any(
-            item["record_id"] == task_memory["record"]["record_id"] for item in memory_find["records"]
-        ), memory_find
-        status, memory_delete = _post(base_url, "/api/agent-state/memory", {
-            "action": "delete", "record_id": task_memory["record"]["record_id"],
-            "scope": "task", "task_id": "task-idempotent-billing", "root": str(root),
-        })
-        assert status == 409 and memory_delete["success"] is False
-        assert git_memory.is_file()
-        from local_ai_hub.repo_agent_state import ensure_agent_state_projection_current
-        projection = ensure_agent_state_projection_current(root, app.agent_state.db_path.parent)
-        assert projection["success"] is True, projection
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-        status, ordinary_result = _post(base_url, "/api/agent-state/tasks", {
-            "action": "get", "root": str(root), "task_id": "task-ordinary-billing",
-        })
-        assert status == 200 and ordinary_result["success"] is True, ordinary_result
-        assert ordinary_result["task"]["contract"]["goal"] == "Keep billing retries idempotent"
-=======
         assert task_result["task"]["contract"]["scope"] == "task"
         assert task_result["task"]["contract"]["slo_profile"] == {}
->>>>>>> origin/feat/verified-execution-engine
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
         status, task_memory = _post(base_url, "/api/agent-state/memory", {
             "action": "record", "root": str(root), "task_id": "task-idempotent-billing",
             "record": {
@@ -555,10 +337,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         })
         assert status == 200 and ordinary_result["success"] is True, ordinary_result
         assert ordinary_result["task"]["contract"]["goal"] == "Keep billing retries idempotent"
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
 
         status, memory_result = _get(base_url, "/api/agent-state/memory", {
             "record_id": "mem-billing-retry-rule", "scope": "repository", "root": str(root),
@@ -605,23 +383,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         })
         assert status == 200 and incidents_result["success"] is True
         assert any(row["incident_id"] == "inc-billing-timeout" for row in incidents_result["incidents"])
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        legacy_only = app.agent_memory.record(MemoryRecord.create(
-            kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
-            scope_id=project_id, key="legacy-only-key", value="SQLite-only secret",
-            provenance={"root": str(root), "repository_id": project_id},
-        ), actor="test")
-        legacy_incident = app.agent_incidents.capture(ToolOutcome(
-            tool_name="command", error="SQLite-only failure", exit_code=1,
-            repository_root=str(root),
-        ))
-        assert legacy_only is not None and legacy_incident is not None
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
         with pytest.raises(ValueError, match="canonical Git knowledge"):
             app.agent_memory.record(MemoryRecord.create(
                 kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
@@ -632,30 +393,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             tool_name="command", error="Runtime failure: SQLite busy", exit_code=1,
             repository_root=str(root),
         ))
-=======
-        with pytest.raises(ValueError, match="canonical Git knowledge"):
-            app.agent_memory.record(MemoryRecord.create(
-                kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
-                scope_id=project_id, key="legacy-only-key", value="SQLite-only secret",
-                provenance={"root": str(root), "repository_id": project_id},
-            ), actor="test")
-        project_incident = app.agent_incidents.capture(ToolOutcome(
-            tool_name="command", error="Runtime failure: SQLite busy", exit_code=1,
-            repository_root=str(root),
-        ))
->>>>>>> codex/pr9-v4-completion
-=======
-        with pytest.raises(ValueError, match="canonical Git knowledge"):
-            app.agent_memory.record(MemoryRecord.create(
-                kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
-                scope_id=project_id, key="legacy-only-key", value="SQLite-only secret",
-                provenance={"root": str(root), "repository_id": project_id},
-            ), actor="test")
-        project_incident = app.agent_incidents.capture(ToolOutcome(
-            tool_name="command", error="Runtime failure: SQLite busy", exit_code=1,
-            repository_root=str(root),
-        ))
->>>>>>> codex/pr9-v4-final-publish-20261130
         assert project_incident is not None
         canonical_incident = control / "agent-os" / "incidents" / f"{project_incident.incident_id}.json"
         assert canonical_incident.is_file()
@@ -664,16 +401,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             assert con.execute(
                 "SELECT COUNT(*) FROM agent_memory_records WHERE key = ?", ("legacy-only-key",)
             ).fetchone()[0] == 0
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         status, memory_search = _get(base_url, "/api/agent-state/memory", {
             "scope": "repository", "root": str(root), "query": "legacy-only-key",
         })
@@ -681,28 +408,8 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         status, incident_recheck = _get(base_url, "/api/agent-state/incidents", {
             "root": str(root), "limit": 20,
         })
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        assert status == 200 and all(
-            row["incident_id"] != legacy_incident.incident_id
-=======
         assert status == 200 and any(
             row["incident_id"] == project_incident.incident_id
->>>>>>> codex/pr9-v4-snapshot
-=======
-        assert status == 200 and any(
-            row["incident_id"] == project_incident.incident_id
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        assert status == 200 and any(
-            row["incident_id"] == project_incident.incident_id
->>>>>>> codex/pr9-v4-completion
-=======
-        assert status == 200 and any(
-            row["incident_id"] == project_incident.incident_id
->>>>>>> codex/pr9-v4-final-publish-20261130
             for row in incident_recheck["incidents"]
         )
 
@@ -746,25 +453,13 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
     try:
         task_id = "task-http-projection-recovery"
         task = app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            GoalContract(goal="Close monthly customer billing accurately", acceptance_criteria=["Billing state is reconciled"]),
-=======
             GoalContract(
                 goal="Close monthly customer billing accurately",
-                acceptance_criteria=("billing workflow",),
+                acceptance_criteria=["Billing state is reconciled", "billing workflow"],
                 slo_profile={"verified_execution": {"version": 1, "units": {
                     "billing workflow": {"evidence_type": "test"},
                 }}},
             ),
->>>>>>> origin/feat/verified-execution-engine
-=======
-            GoalContract(goal="Close monthly customer billing accurately", acceptance_criteria=["Billing state is reconciled"]),
->>>>>>> codex/pr9-v4-snapshot
-=======
-            GoalContract(goal="Close monthly customer billing accurately", acceptance_criteria=["Billing state is reconciled"]),
->>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(repository_id=project_id, task_id=task_id),
             task_id=task_id,
             repo_root=str(root),
@@ -787,15 +482,7 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
             "action": "projection_restore", "root": str(root), "task_id": task_id,
             "event_digest": preview["event_digest"],
         }
-<<<<<<< HEAD
-<<<<<<< HEAD
-        status, restored = _post(base_url, "/api/agent-state/tasks", restore, desktop=True)
-=======
-        status, restored = _post(base_url, "/api/agent-state/tasks", restore, client="desktop")
->>>>>>> origin/feat/git-change-intelligence
-=======
-        status, restored = _post(base_url, "/api/agent-state/tasks", restore)
->>>>>>> origin/feat/verified-execution-engine
+        status, restored = _post(base_url, "/api/agent-state/tasks", restore, dashboard=True)
         assert status == 200 and restored["restored"] is True
         assert app.agent_tasks.get(task_id).to_dict() == task.to_dict()
         assert app.agent_tasks.state_store.events(f"task:{task_id}") == original_events

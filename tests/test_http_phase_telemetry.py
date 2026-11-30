@@ -91,8 +91,6 @@ def test_json_response_records_live_http_completion(monkeypatch):
     handler.end_headers = lambda: None
     handler._common_headers = lambda: None
 
-<<<<<<< HEAD
-<<<<<<< HEAD
     handler._close_trace_context = lambda: None
     handler._send(
         200,
@@ -100,15 +98,6 @@ def test_json_response_records_live_http_completion(monkeypatch):
         raw_body=b"<html><body>ok</body></html>",
         content_type="text/html; charset=utf-8",
     )
-=======
-    handler._send(200, {"success": True})
->>>>>>> origin/feat/git-change-intelligence
-=======
-    handler._send(
-        200, {"success": True}, raw_body=b"<html><body>ok</body></html>",
-        content_type="text/html; charset=utf-8",
-    )
->>>>>>> origin/feat/verified-execution-engine
 
     assert len(events) == 1
     assert events[0]["event_type"] == "http"

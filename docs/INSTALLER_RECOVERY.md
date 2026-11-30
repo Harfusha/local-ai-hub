@@ -30,15 +30,7 @@ The offline state migration converts the retired `agent_state.sqlite3`, `leases.
 
 The updater waits up to 45 minutes for the installer result. If the result remains unconfirmed, review the retained sibling `.<install-name>.auto-update-attempt` directory. It holds the installer log, the staged release and any result the installer writes later. Keep the directory until the installer has finished and the installed version and service state have been verified. Automatic updates stop while the directory is present.
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, the report may be absent; review `result.json` and `installer.log` in the retained attempt directory.
-=======
-Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, review `result.json` and `installer.log` in the retained attempt directory. The desktop can still show the earlier installing status.
->>>>>>> origin/feat/git-change-intelligence
-=======
-Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, review `result.json` and `installer.log` in the retained attempt directory. The desktop can still show the earlier installing status.
->>>>>>> origin/feat/verified-execution-engine
+Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, the report may be absent and the desktop may still show the earlier installing status. Review `result.json` and `installer.log` in the retained attempt directory.
 
 For a maintenance window, schedule that same command under the installation owner's account. In Windows Task Scheduler, create a daily or weekly task at the chosen time; set **Program** to the absolute system Python path from `py -3 -c "import sys; print(sys.executable)"`, **Arguments** to `"C:\Users\USER\.local-ai-hub\tools\auto_update.py" --apply` with the resolved install path, and **Start in** to the installation directory. On Linux, use a systemd **user** service and timer with `ExecStart=/usr/bin/python3 /home/USER/.local-ai-hub/tools/auto_update.py --apply` and the chosen `OnCalendar`; enable lingering if the user manager must run while logged out. On macOS, use a per-user LaunchAgent with `ProgramArguments` containing the absolute system Python path, updater path, and `--apply`, plus `StartCalendarInterval` for the chosen window. Keep each scheduler under the same account as the Hub service. Scheduling is opt-in; the installer does not create these tasks.
 
@@ -80,19 +72,7 @@ Hub state has an explicit integer version. Ordinary startup never edits or delet
 Registered migrations are format-specific and fail closed on unknown layouts:
 
 - State 6 → 7 upgrades the exact agent relation, embedding, preprocessing, and FTS schemas.
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. The archive is update-time migration/recovery evidence only; runtime has no action to import or adopt it. The update cannot infer a repository for global board rows.
-=======
-- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. Global board rows have no repository identity, so the updater preserves them in the verified archive; normal runtime exposes no importer. Recreate only still-needed work as canonical plan tasks, using the archive as update-time recovery evidence.
->>>>>>> origin/feat/git-change-intelligence
-=======
-- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` recovery archive, then removes the active SQLite database. Global rows have no repository identity, so the updater never imports them into a project automatically. No runtime API reads or imports this archive; use the documented recovery procedure only if manual recovery is required.
->>>>>>> origin/feat/verified-execution-engine
-=======
-- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. The archive is update-time migration/recovery evidence only; runtime has no action to import or adopt it. The update cannot infer a repository for global board rows.
->>>>>>> codex/pr9-v4-clean-publish
+- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. Global board rows have no repository identity, so the updater preserves them in the verified archive as update-time migration/recovery evidence; normal runtime has no importer or action to adopt them. Recreate only still-needed work as canonical plan tasks.
 - State 8 → 9 renames the exact old basename-only endpoint statistics table to `endpoint_stats_basename_archive`, verifies every row, and removes its runtime table/index path. Exact-root statistics remain active. Unknown or colliding tables stop the update with the original state and verified backup retained.
 - State 9 → 10 converts the exact pre-runtime Laya decision telemetry shape to the current shape while preserving existing values.
 - State 10 → 11 converts incident rows that used `verified_fix="resolved"` into unresolved rows with no verified fix. The exact incident table schema and database integrity are checked first; unknown layouts stop the update. Current runtime rejects new uses of that reserved placeholder.
@@ -116,15 +96,7 @@ On a migration failure, inspect `setup-report.json` for `status: requires_manual
 
 Install a release that ships `tools/auto_update.py` using the regular installer before enabling scheduled updates. The target must have a valid install ownership marker, regular `config.toml`, managed `.venv`, and versioned state. Keep the installation in a separate directory from your Git checkout. Use Git and system Python 3.11 or newer under the installation owner's account.
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-The native desktop's **Updates** screen shows verified release availability. Choose **Review update**, confirm that Hub can restart, and choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. The desktop reads `auto-update-desktop.json` after reconnecting.
-=======
-The desktop **Updates** view shows verified release availability. Review the version and commit, confirm that Hub can restart, then choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. The desktop reads `auto-update-report.json` after reconnecting.
->>>>>>> origin/feat/git-change-intelligence
-=======
-The desktop's **Updates** view shows verified release availability. Choose **Review update**, confirm that Hub can restart, and choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. Desktop reads `auto-update-report.json` after reconnecting.
->>>>>>> origin/feat/verified-execution-engine
+The native desktop's **Updates** screen shows verified release availability. Choose **Review update**, confirm that Hub can restart, and choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. For desktop-confirmed runs, the desktop reads `auto-update-desktop.json`; scheduled CLI runs write `auto-update-report.json`.
 
 Run `python -I -B <install-dir>/tools/auto_update.py` to check for a newer stable GitHub release. Add `--apply` to install it. The updater verifies the official release's wheel, smoke receipt and source commit, stages core dependencies, then stops the Hub for the payload swap and offline migrations. It migrates unversioned base/runtime TOML to the current schema with verified adjacent backups before the new runtime opens it. Runtime startup rejects unversioned config; defaults do not silently stamp user files. It keeps the installed configuration and restores the prior environment and state if activation fails and the candidate can be stopped. A service that was disabled stays disabled. The update can temporarily need disk space for another copy of the runtime and state.
 

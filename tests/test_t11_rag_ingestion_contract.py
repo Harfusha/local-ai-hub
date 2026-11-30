@@ -965,11 +965,7 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
     state_dir = (tmp_path / "state").as_posix()
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join((
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join((
->>>>>>> origin/feat/verified-execution-engine
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + "\n".join((
             "[server]",
             f"state_dir = {json.dumps(state_dir)}",
             'ollama_url = "http://127.0.0.1:11434"',
@@ -986,11 +982,7 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
             "[resilience]",
             "watchdog_enabled = false",
             "",
-<<<<<<< HEAD
-        ))),
-=======
-        )))),
->>>>>>> origin/feat/verified-execution-engine
+        )),
         encoding="utf-8",
     )
 

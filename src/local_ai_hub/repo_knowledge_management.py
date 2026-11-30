@@ -67,13 +67,6 @@ def manage_repository_knowledge(
     try:
         root = authorized_repository_root(config, payload["root"])
         store = RepoKnowledgeStore(root)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         if action == "bootstrap":
             try:
                 existing, revision = store.manifest()
@@ -89,9 +82,6 @@ def manage_repository_knowledge(
                 payload["project_id"], mode=payload["mode"], owner="local-operator",
                 idempotency_key=payload["operation_id"], authorize_write=authorize_operator_write,
             )
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         if action in {"preview_execution_problem", "save_execution_problem"}:
             from pathlib import Path
             from .agent_task_models import _task_scope_root
@@ -123,11 +113,6 @@ def manage_repository_knowledge(
                        "expected_revision": payload["expected_revision"],
                        **({key: payload[key] for key in ("preview_digest", "operation_id", "apply")}
                           if writing else {})}
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         if action == "sync_status":
             from .repo_knowledge_sync import checkout_sync_status
 

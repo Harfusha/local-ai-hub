@@ -770,11 +770,7 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-<<<<<<< HEAD
         "Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action",
-=======
-        "Required semantic second pass: after deterministic/indexed evidence",
->>>>>>> origin/feat/verified-execution-engine
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",

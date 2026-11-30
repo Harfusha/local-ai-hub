@@ -524,11 +524,7 @@ def _toml_key(key: str) -> str:
 
 
 def _dump_toml_tables(data: dict[str, Any]) -> str:
-<<<<<<< HEAD
-    """Serialize the small desktop runtime-override document.
-=======
     """Serialize the small runtime-override document.
->>>>>>> origin/feat/verified-execution-engine
 
     This intentionally supports only scalar/list values and nested tables. It is not a
     general TOML writer; the user's primary config file is never rewritten.
@@ -559,7 +555,6 @@ def runtime_override_path(config_path: str | os.PathLike[str]) -> Path:
     return path.with_name("config.runtime.toml")
 
 
-<<<<<<< HEAD
 def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
     target = runtime_override_path(config_path)
     return hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
@@ -569,20 +564,12 @@ def save_runtime_overrides(
     config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False,
     expected_revision: str | None = None,
 ) -> Path:
-    """Atomically persist desktop-managed overrides without rewriting config.toml."""
+    """Atomically persist operator-managed overrides without rewriting config.toml."""
     if expected_revision is not None and (
         len(expected_revision) != 64
         or any(char not in "0123456789abcdef" for char in expected_revision)
     ):
         raise ConfigError("runtime override revision is invalid")
-=======
-def save_runtime_overrides(config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False) -> Path:
-<<<<<<< HEAD
-    """Atomically persist desktop-managed overrides without rewriting config.toml."""
->>>>>>> origin/feat/git-change-intelligence
-=======
-    """Atomically persist operator-managed overrides without rewriting config.toml."""
->>>>>>> origin/feat/verified-execution-engine
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_update(target):

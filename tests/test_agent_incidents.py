@@ -184,8 +184,6 @@ def test_capture_publishes_shared_project_incident_before_local_projection(
     assert published[0]["payload"]["verified_fix"] == "Added a bounded retry after SQLite busy errors"
 
 
-<<<<<<< HEAD
-=======
 def test_resolve_refreshes_stale_project_incident_before_publishing(
     store: IncidentStore, tmp_path: Path,
 ):
@@ -225,7 +223,6 @@ def test_resolve_refreshes_stale_project_incident_before_publishing(
     assert list_project_incidents(root)[0]["payload"]["root_cause"] == resolved.root_cause
 
 
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_ignored_incident_publishes_and_rebuilds_across_checkouts(
     store: IncidentStore, tmp_path: Path,
 ):

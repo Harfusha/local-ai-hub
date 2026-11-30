@@ -708,8 +708,6 @@ class IncidentStore:
                 )
             self._initialized = True
 
-<<<<<<< HEAD
-=======
     def _canonical_project_incident(
         self,
         root: str | Path,
@@ -786,7 +784,6 @@ class IncidentStore:
             repository_key=repository_key,
         )
 
->>>>>>> codex/pr9-v4-final-publish-20261130
     def _publish_project_incident(self, record: IncidentRecord, root: str) -> IncidentRecord:
         """Write the redacted shared-project incident before its local projection."""
         root_path = Path(root).expanduser()
@@ -1021,13 +1018,9 @@ class IncidentStore:
     ) -> IncidentRecord:
         if not _has_concrete_verified_fix(verified_fix):
             raise ValueError("verified_fix must describe a concrete verified fix")
-<<<<<<< HEAD
-        record = self.get(incident_id)
-=======
         record = self._canonical_project_incident(root, incident_id=incident_id) if root else None
         if record is None:
             record = self.get(incident_id)
->>>>>>> codex/pr9-v4-final-publish-20261130
         if not record:
             raise KeyError(f"Incident {incident_id} not found")
 

@@ -530,7 +530,6 @@ class HttpPostHelpersMixin:
                 value.strip().lower() in {"0", "false", "no"}
                 for value in query.get("light", []) if isinstance(value, str)
             )
-<<<<<<< HEAD
         detail_enabled = (
             services_module.detailed_diagnostics_enabled(
                 config, store=getattr(services_module.APP, "debug_traces", None),
@@ -543,15 +542,6 @@ class HttpPostHelpersMixin:
                 or services_module.agent_diagnostics_enabled(config, {})
             )
         )
-=======
-        trace_store = getattr(services_module.APP, "debug_traces", None)
-        if explicit_detail_request:
-            detail_enabled = services_module.detailed_diagnostics_enabled(config, store=trace_store)
-        else:
-            detail_enabled = services_module.agent_diagnostics_enabled(config, {}) or getattr(
-                trace_store, "enabled", False
-            ) is True
->>>>>>> origin/feat/verified-execution-engine
         wire_data = (
             services_module.project_status_response(data, enabled=detail_enabled)
             if response_path in {"/api/status", "/api/live/status"}
@@ -574,39 +564,14 @@ class HttpPostHelpersMixin:
             elif response_path in {"/api/status", "/api/live/status"}:
                 wire_data = services_module.project_status_response(wire_data, enabled=detail_enabled)
             else:
-<<<<<<< HEAD
-                wire_data = services_module.project_agent_response(wire_data, enabled=detail_enabled)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
-            wire_data = {**wire_data, "request_id": data["request_id"]}
-        if isinstance(wire_data, dict) and "returned_tokens" in (wire_data.get("response_budget") or {}):
-            wire_data = services_module._reconcile_existing_budget(wire_data) or wire_data
-=======
                 wire_data = services_module.project_agent_response(
                     wire_data, enabled=detail_enabled, extra_fields=projection_fields,
                 )
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
+            # Request identity remains protocol metadata; phase timings stay toggle-gated.
             wire_data = {**wire_data, "request_id": data["request_id"]}
-        # Request identity remains protocol metadata; phase timings stay toggle-gated.
->>>>>>> origin/feat/native-desktop-hub
-=======
-        if isinstance(data, dict) and isinstance(wire_data, dict) and isinstance(data.get("request_id"), str):
-            # HTTP correlation is part of the transport contract even when
-            # detailed diagnostics are disabled for agent-facing payloads.
-            wire_data = {**wire_data, "request_id": data["request_id"]}
-            if "returned_tokens" in (wire_data.get("response_budget") or {}):
-                wire_data = services_module._reconcile_existing_budget(wire_data) or wire_data
->>>>>>> origin/feat/git-change-intelligence
-=======
-        if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
-            wire_data = {**wire_data, "request_id": data["request_id"]}
->>>>>>> codex/pr9-v4-snapshot
-=======
-        if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
-            wire_data = {**wire_data, "request_id": data["request_id"]}
->>>>>>> codex/pr9-v4-clean-publish
+        if isinstance(wire_data, dict) and "returned_tokens" in (wire_data.get("response_budget") or {}):
+            wire_data = services_module._reconcile_existing_budget(wire_data) or wire_data
         body = raw_body if isinstance(raw_body, bytes) else services_module._json_bytes(wire_data)
         if (
             response_path in {"/api/search", "/api/repo/code-index"}

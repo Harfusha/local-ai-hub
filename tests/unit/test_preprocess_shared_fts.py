@@ -136,7 +136,6 @@ def test_runtime_start_rejects_legacy_fts_before_migration(tmp_path):
         assert con.execute("SELECT name FROM sqlite_master WHERE name='source_fts_migration'").fetchone() is None
 
 
-<<<<<<< HEAD
 def test_runtime_fts_writer_rejects_legacy_layout_until_update_migration(tmp_path):
     database = tmp_path / "preprocess.sqlite3"
     with closing(sqlite3.connect(database)) as con, con:
@@ -161,7 +160,6 @@ def test_runtime_fts_reader_rejects_legacy_layout_until_update_migration(tmp_pat
     with closing(sqlite3.connect(database)) as con:
         with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
             preprocessor._ranked_lexical_paths(con, "root", "needle", 8)
-=======
 def test_runtime_writer_rejects_legacy_fts_layout(tmp_path):
     db_path = tmp_path / "preprocess.sqlite3"
     with closing(sqlite3.connect(db_path)) as con:
@@ -176,4 +174,3 @@ def test_runtime_writer_temp_schema_has_no_migration_row_identity(tmp_path):
         pre._insert_fts_rows(con, [("root", "a.py", "text")])
         columns = tuple(row[1] for row in con.execute("PRAGMA temp.table_info(source_fts_pending)"))
     assert columns == ("seq", "root", "path", "digest", "content")
->>>>>>> origin/feat/verified-execution-engine

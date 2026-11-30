@@ -1,7 +1,9 @@
 use super::*;
 mod activity;
+pub(super) mod changes;
 mod commands;
 mod coordination;
+pub(super) mod execution;
 mod home;
 mod knowledge;
 mod models;
@@ -43,6 +45,8 @@ impl Desktop {
             }
         }
         match self.current() {
+            "Changes & commits" => self.changes(ui, ctx),
+            "Work Center" | "Plan execution" => self.execution(ui, ctx),
             "Requests" | "Active requests" | "Scheduler queue" | "Scheduler running"
             | "Async jobs" | "Work orders" | "Trace index" | "Endpoint analytics"
             | "Telemetry history" | "Recovery journal" => self.requests(ui, ctx),

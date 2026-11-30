@@ -610,11 +610,7 @@ def test_http_transcribe_route_preserves_requested_model(tmp_path: Path, monkeyp
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join(
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join(
->>>>>>> origin/feat/verified-execution-engine
+        "\n".join(
             [
                 '[local_ai_hub]',
                 'config_schema_version = 1',
@@ -624,11 +620,7 @@ def test_http_transcribe_route_preserves_requested_model(tmp_path: Path, monkeyp
                 'port = 11436',
                 f'state_dir = "{(tmp_path / "state").as_posix()}"',
             ]
-<<<<<<< HEAD
-        )),
-=======
-        ))),
->>>>>>> origin/feat/verified-execution-engine
+        ),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

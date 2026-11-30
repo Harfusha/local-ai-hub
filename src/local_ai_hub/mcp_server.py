@@ -78,14 +78,17 @@ from local_ai_hub.task_memory_wire import (
     restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,
     mcp_wire_tokens as _task_memory_mcp_wire_tokens,  # noqa: F401
     normalize_task_memory_response as _normalize_task_memory_response,  # noqa: F401
-    restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,  # noqa: F401
     task_memory_essential_response as _task_memory_essential_response,  # noqa: F401
     task_memory_original_tokens as _task_memory_original_tokens,  # noqa: F401
     task_memory_projection as _task_memory_projection,  # noqa: F401
     task_private_state_projection as _task_private_state_projection,  # noqa: F401
 )
 from local_ai_hub.routing import semantic_handoff_hint, targeted_semantic_handoff  # noqa: F401
-from local_ai_hub import mcp_lifecycle_contracts
+from local_ai_hub.mcp_lifecycle_contracts import (
+    async_job_lifecycle_contract as _async_job_lifecycle_contract_impl,
+    semantic_handoff_contract as _semantic_handoff_contract_impl,
+    task_delivery_contract as _task_delivery_contract_impl,
+)
 from local_ai_hub.mcp_tool_descriptions import (
     describe_artifact,
     describe_coord,
@@ -192,6 +195,7 @@ from local_ai_hub.mcp_response_budget import (
     _reuse_state as _reuse_state,  # noqa: F401
     _search_page_with_prefix as _search_page_with_prefix,  # noqa: F401
     _search_prefix_fitting as _search_prefix_fitting,  # noqa: F401
+    _subminimum_budget_rejection as _subminimum_budget_rejection,  # noqa: F401
     _validate_context_pack_inputs as _validate_context_pack_inputs,  # noqa: F401
 )
 
@@ -259,9 +263,7 @@ try:
         max_active_scopes=int(CFG.get("workflow", {}).get("root_family_max_active_scopes", 1) or 1),
     )
     _mcp_state_dir = configured_state_dir(CFG)
-    _state_initialization = ensure_state_version(_mcp_state_dir)
-    from local_ai_hub.change_snapshot_sessions import ensure_fresh_install_schema
-    ensure_fresh_install_schema(_mcp_state_dir, _state_initialization)
+    ensure_state_version(_mcp_state_dir)
     ADOPTION_METRICS = AdoptionMetricsStore(_mcp_state_dir)
     ENDPOINT_STATS = EndpointStatsStore(_mcp_state_dir)
 except Exception as _init_exc:  # pragma: no cover
@@ -341,12 +343,24 @@ def _desc_status() -> str:
     return describe_status(_specialized_note)
 
 
+def _semantic_handoff_contract(enabled: bool, status_enabled: bool = True) -> str:
+    return _semantic_handoff_contract_impl(enabled, status_enabled)
+
+
+def _async_job_lifecycle_contract(*, include_mcp_tool: bool = True) -> str:
+    return _async_job_lifecycle_contract_impl(include_mcp_tool=include_mcp_tool)
+
+
+def _task_delivery_contract() -> str:
+    return _task_delivery_contract_impl()
+
+
 def _desc_task() -> str:
     return describe_task(
         FEATURES,
         LEAN_SCHEMAS,
         _actions_note,
-        mcp_lifecycle_contracts.semantic_handoff_contract,
+        _semantic_handoff_contract,
         _specialized_note,
     )
 
@@ -384,7 +398,7 @@ def _desc_repo() -> str:
         LEAN_SCHEMAS,
         _tier_repo_description,
         _actions_note,
-        mcp_lifecycle_contracts.semantic_handoff_contract,
+        _semantic_handoff_contract,
         _specialized_note,
     )
 
@@ -417,7 +431,7 @@ _REPO_ACTIONS = (
     "deterministic", "context", "route", "delegate", "solve", "review_diff", "impact",
     "refactor_impact", "resolve_imports", "generate_tests", "validate_patch",
     "audit_dependencies", "ast_outline", "test_matrix", "security_audit", "git_status", "repo_state",
-    "verify", "preprocess", "preprocess_status", "preprocess_refresh",
+    "synthesize_commit", "verify", "preprocess", "preprocess_status", "preprocess_refresh",
     "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister",
     "context_compile", "verify_receipt", "verify_completion",
     "cross_project_graph", "cross_project_symbols", "cross_project_impact",
@@ -430,7 +444,7 @@ _REPO_ACTIONS = (
     "structural_search", "context_budget",
     "git_diff", "git_history_search", "hotspots", "generate_tests_for_diff", "cross_repo_contract",
     "investigate",
-    "diagnose", "briefing", "pipeline",
+    "diagnose", "briefing", "pipeline", "definition", "references", "find_references", "find_symbol",
 )
 
 
@@ -541,12 +555,10 @@ _COORD_PROTECTED_KEYS = (
     "tasks", "task", "records", "matches", "items", "negative_knowledge",
     "receipts", "missing_criteria", "unverified_criteria", "total_count",
     "active_count", "offset", "limit", "has_more", "next_offset",
-    "omitted_fields", "incomplete_fields", "next_action",
     "board", "columns", "summary", "checkpoint_sync",
     "plan", "plans", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
     "project_root", "counts", "total_items", "plan_filter", "plan_task_id",
-    "reason_code", "reaped", "blocking_capacity_leases",
-    "blocking_capacity_leases_count", "blocking_capacity_leases_truncated",
+    "reason_code", "reaped",
     "client_id", "display_name", "hook_support", "hook_events", "instruction_targets",
     "has_token_tracking", "has_reasoning_tokens", "has_shadow_events",
     "has_goal_system", "prompt_cache_shield", "tool_filter", "mcp_surface", "adapter_version",
@@ -705,11 +717,7 @@ def _adoption_target(arguments: dict[str, Any]) -> tuple[str, str] | None:
     return tool, action
 
 
-<<<<<<< HEAD
-def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, failure_reason: str | None = None, recommended: bool = False, event_id: str = "") -> None:
-=======
-def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, failure: BaseException | None = None, recommended: bool = False, event_id: str = "") -> None:
->>>>>>> origin/feat/git-change-intelligence
+def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "") -> None:
     """Best-effort aggregate telemetry; never retain request/response values."""
     try:
         action = str(arguments.get("action") or "default").lower()
@@ -722,15 +730,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         if target is not None:
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
-<<<<<<< HEAD
-<<<<<<< HEAD
-            outcome, reason = "failed", failure_reason or "other"
-=======
-            outcome, reason = "failed", _adoption_reason(failure) if failure is not None else "other"
->>>>>>> origin/feat/git-change-intelligence
-=======
-            outcome, reason = "failed", _adoption_reason(result)
->>>>>>> origin/feat/verified-execution-engine
+            outcome, reason = "failed", "other"
         elif payload.get("fallback_used") is True:
             outcome, reason = "fallback_used", _adoption_reason(payload.get("error"))
         elif payload.get("success") is True:
@@ -776,7 +776,7 @@ def _compact_endpoint_stats(value: Any) -> dict[str, Any]:
         kind = raw.get("type")
         name = raw.get("name")
         calls = raw.get("calls")
-        if (not isinstance(kind, str) or kind not in {"endpoint", "http", "mcp"} or not isinstance(name, str)
+        if (not isinstance(kind, str) or kind not in {"http", "mcp"} or not isinstance(name, str)
                 or isinstance(calls, bool) or not isinstance(calls, int) or calls <= 0):
             continue
         item: dict[str, Any] = {"type": kind, "name": name[:160], "calls": calls}
@@ -913,8 +913,6 @@ def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[
         return candidates
     allowed = action_contract.get("allowed")
     scoped_names = {"max_commits", "author", "since", "until", "days", "limit"}
-    if action == "split_changes":
-        scoped_names.update({"current_observed_change_set_id", "continuation_revision", "continuation_token"})
     required_names = tuple(action_contract.get("required", ()))
     if allowed is None:
         relevant_names = set(required_names) | scoped_names
@@ -930,9 +928,7 @@ def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[
     }
     selected.update({
         name: value for name, value in candidates.items()
-        if (name in allowed_names or name in scoped_names)
-        and value is not None
-        and not (name == "phase" and value == "")
+        if (name in allowed_names or name in scoped_names) and value is not None
     })
     return selected
 
@@ -1196,6 +1192,8 @@ __all__ = [
     '_adoption_target',
     '_agent_output',
     '_all_desc_map',
+    '_async_job_lifecycle_contract',
+    '_async_job_lifecycle_contract_impl',
     '_attach_task_context_receipt',
     '_batch_items_retained',
     '_bound_context_json',
@@ -1259,7 +1257,6 @@ __all__ = [
     '_repo_pipeline_step_contract',
     '_repo_validation_arguments',
     '_response_budget',
-    '_restore_checkpoint_projection_fields',
     '_reuse_only',
     '_reuse_state',
     '_safe_error_metadata',
@@ -1267,18 +1264,12 @@ __all__ = [
     '_schema_descriptor',
     '_search_page_with_prefix',
     '_search_prefix_fitting',
+    '_semantic_handoff_contract',
+    '_semantic_handoff_contract_impl',
     '_specialized_note',
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
+    '_subminimum_budget_rejection',
     '_task_delivery_contract',
     '_task_delivery_contract_impl',
-=======
->>>>>>> origin/feat/native-desktop-hub
     '_task_memory_essential_response',
     '_task_memory_mcp_wire_tokens',
     '_task_memory_original_tokens',

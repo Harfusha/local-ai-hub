@@ -35,12 +35,12 @@ NON_PROFILE_JSON_VALUES = (True, False, 0, 1, 1.0, None, [], {}, "unsupported")
 
 
 def test_type_matrix_covers_the_canonical_operator_setting_catalog():
-<<<<<<<< HEAD:tests/test_operator_settings_contract.py
-    from local_ai_hub import operator_settings_contracts
+    from local_ai_hub import operator_settings, operator_settings_contracts
 
-    assert set(BOOLEAN_SETTINGS) == operator_settings_contracts._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == operator_settings_contracts._PROFILES
-    assert set(TELEMETRY_MODES) == operator_settings_contracts._TELEMETRY_MODES
+    for module in (operator_settings, operator_settings_contracts):
+        assert set(BOOLEAN_SETTINGS) == module._BOOLEAN_SETTINGS
+        assert set(HARDWARE_PROFILES) == module._PROFILES
+        assert set(TELEMETRY_MODES) == module._TELEMETRY_MODES
 
 
 def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides():
@@ -65,13 +65,7 @@ def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides()
     }
     assert entries["telemetry.mode"]["source"] == "defaults"
     assert "secret" not in json.dumps(result)
-========
-    from local_ai_hub import operator_settings
 
-    assert set(BOOLEAN_SETTINGS) == operator_settings._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == operator_settings._PROFILES
-    assert set(TELEMETRY_MODES) == operator_settings._TELEMETRY_MODES
->>>>>>>> origin/feat/git-change-intelligence:tests/test_operator_settings_contracts.py
 
 
 def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, *, write_error=None):

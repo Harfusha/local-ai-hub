@@ -12,31 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-CURRENT_STATE_VERSION = 13
-=======
-CURRENT_STATE_VERSION = 16
->>>>>>> origin/feat/git-change-intelligence
-=======
 CURRENT_STATE_VERSION = 20
->>>>>>> origin/feat/verified-execution-engine
-=======
-CURRENT_STATE_VERSION = 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-CURRENT_STATE_VERSION = 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-CURRENT_STATE_VERSION = 14
->>>>>>> codex/pr9-v4-completion
-=======
-CURRENT_STATE_VERSION = 14
->>>>>>> codex/pr9-v4-final-publish-20261130
 STATE_VERSION_FILE = "state_version.json"
 BOOTSTRAP_STATE_ENTRIES = {
     STATE_VERSION_FILE,

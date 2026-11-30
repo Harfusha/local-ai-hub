@@ -14,32 +14,12 @@ def test_projects_knowledge_ui_uses_scoped_query_and_operator_review_flow():
     assert "knowledgeManage('preview_review'" in html
     assert "knowledgeManage('save_review'" in html
     assert "knowledgeManage('preview_remediation'" in html
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     assert "post('/api/agent-state/tasks'" in html
     assert 'id="knowledgeRemediationCreateBtn" disabled' in html
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert "post('/api/agent-state/tasks'" in html
-    assert 'id="knowledgeRemediationCreateBtn" disabled' in html
->>>>>>> codex/pr9-v4-completion
-=======
-    assert "post('/api/agent-state/tasks'" in html
-    assert 'id="knowledgeRemediationCreateBtn" disabled' in html
->>>>>>> codex/pr9-v4-final-publish-20261130
     assert 'id="knowledgeReviewApplyBtn" disabled' in html
     assert "node.textContent=" in html
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_remediation_preview_creates_only_the_current_finding_task():
     node = shutil.which("node")
     if node is None:
@@ -93,14 +73,6 @@ const knowledgeResetRemediationPreview=()=>{knowledgeRemediationPreview=null;cre
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_knowledge_declaration_editor_requires_preview_before_operator_publish():
     html = (Path(__file__).parents[1] / "src/local_ai_hub/ui_static/dashboard.html").read_text(encoding="utf-8")
     assert 'id="knowledgeRecordJson"' in html
@@ -111,13 +83,6 @@ def test_knowledge_declaration_editor_requires_preview_before_operator_publish()
     assert "knowledgeRecordJson')?.addEventListener('input',knowledgeResetRecordPreview)" in html
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_knowledge_query_status_distinguishes_declarations_from_verified_answer():
     node = shutil.which("node")
     if node is None:
@@ -153,14 +118,6 @@ const knowledgeSetStatus=(message,isError=false)=>statuses.push({message,isError
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_knowledge_record_publish_uses_the_exact_preview():
     node = shutil.which("node")
     if node is None:

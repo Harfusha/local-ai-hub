@@ -227,12 +227,8 @@ def run_queue_benchmark(
         config_path = scratch / "hub-config.toml"
         app_state_dir = scratch / "hub-state"
         config_path.write_text(
-<<<<<<< HEAD
-            "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-=======
             "[local_ai_hub]\n"
             "config_schema_version = 1\n\n"
->>>>>>> origin/feat/verified-execution-engine
             "[server]\n"
             'bind = "127.0.0.1"\n'
             "port = 11497\n"

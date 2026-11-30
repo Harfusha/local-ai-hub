@@ -43,24 +43,7 @@ def _app(config_dir: Path) -> tuple[LocalAIApp, Path]:
     run_state_migrations(state_dir)
     config_path = config_dir / "config.toml"
     config_path.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{(config_dir / "state").as_posix()}"\n'
-=======
-        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-        f'[server]\nstate_dir = "{(config_dir / "state").as_posix()}"\n'
->>>>>>> origin/feat/native-desktop-hub
-=======
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{state_dir.as_posix()}"\n'
->>>>>>> origin/feat/git-change-intelligence
-=======
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{(config_dir / "state").as_posix()}"\n'
->>>>>>> origin/feat/verified-execution-engine
-=======
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{(config_dir / "state").as_posix()}"\n'
->>>>>>> codex/pr9-v4-clean-publish
         "[preprocessing]\nenabled = false\nreject_temp_projects = false\n"
         "[agent_state]\nenabled = true\n",
         encoding="utf-8",

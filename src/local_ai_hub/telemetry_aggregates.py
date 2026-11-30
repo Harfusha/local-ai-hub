@@ -9,11 +9,7 @@ import time
 from typing import Any, Iterable
 
 from .telemetry import (
-<<<<<<< HEAD
     _REPORT_CACHE_LIMIT,
-=======
-    _EVENT_REPORT_CACHE_LIMIT,
->>>>>>> origin/feat/verified-execution-engine
     _DECISION_DETAIL_LIMIT,
     _MAX_QUERY_WINDOW_DAYS,
     _REPORT_GROUP_LIMIT,
@@ -28,7 +24,6 @@ from .telemetry import (
 from . import telemetry as services_module
 
 
-<<<<<<< HEAD
 def _savings_by_pricing_profile(
     profiles: dict[str, dict[str, Any]],
     *,
@@ -71,35 +66,20 @@ def _savings_by_pricing_profile(
 
 class TelemetryAggregateMixin:
     def telemetry_report(self, days: int = 30, ttl_seconds: float = 5.0, *, scope: str = "window") -> dict[str, Any]:
-        """Cached persistent report used by the desktop operator view.
-
-        Most operator polls are RAM-only; at most one thread refreshes the SQLite
-=======
-class TelemetryAggregateMixin:
-    def cached_event_report(self, days: int = 30, ttl_seconds: float = 5.0, *, scope: str = "window") -> dict[str, Any]:
-        """Cached persistent event report for local operator clients.
+        """Cached persistent report used by desktop and operator views.
 
         Most status reads are RAM-only; at most one thread refreshes the SQLite
->>>>>>> origin/feat/verified-execution-engine
         aggregate every few seconds. This keeps counters stable across hub restarts.
         """
         bounded_days = max(1, min(int(days), _MAX_QUERY_WINDOW_DAYS))
         _, scope = self._scope_cutoff(bounded_days, scope)
         key = (bounded_days, scope)
         now = time.monotonic()
-<<<<<<< HEAD
         with self._report_lock:
             cached = self._report_cache.get(key)
             cached_at = self._report_cache_at.get(key, 0.0)
             if cached and now - cached_at < max(1.0, float(ttl_seconds)):
                 return self._refresh_telemetry_report_writer(cached)
-=======
-        with self._event_report_lock:
-            cached = self._event_report_cache.get(key)
-            cached_at = self._event_report_cache_at.get(key, 0.0)
-            if cached and now - cached_at < max(1.0, float(ttl_seconds)):
-                return self._refresh_cached_event_report_writer(cached)
->>>>>>> origin/feat/verified-execution-engine
             try:
                 report = self.report(bounded_days, recent_errors=12, scope=scope, _flush=False)
                 report["recent_http"] = self.recent_http(50, _flush=False)
@@ -111,7 +91,6 @@ class TelemetryAggregateMixin:
                     "stale": bool(cached), "degraded": True,
                 }
                 if cached:
-<<<<<<< HEAD
                     report = self._refresh_telemetry_report_writer(report)
             self._report_cache[key] = report
             self._report_cache_at[key] = now
@@ -119,16 +98,11 @@ class TelemetryAggregateMixin:
                 oldest_key = min(self._report_cache_at, key=self._report_cache_at.get)
                 self._report_cache.pop(oldest_key, None)
                 self._report_cache_at.pop(oldest_key, None)
-=======
-                    report = self._refresh_cached_event_report_writer(report)
-            self._event_report_cache[key] = report
-            self._event_report_cache_at[key] = now
-            while len(self._event_report_cache) > _EVENT_REPORT_CACHE_LIMIT:
-                oldest_key = min(self._event_report_cache_at, key=self._event_report_cache_at.get)
-                self._event_report_cache.pop(oldest_key, None)
-                self._event_report_cache_at.pop(oldest_key, None)
->>>>>>> origin/feat/verified-execution-engine
             return dict(report)
+
+    def cached_event_report(self, days: int = 30, ttl_seconds: float = 5.0, *, scope: str = "window") -> dict[str, Any]:
+        """Return the same bounded cached event report as the telemetry view."""
+        return self.telemetry_report(days, ttl_seconds, scope=scope)
 
     def realtime_summary(self, *, scope: str = "process", light: bool = False) -> dict[str, Any]:
         if not self.enabled:
@@ -171,11 +145,7 @@ class TelemetryAggregateMixin:
         active_requests.sort(key=lambda item: int(item.get("age_ms", 0)), reverse=True)
         active_requests = active_requests[:24]
 
-<<<<<<< HEAD
-        report = self.telemetry_report(30, scope=scope) if self.enabled else {"summary": {}}
-=======
         report = self.cached_event_report(30, scope=scope) if self.enabled else {"summary": {}}
->>>>>>> origin/feat/verified-execution-engine
         history = report.get("summary", {}) if isinstance(report, dict) else {}
         return {
             "enabled": self.enabled,
@@ -1185,11 +1155,7 @@ class TelemetryAggregateMixin:
             ).fetchall()
             # Tail diagnostics are a recent distribution, not an accounting total.
             # Read one bounded sample once instead of scanning the same raw HTTP
-<<<<<<< HEAD
-            # population three times on every status refresh.
-=======
-            # population three times on every summary refresh.
->>>>>>> origin/feat/verified-execution-engine
+            # population three times on every status or summary refresh.
             http_tail_sample = con.execute(
                 """SELECT action, CASE WHEN cache_layer='' THEN 'uncategorized' ELSE cache_layer END,
                           CASE WHEN agent='' THEN 'unknown' ELSE agent END,

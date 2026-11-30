@@ -35,8 +35,6 @@ NON_PROFILE_JSON_VALUES = (True, False, 0, 1, 1.0, None, [], {}, "unsupported")
 
 
 def test_type_matrix_covers_the_canonical_operator_setting_catalog():
-<<<<<<<< HEAD:tests/test_operator_settings_contract.py
-<<<<<<<< HEAD:tests/test_operator_settings_contract.py
     from local_ai_hub import operator_settings_contracts
 
     assert set(BOOLEAN_SETTINGS) == operator_settings_contracts._BOOLEAN_SETTINGS
@@ -66,20 +64,6 @@ def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides()
     }
     assert entries["telemetry.mode"]["source"] == "defaults"
     assert "secret" not in json.dumps(result)
-========
-    from local_ai_hub import operator_settings
-
-    assert set(BOOLEAN_SETTINGS) == operator_settings._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == operator_settings._PROFILES
-    assert set(TELEMETRY_MODES) == operator_settings._TELEMETRY_MODES
->>>>>>>> origin/feat/git-change-intelligence:tests/test_operator_settings_contracts.py
-========
-    from local_ai_hub import settings_contracts
-
-    assert set(BOOLEAN_SETTINGS) == settings_contracts._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == settings_contracts._PROFILES
-    assert set(TELEMETRY_MODES) == settings_contracts._TELEMETRY_MODES
->>>>>>>> origin/feat/verified-execution-engine:tests/test_audit_setting_types.py
 
 
 def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, *, write_error=None):
@@ -162,11 +146,7 @@ def test_retired_dashboard_settings_are_rejected_without_publication(monkeypatch
 
 @pytest.mark.parametrize("setting", BOOLEAN_SETTINGS)
 @pytest.mark.parametrize("value", NON_BOOLEAN_JSON_VALUES)
-<<<<<<<< HEAD:tests/test_operator_settings_contract.py
 def test_operator_boolean_settings_reject_non_boolean_json_without_publication(
-========
-def test_boolean_settings_reject_non_boolean_json_without_publication(
->>>>>>>> origin/feat/verified-execution-engine:tests/test_audit_setting_types.py
     monkeypatch, tmp_path, setting, value
 ):
     responses, app, original_config, writes = _dispatch_settings_update(
@@ -181,11 +161,7 @@ def test_boolean_settings_reject_non_boolean_json_without_publication(
 
 @pytest.mark.parametrize("setting", BOOLEAN_SETTINGS)
 @pytest.mark.parametrize("value", (False, True))
-<<<<<<<< HEAD:tests/test_operator_settings_contract.py
 def test_operator_boolean_settings_preserve_boolean_values(
-========
-def test_boolean_settings_preserve_boolean_values(
->>>>>>>> origin/feat/verified-execution-engine:tests/test_audit_setting_types.py
     monkeypatch, tmp_path, setting, value
 ):
     responses, app, original_config, writes = _dispatch_settings_update(
@@ -247,11 +223,7 @@ def test_hardware_profile_preserves_supported_enum_strings(
 
 
 @pytest.mark.parametrize("value", TELEMETRY_MODES)
-<<<<<<<< HEAD:tests/test_operator_settings_contract.py
 def test_operator_telemetry_modes_preserve_canonical_values(
-========
-def test_telemetry_modes_preserve_canonical_values(
->>>>>>>> origin/feat/verified-execution-engine:tests/test_audit_setting_types.py
     monkeypatch, tmp_path, value
 ):
     responses, app, original_config, writes = _dispatch_settings_update(

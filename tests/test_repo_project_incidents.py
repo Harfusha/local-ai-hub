@@ -54,7 +54,6 @@ def test_build_and_validate_canonical_incident(tmp_path: Path):
     assert all_inc[0]["payload"]["root_cause"] == "Unclosed SQLite connection in worker fixture"
 
 
-<<<<<<< HEAD
 def test_ignored_state_is_portable_in_canonical_incident(tmp_path: Path):
     store = _setup_repo(tmp_path)
     record = build_project_incident_record(store, {
@@ -70,8 +69,6 @@ def test_ignored_state_is_portable_in_canonical_incident(tmp_path: Path):
     assert record["payload"]["expires_at"] == 4_000_000_000
 
 
-=======
->>>>>>> codex/pr9-v4-master-publish
 def test_project_incident_inventory_fails_closed_on_invalid_json(tmp_path: Path):
     store = _setup_repo(tmp_path)
     (store.root / ".local-ai-hub/agent-os/incidents/inc-broken.json").write_text("{broken", encoding="utf-8")

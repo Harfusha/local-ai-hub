@@ -104,16 +104,13 @@ def test_memory_delete_global_rejects_malformed_provenance(tmp_path, provenance)
     assert not store.delete(record.record_id, scope=AgentScope.GLOBAL)
 
 
-def test_memory_delete_supplied_root_must_match_stored_root(tmp_path):
+@pytest.mark.parametrize("kind", [MemoryKind.HYPOTHESIS, MemoryKind.FINDING])
+def test_memory_delete_supplied_root_must_match_stored_root(tmp_path, kind):
     store, record = _record_for_delete(
         tmp_path,
         AgentScope.REPOSITORY,
         scope_id="repo-1",
-<<<<<<< HEAD
-        kind=MemoryKind.HYPOTHESIS,
-=======
-            kind=MemoryKind.FINDING,
->>>>>>> codex/pr9-v4-final-publish-20261130
+        kind=kind,
         provenance={
             "repository_id": "repo-1",
             "root": str(tmp_path / "actual-project"),
@@ -134,16 +131,13 @@ def test_memory_delete_supplied_root_must_match_stored_root(tmp_path):
     )
 
 
-def test_memory_delete_root_cannot_fall_back_to_repository_id(tmp_path):
+@pytest.mark.parametrize("kind", [MemoryKind.HYPOTHESIS, MemoryKind.FINDING])
+def test_memory_delete_root_cannot_fall_back_to_repository_id(tmp_path, kind):
     store, record = _record_for_delete(
         tmp_path,
         AgentScope.REPOSITORY,
         scope_id="repo-1",
-<<<<<<< HEAD
-        kind=MemoryKind.HYPOTHESIS,
-=======
-            kind=MemoryKind.FINDING,
->>>>>>> codex/pr9-v4-final-publish-20261130
+        kind=kind,
         provenance={"repository_id": "repo-1"},
     )
 

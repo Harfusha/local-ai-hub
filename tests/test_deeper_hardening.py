@@ -70,8 +70,6 @@ def test_git_blob_map_is_reused_for_second_batch(tmp_path, monkeypatch):
     assert sum("ls-files" in args for args in commands) == 1
 
 
-<<<<<<< HEAD
-=======
 def test_csp_headers_use_nonce_for_html_responses():
     headers = {}
     handler = Handler.__new__(Handler)
@@ -86,7 +84,6 @@ def test_csp_headers_use_nonce_for_html_responses():
     assert "form-action 'self'" in policy
 
 
->>>>>>> origin/feat/verified-execution-engine
 def test_api_schema_rejects_excessive_embedding_items():
     assert hasattr(Handler, "_validate_payload")
     with pytest.raises(RequestBodyError):

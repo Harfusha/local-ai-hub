@@ -178,7 +178,6 @@ def test_telemetry_report_caps_high_cardinality_groups(tmp_path):
         store.close()
 
 
-<<<<<<< HEAD
 def test_telemetry_report_cache_bounds_untrusted_windows(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True)
     try:
@@ -186,7 +185,10 @@ def test_telemetry_report_cache_bounds_untrusted_windows(tmp_path):
             store.telemetry_report(days=days, ttl_seconds=3600)
         assert len(store._report_cache) <= 16
         assert all(1 <= key[0] <= 3650 for key in store._report_cache)
-=======
+    finally:
+        store.close()
+
+
 def test_cached_event_report_cache_bounds_untrusted_windows(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True)
     try:
@@ -194,7 +196,6 @@ def test_cached_event_report_cache_bounds_untrusted_windows(tmp_path):
             store.cached_event_report(days=days, ttl_seconds=3600)
         assert len(store._event_report_cache) <= 16
         assert all(1 <= key[0] <= 3650 for key in store._event_report_cache)
->>>>>>> origin/feat/verified-execution-engine
     finally:
         store.close()
 

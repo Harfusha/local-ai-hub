@@ -30,31 +30,15 @@ def test_default_bind_is_loopback_no_lan():
         validate_network_security({"server": {"bind": "127.0.0.1"}, "security": {"allow_remote": True}})
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-def test_origin_and_host_validation_rejects_browser_metadata_on_desktop_requests():
-    """DoD: Origin and host validation rejects browser metadata on native desktop requests."""
+@pytest.mark.parametrize("headers", [
+    {"X-LocalAI-Client": "desktop", "Sec-Fetch-Site": "cross-site"},
+    {"Host": "127.0.0.1", "Origin": "http://evil.example", "Sec-Fetch-Site": "cross-site"},
+    {"Origin": "https://attacker.example", "Host": "127.0.0.1:11435"},
+])
+def test_origin_and_host_validation_rejects_browser_and_cross_origin_requests(headers):
+    """Reject browser metadata on desktop calls and requests with foreign origins."""
     handler = object.__new__(Handler)
-    handler.headers = {
-        "X-LocalAI-Client": "desktop",
-=======
-def test_origin_and_host_validation_rejects_cross_origin():
-    """DoD: Origin and host validation blocks cross-origin browser requests."""
-    handler = object.__new__(Handler)
-    handler.headers = {
-        "Host": "127.0.0.1",
-        "Origin": "http://evil.example",
->>>>>>> origin/feat/git-change-intelligence
-        "Sec-Fetch-Site": "cross-site",
-=======
-def test_origin_and_host_validation_rejects_cross_origin():
-    """Origin and host validation blocks cross-origin requests."""
-    handler = object.__new__(Handler)
-    handler.headers = {
-        "Origin": "https://attacker.example",
-        "Host": "127.0.0.1:11435",
->>>>>>> origin/feat/verified-execution-engine
-    }
+    handler.headers = headers
     sent_responses = []
     handler._send = lambda code, payload: sent_responses.append((code, payload))
 

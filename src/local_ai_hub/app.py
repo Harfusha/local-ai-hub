@@ -29,11 +29,8 @@ from urllib.parse import urlsplit
 from . import __version__
 from .artifacts import ArtifactStore
 from .config import load_config
-<<<<<<< HEAD
 from .desktop_updates import DesktopUpdates
-=======
 from .release_updates import ReleaseUpdates
->>>>>>> origin/feat/verified-execution-engine
 from .embeddings import EmbeddingModel
 from .ollama import OllamaRuntime
 from .tiered_ollama import TieredOllamaRuntime
@@ -219,15 +216,7 @@ _STATUS_METADATA_KEYS = frozenset(
     for name in ("telemetry.summary", "preprocessing.status")
 ) | frozenset({
     # These read-only counters are diagnostic and can be reused across the
-<<<<<<< HEAD
-<<<<<<< HEAD
-    # short UI refresh window when their probe outlives its deadline.
-=======
-    # short operator refresh window when their probe outlives its deadline.
->>>>>>> origin/feat/git-change-intelligence
-=======
     # short status refresh window when their probe outlives its deadline.
->>>>>>> origin/feat/verified-execution-engine
     "debug_traces",
     "runtime_stats.generation_cache",
     "runtime_stats.repo_cache",
@@ -275,15 +264,7 @@ def _schedule_status_dependency(callback, fallback, *, key, lock, inflight, slot
                         diagnostic.update(dependency_cached=True, dependency_age_ms=int(age * 1000))
                     return {"entry": cached, "fallback": fallback}
                 # Refresh inside the validity window. A report slower than the
-<<<<<<< HEAD
-<<<<<<< HEAD
-                # per-probe deadline must not make every UI poll fail.
-=======
-                # per-probe deadline must not make every operator poll fail.
->>>>>>> origin/feat/git-change-intelligence
-=======
-                # per-probe deadline must not make every status poll fail.
->>>>>>> origin/feat/verified-execution-engine
+                # per-probe deadline must not make UI, operator, or status polls fail.
                 refresh_entry, refresh_age = cached, age
             else:
                 del completed_cache[key]
@@ -550,19 +531,7 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
         try:
             super().__init__(config_path)
         except BaseException as startup_error:
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            if getattr(self, "_close_lock", None) is not None:
-=======
             if getattr(self, "_close_lock", None) is not None and not getattr(self, "_closed", False):
->>>>>>> origin/feat/native-desktop-hub
-=======
-            if getattr(self, "_close_lock", None) is not None:
->>>>>>> codex/pr9-v4-snapshot
-=======
-            if getattr(self, "_close_lock", None) is not None:
->>>>>>> codex/pr9-v4-clean-publish
                 try:
                     if not self.close():
                         startup_error.add_note("LocalAIApp startup cleanup could not be confirmed")
@@ -653,11 +622,8 @@ __all__ = [
     'CompletionGateError',
     'ContextCompiler',
     'DEFAULT_IDLE_UNLOAD_SECONDS',
-<<<<<<< HEAD
     'DesktopUpdates',
-=======
     'ReleaseUpdates',
->>>>>>> origin/feat/verified-execution-engine
     'DebugTraceStore',
     'DeterministicEngine',
     'EmbeddingModel',

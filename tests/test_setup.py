@@ -2531,13 +2531,9 @@ def test_setup_rerun_preserves_installed_config_without_explicit_override(tmp_pa
     source.mkdir(); install.mkdir()
     (source / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="cpu"\n')), encoding="utf-8")
     installed = install / "config.toml"
-<<<<<<< HEAD
-    installed.write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
+    installed.write_text('[local_ai_hub]\nconfig_schema_version = 1\n\n' + f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
-=======
-    installed.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n')), encoding="utf-8")
->>>>>>> origin/feat/verified-execution-engine
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     selected, cfg, selected_install = setup.select_config_source(None)
     assert selected == installed.resolve()
@@ -2551,13 +2547,9 @@ def test_setup_explicit_config_wins_over_installed_config(tmp_path: Path, monkey
     source.mkdir(); install.mkdir()
     explicit = source / "custom.toml"
     explicit.write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="low"\n', encoding="utf-8")
-<<<<<<< HEAD
-    (install / "config.toml").write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
+    (install / "config.toml").write_text('[local_ai_hub]\nconfig_schema_version = 1\n\n' + f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
-=======
-    (install / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n')), encoding="utf-8")
->>>>>>> origin/feat/verified-execution-engine
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     selected, cfg, selected_install = setup.select_config_source(explicit)
     assert selected == explicit.resolve()

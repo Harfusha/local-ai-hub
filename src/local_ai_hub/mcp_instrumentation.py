@@ -379,15 +379,26 @@ def _agent_output(
                  else services_module.project_wait_event_response if tool == "local_ai_coord" and arguments.get("action") == "wait_for_event"
                  else services_module.project_agent_response)
     extra = arguments.get("extra_fields") or ()
-<<<<<<< HEAD
-    result = projector(value, enabled=detail_enabled, extra_fields=extra)
+    profile = str(arguments.get("response_profile") or "").strip().lower()
+    task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
+    result = (services_module._task_private_state_projection(value)
+              if task_state and profile != "minimal"
+              else projector(value, enabled=detail_enabled, extra_fields=extra))
     if isinstance(value, dict) and isinstance(result, dict):
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
-            if isinstance(value.get(field), str):
-                result[field] = value[field]
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
+            item = value.get(field)
+            if (isinstance(item, str) and len(item) <= (160 if field == "request_id" else 4096)
+                    and (field != "request_id" or item)
+                    and not any(ord(char) < 32 or ord(char) == 127 for char in item)):
+                result[field] = item
+        for field in ("evidence_ids", "artifact_ids"):
+            items = value.get(field)
+            if isinstance(items, list) and len(items) <= 64 and all(
+                isinstance(item, str) and 0 < len(item) <= 200
+                and not any(ord(char) < 32 or ord(char) == 127 for char in item)
+                for item in items
+            ):
+                result[field] = items
         if tool == "local_ai_coord" and arguments.get("action") == "plan_get":
             for field in (
                 "file_revision", "rel_path", "partial", "truncated", "complete",
@@ -398,35 +409,12 @@ def _agent_output(
             plan_id = value.get("plan_id") or arguments.get("plan_id")
             if isinstance(plan_id, str) and plan_id:
                 result.setdefault("plan_id", plan_id)
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-        for field in ("evidence_ids", "artifact_ids"):
-            items = value.get(field)
-            if isinstance(items, list) and all(isinstance(item, str) for item in items):
-                result[field] = items
         if tool == "local_ai_artifact" and arguments.get("action") == "source" and value.get("success") is True:
             from .source_slice import SOURCE_SLICE_FIELDS
             result.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    profile = str(arguments.get("response_profile") or "").strip().lower()
-    task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
-    result = (services_module._task_private_state_projection(value)
-              if task_state and profile != "minimal"
-              else projector(value, enabled=detail_enabled, extra_fields=extra))
     if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
             and isinstance(value, dict) and isinstance(result, dict)):
         result.update({key: value[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in value})
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
     operation = arguments.get("laya_operation")
     if (tool == "local_ai_coord" and arguments.get("action") == "curate_dataset"
             and isinstance(operation, dict) and operation.get("action") == "runtime_status"
@@ -444,12 +432,6 @@ def _agent_output(
     if profile == "minimal" and tool != "local_ai_status" and not source_slice and isinstance(result, dict) and result.get("success") is True:
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    return result if source_slice else services_module._reconcile_existing_budget(result) or result
-=======
     if isinstance(result, dict):
         if retain_internal_metadata:
             result.update(internal_fields)
@@ -469,30 +451,44 @@ def _agent_output(
         if "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
     projected = services_module._reconcile_existing_budget(projected) or projected
-    # Error correlation is part of the public failure contract, not telemetry.
-    if isinstance(value, dict) and isinstance(projected, dict) and projected.get("success") is False:
-        if isinstance(value.get("request_id"), str):
-            projected["request_id"] = value["request_id"][:160]
-        projected.update(recovery_fields)
-    return projected
->>>>>>> origin/feat/git-change-intelligence
-=======
+    if source_slice and isinstance(value, dict) and isinstance(projected, dict):
+        from .source_slice import SOURCE_SLICE_FIELDS
+        projected.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
     if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
-            and isinstance(value, dict) and isinstance(result, dict)):
-        result.update({
-            key: value[key]
-            for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
-            if key in value
-        })
-
-    return services_module._reconcile_existing_budget(result) or result
->>>>>>> origin/feat/verified-execution-engine
-=======
-    return result if source_slice else services_module._reconcile_existing_budget(result) or result
->>>>>>> codex/pr9-v4-snapshot
-=======
-    return result if source_slice else services_module._reconcile_existing_budget(result) or result
->>>>>>> codex/pr9-v4-completion
+            and isinstance(result, dict) and isinstance(projected, dict)):
+        projected.update({key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in result})
+        if "response_budget" in result:
+            projected["response_budget"] = result["response_budget"]
+    if isinstance(value, dict) and isinstance(projected, dict):
+        for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
+            item = value.get(field)
+            if isinstance(item, str) and len(item) <= (160 if field == "request_id" else 4096) and not any(
+                ord(char) < 32 or ord(char) == 127 for char in item
+            ):
+                projected[field] = item
+        for field in ("evidence_ids", "artifact_ids"):
+            items = value.get(field)
+            if isinstance(items, list) and len(items) <= 64 and all(
+                isinstance(item, str) and 0 < len(item) <= 200
+                and not any(ord(char) < 32 or ord(char) == 127 for char in item)
+                for item in items
+            ):
+                projected[field] = items
+        if tool == "local_ai_coord" and arguments.get("action") == "plan_get":
+            for field in (
+                "file_revision", "rel_path", "partial", "truncated", "complete",
+                "next_action", "omitted_fields", "incomplete_fields",
+            ):
+                if field in value:
+                    projected[field] = value[field]
+            plan_id = value.get("plan_id") or arguments.get("plan_id")
+            if isinstance(plan_id, str) and plan_id:
+                projected.setdefault("plan_id", plan_id)
+    if isinstance(projected, dict) and projected.get("success") is False:
+        projected.update(recovery_fields)
+    if truncated and isinstance(projected, dict):
+        projected["truncated"] = True
+    return services_module._reconcile_existing_budget(projected) or projected
 
 def _instrumented_tool(services_module: Any = None):
     if services_module is None:
@@ -514,10 +510,6 @@ def _instrumented_tool(services_module: Any = None):
             budget_rejection = services_module._explicit_budget_rejection(arguments, fn.__name__)
             if budget_rejection is not None:
                 return services_module._agent_output(budget_rejection, fn.__name__, arguments)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
             if (fn.__name__ == "local_ai_coord"
                     and arguments.get("action") in {"claim", "release", "gpu_reservation_release",
                         "gpu_reservation_release_authorized", "gpu_capacity_lease_release",
@@ -529,11 +521,6 @@ def _instrumented_tool(services_module: Any = None):
                      "operation_not_started": True},
                     fn.__name__, arguments,
                 )
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
             # Universal MCP-level Token Economy hard guard for all connected agents
             if fn.__name__ == "local_ai_repo":
                 act = arguments.get("action")
@@ -629,19 +616,7 @@ def _instrumented_tool(services_module: Any = None):
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
-<<<<<<< HEAD
-<<<<<<< HEAD
-                failure_reason = services_module._adoption_reason(exc)
-                services_module._record_adoption(
-                    fn.__name__, arguments, None, duration_ms,
-                    failed=True, failure_reason=failure_reason, event_id=call_event_id,
-                )
-=======
-                services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, failure=exc, event_id=call_event_id)
->>>>>>> origin/feat/git-change-intelligence
-=======
                 services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id)
->>>>>>> origin/feat/verified-execution-engine
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},
@@ -721,72 +696,31 @@ def _instrumented_tool(services_module: Any = None):
             contract_action = arguments.get(selector, parameter.default if parameter is not None else "")
             output_error = services_module.validate_operation_output(fn.__name__, str(contract_action), clean)
             if output_error is not None:
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
                 compacted_result = clean
-=======
-                request_id = clean.get("request_id") if isinstance(clean, dict) else None
->>>>>>> origin/feat/git-change-intelligence
-=======
-                compacted_result = clean
->>>>>>> codex/pr9-v4-snapshot
-=======
-                compacted_result = clean
->>>>>>> codex/pr9-v4-completion
                 clean = {
-                    "success": False, "status_code": 502, "terminal": True, "retryable": False,
+                    "success": False, "status_code": (
+                        502 if fn.__name__ == "local_ai_repo" and contract_action == "code_index" else 500
+                    ), "terminal": True, "retryable": False,
                     "error": f"MCP output contract failed: {output_error}",
                     "failure_kind": "output_contract_violation",
                 }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
                 for source in (identity_source, compacted_result):
                     if not isinstance(source, dict):
                         continue
                     for field in ("request_id", "context_id", "evidence_id", "artifact_id", "root", "task_id"):
-                        if field not in clean and isinstance(source.get(field), str):
-                            clean[field] = source[field]
-                    for field in ("evidence_ids", "artifact_ids"):
                         value = source.get(field)
-                        if field not in clean and isinstance(value, list) and all(isinstance(item, str) for item in value):
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-                for source in (compacted_result,):
-                    if not isinstance(source, dict):
-                        continue
-                    for field in ("request_id", "context_id", "evidence_id", "artifact_id", "root", "task_id"):
-                        value = source.get(field)
-                        max_length = 200 if field == "request_id" else 4096
+                        max_length = 160 if field == "request_id" else 4096
                         if (field not in clean and isinstance(value, str) and len(value) <= max_length
-                                and not any(ord(char) < 32 or ord(char) == 127 for char in value)):
-                            if field != "request_id" or value:
-                                clean[field] = value
+                                and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+                                and (field != "request_id" or value)):
+                            clean[field] = value
                     for field in ("evidence_ids", "artifact_ids"):
                         value = source.get(field)
                         if (field not in clean and isinstance(value, list) and len(value) <= 64
                                 and all(isinstance(item, str) and 0 < len(item) <= 200
                                         and not any(ord(char) < 32 or ord(char) == 127 for char in item)
                                         for item in value)):
->>>>>>> origin/feat/native-desktop-hub
                             clean[field] = value
-=======
-                if isinstance(request_id, str):
-                    clean["request_id"] = request_id[:160]
->>>>>>> origin/feat/git-change-intelligence
-=======
-                            clean[field] = value
->>>>>>> codex/pr9-v4-snapshot
-=======
-                            clean[field] = value
->>>>>>> codex/pr9-v4-completion
             duration_ms = (services_module.time.monotonic() - started) * 1000
             call_success = isinstance(clean, dict) and clean.get("success") is True
             services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id)

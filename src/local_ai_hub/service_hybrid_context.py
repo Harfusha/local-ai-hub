@@ -563,7 +563,6 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "stop_code": "context_decision_persistence_failed",
             "error": "context decision could not be persisted", "context": "", "evidence": [],
         }
-<<<<<<< HEAD
     try:
         task_status, waiting, task_approved = self._guard_task_state(request, warnings, revision)
     except Exception as exc:
@@ -576,8 +575,6 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     approved = self._guard_truthy(request.approval) or task_approved
     if str(task_status).lower() == "waiting":
         approved = False
-=======
->>>>>>> origin/feat/verified-execution-engine
     result = dict(base)
     result.update({
         "query": request.query,

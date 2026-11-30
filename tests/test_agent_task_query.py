@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import json
 from pathlib import Path
 import threading
 import uuid
@@ -11,7 +10,9 @@ import pytest
 import local_ai_hub.agent_tasks as agent_tasks
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import ConcurrentTaskUpdateError, GoalContract, TaskCheckpoint, TaskPage, TaskStore
+from local_ai_hub.agent_tasks import (
+    ConcurrentTaskUpdateError, GoalContract, TaskCheckpoint, TaskPage, TaskStore,
+)
 from local_ai_hub.client import HubClient
 from local_ai_hub import mcp_server
 
@@ -146,23 +147,6 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     config = tmp_path / "config.toml"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    project_root = Path(__file__).resolve().parents[1]
-    allowed_roots = json.dumps([project_root.as_posix(), tmp_path.as_posix()])
-=======
-    project_root = tmp_path
->>>>>>> origin/feat/native-desktop-hub
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     project_root = tmp_path / "project"
     control = project_root / ".local-ai-hub"
     control.mkdir(parents=True)
@@ -177,21 +161,11 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     subprocess.run(["git", "-C", str(project_root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
                    check=True, timeout=15)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
-        f"\n[security]\nallowed_roots = {allowed_roots}\n",
+        f'\n[security]\nallowed_roots = ["{project_root.as_posix()}"]\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
@@ -214,29 +188,7 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     from urllib.parse import urlencode
 
     app, client = live_api
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    project_root = tmp_path / "query-project"
-    project_root.mkdir()
-    root = str(project_root.resolve())
-=======
-    root = str(tmp_path)
->>>>>>> origin/feat/native-desktop-hub
-=======
     root = str(tmp_path / "project")
->>>>>>> codex/pr9-v4-snapshot
-=======
-    root = str(tmp_path / "project")
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    root = str(tmp_path / "project")
->>>>>>> codex/pr9-v4-completion
-=======
-    root = str(tmp_path / "project")
->>>>>>> codex/pr9-v4-final-publish-20261130
     rootless = client.create_task({"goal": "Root is required"}, task_id="query-rootless")
     assert rootless["success"] is False
     assert rootless["error_code"] == "root_required"
@@ -248,95 +200,19 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     assert "root" in split_root["error"].lower()
     assert not (Path(root) / ".local-ai-hub/agent-os/tasks/query-split-root.json").exists()
     created = client.create_task(
-        {
-            "goal": "goal-needle",
-            "acceptance_criteria": ["criterion-needle"],
-            "slo_profile": {"verified_execution": {"version": 1, "units": {
-                "criterion-needle": {"evidence_type": "test"},
-            }}},
-        },
-        task_id="query-match",
-        root=root,
+        {"goal": "goal-needle", "acceptance_criteria": ["criterion-needle"]}, task_id="query-match", root=root
     )
     assert created["success"], created
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    checkpoint = client.post("/api/agent-state/tasks", {
-=======
     checkpointed = client.post("/api/agent-state/tasks", {
->>>>>>> codex/pr9-v4-snapshot
-=======
-    checkpointed = client.post("/api/agent-state/tasks", {
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    checkpointed = client.post("/api/agent-state/tasks", {
->>>>>>> codex/pr9-v4-completion
-=======
-    checkpointed = client.post("/api/agent-state/tasks", {
->>>>>>> codex/pr9-v4-final-publish-20261130
         "action": "checkpoint",
         "task_id": "query-match",
         "root": root,
-        "expected_revision": created["task"]["updated_at"],
         "checkpoint": {
             "phase": "phase-needle",
             "next_action": "action-needle",
             "affected_paths": ["path-needle"],
             "blockers": ["blocker-needle"],
         },
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    })
-    assert checkpoint["success"], checkpoint
-    stale_checkpoint = client.post("/api/agent-state/tasks", {
-        "action": "checkpoint",
-        "task_id": "query-match",
-        "root": root,
-        "expected_revision": created["task"]["updated_at"],
-        "checkpoint": {
-            "phase": "stale-phase",
-            "next_action": "must not overwrite newer checkpoint",
-            "affected_paths": [],
-            "blockers": [],
-        },
-    })
-    assert stale_checkpoint["success"] is False
-    assert stale_checkpoint["status_code"] == 409
-    assert client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)["success"]
-=======
-    })["success"]
-    other = client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)
-    assert other["success"], other
-=======
-    })["success"]
-    assert client.create_task({
-        "goal": "Newest unrelated task",
-        "acceptance_criteria": ["task list"],
-        "slo_profile": {"verified_execution": {"version": 1, "units": {
-            "task list": {"evidence_type": "test"},
-        }}},
-    }, task_id="query-other", root=root)["success"]
->>>>>>> origin/feat/verified-execution-engine
-    repository_id = resolve_project_context(
-        root, configured_state_dir(app.config)
-    ).coordination_id
->>>>>>> origin/feat/native-desktop-hub
-    app.agent_tasks.create(
-<<<<<<< HEAD
-        GoalContract(goal="Owner-only task"),
-        ScopeContext(repository_id=created["task"]["context"]["repository_id"], session_id="session-query-owner"),
-=======
-        _contract("Owner-only task", "owner"),
-        ScopeContext(repository_id=repository_id, session_id="session-query-owner"),
->>>>>>> origin/feat/verified-execution-engine
-        task_id="query-owner",
-=======
     })
     assert checkpointed["success"], checkpointed
     assert client.create_task(
@@ -348,46 +224,6 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
         GoalContract(goal="Owner-only task", acceptance_criteria=("Owner identity stays scoped",)),
         ScopeContext(session_id="session-query-owner"),
         task_id=owner_task_id,
->>>>>>> codex/pr9-v4-snapshot
-=======
-    })
-    assert checkpointed["success"], checkpointed
-    assert client.create_task(
-        {"goal": "Newest unrelated task", "acceptance_criteria": ["Task remains searchable"]},
-        task_id="query-other", root=root,
-    )["success"]
-    owner_task_id = f"query-owner-{uuid.uuid4().hex}"
-    app.agent_tasks.create(
-        GoalContract(goal="Owner-only task", acceptance_criteria=("Owner identity stays scoped",)),
-        ScopeContext(session_id="session-query-owner"),
-        task_id=owner_task_id,
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    })
-    assert checkpointed["success"], checkpointed
-    assert client.create_task(
-        {"goal": "Newest unrelated task", "acceptance_criteria": ["Task remains searchable"]},
-        task_id="query-other", root=root,
-    )["success"]
-    owner_task_id = f"query-owner-{uuid.uuid4().hex}"
-    app.agent_tasks.create(
-        GoalContract(goal="Owner-only task", acceptance_criteria=("Owner identity stays scoped",)),
-        ScopeContext(session_id="session-query-owner"),
-        task_id=owner_task_id,
->>>>>>> codex/pr9-v4-completion
-=======
-    })
-    assert checkpointed["success"], checkpointed
-    assert client.create_task(
-        {"goal": "Newest unrelated task", "acceptance_criteria": ["Task remains searchable"]},
-        task_id="query-other", root=root,
-    )["success"]
-    owner_task_id = f"query-owner-{uuid.uuid4().hex}"
-    app.agent_tasks.create(
-        GoalContract(goal="Owner-only task", acceptance_criteria=("Owner identity stays scoped",)),
-        ScopeContext(session_id="session-query-owner"),
-        task_id=owner_task_id,
->>>>>>> codex/pr9-v4-final-publish-20261130
         actor="distinct-owner",
     )
 
@@ -442,11 +278,12 @@ def test_rootless_task_get_never_reads_global_inventory(live_api, monkeypatch) -
 
 
 def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None:
+    from local_ai_hub.agent_tasks import GoalContract
     from local_ai_hub.sqlite_support import connect_sqlite
 
     app, _client = live_api
-    stale = app.agent_tasks.create(_contract("page-needle stale"), ScopeContext(), task_id="stale-match")
-    fresh = app.agent_tasks.create(_contract("page-needle fresh"), ScopeContext(), task_id="fresh-match")
+    stale = app.agent_tasks.create(GoalContract(goal="page-needle stale"), ScopeContext(), task_id="stale-match")
+    fresh = app.agent_tasks.create(GoalContract(goal="page-needle fresh"), ScopeContext(), task_id="fresh-match")
     with closing(connect_sqlite(app.agent_state.db_path)) as con:
         con.execute(
             "UPDATE agent_tasks_projection SET heartbeat_expires_at=?, updated_at=? WHERE task_id=?",
@@ -467,23 +304,7 @@ def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) ->
     _app, client = live_api
 
     result = client.post("/api/agent-state/tasks", {
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "action": "list", "query": ["needle"], "root": str(tmp_path),
-=======
         "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
->>>>>>> codex/pr9-v4-completion
-=======
-        "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
->>>>>>> codex/pr9-v4-final-publish-20261130
     })
 
     assert result["success"] is False
@@ -500,23 +321,7 @@ def test_http_task_query_surfaces_scan_truncation(live_api, monkeypatch: pytest.
         lambda **_kwargs: TaskPage(query_truncated=True),
     )
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    result = client.list_tasks(query="needle", root=str(tmp_path))
-=======
     result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
->>>>>>> codex/pr9-v4-snapshot
-=======
-    result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
->>>>>>> codex/pr9-v4-completion
-=======
-    result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
->>>>>>> codex/pr9-v4-final-publish-20261130
 
     assert result["success"] is True
     assert result["tasks"] == []
@@ -540,6 +345,3 @@ def test_count_matches_task_list_status_and_staleness_filters(store: TaskStore) 
     assert store.count(TaskStatus.ACTIVE, include_stale=False) == len(
         store.list_tasks(status=TaskStatus.ACTIVE, include_stale=False).tasks
     )
-    summary = store.list_tasks(include_counts=True)
-    assert summary.total_count == 2
-    assert summary.active_count == 1

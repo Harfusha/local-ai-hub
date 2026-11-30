@@ -18,16 +18,9 @@ class _Admission:
 
 
 def _async_app(**attributes):
-<<<<<<< HEAD
-    app = SimpleNamespace(**attributes)
-    app._execute_async_task_admitted = lambda action, payload: LocalAIApp._execute_async_task_admitted(
-        app, action, payload,
-    )
-=======
     app = LocalAIApp.__new__(LocalAIApp)
     for name, value in attributes.items():
         setattr(app, name, value)
->>>>>>> origin/feat/verified-execution-engine
     return app
 
 

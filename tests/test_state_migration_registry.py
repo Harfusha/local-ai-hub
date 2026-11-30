@@ -9,40 +9,11 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, read_state_version, write_state_version
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-from tools import state_migrations
-from tools.state_migrations import StateMigrationError, discard_stale_migration_artifacts, run_state_migrations
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-from local_ai_hub.laya_candidates import (
-    _candidate_content_hash,
-    _candidate_hash_matches,
-    _captured_candidate_hash,
-    _canonical_json,
-)
+from local_ai_hub.laya_candidates import _candidate_hash_matches, _captured_candidate_hash, _canonical_json
 from tools import state_migrations as state_migrations_module
-from tools.state_migrations import (
-    StateMigrationError, discard_stale_migration_artifacts,
-    prepare_canonical_agent_state_database, run_state_migrations,
-)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
+from tools import state_migrations
+from tools.state_migrations import prepare_canonical_agent_state_database
+from tools.state_migrations import StateMigrationError, discard_stale_migration_artifacts, run_state_migrations
 
 
 def _state_with_v6_agent_schema(root: Path, *, old_embeddings: bool = False, version: int | None = 6) -> Path:
@@ -95,150 +66,6 @@ def _state_with_v6_agent_schema(root: Path, *, old_embeddings: bool = False, ver
             )
         con.commit()
     return database
-
-
-def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):
-    database = _state_with_v6_agent_schema(tmp_path / "state")
-    state = database.parent
-    legacy = state / "agent_state.sqlite3"
-    database.replace(legacy)
-
-    result = run_state_migrations(state)
-
-    assert result["status"] == "migrated"
-    assert result["version"] == CURRENT_STATE_VERSION
-    assert (state / "agent_state.sqlite").is_file()
-    assert legacy.is_file()
-    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
-        assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
-
-
-def test_update_filename_copy_includes_wal_without_changing_legacy_database(tmp_path: Path):
-    state = tmp_path / "state"
-    state.mkdir()
-    legacy = state / "agent_state.sqlite3"
-    writer = sqlite3.connect(legacy)
-    writer.execute("PRAGMA journal_mode=WAL")
-    writer.execute("CREATE TABLE records (value TEXT NOT NULL)")
-    writer.execute("INSERT INTO records VALUES ('before')")
-    writer.commit()
-    reader = sqlite3.connect(legacy)
-    reader.execute("BEGIN")
-    reader.execute("SELECT value FROM records").fetchall()
-    writer.execute("INSERT INTO records VALUES ('in-wal')")
-    writer.commit()
-    writer.close()
-    wal = state / "agent_state.sqlite3-wal"
-    assert wal.is_file()
-
-    assert prepare_canonical_agent_state_database(state) is True
-
-    with closing(sqlite3.connect(state / "agent_state.sqlite")) as migrated:
-        assert migrated.execute("SELECT value FROM records ORDER BY rowid").fetchall() == [
-            ("before",), ("in-wal",),
-        ]
-    assert prepare_canonical_agent_state_database(state) is False
-    assert legacy.is_file()
-    assert wal.is_file()
-    reader.close()
-
-
-def test_update_does_not_overwrite_existing_canonical_database_with_legacy_filename(tmp_path: Path):
-    canonical = _state_with_v6_agent_schema(tmp_path / "state")
-    state = canonical.parent
-    run_state_migrations(state)
-    legacy = state / "agent_state.sqlite3"
-    with closing(sqlite3.connect(canonical)) as source, closing(sqlite3.connect(legacy)) as destination:
-        source.backup(destination)
-    with closing(sqlite3.connect(legacy)) as con:
-        con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
-        con.commit()
-
-    with pytest.raises(RuntimeError, match="canonical Agent State database exists beside a non-empty legacy database"):
-        prepare_canonical_agent_state_database(state)
-    with pytest.raises(RuntimeError, match="canonical Agent State database exists beside a non-empty legacy database"):
-        run_state_migrations(state)
-
-    with closing(sqlite3.connect(canonical)) as con:
-        assert con.execute("SELECT weight FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == (0.75,)
-    assert legacy.is_file()
-
-
-def test_update_allows_an_empty_legacy_database_beside_canonical(tmp_path: Path):
-    canonical = _state_with_v6_agent_schema(tmp_path / "state")
-    state = canonical.parent
-    run_state_migrations(state)
-    legacy = state / "agent_state.sqlite3"
-    with closing(sqlite3.connect(legacy)) as con:
-        con.execute("CREATE TABLE empty_legacy_state (value TEXT)")
-        con.execute("CREATE VIRTUAL TABLE empty_legacy_fts USING fts5(value)")
-
-    assert prepare_canonical_agent_state_database(state) is False
-    result = run_state_migrations(state)
-    assert result["database_filename_migration"] == "canonical_preferred_legacy_retained"
-    assert legacy.is_file()
-    with closing(sqlite3.connect(canonical)) as con:
-        assert con.execute("SELECT weight FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == (0.75,)
-
-
-def test_update_reuses_proven_one_time_filename_migration_on_later_updates(tmp_path: Path):
-    state = tmp_path / "state"
-    source = _state_with_v6_agent_schema(state)
-    legacy = state / "agent_state.sqlite3"
-    source.replace(legacy)
-    canonical = state / "agent_state.sqlite"
-
-    first = run_state_migrations(state)
-    second = run_state_migrations(state)
-
-    assert first["database_filename_migration"] == "legacy_filename_copied_to_canonical"
-    assert second["database_filename_migration"] == "canonical_preferred_legacy_retained"
-    assert legacy.is_file()
-    with closing(sqlite3.connect(canonical)) as con:
-        assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
-
-
-def test_update_rejects_changed_legacy_source_after_filename_migration(tmp_path: Path):
-    state = tmp_path / "state"
-    source = _state_with_v6_agent_schema(state)
-    legacy = state / "agent_state.sqlite3"
-    source.replace(legacy)
-    run_state_migrations(state)
-    with closing(sqlite3.connect(legacy)) as con:
-        con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
-        con.commit()
-
-    with pytest.raises(RuntimeError, match="legacy source differs from the verified one-time migration"):
-        prepare_canonical_agent_state_database(state)
-
-
-def test_update_rejects_legacy_database_changed_during_receipt_verification(tmp_path: Path, monkeypatch):
-    state = tmp_path / "state"
-    source = _state_with_v6_agent_schema(state)
-    legacy = state / "agent_state.sqlite3"
-    source.replace(legacy)
-    run_state_migrations(state)
-
-    def mutate_legacy(canonical: Path, source_path: Path) -> bool:
-        with closing(sqlite3.connect(source_path)) as con:
-            con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
-            con.commit()
-        return True
-
-    monkeypatch.setattr(state_migrations_module, "_verified_filename_migration", mutate_legacy)
-    with pytest.raises(RuntimeError, match="legacy database changed during migration receipt check"):
-        prepare_canonical_agent_state_database(state)
-
-
-def test_update_rejects_non_file_canonical_agent_state_path(tmp_path: Path):
-    state = tmp_path / "state"
-    state.mkdir()
-    (state / "agent_state.sqlite").mkdir()
-    with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
-        con.execute("CREATE TABLE empty_legacy_state (value TEXT)")
-
-    with pytest.raises(RuntimeError, match="canonical database must be a regular file"):
-        prepare_canonical_agent_state_database(state)
 
 
 def _create_v5_board_database(state: Path) -> Path:
@@ -298,32 +125,6 @@ def _create_v8_endpoint_stats_database(state: Path, *, unknown_legacy_schema: bo
     return database
 
 
-def test_state_13_to_14_drops_unprovable_broker_postimage_cache(tmp_path):
-    state = tmp_path / "state"
-    state.mkdir()
-    database = state / "git-change-ledger.sqlite"
-    with closing(sqlite3.connect(database)) as con:
-        con.executescript("""
-            CREATE TABLE change_atoms_v1 (root TEXT, atom TEXT);
-            CREATE TABLE change_annotations_v1 (root TEXT, atom TEXT);
-            CREATE TABLE change_broker_postimages_v1 (root TEXT, path TEXT, digest TEXT);
-            INSERT INTO change_atoms_v1 VALUES ('/repo','atom');
-            INSERT INTO change_annotations_v1 VALUES ('/repo','atom');
-            INSERT INTO change_broker_postimages_v1 VALUES ('/repo','a.py','digest');
-        """)
-
-    state_migrations._migrate_git_change_ledger_13_to_14(state)
-
-    with closing(sqlite3.connect(database)) as con:
-        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert "change_broker_postimages_v1" not in tables
-        assert con.execute("SELECT * FROM change_atoms_v1").fetchall() == [("/repo", "atom")]
-        assert con.execute("SELECT * FROM change_annotations_v1").fetchall() == [("/repo", "atom")]
-    assert state_migrations._git_change_ledger_schema_v14(state)
-    assert any((migration.source_version, migration.target_version) == (13, 14)
-               for migration in state_migrations.MIGRATIONS)
-
-
 def _create_incidents_table(con: sqlite3.Connection) -> None:
     con.execute("""CREATE TABLE agent_incidents (
         incident_id TEXT PRIMARY KEY, operation_class TEXT NOT NULL, error_class TEXT NOT NULL,
@@ -352,50 +153,10 @@ def test_v10_to_v11_normalizes_incident_placeholder(tmp_path: Path):
         )
         con.commit()
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     result = run_state_migrations(state, target_version=11)
 
     assert result["status"] == "migrated"
-<<<<<<< HEAD
-    assert read_state_version(state) == 13
-=======
-    assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
-    result = run_state_migrations(state)
-    repeated = run_state_migrations(state)
-
-    assert result["status"] == "migrated"
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    result = run_state_migrations(state)
-    repeated = run_state_migrations(state)
-
-    assert result["status"] == "migrated"
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    result = run_state_migrations(state)
-    repeated = run_state_migrations(state)
-
-    assert result["status"] == "migrated"
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    result = run_state_migrations(state)
-    repeated = run_state_migrations(state)
-
-    assert result["status"] == "migrated"
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
+    assert read_state_version(state) == 11
     with closing(sqlite3.connect(database)) as con:
         assert con.execute(
             "SELECT incident_id,verified_fix,resolved,root_cause FROM agent_incidents ORDER BY incident_id"
@@ -571,38 +332,9 @@ def test_v9_to_v10_migrates_exact_legacy_laya_snapshot_and_preserves_values(tmp_
     database = _create_telemetry_database(state)
 
     result = run_state_migrations(state)
-    repeated = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert read_state_version(state) == 13
-=======
     assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
-    assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/verified-execution-engine
-=======
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     with closing(sqlite3.connect(database)) as con:
         stored = json.loads(con.execute("SELECT metrics_json FROM snapshots WHERE name='laya_decision'").fetchone()[0])
     assert stored == {
@@ -650,45 +382,9 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert CURRENT_STATE_VERSION == 13
-    assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 13
-=======
-    assert CURRENT_STATE_VERSION == 16
-    assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
     assert CURRENT_STATE_VERSION == 20
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
->>>>>>> origin/feat/verified-execution-engine
-=======
-    assert CURRENT_STATE_VERSION == 14
-    assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert CURRENT_STATE_VERSION == 14
-    assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert CURRENT_STATE_VERSION == 14
-    assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert CURRENT_STATE_VERSION == 14
-    assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     with closing(sqlite3.connect(database)) as con:
         relation = con.execute(
             "SELECT relation_id,source_entity,relation,target_entity,weight,metadata,created_at,updated_at,repository_id "
@@ -707,108 +403,6 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
         ]
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-def test_update_migrates_old_commit_journal_once_and_preserves_intents(tmp_path: Path):
-    import time
-
-    from local_ai_hub.change_commit_journal import CommitJournal
-
-    state = tmp_path / "state"
-    _state_with_v6_agent_schema(state)
-    run_state_migrations(state)
-    write_state_version(state, version=15)
-    journal_path = state / "git-commit-journal.sqlite"
-    now = time.time()
-    with closing(sqlite3.connect(journal_path)) as con, con:
-        con.execute("""CREATE TABLE git_tree_checks_v1 (
-            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
-            command_id TEXT NOT NULL, environment_id TEXT NOT NULL,
-            checks TEXT NOT NULL, digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
-        )""")
-        con.execute("INSERT INTO git_tree_checks_v1 VALUES ('old-receipt','/repo',?,?,?,'[]',?,?,?)",
-                    ("a" * 40, "b" * 64, "c" * 64, "d" * 64, now, now + 60))
-        con.execute("""CREATE TABLE git_commit_intents_v1 (
-            id TEXT PRIMARY KEY, root TEXT NOT NULL, branch TEXT NOT NULL,
-            parent TEXT NOT NULL, tree TEXT NOT NULL, candidate TEXT NOT NULL,
-            state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL
-        )""")
-        con.execute("INSERT INTO git_commit_intents_v1 VALUES ('intent','/repo','main','parent','tree','candidate','prepared',?,?)",
-                    (now, now))
-
-    result = run_state_migrations(state)
-
-    assert CURRENT_STATE_VERSION == 16
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 16
-    assert CommitJournal(state).current_tree_checks(
-        root="/repo", tree="a" * 40, command_id="b" * 64, environment_id="c" * 64
-    ) is None
-    with closing(sqlite3.connect(journal_path)) as con:
-        assert con.execute("SELECT id FROM git_commit_intents_v1").fetchall() == [("intent",)]
-        columns = {row[1] for row in con.execute("PRAGMA table_info(git_tree_checks_v1)")}
-        assert "attempt" in columns
-        assert con.execute("SELECT COUNT(*) FROM git_tree_checks_v1").fetchone() == (0,)
-
-
-def test_update_rejects_unknown_commit_journal_schema_without_mutation(tmp_path: Path):
-    state = tmp_path / "state"
-    _state_with_v6_agent_schema(state)
-    run_state_migrations(state)
-    write_state_version(state, version=15)
-    journal = state / "git-commit-journal.sqlite"
-    with closing(sqlite3.connect(journal)) as con, con:
-        con.execute("CREATE TABLE git_tree_checks_v1 (id TEXT PRIMARY KEY, unknown_data TEXT)")
-        con.execute("INSERT INTO git_tree_checks_v1 VALUES ('receipt', 'preserve')")
-    original = journal.read_bytes()
-
-    with pytest.raises(StateMigrationError, match="unsupported commit journal schema"):
-        run_state_migrations(state)
-
-    assert journal.read_bytes() == original
-    assert read_state_version(state) == 15
-
-
-@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
-def test_update_rejects_orphaned_commit_journal_sidecars(tmp_path: Path, suffix: str):
-    state = tmp_path / "state"
-    _state_with_v6_agent_schema(state)
-    run_state_migrations(state)
-    write_state_version(state, version=15)
-    orphan = state / f"git-commit-journal.sqlite{suffix}"
-    orphan.write_bytes(b"orphaned journal data")
-
-    with pytest.raises(StateMigrationError):
-        run_state_migrations(state)
-
-    assert orphan.read_bytes() == b"orphaned journal data"
-    assert read_state_version(state) == 15
-
-
-def test_update_rejects_commit_journal_with_changed_column_contract(tmp_path: Path):
-    state = tmp_path / "state"
-    _state_with_v6_agent_schema(state)
-    run_state_migrations(state)
-    write_state_version(state, version=15)
-    journal = state / "git-commit-journal.sqlite"
-    with closing(sqlite3.connect(journal)) as db, db:
-        db.execute("""CREATE TABLE git_tree_checks_v1 (
-            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
-            command_id TEXT NOT NULL, environment_id TEXT NOT NULL, checks INTEGER NOT NULL,
-            digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
-        )""")
-        db.execute("INSERT INTO git_tree_checks_v1 VALUES ('old','/repo','tree','cmd','env',42,'digest',1,2)")
-    original = journal.read_bytes()
-
-    with pytest.raises(StateMigrationError, match="unsupported commit journal schema"):
-        run_state_migrations(state)
-
-    assert journal.read_bytes() == original
-    assert read_state_version(state) == 15
-=======
 def test_v15_to_v16_migration_binds_laya_candidate_hash_to_task_identity(tmp_path: Path):
     from local_ai_hub.laya_candidates import _candidate_content_hash, _captured_candidate_hash
     from tools.state_migrations import _migrate_laya_candidate_hashes_15_to_16
@@ -941,59 +535,10 @@ def test_v13_to_v14_rewrites_only_obsolete_preprocessing_error_and_preserves_pau
                 ("C:/old", "error", 1, "embedding_space_rebuild_required", "serena"),
                 ("C:/other", "error", 0, "unrelated failure", "inventory"),
             ],
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-def test_v13_to_v14_migrates_unscoped_laya_candidate_hash_once(tmp_path: Path):
-    state = tmp_path / "state"
-    database = _state_with_v6_agent_schema(state)
-    run_state_migrations(state, target_version=13)
-    candidate = {"targets": {}, "label_status": "pending", "label_provenance": {"events": []}, "input": "business"}
-    candidate_json = _canonical_json(candidate)
-    old_hash = _captured_candidate_hash(candidate_json)
-    scope, task_id, session_id = "repo:one", "task-1", "session-1"
-    with closing(sqlite3.connect(database)) as con:
-        con.execute(
-            "CREATE TABLE laya_candidates (candidate_id TEXT PRIMARY KEY, repository_scope TEXT NOT NULL, "
-            "task_id TEXT NOT NULL, session_id TEXT NOT NULL, group_id TEXT NOT NULL, content_hash TEXT NOT NULL, "
-            "status TEXT NOT NULL, candidate_json TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, "
-            "UNIQUE(repository_scope,content_hash))"
-        )
-        con.execute(
-            "CREATE TABLE laya_dataset_assignments (snapshot_id TEXT NOT NULL, candidate_id TEXT NOT NULL, "
-            "group_id TEXT NOT NULL, split_name TEXT NOT NULL, content_hash TEXT NOT NULL, "
-            "PRIMARY KEY(snapshot_id,candidate_id))"
-        )
-        con.execute(
-            "INSERT INTO laya_candidates VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("candidate-1", scope, task_id, session_id, "group-1", old_hash, "verified", candidate_json, 1.0, 1.0),
-        )
-        dataset_hash = hashlib.sha256(candidate_json.encode("utf-8")).hexdigest()
-        con.execute(
-            "INSERT INTO laya_dataset_assignments VALUES(?,?,?,?,?)",
-            ("snapshot-1", "candidate-1", "group-1", "train", dataset_hash),
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         )
         con.commit()
 
     result = run_state_migrations(state)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 
     assert result["version"] == CURRENT_STATE_VERSION
     assert read_state_version(state) == CURRENT_STATE_VERSION
@@ -1011,66 +556,6 @@ def test_v13_to_v14_migrates_unscoped_laya_candidate_hash_once(tmp_path: Path):
         assert con.execute(
             "SELECT revision FROM file_refs_revision WHERE root='C:/old'"
         ).fetchone()[0] == 1
->>>>>>> origin/feat/verified-execution-engine
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-    repeated = run_state_migrations(state)
-
-    assert result["status"] == "migrated"
-    assert repeated["status"] == "current"
-    assert read_state_version(state) == 14
-    expected = _candidate_content_hash(scope, task_id, session_id, candidate_json)
-    with closing(sqlite3.connect(database)) as con:
-        assert con.execute("SELECT content_hash FROM laya_candidates WHERE candidate_id='candidate-1'").fetchone() == (expected,)
-        assert con.execute("SELECT content_hash FROM laya_dataset_assignments WHERE snapshot_id='snapshot-1'").fetchone() == (dataset_hash,)
-    assert _candidate_hash_matches(expected, scope, task_id, session_id, candidate_json)
-    assert not _candidate_hash_matches(old_hash, scope, task_id, session_id, candidate_json)
-
-
-def test_candidate_runtime_hash_validation_rejects_unscoped_hash():
-    candidate_json = _canonical_json({"targets": {}, "label_status": "pending", "label_provenance": {"events": []}})
-    old_hash = _captured_candidate_hash(candidate_json)
-    assert not _candidate_hash_matches(old_hash, "repo:one", "task-1", "session-1", candidate_json)
-
-
-def test_v13_to_v14_rejects_unknown_candidate_hash_without_changing_source(tmp_path: Path):
-    state = tmp_path / "state"
-    database = _state_with_v6_agent_schema(state)
-    run_state_migrations(state, target_version=13)
-    with closing(sqlite3.connect(database)) as con:
-        con.execute(
-            "CREATE TABLE laya_candidates (candidate_id TEXT PRIMARY KEY, repository_scope TEXT NOT NULL, "
-            "task_id TEXT NOT NULL, session_id TEXT NOT NULL, group_id TEXT NOT NULL, content_hash TEXT NOT NULL, "
-            "status TEXT NOT NULL, candidate_json TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, "
-            "UNIQUE(repository_scope,content_hash))"
-        )
-        con.execute(
-            "INSERT INTO laya_candidates VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("candidate-1", "repo:one", "task-1", "session-1", "group-1", "unknown", "verified", "{}", 1.0, 1.0),
-        )
-        con.commit()
-    original = database.read_bytes()
-
-    with pytest.raises(StateMigrationError, match="unrecognized laya candidate hash"):
-        run_state_migrations(state)
-
-    assert database.read_bytes() == original
-    assert read_state_version(state) == 13
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_v6_to_v7_migration_upgrades_exact_older_embedding_table(tmp_path: Path):
@@ -1094,31 +579,7 @@ def test_v6_to_v7_migration_is_idempotent_for_canonical_agent_schema(tmp_path: P
     result = run_state_migrations(tmp_path / "state")
 
     assert result["status"] == "migrated"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert read_state_version(tmp_path / "state") == 13
-=======
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
-    assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
->>>>>>> origin/feat/verified-execution-engine
-=======
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert read_state_version(tmp_path / "state") == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT repository_id FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == ("",)
 
@@ -1150,46 +611,10 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 7}
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 13
-=======
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 10}
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
     assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 14}
     assert result["status"] == "migrated"
     assert read_state_version(state) == CURRENT_STATE_VERSION
     assert not database.exists()
->>>>>>> origin/feat/verified-execution-engine
-=======
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 8}
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 8}
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 8}
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 8}
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -1205,142 +630,8 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
         ).fetchone() == ("memory-1", "[0.1,0.2]", 3.0, "", "", 0)
 
 
-<<<<<<< HEAD
-def test_v11_to_v12_provisions_intermediate_git_snapshot_session_schema(tmp_path: Path):
-    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema_v2
-
-    state = tmp_path / "state"
-    state.mkdir()
-    write_state_version(state, version=11)
-
-    result = run_state_migrations(state, target_version=12, create_backup=False)
-
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == 12
-    assert verify_schema_v2(state / DATABASE_NAME)
-    with closing(sqlite3.connect(state / DATABASE_NAME)) as con:
-        assert {row[0] for row in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        )} == {"change_snapshot_schema", "change_snapshot_sessions", "change_snapshot_paths"}
-
-
-def test_v11_update_replaces_pre_release_v1_snapshot_cursors_once(tmp_path: Path):
-    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
-
-    state = tmp_path / "state-v1-sessions"
-    state.mkdir()
-    write_state_version(state, version=11)
-    database = state / DATABASE_NAME
-    with closing(sqlite3.connect(database)) as con:
-        con.executescript("""
-            CREATE TABLE change_snapshot_schema (schema_version INTEGER NOT NULL CHECK(schema_version = 1));
-            INSERT INTO change_snapshot_schema VALUES (1);
-            CREATE TABLE change_snapshot_sessions (
-                session_id TEXT PRIMARY KEY, canonical_root TEXT NOT NULL, worktree_id TEXT NOT NULL,
-                snapshot_fingerprint TEXT NOT NULL, observation_id TEXT NOT NULL DEFAULT '',
-                state TEXT NOT NULL CHECK(state IN ('capturing','revalidating','finalized','stale','expired')),
-                sequence INTEGER NOT NULL CHECK(sequence >= 0), cursor_digest TEXT NOT NULL,
-                payload_json TEXT NOT NULL, payload_bytes INTEGER NOT NULL CHECK(payload_bytes >= 0),
-                created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL NOT NULL
-            );
-            CREATE INDEX idx_change_snapshot_sessions_root_expiry ON change_snapshot_sessions(canonical_root, expires_at);
-            CREATE UNIQUE INDEX idx_change_snapshot_sessions_cursor ON change_snapshot_sessions(cursor_digest) WHERE cursor_digest <> '';
-            CREATE UNIQUE INDEX idx_change_snapshot_sessions_observation ON change_snapshot_sessions(observation_id) WHERE observation_id <> '';
-            INSERT INTO change_snapshot_sessions VALUES
-                ('old','C:/repo','gitdir','aaaaaaaa','', 'capturing',0,'oldcursor','{}',2,1,1,9999999999);
-        """)
-
-    result = run_state_migrations(state, create_backup=False)
-
-    assert result["status"] == "migrated"
-    assert verify_schema(database)
-    with closing(sqlite3.connect(database)) as con:
-        assert con.execute("SELECT COUNT(*) FROM change_snapshot_sessions").fetchone() == (0,)
-        assert con.execute("SELECT COUNT(*) FROM change_snapshot_paths").fetchone() == (0,)
-
-
-def test_fresh_state_initialization_provisions_git_snapshot_session_schema(tmp_path: Path, monkeypatch):
-    import local_ai_hub.change_snapshot_sessions as sessions
-
-    monkeypatch.setattr(sessions, "_create_schema_v2", lambda *_: pytest.fail("fresh install must not create legacy schema"))
-    state = tmp_path / "fresh-state"
-    result = run_state_migrations(state)
-
-    assert result["status"] == "initialized"
-    assert read_state_version(state) == CURRENT_STATE_VERSION
-    assert sessions.verify_schema(state / sessions.DATABASE_NAME)
-
-
-def test_v12_snapshot_session_schema_migrates_once_for_resumable_graph_state(tmp_path: Path):
-    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
-
-    state = tmp_path / "state-v12-sessions"
-    state.mkdir()
-    write_state_version(state, version=11)
-    run_state_migrations(state, target_version=12, create_backup=False)
-    database = state / DATABASE_NAME
-    with closing(sqlite3.connect(database)) as con:
-        con.execute(
-            """INSERT INTO change_snapshot_sessions
-               (session_id,canonical_root,worktree_id,snapshot_fingerprint,observation_id,state,sequence,cursor_digest,
-                payload_json,payload_bytes,created_at,updated_at,expires_at)
-               VALUES('active','C:/repo','gitdir',?,'','revalidating',0,?,'{}',2,1,1,9999999999)""",
-            ("f" * 64, "c" * 64),
-        )
-        con.execute(
-            """INSERT INTO change_snapshot_paths(session_id,path,record_json,record_bytes)
-               VALUES('active','a.py','{}',2)"""
-        )
-        con.commit()
-
-    result = run_state_migrations(state, create_backup=False)
-
-    assert result["status"] == "migrated"
-    assert read_state_version(state) == CURRENT_STATE_VERSION
-    assert verify_schema(database)
-    with closing(sqlite3.connect(database)) as con:
-        assert {row[0] for row in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        )} == {
-            "change_snapshot_schema", "change_snapshot_sessions", "change_snapshot_paths",
-            "change_snapshot_finalization", "change_snapshot_graph_records", "change_snapshot_cursor_replays",
-            "change_snapshot_graph_usage", "change_snapshot_graph_total",
-        }
-        assert con.execute("SELECT state,cursor_digest FROM change_snapshot_sessions WHERE session_id='active'").fetchone() == ("expired", "")
-        assert con.execute("SELECT COUNT(*) FROM change_snapshot_paths WHERE session_id='active'").fetchone() == (0,)
-        assert con.execute("SELECT graph_bytes FROM change_snapshot_graph_total WHERE singleton=1").fetchone() == (0,)
-
-
-def test_v12_snapshot_session_migration_serializes_concurrent_updaters(tmp_path: Path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    import local_ai_hub.change_snapshot_sessions as sessions
-
-    database = tmp_path / sessions.DATABASE_NAME
-    sessions._create_schema_v2(database)
-    verified = sessions.verify_schema_v2
-    gate = Barrier(2)
-
-    def both_updaters_verified_v2(path):
-        assert verified(path)
-        gate.wait(timeout=10)
-        return True
-
-    monkeypatch.setattr(sessions, "verify_schema_v2", both_updaters_verified_v2)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(sessions.migrate_v2_sessions_for_update, database) for _ in range(2)]
-        for future in futures:
-            future.result(timeout=15)
-
-    assert sessions.verify_schema_v3(database)
-
-
-def test_unversioned_state_with_retired_memory_tenant_fails_before_migration(tmp_path: Path):
-=======
 @pytest.mark.parametrize("field", ["tenant", "tenant_id", "tenant_key", "tenant_scope"])
 def test_unversioned_state_with_retired_memory_tenant_fails_before_migration(tmp_path: Path, field: str):
->>>>>>> origin/feat/verified-execution-engine
     from tools.state_migrations import inspect_state_migration_path
 
     state = tmp_path / "state"
@@ -1500,31 +791,7 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert read_state_version(state) == 13
-=======
     assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
-    assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/verified-execution-engine
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute("PRAGMA table_info(source_index)")] == [
             "root", "path", "content_hash", "text", "updated_at", "text_origin",
@@ -1657,31 +924,7 @@ def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Pa
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    assert read_state_version(state) == 13
-=======
     assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/git-change-intelligence
-=======
-    assert read_state_version(state) == CURRENT_STATE_VERSION
->>>>>>> origin/feat/verified-execution-engine
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-completion
-=======
-    assert read_state_version(state) == 14
->>>>>>> codex/pr9-v4-final-publish-20261130
     assert not database.exists()
     assert (state / ARCHIVE_NAME).is_file()
     assert read_legacy_board_archive(state) == [{
@@ -1737,54 +980,6 @@ def test_runtime_fts_initialization_rejects_legacy_layout(tmp_path: Path):
         assert con.execute("SELECT name FROM sqlite_master WHERE name='source_fts_migration'").fetchone() is None
 
 
-<<<<<<< HEAD
-@pytest.mark.parametrize("scope_version", [2, 3])
-def test_missing_task_checkout_is_quarantined_and_does_not_block_scope_migration(
-    tmp_path: Path, scope_version: int,
-):
-    from tools.state_migrations import _task_scopes_v12
-
-    state = tmp_path / "state"
-    state.mkdir()
-    missing_root = tmp_path / "deleted-worktree"
-    scope = {"version": scope_version, "repo_root": str(missing_root)}
-    if scope_version == 3:
-        scope.update(project_id="stale-project", worktree_id="stale-worktree")
-    checkpoint = {"blockers": [], "state_data": {"_agent_task_scope": scope}}
-    database = state / "agent_state.sqlite"
-    with closing(sqlite3.connect(database)) as con:
-        con.execute(
-            "CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
-            "lease_id TEXT NOT NULL, heartbeat_expires_at REAL NOT NULL, checkpoint TEXT NOT NULL, "
-            "updated_at REAL NOT NULL)"
-        )
-        con.execute(
-            "INSERT INTO agent_tasks_projection VALUES (?, ?, ?, ?, ?, ?)",
-            ("task-unavailable-root", "active", "attempt-1", 123.0, json.dumps(checkpoint), 10.0),
-        )
-        con.commit()
-
-    assert _task_scopes_v12(state, migrate=True) is True
-
-    with closing(sqlite3.connect(database)) as con:
-        status, lease_id, heartbeat, raw = con.execute(
-            "SELECT status, lease_id, heartbeat_expires_at, checkpoint "
-            "FROM agent_tasks_projection WHERE task_id=?",
-            ("task-unavailable-root",),
-        ).fetchone()
-    migrated = json.loads(raw)
-    scope = migrated["state_data"]["_agent_task_scope"]
-    assert status == "blocked"
-    assert lease_id == ""
-    assert heartbeat == 0
-    assert scope["version"] == 4
-    assert scope["repo_root"] == str(missing_root)
-    assert scope["project_id"].startswith("unavailable:")
-    assert scope["worktree_id"].startswith("unavailable:")
-    assert scope["snapshot_id"].startswith("unavailable:")
-    assert migrated["blockers"] == ["Historical checkout unavailable; task quarantined and cannot resume."]
-    assert _task_scopes_v12(state, migrate=False) is True
-=======
 def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_path: Path):
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskStore
@@ -2057,4 +1252,464 @@ def test_preprocess_retired_phase_migration_rejects_malformed_schema(tmp_path: P
     assert read_state_version(state) == 19
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute('PRAGMA table_info("projects")')] == ["root"]
->>>>>>> origin/feat/verified-execution-engine
+
+
+def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):
+    database = _state_with_v6_agent_schema(tmp_path / "state")
+    state = database.parent
+    legacy = state / "agent_state.sqlite3"
+    database.replace(legacy)
+
+    result = run_state_migrations(state)
+
+    assert result["status"] == "migrated"
+    assert result["version"] == CURRENT_STATE_VERSION
+    assert (state / "agent_state.sqlite").is_file()
+    assert legacy.is_file()
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
+
+
+def test_update_filename_copy_includes_wal_without_changing_legacy_database(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    legacy = state / "agent_state.sqlite3"
+    writer = sqlite3.connect(legacy)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE records (value TEXT NOT NULL)")
+    writer.execute("INSERT INTO records VALUES ('before')")
+    writer.commit()
+    reader = sqlite3.connect(legacy)
+    reader.execute("BEGIN")
+    reader.execute("SELECT value FROM records").fetchall()
+    writer.execute("INSERT INTO records VALUES ('in-wal')")
+    writer.commit()
+    writer.close()
+    wal = state / "agent_state.sqlite3-wal"
+    assert wal.is_file()
+
+    assert prepare_canonical_agent_state_database(state) is True
+
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as migrated:
+        assert migrated.execute("SELECT value FROM records ORDER BY rowid").fetchall() == [
+            ("before",), ("in-wal",),
+        ]
+    assert prepare_canonical_agent_state_database(state) is False
+    assert legacy.is_file()
+    assert wal.is_file()
+    reader.close()
+
+
+def test_update_does_not_overwrite_existing_canonical_database_with_legacy_filename(tmp_path: Path):
+    canonical = _state_with_v6_agent_schema(tmp_path / "state")
+    state = canonical.parent
+    run_state_migrations(state)
+    legacy = state / "agent_state.sqlite3"
+    with closing(sqlite3.connect(canonical)) as source, closing(sqlite3.connect(legacy)) as destination:
+        source.backup(destination)
+    with closing(sqlite3.connect(legacy)) as con:
+        con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
+        con.commit()
+
+    with pytest.raises(RuntimeError, match="canonical Agent State database exists beside a non-empty legacy database"):
+        prepare_canonical_agent_state_database(state)
+    with pytest.raises(RuntimeError, match="canonical Agent State database exists beside a non-empty legacy database"):
+        run_state_migrations(state)
+
+    with closing(sqlite3.connect(canonical)) as con:
+        assert con.execute("SELECT weight FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == (0.75,)
+    assert legacy.is_file()
+
+
+def test_update_allows_an_empty_legacy_database_beside_canonical(tmp_path: Path):
+    canonical = _state_with_v6_agent_schema(tmp_path / "state")
+    state = canonical.parent
+    run_state_migrations(state)
+    legacy = state / "agent_state.sqlite3"
+    with closing(sqlite3.connect(legacy)) as con:
+        con.execute("CREATE TABLE empty_legacy_state (value TEXT)")
+        con.execute("CREATE VIRTUAL TABLE empty_legacy_fts USING fts5(value)")
+
+    assert prepare_canonical_agent_state_database(state) is False
+    result = run_state_migrations(state)
+    assert result["database_filename_migration"] == "canonical_preferred_legacy_retained"
+    assert legacy.is_file()
+    with closing(sqlite3.connect(canonical)) as con:
+        assert con.execute("SELECT weight FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == (0.75,)
+
+
+def test_update_reuses_proven_one_time_filename_migration_on_later_updates(tmp_path: Path):
+    state = tmp_path / "state"
+    source = _state_with_v6_agent_schema(state)
+    legacy = state / "agent_state.sqlite3"
+    source.replace(legacy)
+    canonical = state / "agent_state.sqlite"
+
+    first = run_state_migrations(state)
+    second = run_state_migrations(state)
+
+    assert first["database_filename_migration"] == "legacy_filename_copied_to_canonical"
+    assert second["database_filename_migration"] == "canonical_preferred_legacy_retained"
+    assert legacy.is_file()
+    with closing(sqlite3.connect(canonical)) as con:
+        assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
+
+
+def test_update_rejects_changed_legacy_source_after_filename_migration(tmp_path: Path):
+    state = tmp_path / "state"
+    source = _state_with_v6_agent_schema(state)
+    legacy = state / "agent_state.sqlite3"
+    source.replace(legacy)
+    run_state_migrations(state)
+    with closing(sqlite3.connect(legacy)) as con:
+        con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
+        con.commit()
+
+    with pytest.raises(RuntimeError, match="legacy source differs from the verified one-time migration"):
+        prepare_canonical_agent_state_database(state)
+
+
+def test_update_rejects_legacy_database_changed_during_receipt_verification(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state"
+    source = _state_with_v6_agent_schema(state)
+    legacy = state / "agent_state.sqlite3"
+    source.replace(legacy)
+    run_state_migrations(state)
+
+    def mutate_legacy(canonical: Path, source_path: Path) -> bool:
+        with closing(sqlite3.connect(source_path)) as con:
+            con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
+            con.commit()
+        return True
+
+    monkeypatch.setattr(state_migrations_module, "_verified_filename_migration", mutate_legacy)
+    with pytest.raises(RuntimeError, match="legacy database changed during migration receipt check"):
+        prepare_canonical_agent_state_database(state)
+
+
+def test_update_rejects_non_file_canonical_agent_state_path(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "agent_state.sqlite").mkdir()
+    with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
+        con.execute("CREATE TABLE empty_legacy_state (value TEXT)")
+
+    with pytest.raises(RuntimeError, match="canonical database must be a regular file"):
+        prepare_canonical_agent_state_database(state)
+
+
+def test_operator_migration_can_run_in_place_without_creating_backup(tmp_path: Path):
+    state = tmp_path / "state"
+    database = _state_with_v6_agent_schema(state)
+
+    result = run_state_migrations(state, target_version=7, create_backup=False)
+
+    assert result["status"] == "migrated"
+    assert result["backups"] == []
+    assert read_state_version(state) == 7
+    assert not list(tmp_path.glob("state.backup-v*"))
+    with closing(sqlite3.connect(database)) as con:
+        assert [row[1] for row in con.execute("PRAGMA table_info(agent_entity_relations)")][-1] == "repository_id"
+
+
+def test_candidate_runtime_hash_validation_rejects_unscoped_hash():
+    candidate_json = _canonical_json({"targets": {}, "label_status": "pending", "label_provenance": {"events": []}})
+    old_hash = _captured_candidate_hash(candidate_json)
+    assert not _candidate_hash_matches(old_hash, "repo:one", "task-1", "session-1", candidate_json)
+
+
+def test_state_13_to_14_drops_unprovable_broker_postimage_cache(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "git-change-ledger.sqlite"
+    with closing(sqlite3.connect(database)) as con:
+        con.executescript("""
+            CREATE TABLE change_atoms_v1 (root TEXT, atom TEXT);
+            CREATE TABLE change_annotations_v1 (root TEXT, atom TEXT);
+            CREATE TABLE change_broker_postimages_v1 (root TEXT, path TEXT, digest TEXT);
+            INSERT INTO change_atoms_v1 VALUES ('/repo','atom');
+            INSERT INTO change_annotations_v1 VALUES ('/repo','atom');
+            INSERT INTO change_broker_postimages_v1 VALUES ('/repo','a.py','digest');
+        """)
+
+    state_migrations._migrate_git_change_ledger_13_to_14(state)
+
+    with closing(sqlite3.connect(database)) as con:
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "change_broker_postimages_v1" not in tables
+        assert con.execute("SELECT * FROM change_atoms_v1").fetchall() == [("/repo", "atom")]
+        assert con.execute("SELECT * FROM change_annotations_v1").fetchall() == [("/repo", "atom")]
+    assert state_migrations._git_change_ledger_schema_v14(state)
+    assert any((migration.source_version, migration.target_version) == (13, 14)
+               for migration in state_migrations.MIGRATIONS)
+
+
+def test_update_migrates_old_commit_journal_once_and_preserves_intents(tmp_path: Path):
+    import time
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    journal_path = state / "git-commit-journal.sqlite"
+    now = time.time()
+    with closing(sqlite3.connect(journal_path)) as con, con:
+        con.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL,
+            checks TEXT NOT NULL, digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        con.execute("INSERT INTO git_tree_checks_v1 VALUES ('old-receipt','/repo',?,?,?,'[]',?,?,?)",
+                    ("a" * 40, "b" * 64, "c" * 64, "d" * 64, now, now + 60))
+        con.execute("""CREATE TABLE git_commit_intents_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, branch TEXT NOT NULL,
+            parent TEXT NOT NULL, tree TEXT NOT NULL, candidate TEXT NOT NULL,
+            state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL
+        )""")
+        con.execute("INSERT INTO git_commit_intents_v1 VALUES ('intent','/repo','main','parent','tree','candidate','prepared',?,?)",
+                    (now, now))
+
+    result = run_state_migrations(state)
+
+    assert CURRENT_STATE_VERSION == 16
+    assert result["status"] == "migrated"
+    assert read_state_version(state) == 16
+    assert CommitJournal(state).current_tree_checks(
+        root="/repo", tree="a" * 40, command_id="b" * 64, environment_id="c" * 64
+    ) is None
+    with closing(sqlite3.connect(journal_path)) as con:
+        assert con.execute("SELECT id FROM git_commit_intents_v1").fetchall() == [("intent",)]
+        columns = {row[1] for row in con.execute("PRAGMA table_info(git_tree_checks_v1)")}
+        assert "attempt" in columns
+        assert con.execute("SELECT COUNT(*) FROM git_tree_checks_v1").fetchone() == (0,)
+
+
+def test_update_rejects_unknown_commit_journal_schema_without_mutation(tmp_path: Path):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    journal = state / "git-commit-journal.sqlite"
+    with closing(sqlite3.connect(journal)) as con, con:
+        con.execute("CREATE TABLE git_tree_checks_v1 (id TEXT PRIMARY KEY, unknown_data TEXT)")
+        con.execute("INSERT INTO git_tree_checks_v1 VALUES ('receipt', 'preserve')")
+    original = journal.read_bytes()
+
+    with pytest.raises(StateMigrationError, match="unsupported commit journal schema"):
+        run_state_migrations(state)
+
+    assert journal.read_bytes() == original
+    assert read_state_version(state) == 15
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+def test_update_rejects_orphaned_commit_journal_sidecars(tmp_path: Path, suffix: str):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    orphan = state / f"git-commit-journal.sqlite{suffix}"
+    orphan.write_bytes(b"orphaned journal data")
+
+    with pytest.raises(StateMigrationError):
+        run_state_migrations(state)
+
+    assert orphan.read_bytes() == b"orphaned journal data"
+    assert read_state_version(state) == 15
+
+
+def test_update_rejects_commit_journal_with_changed_column_contract(tmp_path: Path):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    journal = state / "git-commit-journal.sqlite"
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL, checks INTEGER NOT NULL,
+            digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        db.execute("INSERT INTO git_tree_checks_v1 VALUES ('old','/repo','tree','cmd','env',42,'digest',1,2)")
+    original = journal.read_bytes()
+
+    with pytest.raises(StateMigrationError, match="unsupported commit journal schema"):
+        run_state_migrations(state)
+
+    assert journal.read_bytes() == original
+    assert read_state_version(state) == 15
+
+
+def test_v11_to_v12_provisions_intermediate_git_snapshot_session_schema(tmp_path: Path):
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema_v2
+
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=11)
+
+    result = run_state_migrations(state, target_version=12, create_backup=False)
+
+    assert result["status"] == "migrated"
+    assert read_state_version(state) == 12
+    assert verify_schema_v2(state / DATABASE_NAME)
+    with closing(sqlite3.connect(state / DATABASE_NAME)) as con:
+        assert {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )} == {"change_snapshot_schema", "change_snapshot_sessions", "change_snapshot_paths"}
+
+
+def test_v11_update_replaces_pre_release_v1_snapshot_cursors_once(tmp_path: Path):
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
+
+    state = tmp_path / "state-v1-sessions"
+    state.mkdir()
+    write_state_version(state, version=11)
+    database = state / DATABASE_NAME
+    with closing(sqlite3.connect(database)) as con:
+        con.executescript("""
+            CREATE TABLE change_snapshot_schema (schema_version INTEGER NOT NULL CHECK(schema_version = 1));
+            INSERT INTO change_snapshot_schema VALUES (1);
+            CREATE TABLE change_snapshot_sessions (
+                session_id TEXT PRIMARY KEY, canonical_root TEXT NOT NULL, worktree_id TEXT NOT NULL,
+                snapshot_fingerprint TEXT NOT NULL, observation_id TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL CHECK(state IN ('capturing','revalidating','finalized','stale','expired')),
+                sequence INTEGER NOT NULL CHECK(sequence >= 0), cursor_digest TEXT NOT NULL,
+                payload_json TEXT NOT NULL, payload_bytes INTEGER NOT NULL CHECK(payload_bytes >= 0),
+                created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL NOT NULL
+            );
+            CREATE INDEX idx_change_snapshot_sessions_root_expiry ON change_snapshot_sessions(canonical_root, expires_at);
+            CREATE UNIQUE INDEX idx_change_snapshot_sessions_cursor ON change_snapshot_sessions(cursor_digest) WHERE cursor_digest <> '';
+            CREATE UNIQUE INDEX idx_change_snapshot_sessions_observation ON change_snapshot_sessions(observation_id) WHERE observation_id <> '';
+            INSERT INTO change_snapshot_sessions VALUES
+                ('old','C:/repo','gitdir','aaaaaaaa','', 'capturing',0,'oldcursor','{}',2,1,1,9999999999);
+        """)
+
+    result = run_state_migrations(state, create_backup=False)
+
+    assert result["status"] == "migrated"
+    assert verify_schema(database)
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT COUNT(*) FROM change_snapshot_sessions").fetchone() == (0,)
+        assert con.execute("SELECT COUNT(*) FROM change_snapshot_paths").fetchone() == (0,)
+
+
+def test_fresh_state_initialization_provisions_git_snapshot_session_schema(tmp_path: Path, monkeypatch):
+    import local_ai_hub.change_snapshot_sessions as sessions
+
+    monkeypatch.setattr(sessions, "_create_schema_v2", lambda *_: pytest.fail("fresh install must not create legacy schema"))
+    state = tmp_path / "fresh-state"
+    result = run_state_migrations(state)
+
+    assert result["status"] == "initialized"
+    assert read_state_version(state) == CURRENT_STATE_VERSION
+    assert sessions.verify_schema(state / sessions.DATABASE_NAME)
+
+
+def test_v12_snapshot_session_schema_migrates_once_for_resumable_graph_state(tmp_path: Path):
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
+
+    state = tmp_path / "state-v12-sessions"
+    state.mkdir()
+    write_state_version(state, version=11)
+    run_state_migrations(state, target_version=12, create_backup=False)
+    database = state / DATABASE_NAME
+    with closing(sqlite3.connect(database)) as con:
+        con.execute(
+            """INSERT INTO change_snapshot_sessions
+               (session_id,canonical_root,worktree_id,snapshot_fingerprint,observation_id,state,sequence,cursor_digest,
+                payload_json,payload_bytes,created_at,updated_at,expires_at)
+               VALUES('active','C:/repo','gitdir',?,'','revalidating',0,?,'{}',2,1,1,9999999999)""",
+            ("f" * 64, "c" * 64),
+        )
+        con.execute(
+            """INSERT INTO change_snapshot_paths(session_id,path,record_json,record_bytes)
+               VALUES('active','a.py','{}',2)"""
+        )
+        con.commit()
+
+    result = run_state_migrations(state, create_backup=False)
+
+    assert result["status"] == "migrated"
+    assert read_state_version(state) == CURRENT_STATE_VERSION
+    assert verify_schema(database)
+    with closing(sqlite3.connect(database)) as con:
+        assert {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )} == {
+            "change_snapshot_schema", "change_snapshot_sessions", "change_snapshot_paths",
+            "change_snapshot_finalization", "change_snapshot_graph_records", "change_snapshot_cursor_replays",
+            "change_snapshot_graph_usage", "change_snapshot_graph_total",
+        }
+        assert con.execute("SELECT state,cursor_digest FROM change_snapshot_sessions WHERE session_id='active'").fetchone() == ("expired", "")
+        assert con.execute("SELECT COUNT(*) FROM change_snapshot_paths WHERE session_id='active'").fetchone() == (0,)
+        assert con.execute("SELECT graph_bytes FROM change_snapshot_graph_total WHERE singleton=1").fetchone() == (0,)
+
+
+def test_v12_snapshot_session_migration_serializes_concurrent_updaters(tmp_path: Path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    import local_ai_hub.change_snapshot_sessions as sessions
+
+    database = tmp_path / sessions.DATABASE_NAME
+    sessions._create_schema_v2(database)
+    verified = sessions.verify_schema_v2
+    gate = Barrier(2)
+
+    def both_updaters_verified_v2(path):
+        assert verified(path)
+        gate.wait(timeout=10)
+        return True
+
+    monkeypatch.setattr(sessions, "verify_schema_v2", both_updaters_verified_v2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(sessions.migrate_v2_sessions_for_update, database) for _ in range(2)]
+        for future in futures:
+            future.result(timeout=15)
+
+    assert sessions.verify_schema_v3(database)
+
+
+@pytest.mark.parametrize("scope_version", [2, 3])
+def test_missing_task_checkout_blocks_scope_migration_without_mutation(
+    tmp_path: Path, scope_version: int,
+):
+    from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+    from tools.state_migrations import _task_scopes_v13
+
+    state = tmp_path / "state"
+    state.mkdir()
+    missing_root = tmp_path / "deleted-worktree"
+    scope = {"version": scope_version, "repo_root": str(missing_root)}
+    if scope_version == 3:
+        scope.update(project_id="stale-project", worktree_id="stale-worktree")
+    checkpoint = {"blockers": [], "state_data": {"_agent_task_scope": scope}}
+    database = state / "agent_state.sqlite"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute(
+            "CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "lease_id TEXT NOT NULL, heartbeat_expires_at REAL NOT NULL, checkpoint TEXT NOT NULL, "
+            "updated_at REAL NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO agent_tasks_projection VALUES (?, ?, ?, ?, ?, ?)",
+            ("task-unavailable-root", "active", "attempt-1", 123.0, json.dumps(checkpoint), 10.0),
+        )
+        con.commit()
+    before = ("active", "attempt-1", 123.0, json.dumps(checkpoint))
+
+    result = migrate_runtime_task_scopes_on_update(state)
+
+    assert result["status"] == "blocked"
+    assert result["blocked_task_count"] == 1
+    assert _task_scopes_v13(state, migrate=False) is False
+    with closing(sqlite3.connect(database)) as con:
+        row = con.execute(
+            "SELECT status, lease_id, heartbeat_expires_at, checkpoint "
+            "FROM agent_tasks_projection WHERE task_id=?",
+            ("task-unavailable-root",),
+        ).fetchone()
+    assert row == before
+    assert not (state / "agent_task_scope_v4_migration.json").exists()

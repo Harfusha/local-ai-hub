@@ -77,18 +77,13 @@ def test_task_store_get_active_task_filtering(tmp_path: Path):
     assert task_store.get_active_task(repo_root=str(repo_a)) is None
 
     # Create task 1 for repo_a (status = PLANNED by default)
-<<<<<<< HEAD
     contract1 = GoalContract(
         goal="Task 1", acceptance_criteria=("pytest test_a.py passes",),
         slo_profile={"verified_execution": {"version": 1, "units": {
             "pytest test_a.py passes": {"evidence_type": "test"},
         }}},
     )
-    context1 = ScopeContext(repository_id="coordination-repo-a")
-=======
-    contract1 = GoalContract(goal="Task 1", acceptance_criteria=("pytest test_a.py passes",))
     context1 = ScopeContext(repository_id=project_a)
->>>>>>> codex/pr9-v4-snapshot
     task1 = task_store.create(contract1, context1, repo_root=str(repo_a))
 
     # Should find task1 for repo_a, but not repo_b
@@ -221,10 +216,6 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     state_dir.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "repo"
     root.mkdir()
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-clean-publish
     control = root / ".local-ai-hub"
     control.mkdir()
     (control / "project.json").write_text(json.dumps({
@@ -238,12 +229,6 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True)
     subprocess.run(["git", "add", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize project identity"], cwd=root, check=True)
-<<<<<<< HEAD
-=======
-    _bootstrap_shared_project(root, "b8075df8-9f84-4a87-95d3-387a074be146")
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
     cfg_path = tmp_path / "config.toml"
     # This scope contract does not need installed code-intelligence tools or models.
     # Keep its Hub instance independent of optional tools in the user's setup.

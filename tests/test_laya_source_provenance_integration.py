@@ -1,7 +1,7 @@
 import hashlib
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +11,7 @@ from local_ai_hub.agent_tasks import CompletionGateError
 from local_ai_hub.evidence import EvidenceStore
 from local_ai_hub.laya_decisions import DecisionCategory
 from local_ai_hub.tool_agent import ToolAwareLocalAgent
+from local_ai_hub.services import LocalAIServices
 
 
 
@@ -53,7 +54,7 @@ def test_laya_runtime_api_needs_no_per_example_consent_before_runtime_setup():
     app = LocalAIApp.__new__(LocalAIApp)
     app.laya_candidates = SimpleNamespace()
     operation = {
-        "action": "evaluate_decision",
+        "action": "evaluate_context_source",
         "task_id": "task-1",
         "session_id": "session-1",
         "evidence": {},
@@ -69,7 +70,7 @@ def test_laya_runtime_api_accepts_the_session_id_it_validates():
     app.laya_candidates = SimpleNamespace()
     app.config = {"laya": {"runtime": {"enabled": False}}}
     operation = {
-        "action": "evaluate_decision",
+        "action": "evaluate_context_source",
         "task_id": "task-1",
         "session_id": "session-1",
         "evidence": {},
@@ -101,45 +102,8 @@ def test_laya_runtime_decision_uses_existing_metadata_telemetry():
     app._record_laya_runtime_decision(request, decision)
 
     assert calls == [(
-<<<<<<< HEAD
         metadata,
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1", "provider_label": "generic_mcp"},
-=======
-        {
-            **metadata,
-            "provider_label": "generic_mcp",
-            "baseline_available": False,
-            "baseline_match": None,
-            "runtime_latency_ms": None,
-            "inference_latency_ms": None,
-            "queue_wait_ms": None,
-            "backend": None,
-            "fallback_used": None,
-            "fallback_reason": None,
-        },
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
-         "provider_label": "generic_mcp"},
->>>>>>> origin/feat/verified-execution-engine
-=======
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
-         "provider_label": "generic_mcp"},
->>>>>>> codex/pr9-v4-snapshot
-=======
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
-         "provider_label": "generic_mcp"},
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
-         "provider_label": "generic_mcp"},
->>>>>>> codex/pr9-v4-completion
-=======
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
-         "provider_label": "generic_mcp"},
->>>>>>> codex/pr9-v4-final-publish-20261130
+        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1"},
     )]
     assert calls[0][0]["provider_label"] == "generic_mcp"
 
@@ -407,7 +371,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
     app._record_laya_capture_observation = lambda *_args, **_kwargs: True
 
     class Adapter:
-        def evaluate_decision(self, request, _evidence, **kwargs):
+        def evaluate_context_source(self, request, _evidence, **kwargs):
             decision = SimpleNamespace(
                 success=True, status=SimpleNamespace(value="success"), suggestion="indexed",
                 reason_codes=("EVIDENCE_SUFFICIENT",),
@@ -430,7 +394,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
         lambda *_args, **_kwargs: SimpleNamespace(coordination_id="repo-request"),
     )
     operation = {
-        "action": "evaluate_decision",
+        "action": "evaluate_context_source",
         "evidence": {
             "gap_code": "unresolved_evidence_gap",
             "source_codes": ["indexed", "rag"],

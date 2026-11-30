@@ -881,9 +881,6 @@ def test_mcp_artifact_page_returns_truthful_prefix_when_wire_budget_is_small(mon
     assert structured["partial"] is True and structured["complete"] is False
     assert structured["response_budget"]["returned_tokens"] <= 128
     assert parsed == {"text": structured["text"], "next_offset": structured["next_offset"]}
-<<<<<<< HEAD
-
-
 def test_mcp_artifact_final_page_keeps_none_next_offset(monkeypatch, tmp_path) -> None:
     text = "final artifact page " * 8
     store = ArtifactStore(tmp_path / "artifacts")
@@ -903,8 +900,6 @@ def test_mcp_artifact_final_page_keeps_none_next_offset(monkeypatch, tmp_path) -
     assert structured["success"] is True
     assert structured["text"] == text
     assert structured["next_offset"] is None
-=======
->>>>>>> origin/feat/native-desktop-hub
 
 
 def test_in_memory_stdio_handles_eight_concurrent_status_calls(monkeypatch) -> None:

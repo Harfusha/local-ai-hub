@@ -35,12 +35,13 @@ The active tool surface reflects your configuration:
 
 ### 4. Git Inspection & Commits (`local_ai_repo`)
 - **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo(action="git_status"|"git_diff", root=ABS_ROOT)`
+- **Synthesize Commit**: Draft standardized commit message from verified diff -> `local_ai_repo(action="synthesize_commit", root=ABS_ROOT)`
 
 ### 5. Planning & Agent OS Coordination (`local_ai_coord`)
 - **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
 - **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", task_id="...", checkpoint={...})`
-- **Project Memory**: Query or store verified project learnings -> `local_ai_coord(action="memory_find"|"memory_record", root=ABS_ROOT, ...)`
-- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", query=...)`
+- **Project and Task Memory**: Use `memory_find`/`memory_record` for task/session-scoped findings; read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)` and publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
+- **Negative Knowledge**: Prepare incident candidates with `local_ai_coord(action="negative_knowledge_preview", root=ABS_ROOT, record=...)` for operator-reviewed Git publication; check known failure modes before repeating mistakes with `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`.
 
 ### 6. Semantic Tasks & Review (`local_ai_task`)
 - **Adversarial Code Review**: Skeptical review of changes before commit -> `local_ai_task(action="review", ...)`
@@ -60,17 +61,9 @@ Use this for non-trivial multi-step, long-running, delegated, or acceptance-crit
 
 ## Context economy contract
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
 - `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
-=======
->>>>>>> origin/feat/git-change-intelligence
 - Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
+- Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.
 - Reject `max_response_tokens` below 128; never raise the request silently.
 - Large task responses: omit `max_response_tokens` unless a cap is needed.
 - If a requested response is too large, fetch a smaller artifact page/slice; do not repeat the same oversized request.

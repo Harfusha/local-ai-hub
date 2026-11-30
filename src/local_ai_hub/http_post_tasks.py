@@ -3,10 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from .agent_task_models import ConcurrentTaskUpdateError
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 
 def _session_bound_fields_missing(
     task: Any,
@@ -26,13 +22,6 @@ def _session_bound_fields_missing(
         for key in required
     )
 
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
 
 
 def _task_conflict_body(exc: ConcurrentTaskUpdateError) -> dict[str, Any]:
@@ -40,7 +29,6 @@ def _task_conflict_body(exc: ConcurrentTaskUpdateError) -> dict[str, Any]:
     code = "task_binding_conflict" if any(word in message for word in ("binding", "root", "owner")) else "task_revision_conflict"
     return {"success": False, "error": message, "error_code": code, "terminal": True, "retryable": False}
 
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -424,9 +412,6 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         expected_binding = payload.get("expected_binding")
         if expected_binding is not None and target_status is not services_module.TaskStatus.CANCELLED:
             self._send(400, {"success": False, "error": "expected_binding is supported only for cancellation", "terminal": True, "retryable": False}); return
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         if target_status is services_module.TaskStatus.CANCELLED:
             task_state = services_module.APP.agent_tasks.get(str(payload.get("task_id", "")))
             if _session_bound_fields_missing(task_state, payload, idempotency_key):
@@ -434,12 +419,6 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                     "success": False, "error": "session-bound transition requires exact binding and idempotency_key",
                     "error_code": "task_binding_required", "terminal": True, "retryable": False,
                 }); return
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
         checkpoint_data = payload.get("checkpoint")
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
@@ -688,17 +667,10 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 actor=actor,
                 idempotency_key=idempotency_key,
-<<<<<<< HEAD
                 expected_binding=payload.get("expected_binding"),
                 expected_root=payload.get("expected_root"),
                 expected_criteria=payload.get("expected_criteria"),
                 expected_revision=payload.get("expected_revision"),
-=======
-                expected_revision=payload.get("expected_revision"),
-                expected_binding=payload.get("expected_binding"),
-                expected_root=payload.get("expected_root"),
-                expected_criteria=payload.get("expected_criteria"),
->>>>>>> codex/pr9-v4-final-publish-20261130
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except ConcurrentTaskUpdateError as exc:
@@ -719,19 +691,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                     "unit": "estimated_tokens",
                 },
             }); return
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         except PermissionError as exc:
             self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-        except ConcurrentTaskUpdateError as exc:
-            self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except services_module.CompletionGateError as exc:

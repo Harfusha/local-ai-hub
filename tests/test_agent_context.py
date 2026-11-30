@@ -478,23 +478,7 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
     )
     state = AgentStateStore(tmp_path / "state.sqlite3")
     memory = MemoryStore(state)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    memory.record(MemoryRecord.create(
-=======
     memory._save_record(MemoryRecord.create(
->>>>>>> codex/pr9-v4-snapshot
-=======
-    memory._save_record(MemoryRecord.create(
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    memory._save_record(MemoryRecord.create(
->>>>>>> codex/pr9-v4-completion
-=======
-    memory._save_record(MemoryRecord.create(
->>>>>>> codex/pr9-v4-final-publish-20261130
         kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="old_projection",
         value="stale SQLite answer", provenance={"repository_id": project_id},
     ))
@@ -507,17 +491,6 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
     assert "stale SQLite answer" not in content
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_canonical_memory_context_respects_task_and_branch_scopes(tmp_path: Path):
     from local_ai_hub.agent_context import _canonical_project_memory_records
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
@@ -712,16 +685,6 @@ def test_confirmed_task_memory_publishes_to_git_and_is_readable_without_local_pr
     assert "Keep the same key on retries." not in "\n".join(element.content for element in other_task.elements)
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def test_memory_provider_failure_degrades_to_state_context_with_warning(tmp_path: Path):
     state_store = AgentStateStore(tmp_path / "state.sqlite3")
 

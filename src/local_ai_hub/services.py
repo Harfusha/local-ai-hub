@@ -712,27 +712,11 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
             refreshed = store.get(request.task_id)
             refreshed_status = getattr(getattr(refreshed, "status", None), "value", getattr(refreshed, "status", ""))
             refreshed_status = str(refreshed_status)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
             return (
                 refreshed_status,
                 bool(refreshed_status.lower() == "waiting" or (boundary and not approved)),
                 approved,
             )
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-            return refreshed_status, bool(refreshed_status.lower() == "waiting" or (boundary and not approved)), approved
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
         except Exception as exc:
             raise RuntimeError("refreshed context task state could not be read") from exc
 

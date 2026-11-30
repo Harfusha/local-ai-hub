@@ -105,14 +105,8 @@ class HttpAuthorizationMixin:
             or (path == "/api/mode" and not read_only)
         ):
             return "admin:read" if read_only else "admin:write"
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         if path in {"/", "/api/metrics", "/api/status"}:
             return "operator:read"
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
         return "api:read" if read_only else "api:write"
 
     def _loopback_client(self) -> bool:
@@ -153,16 +147,12 @@ class HttpAuthorizationMixin:
         if not hasattr(request_headers, "get"):
             request_headers = {}
         header = lambda name, default="": request_headers.get(name, default)
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         fetch_site = str(header("Sec-Fetch-Site", "") or "").strip().lower()
         origin_header = str(header("Origin", "") or "").strip()
         is_mutation = str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD", "OPTIONS"}
         if (fetch_site == "cross-site" and not origin_header) or (is_mutation and fetch_site and not origin_header):
             self._send(403, {"success": False, "error": "forbidden: browser request requires a valid Origin"})
             return False
->>>>>>> origin/feat/git-change-intelligence
         if header("X-LocalAI-Client", "") == "desktop" and (
             header("Origin", "") or any(header(name, "") for name in (
                 "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"
@@ -170,8 +160,6 @@ class HttpAuthorizationMixin:
         ):
             self._send(403, {"success": False, "error": "forbidden: native desktop control is not a browser API"})
             return False
-=======
->>>>>>> origin/feat/verified-execution-engine
         host_header = str(header("Host", "") or "").strip()
         host_port: int | None = None
         if host_header:
@@ -607,13 +595,8 @@ class HttpAuthorizationMixin:
             if type(payload.get("descending", True)) is not bool:
                 raise services_module.RequestBodyError("descending must be boolean")
         elif path == "/api/work-orders":
-<<<<<<< HEAD
             action = text(payload.get("action", "submit"), "action", 32).strip().lower().replace("-", "_")
             if action not in {"submit", "status", "wait", "get", "cancel", "continue", "inventory"}:
-=======
-            action = text(payload.get("action", "submit"), "action", 32).strip().lower()
-            if action not in {"submit", "status", "wait", "get", "cancel", "continue"}:
->>>>>>> origin/feat/verified-execution-engine
                 raise services_module.RequestBodyError("unsupported work-order action")
             if action == "inventory":
                 allowed = {"action", "root", "status", "limit", "offset", "sort", "descending"}

@@ -147,18 +147,8 @@ def test_registered_search_path_hints_use_candidate_worktree_config(
     server_thread.start()
     client_config = tmp_path / "client.toml"
     client_config.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
         f"[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport={server.server_port}\n"
         f"state_dir='{state_dir.as_posix()}'\n",
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport={server.server_port}\n"
-        f"state_dir='{state_dir.as_posix()}'\n"),
->>>>>>> origin/feat/git-change-intelligence
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f"[server]\nport={server.server_port}\n"
-        f"state_dir='{state_dir.as_posix()}'\n")),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     client = HubClient(

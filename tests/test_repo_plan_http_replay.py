@@ -25,31 +25,9 @@ def test_plan_update_retry_through_real_http_and_mcp(tmp_path, monkeypatch, acti
     state.mkdir()
     config = tmp_path / "config.toml"
     config.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
-=======
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
->>>>>>> origin/feat/native-desktop-hub
-=======
-        f'[local_ai_hub]\nconfig_schema_version = 1\n'
-        f'\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
->>>>>>> origin/feat/verified-execution-engine
-=======
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
->>>>>>> codex/pr9-v4-snapshot
-=======
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
->>>>>>> codex/pr9-v4-clean-publish
         f'\n[security]\nallowed_roots = ["{root.as_posix()}"]\n',
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
-        f'\n[security]\nallowed_roots = ["{root.as_posix()}"]\n'),
->>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     workspace = RepoPlanWorkspace(root)

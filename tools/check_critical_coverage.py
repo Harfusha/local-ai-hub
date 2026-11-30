@@ -10,24 +10,14 @@ import sys
 
 CRITICAL = (
     "agent_policy", "async_jobs", "file_locks", "http_transport",
-<<<<<<< HEAD
-    "context_delivery", "command_batches", "operator_settings", "shutdown",
-=======
-    "context_delivery", "command_batches", "settings_contracts", "shutdown",
->>>>>>> origin/feat/verified-execution-engine
+    "context_delivery", "command_batches", "settings_contracts", "operator_settings", "shutdown",
     "owned_model", "model_lifecycle", "semantic_quality",
     "agent_identity", "agent_memory", "command_broker", "command_run", "http_api_auth", "http_server",
 )
 REQUIRED_FUNCTIONS = (
-<<<<<<< HEAD
-    "src/local_ai_hub/http_server.py::Handler._require_authorized",
-    "src/local_ai_hub/http_server.py::Handler._authorized",
-    "src/local_ai_hub/commands.py::CommandBroker.run",
-=======
     "src/local_ai_hub/http_api_auth.py::HttpAuthorizationMixin._require_authorized",
     "src/local_ai_hub/http_api_auth.py::HttpAuthorizationMixin._authorized",
     "src/local_ai_hub/command_run.py::CommandRunMixin.run",
->>>>>>> origin/feat/git-change-intelligence
     "src/local_ai_hub/agent_memory.py::MemoryStore.record",
 )
 

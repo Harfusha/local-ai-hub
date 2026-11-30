@@ -765,6 +765,8 @@ impl CachedView {
             .is_some_and(|draft| !draft.patch().is_empty())
             || !self.settings_draft.patch().is_empty()
             || (view == "Tasks" && form_dirty(&self.task_form, &self.description))
+            || (view == "Changes & commits" && self.changes.has_draft())
+            || (view == "Work Center" && self.execution.has_draft())
     }
 }
 

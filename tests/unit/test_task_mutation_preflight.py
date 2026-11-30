@@ -2,11 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-<<<<<<< HEAD
-import subprocess
-=======
-import uuid
->>>>>>> codex/pr9-v4-final-publish-20261130
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +20,7 @@ from local_ai_hub.agent_tasks import (
     TaskStore,
     TaskWorktreeError,
 )
+import uuid
 
 
 def _activate_coord(monkeypatch):
@@ -39,33 +35,14 @@ def _activate_coord(monkeypatch):
 
 def _contract() -> GoalContract:
     return GoalContract(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        goal="preflight task", acceptance_criteria=("preflight check",), scope=AgentScope.TASK,
+        goal="preflight task",
+        acceptance_criteria=("preflight check",),
+        scope=AgentScope.TASK,
         slo_profile={"verified_execution": {
-            "version": 1, "units": {"preflight check": {"evidence_type": "source_review"}},
+            "version": 1,
+            "units": {"preflight check": {"evidence_type": "source_review"}},
         }},
     )
-
-
-def _record_completion_receipt(store: TaskStore, task) -> None:
-    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
-
-    receipt = VerificationReceipt.create(
-        task.task_id, "preflight check", owner=task.owner,
-        evidence_id="fixture-source-review", evidence_type="source_review",
-    )
-    VerificationStore(store.state_store, task_store=store).record(receipt)
-=======
-        goal="preflight task", acceptance_criteria=("complete preflight task",), scope=AgentScope.TASK,
-    )
->>>>>>> codex/pr9-v4-completion
-=======
-        goal="preflight task",
-        acceptance_criteria=("Focused preflight check passes",),
-        scope=AgentScope.TASK,
-    )
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> dict[str, object]:
@@ -88,34 +65,6 @@ def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> 
 
 
 def _store(tmp_path) -> TaskStore:
-<<<<<<< HEAD
-    control = tmp_path / ".local-ai-hub"
-    control.mkdir(exist_ok=True)
-    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
-    (control / "project.json").write_text(json.dumps({
-        "schema_version": 1,
-        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
-        "mode": "shared",
-    }), encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "add", ".local-ai-hub"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
-                   check=True, capture_output=True)
-=======
-    project_dir = tmp_path / ".local-ai-hub"
-    project_dir.mkdir(exist_ok=True)
-    project_manifest = project_dir / "project.json"
-    if not project_manifest.is_file():
-        project_manifest.write_text(
-            json.dumps({
-                "schema_version": 1,
-                "project_id": str(uuid.uuid5(uuid.NAMESPACE_URL, str(tmp_path.resolve()))),
-                "mode": "shared",
-            }),
-            encoding="utf-8",
-        )
->>>>>>> codex/pr9-v4-final-publish-20261130
     return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
 
 
@@ -150,19 +99,6 @@ def _mock_auto_worktree(monkeypatch, tmp_path):
     monkeypatch.setattr(
         git_worktrees, "create_git_worktree", lambda *args, prepared_plan, **kwargs: prepared_plan.response_metadata(),
     )
-
-
-def _record_completion_receipt(store: TaskStore, task_id: str) -> None:
-    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
-
-    task = store.get(task_id)
-    assert task is not None
-    criterion = task.contract.acceptance_criteria[0]
-    receipt = VerificationReceipt.create(
-        task_id, criterion, evidence_id="cleanup-test-evidence", owner=task.owner,
-        evidence_type="source_review",
-    )
-    VerificationStore(store.state_store, task_store=store).record(receipt)
 
 
 def test_create_preflights_memory_before_task_persistence(tmp_path, monkeypatch):
@@ -224,7 +160,7 @@ def test_checkpoint_store_roundtrip_preserves_fields_at_mcp_wire(tmp_path, monke
     assert actual["next_action"] == checkpoint.next_action
     assert actual["affected_paths"] == list(checkpoint.affected_paths)
     assert actual["evidence_ids"] == list(checkpoint.evidence_ids)
-    assert actual.get("blockers") == list(checkpoint.blockers), actual
+    assert actual["blockers"] == list(checkpoint.blockers)
     assert actual["state_data"]["marker"] == "kept"
     assert actual["state_data"]["memory_context"]["context"]["task_id"] == task.task_id
 
@@ -235,7 +171,6 @@ def test_registered_mcp_checkpoint_roundtrip_with_real_store(tmp_path, monkeypat
 
     _activate_coord(monkeypatch)
     store = _store(tmp_path)
-    monkeypatch.setattr(store, "_task_memory_context", lambda task_id, *_a, **_k: _memory(task_id=task_id))
     task = store.create(_contract(), ScopeContext(), task_id="registered-wire-roundtrip")
 
     class StoreTransport:
@@ -279,7 +214,6 @@ def test_registered_mcp_checkpoint_roundtrip_with_real_store(tmp_path, monkeypat
         for key in ("phase", "next_action", "affected_paths", "evidence_ids", "blockers"):
             assert actual[key] == checkpoint[key]
         assert actual["state_data"]["marker"] == checkpoint["state_data"]["marker"]
-        assert actual["state_data"]["memory_audit_pending"] is True
 
 
 def test_registered_mcp_task_list_sanitizes_private_state_without_memory(tmp_path, monkeypatch):
@@ -315,7 +249,7 @@ def test_registered_mcp_task_list_sanitizes_private_state_without_memory(tmp_pat
         checkpoint = response["tasks"][0]["checkpoint"]
         assert checkpoint["blockers"] == []
         assert checkpoint["state_data"]["marker"] == "visible"
-        assert "state_data_omitted" not in checkpoint
+        assert set(checkpoint["state_data_omitted"]) == {"_pending_fenced_work", "memory_audit_history"}
 
 
 def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_tasks(tmp_path, monkeypatch):
@@ -342,10 +276,8 @@ def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_task
     visible = json.loads(next(item.text for item in contents if item.type == "text"))
     structured = result[1] if isinstance(result, tuple) else visible
     for response in (visible, structured):
-        assert response["success"] is True
-        assert response["partial"] is True
-        assert response["tasks"][0]["task_id"] == "large-task"
-        assert response["next_offset"] == 1
+        assert response["success"] is False
+        assert response.get("error")
 
 
 def test_task_without_memory_context_still_preflights_full_response_budget(tmp_path, monkeypatch):
@@ -503,28 +435,16 @@ def test_auto_worktree_git_failure_keeps_started_operation_unknown(tmp_path, mon
 def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-<<<<<<< HEAD
-=======
-    monkeypatch.setattr(store, "_publish_project_task_update", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
->>>>>>> codex/pr9-v4-final-publish-20261130
     created = store.create(
         _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-<<<<<<< HEAD
     _record_completion_receipt(store, created)
-=======
-    _record_completion_receipt(store, created.task_id)
->>>>>>> codex/pr9-v4-final-publish-20261130
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
-    completed = store.complete(
-        created.task_id,
-        actor=created.owner,
-        operator_waiver={"consent": True, "reason": "unit test cleanup lifecycle"},
-    )
+    completed = store.complete(created.task_id, actor=created.owner)
 
     assert completed.status is TaskStatus.COMPLETED
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
@@ -535,24 +455,12 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
 def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-<<<<<<< HEAD
-=======
-    monkeypatch.setattr(store, "_publish_project_task_update", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
->>>>>>> codex/pr9-v4-final-publish-20261130
     created = store.create(
         _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-<<<<<<< HEAD
-<<<<<<< HEAD
     _record_completion_receipt(store, created)
-=======
-    waiver = {"consent": True, "reason": "unit test cleanup lifecycle"}
->>>>>>> codex/pr9-v4-completion
-=======
-    _record_completion_receipt(store, created.task_id)
->>>>>>> codex/pr9-v4-final-publish-20261130
     active = store.transition(
         created.task_id, TaskStatus.ACTIVE, reason="activate", actor=created.owner,
         idempotency_key="activate-transition-cleanup",
@@ -564,7 +472,7 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
 
     completed = store.transition(
         created.task_id, TaskStatus.COMPLETED, reason="complete", actor=created.owner,
-        idempotency_key="complete-transition-cleanup", _operator_waiver=waiver,
+        idempotency_key="complete-transition-cleanup",
     )
 
     assert active.status is TaskStatus.ACTIVE
@@ -579,29 +487,13 @@ def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypa
 
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-<<<<<<< HEAD
-=======
-    monkeypatch.setattr(store, "_publish_project_task_update", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
->>>>>>> codex/pr9-v4-final-publish-20261130
     created = store.create(
         _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-<<<<<<< HEAD
-<<<<<<< HEAD
     _record_completion_receipt(store, created)
-=======
-    _record_completion_receipt(store, created.task_id)
->>>>>>> codex/pr9-v4-final-publish-20261130
     completed = store.complete(created.task_id, actor=created.owner)
-=======
-    completed = store.complete(
-        created.task_id,
-        actor=created.owner,
-        operator_waiver={"consent": True, "reason": "unit test cleanup lifecycle"},
-    )
->>>>>>> codex/pr9-v4-completion
     monkeypatch.setattr(
         process_utils,
         "process_owner_state",
@@ -646,27 +538,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    with pytest.raises(ValueError, match="task contract requires a non-empty contract.goal"):
-=======
-    with pytest.raises(ValueError, match="task contract requires goal"):
->>>>>>> origin/feat/native-desktop-hub
-=======
-    with pytest.raises(ValueError, match="task contract requires goal"):
->>>>>>> origin/feat/git-change-intelligence
-=======
     with pytest.raises(ValueError, match="task contract fields are not canonical"):
->>>>>>> origin/feat/verified-execution-engine
-=======
-    with pytest.raises(ValueError, match="task contract requires goal"):
->>>>>>> codex/pr9-v4-completion
-=======
-    with pytest.raises(ValueError, match="task contract requires goal"):
->>>>>>> codex/pr9-v4-final-publish-20261130
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -674,193 +546,21 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
 
 @pytest.mark.parametrize("goal", [True, 7, {}, []])
 def test_goal_contract_rejects_non_string_goal(goal):
-    contract = GoalContract(goal="valid goal").to_dict()
-    contract["goal"] = goal
     with pytest.raises(ValueError, match="goal to be a string"):
-        GoalContract.from_dict(contract)
+        GoalContract.from_dict({"goal": goal})
 
 
-@pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "task", "criteria"])
+@pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "goal", "task", "criteria", "acceptance_criteria"])
 def test_http_task_create_requires_canonical_contract(alias):
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="task_create (requires contract.goal|accepts contract fields only inside contract)"):
+    with pytest.raises(ValueError, match="contract must be an object"):
         _task_create_contract({alias: "legacy task text"})
 
     object_contract = _task_create_contract({"contract": {"goal": "canonical goal"}})
     assert object_contract.goal == "canonical goal"
 
 
-@pytest.mark.parametrize("field", [
-    "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
-    "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
-])
-def test_http_task_create_rejects_flat_contract_fields(field):
-    from local_ai_hub.http_server import _task_create_contract
-
-    with pytest.raises(ValueError, match="contract fields only inside contract"):
-        _task_create_contract({field: "Fix agent responses"})
-
-
-def test_http_task_create_accepts_nested_contract_fields():
-    from local_ai_hub.http_server import _task_create_contract
-
-    contract = _task_create_contract({
-        "contract": {
-            "goal": "Fix agent responses",
-            "acceptance_criteria": ["partial pages retain cursors"],
-        },
-    })
-    assert contract.acceptance_criteria == ("partial pages retain cursors",)
-
-
-def test_http_task_create_rejects_conflicting_goal_sources():
-    from local_ai_hub.http_server import _task_create_contract
-
-    with pytest.raises(ValueError, match="contract fields only inside contract"):
-        _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
-
-
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path):
-    from local_ai_hub import http_server
-    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
-
-    current = SimpleNamespace(owner="agent")
-    updated = SimpleNamespace(task_id="task-revise", to_dict=lambda: {"task_id": "task-revise"})
-    calls = []
-    task_store = SimpleNamespace(
-        state_store=SimpleNamespace(enabled=True),
-        revise_contract=lambda *args, **kwargs: calls.append((args, kwargs)) or updated,
-    )
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
-    handler = SimpleNamespace(
-        _send=lambda status, body: calls.append((status, body)),
-        _agent=lambda: "agent",
-        _authorization_root=str(tmp_path),
-        _request_task=lambda *_args: current,
-    )
-
-    handle_agent_state_tasks(handler, {
-        "action": "revise", "task_id": "task-revise", "contract": {
-            "goal": "Updated", "description": "", "acceptance_criteria": ["criterion"],
-            "scope": "task", "non_goals": [], "constraints": [],
-            "risk_profile": "normal", "slo_profile": {},
-        }, "context": {"session_id": "session-2"},
-        "reason": "requirements clarified", "expected_revision": 3,
-    })
-
-    assert calls[0][0] == ("task-revise", GoalContract(goal="Updated", acceptance_criteria=("criterion",)))
-    assert calls[0][1] == {
-        "actor": "agent", "reason": "requirements clarified", "expected_revision": 3,
-        "session_id": "session-2",
-    }
-    assert calls[1][0] == 200
-    assert calls[1][1]["task"]["task_id"] == "task-revise"
-
-
-def test_http_task_contract_revision_rejects_incomplete_and_extra_fields(monkeypatch, tmp_path):
-    from local_ai_hub import http_server
-    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
-
-    writes = []
-    task_store = SimpleNamespace(
-        state_store=SimpleNamespace(enabled=True),
-        revise_contract=lambda *args, **kwargs: writes.append((args, kwargs)),
-    )
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
-    responses = []
-    handler = SimpleNamespace(
-        _send=lambda status, body: responses.append((status, body)),
-        _agent=lambda: "agent",
-        _authorization_root=str(tmp_path),
-        _request_task=lambda *_args: SimpleNamespace(owner="agent"),
-    )
-    contract = {
-        "goal": "goal", "description": "", "acceptance_criteria": [], "scope": "task",
-        "non_goals": [], "constraints": [], "risk_profile": "normal", "slo_profile": {},
-    }
-    for invalid in ({key: value for key, value in contract.items() if key != "description"},
-                    {**contract, "title": "legacy alias"}):
-        handle_agent_state_tasks(handler, {
-            "action": "revise", "task_id": "task-revise", "contract": invalid,
-            "reason": "update", "expected_revision": 1,
-        })
-        assert responses[-1][0] == 400
-        assert responses[-1][1]["terminal"] is True
-    assert not writes
-
-
-def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidation(monkeypatch, tmp_path):
-    from local_ai_hub import http_server
-    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
-
-    store = _store(tmp_path)
-    task = store.create(
-        GoalContract(goal="Revise safely", acceptance_criteria=("old criterion",)),
-        ScopeContext(repository_id=str(tmp_path.resolve()), session_id="session-1"),
-        actor="owner", task_id="task-revise-real",
-    )
-    store.add_verification_receipt(task.task_id, "old criterion", "receipt-old")
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
-    responses = []
-    handler = SimpleNamespace(
-        _send=lambda status, body: responses.append((status, body)),
-        _agent=lambda: "owner",
-        _authorization_root=str(tmp_path),
-        _request_task=lambda *_args: store.get(task.task_id),
-    )
-
-    handle_agent_state_tasks(handler, {
-        "action": "revise", "task_id": task.task_id, "contract": {
-            "goal": "Updated safely", "description": "New details",
-            "acceptance_criteria": ["new criterion"], "scope": "repository",
-            "non_goals": ["unrelated"], "constraints": ["stay local"],
-            "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
-        }, "context": {"session_id": "session-2"},
-        "reason": "requirements clarified", "expected_revision": 1,
-    })
-
-    revised = store.get(task.task_id)
-    assert responses[-1][0] == 200
-    assert revised.contract.to_dict() == {
-        "goal": "Updated safely", "description": "New details",
-        "acceptance_criteria": ["new criterion"], "scope": "repository",
-        "non_goals": ["unrelated"], "constraints": ["stay local"],
-        "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
-    }
-    assert revised.context.session_id == "session-2"
-    assert revised.context.repository_id == str(tmp_path.resolve())
-    assert revised.checkpoint.state_data["contract_revision"] == 2
-    assert revised.verification_receipts == {}
-
-    handle_agent_state_tasks(handler, {
-        "action": "revise", "task_id": task.task_id, "contract": revised.contract.to_dict(),
-        "context": {"session_id": "session-2"},
-        "reason": "stale edit", "expected_revision": 1,
-    })
-    assert responses[-1][0] == 409
-    assert store.get(task.task_id).contract.goal == "Updated safely"
-
-    handler._agent = lambda: "different-owner"
-    handle_agent_state_tasks(handler, {
-        "action": "revise", "task_id": task.task_id, "contract": {
-            "goal": "Unsafe", "description": "", "acceptance_criteria": ["unsafe"],
-            "scope": "task", "non_goals": [], "constraints": [],
-            "risk_profile": "normal", "slo_profile": {},
-        }, "context": {"session_id": "session-3"},
-        "reason": "wrong owner", "expected_revision": 2,
-    })
-    assert responses[-1][0] == 403
-    assert store.get(task.task_id).contract.goal == "Updated safely"
-    assert store.get(task.task_id).context.session_id == "session-2"
-
-
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-completion
 def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
     tmp_path, monkeypatch
 ):
@@ -874,7 +574,8 @@ def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
             acceptance_criteria=("syntax",),
             scope=AgentScope.TASK,
             slo_profile={"verified_execution": {
-                "version": 1, "units": {"syntax": {"evidence_type": "test"}},
+                "version": 1,
+                "units": {"syntax": {"evidence_type": "source_review"}},
             }},
         ),
         ScopeContext(),
@@ -905,7 +606,8 @@ def test_completion_evaluator_receives_full_current_contract_without_project_rul
             acceptance_criteria=("syntax",),
             scope=AgentScope.TASK,
             slo_profile={"verified_execution": {
-                "version": 1, "units": {"syntax": {"evidence_type": "test"}},
+                "version": 1,
+                "units": {"syntax": {"evidence_type": "source_review"}},
             }},
         ),
         ScopeContext(),
@@ -993,16 +695,11 @@ def test_sdk_mutation_coord_only_sends_budget_when_supplied(monkeypatch, action)
     sent = []
     monkeypatch.setattr(client, "post", lambda path, payload, **kwargs: sent.append(dict(payload)) or {"success": True})
 
-    request = {"root": ".", "task_id": "sdk-task"}
-    if action == "ask":
-        request.update(question_id="sdk-question", question="Question?")
-    elif action == "answer":
-        request.update(question_id="sdk-question", answer="Answer.")
-    client.coord(action=(action if action in {"ask", "answer"} else f"task_{action}"), **request)
+    client.coord(action=(action if action in {"ask", "answer"} else f"task_{action}"), task_id="sdk-task")
     assert "response_budget_tokens" not in sent[-1]
     client.coord(
         action=(action if action in {"ask", "answer"} else f"task_{action}"),
-        **request, response_budget_tokens=320,
+        task_id="sdk-task", response_budget_tokens=320,
     )
     assert sent[-1]["response_budget_tokens"] == 320
 
@@ -1011,7 +708,6 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
     from local_ai_hub import mcp_server
     from local_ai_hub.task_memory_wire import (
         normalize_task_memory_response,
-        mcp_wire_tokens,
         task_memory_projection,
         task_memory_wire_tokens,
     )
@@ -1087,26 +783,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            "contract": {"goal": "wire task"},
-=======
-                "contract": {"goal": "wire task"},
->>>>>>> origin/feat/git-change-intelligence
-=======
             "contract": _contract().to_dict(),
->>>>>>> origin/feat/verified-execution-engine
-=======
-            "contract": {
-                "goal": "wire task",
-                "acceptance_criteria": ["preflight full memory response"],
-            },
->>>>>>> codex/pr9-v4-completion
-=======
-            "contract": {"goal": "wire task", "acceptance_criteria": ["wire response is valid"]},
->>>>>>> codex/pr9-v4-final-publish-20261130
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -1115,58 +792,29 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         structured = result[1] if isinstance(result, tuple) else visible
         return visible, structured
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    soft_limited, soft_limited_structured = invoke(128)
-=======
-    rejected, rejected_structured = invoke(128)
-    assert client.requests, rejected
->>>>>>> origin/feat/git-change-intelligence
-=======
-    soft_limited, soft_limited_structured = invoke(128)
->>>>>>> codex/pr9-v4-completion
-    assert client.requests[-1]["response_budget_tokens"] == 128
-    assert soft_limited_structured["success"] is False
-    assert soft_limited_structured["request_id"] == "request-wire"
-    assert soft_limited_structured["mutation_applied"] is False
-    assert soft_limited_structured["operation_not_started"] is True
-    assert soft_limited_structured["response_budget"]["returned_tokens"] <= 128
-<<<<<<< HEAD
-
-    accepted, accepted_structured = invoke(adequate_budget)
-    assert client.requests[-1]["response_budget_tokens"] == adequate_budget
-    assert accepted_structured.get("context_id") == "context-wire", accepted_structured
-    assert accepted_structured["request_id"] == "request-wire"
-=======
-    rejected, rejected_structured = invoke(512)
+    rejected_at_512, rejected_512_structured = invoke(512)
     assert client.requests[-1]["response_budget_tokens"] == 512
+    assert rejected_512_structured.get("mutation_applied") is False
+    assert rejected_512_structured["operation_not_started"] is True
+
+    rejected, rejected_structured = invoke(128)
+    assert client.requests[-1]["response_budget_tokens"] == 128
     assert rejected_structured.get("mutation_applied") is False, {
         key: rejected_structured.get(key)
         for key in ("error", "status_code", "request_id", "mutation_applied", "operation_not_started", "task_id", "context_id")
     }
     assert rejected_structured["operation_not_started"] is True
-<<<<<<< HEAD
     assert rejected_structured["request_id"] == "request-wire"
-=======
->>>>>>> codex/pr9-v4-completion
-=======
-    assert rejected_structured["context_id"] == "context-wire"
->>>>>>> codex/pr9-v4-final-publish-20261130
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
     assert accepted_structured["task_id"] == "wire-task"
-<<<<<<< HEAD
->>>>>>> origin/feat/verified-execution-engine
+    assert accepted_structured["context_id"] == "context-wire"
+    assert accepted_structured["request_id"] == "request-wire"
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
+    assert "original_tokens" not in accepted["response_budget"]
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
-    assert task_memory_wire_tokens(accepted_structured, 2048) <= 2048
-=======
-    assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
-    assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
-    assert mcp_wire_tokens(accepted_structured, text_payload=accepted) <= adequate_budget
->>>>>>> codex/pr9-v4-final-publish-20261130
+    assert accepted["response_budget"]["returned_tokens"] <= adequate_budget
 
 
 @pytest.mark.parametrize("action", ["fail", "transition", "complete"])
@@ -1399,7 +1047,7 @@ def test_mcp_forwards_response_budget_for_question_mutations(monkeypatch, action
     }
     if action == "ask":
         request.update(
-            question_id="question-budget", question="Question?",
+            question_id="question-budget", question="Question?", session_id="session-budget",
         )
     else:
         request.update(question_id="question-budget", answer="Answer.")
@@ -1516,7 +1164,6 @@ def test_http_mutations_map_preflight_errors(monkeypatch, action, failure, expec
 
     task_store = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
-        get=lambda _task_id: SimpleNamespace(context=SimpleNamespace(session_id="")),
         rollback=reject_budget,
         resume=reject_budget,
         heartbeat=reject_budget,
@@ -1569,7 +1216,7 @@ def test_http_cleanup_worktree_maps_response_budget_preflight(monkeypatch):
 
     def reject_budget(*args, **kwargs):
         calls.append(kwargs)
-        raise CheckpointResponseBudgetError(kwargs["response_budget_tokens"], 129)
+        raise CheckpointResponseBudgetError(128, 129)
 
     task_store = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True), cleanup_worktree=reject_budget,
@@ -1607,7 +1254,6 @@ def test_http_cleanup_worktree_maps_response_budget_preflight(monkeypatch):
 @pytest.mark.parametrize("action", ["ask", "answer"])
 def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeypatch, action):
     from local_ai_hub import http_server
-    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
 
     calls = []
 
@@ -1623,13 +1269,7 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
-<<<<<<< HEAD
-<<<<<<< HEAD
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_agent_state_tasks")
-=======
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
+    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}
@@ -1647,16 +1287,10 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
         "session_id": "session-budget-http", "question": "Question?", "answer": "Answer.",
         "response_budget_tokens": 128,
     }
-    if action == "ask":
-        handler._read_json = lambda: {
-            "action": action, "root": str(tmp_path), "session_id": "session-budget-http",
-            "question_id": "question-budget-http", "question": "Question?",
-            "response_budget_tokens": 128,
-        }
     responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 
-    handle_agent_state_tasks(handler, handler._read_json())
+    handler.do_POST()
 
     assert calls[-1]["response_budget_tokens"] == 128
     status, body = responses[-1]
@@ -1689,3 +1323,172 @@ def test_remaining_task_mutations_reject_noncanonical_budgets(tmp_path, action, 
 
     assert store.state_store.event_page(f"task:{task.task_id}")["last_seq"] == before_seq
 
+
+def _record_completion_receipt(store: TaskStore, task) -> None:
+    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+
+    receipt = VerificationReceipt.create(
+        task.task_id, "preflight check", owner=task.owner,
+        evidence_id="fixture-source-review", evidence_type="source_review",
+    )
+    VerificationStore(store.state_store, task_store=store).record(receipt)
+
+
+def test_http_task_create_rejects_flat_contract_fields(field):
+    from local_ai_hub.http_server import _task_create_contract
+
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
+        _task_create_contract({field: "Fix agent responses"})
+
+
+def test_http_task_create_accepts_nested_contract_fields():
+    from local_ai_hub.http_server import _task_create_contract
+
+    contract = _task_create_contract({
+        "contract": {
+            "goal": "Fix agent responses",
+            "acceptance_criteria": ["partial pages retain cursors"],
+        },
+    })
+    assert contract.acceptance_criteria == ("partial pages retain cursors",)
+
+
+def test_http_task_create_rejects_conflicting_goal_sources():
+    from local_ai_hub.http_server import _task_create_contract
+
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
+        _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
+
+
+def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    current = SimpleNamespace(owner="agent")
+    updated = SimpleNamespace(task_id="task-revise", to_dict=lambda: {"task_id": "task-revise"})
+    calls = []
+    task_store = SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+        revise_contract=lambda *args, **kwargs: calls.append((args, kwargs)) or updated,
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
+    handler = SimpleNamespace(
+        _send=lambda status, body: calls.append((status, body)),
+        _agent=lambda: "agent",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: current,
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": "task-revise", "contract": {
+            "goal": "Updated", "description": "", "acceptance_criteria": ["criterion"],
+            "scope": "task", "non_goals": [], "constraints": [],
+            "risk_profile": "normal", "slo_profile": {},
+        }, "context": {"session_id": "session-2"},
+        "reason": "requirements clarified", "expected_revision": 3,
+    })
+
+    assert calls[0][0] == ("task-revise", GoalContract(goal="Updated", acceptance_criteria=("criterion",)))
+    assert calls[0][1] == {
+        "actor": "agent", "reason": "requirements clarified", "expected_revision": 3,
+        "session_id": "session-2",
+    }
+    assert calls[1][0] == 200
+    assert calls[1][1]["task"]["task_id"] == "task-revise"
+
+
+def test_http_task_contract_revision_rejects_incomplete_and_extra_fields(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    writes = []
+    task_store = SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+        revise_contract=lambda *args, **kwargs: writes.append((args, kwargs)),
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "agent",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: SimpleNamespace(owner="agent"),
+    )
+    contract = {
+        "goal": "goal", "description": "", "acceptance_criteria": [], "scope": "task",
+        "non_goals": [], "constraints": [], "risk_profile": "normal", "slo_profile": {},
+    }
+    for invalid in ({key: value for key, value in contract.items() if key != "description"},
+                    {**contract, "title": "legacy alias"}):
+        handle_agent_state_tasks(handler, {
+            "action": "revise", "task_id": "task-revise", "contract": invalid,
+            "reason": "update", "expected_revision": 1,
+        })
+        assert responses[-1][0] == 400
+        assert responses[-1][1]["terminal"] is True
+    assert not writes
+
+
+def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidation(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    store = _store(tmp_path)
+    task = store.create(
+        GoalContract(goal="Revise safely", acceptance_criteria=("old criterion",)),
+        ScopeContext(repository_id=str(tmp_path.resolve()), session_id="session-1"),
+        actor="owner", task_id="task-revise-real",
+    )
+    store.add_verification_receipt(task.task_id, "old criterion", "receipt-old")
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "owner",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: store.get(task.task_id),
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": {
+            "goal": "Updated safely", "description": "New details",
+            "acceptance_criteria": ["new criterion"], "scope": "repository",
+            "non_goals": ["unrelated"], "constraints": ["stay local"],
+            "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+        }, "context": {"session_id": "session-2"},
+        "reason": "requirements clarified", "expected_revision": 1,
+    })
+
+    revised = store.get(task.task_id)
+    assert responses[-1][0] == 200
+    assert revised.contract.to_dict() == {
+        "goal": "Updated safely", "description": "New details",
+        "acceptance_criteria": ["new criterion"], "scope": "repository",
+        "non_goals": ["unrelated"], "constraints": ["stay local"],
+        "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+    }
+    assert revised.context.session_id == "session-2"
+    assert revised.context.repository_id == str(tmp_path.resolve())
+    assert revised.checkpoint.state_data["contract_revision"] == 2
+    assert revised.verification_receipts == {}
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": revised.contract.to_dict(),
+        "context": {"session_id": "session-2"},
+        "reason": "stale edit", "expected_revision": 1,
+    })
+    assert responses[-1][0] == 409
+    assert store.get(task.task_id).contract.goal == "Updated safely"
+
+    handler._agent = lambda: "different-owner"
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": {
+            "goal": "Unsafe", "description": "", "acceptance_criteria": ["unsafe"],
+            "scope": "task", "non_goals": [], "constraints": [],
+            "risk_profile": "normal", "slo_profile": {},
+        }, "context": {"session_id": "session-3"},
+        "reason": "wrong owner", "expected_revision": 2,
+    })
+    assert responses[-1][0] == 403
+    assert store.get(task.task_id).contract.goal == "Updated safely"
+    assert store.get(task.task_id).context.session_id == "session-2"

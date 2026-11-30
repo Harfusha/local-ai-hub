@@ -14,6 +14,8 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Endpoint analytics",
             "Telemetry history",
             "Tasks",
+            "Work Center",
+            "Plan execution",
             "Run history",
             "Incidents",
             "Vision review",
@@ -25,6 +27,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Session briefing",
             "Commands",
             "Approved actions",
+            "Changes & commits",
         ],
     ),
     ("Knowledge", &["Knowledge", "Memory"]),
@@ -145,9 +148,9 @@ pub(super) fn view_label(view: &str) -> &str {
 
 pub(super) fn view_group(view: &str) -> &'static str {
     match view {
-        "Tasks" | "Plans" | "Plan board" | "Run history" | "Incidents" | "Vision review" => {
-            "PLAN & EXECUTE"
-        }
+        "Tasks" | "Work Center" | "Plan execution" | "Plans" | "Plan board" | "Run history"
+        | "Incidents" | "Vision review" => "PLAN & EXECUTE",
+        "Changes & commits" => "REVIEW & COMMIT",
         "Requests" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Async jobs"
         | "Work orders" => "LIVE WORKLOAD",
         "Trace index" | "Endpoint analytics" | "Telemetry history" => "HISTORY & INSIGHT",
@@ -180,7 +183,10 @@ pub(super) fn view_description(view: &str) -> &'static str {
         "Overview" => "Your local AI workspace, at a glance.",
         "Projects" => "Choose a repository and manage its indexing and preprocessing.",
         "Project config" => "Configure search and processing for this repository.",
-        "Tasks" => "Define the goal, follow execution, and verify the result.",
+        "Tasks" => "Define goals, scope, and acceptance criteria for an Agent OS task.",
+        "Work Center" => "Review verified task obligations and control task-bound changes.",
+        "Plan execution" => "Inspect the verified task and dependency state of a repository plan.",
+        "Changes & commits" => "Review repository changes and publish explicitly verified commits.",
         "Plans" => "Turn project goals into tasks with clear scope and acceptance criteria.",
         "Plan board" => "See what is next, what is blocked, and what is verified complete.",
         "Run history" => "Inspect task attempts, evidence, and the events behind each result.",
@@ -224,6 +230,9 @@ pub(super) fn needs_repository(view: &str) -> bool {
         view,
         "Project config"
             | "Tasks"
+            | "Work Center"
+            | "Plan execution"
+            | "Changes & commits"
             | "Run history"
             | "Plans"
             | "Plan board"
@@ -276,6 +285,7 @@ pub(super) fn ordered_view_indices(page: usize) -> Vec<usize> {
     let views = PAGES[page].1;
     let groups = [
         "PLAN & EXECUTE",
+        "REVIEW & COMMIT",
         "LIVE WORKLOAD",
         "HISTORY & INSIGHT",
         "COORDINATION",
@@ -288,7 +298,14 @@ pub(super) fn ordered_view_indices(page: usize) -> Vec<usize> {
         "INTEGRATIONS",
         "WORKSPACE",
     ];
-    let priority = ["Tasks", "Plans", "Plan board"];
+    let priority = [
+        "Tasks",
+        "Work Center",
+        "Plan execution",
+        "Plans",
+        "Plan board",
+        "Changes & commits",
+    ];
     let mut indices: Vec<_> = (0..views.len()).collect();
     indices.sort_by_key(|&index| {
         (

@@ -1,8 +1,4 @@
-<<<<<<< HEAD:src/local_ai_hub/dashboard_contracts.py
-"""Canonical dashboard input choices and small browser presentation contracts."""
-=======
-"""Canonical local operator runtime override input contract."""
->>>>>>> origin/feat/git-change-intelligence:src/local_ai_hub/operator_settings.py
+"""Canonical dashboard choices, browser presentation, and operator runtime overrides."""
 from __future__ import annotations
 
 from html import escape

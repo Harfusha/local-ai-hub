@@ -587,9 +587,6 @@ def test_stdio_tools_list_hides_feature_disabled_tools(tmp_path) -> None:
 
     root = Path(__file__).resolve().parents[1]
     config = tmp_path / "disabled-features.toml"
-<<<<<<< HEAD
-    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n[features]\nrag = false\ncommands = false\n", encoding="utf-8")
-=======
     state_dir = (tmp_path / "mcp-state").as_posix()
     config.write_text(
         "[local_ai_hub]\nconfig_schema_version = 1\n"
@@ -597,7 +594,6 @@ def test_stdio_tools_list_hides_feature_disabled_tools(tmp_path) -> None:
         "[features]\nrag = false\ncommands = false\n",
         encoding="utf-8",
     )
->>>>>>> origin/feat/verified-execution-engine
     env = os.environ.copy()
     env["LOCAL_AI_CONFIG"] = str(config)
     env["PYTHONPATH"] = os.pathsep.join(

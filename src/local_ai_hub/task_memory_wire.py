@@ -10,11 +10,7 @@ from .token_accounting import json_tokens
 
 
 def restore_checkpoint_projection_fields(source: Any, target: Any) -> None:
-<<<<<<< HEAD
-    """Keep empty blocker state and private-state omission receipts explicit."""
-=======
-    """Keep empty blocker state and safe private-state omission receipts explicit."""
->>>>>>> codex/pr9-v4-final-publish-20261130
+    """Preserve explicit empty blockers and safe private-state omission receipts."""
     if not isinstance(source, dict) or not isinstance(target, dict):
         return
     sources = [source.get("task")]
@@ -22,21 +18,6 @@ def restore_checkpoint_projection_fields(source: Any, target: Any) -> None:
     if isinstance(source.get("tasks"), list) and isinstance(target.get("tasks"), list):
         by_id = {item.get("task_id"): item for item in target["tasks"] if isinstance(item, dict)}
         sources.extend(source["tasks"])
-<<<<<<< HEAD
-        targets.extend(by_id.get(item.get("task_id")) if isinstance(item, dict) else None for item in source["tasks"])
-    for raw_task, projected_task in zip(sources, targets):
-        raw_checkpoint = raw_task.get("checkpoint") if isinstance(raw_task, dict) else None
-        projected_checkpoint = projected_task.get("checkpoint") if isinstance(projected_task, dict) else None
-        if isinstance(raw_checkpoint, dict) and isinstance(projected_checkpoint, dict) and raw_checkpoint.get("blockers") == []:
-            projected_checkpoint["blockers"] = []
-        if isinstance(raw_checkpoint, dict) and isinstance(projected_checkpoint, dict):
-            omitted = raw_checkpoint.get("state_data_omitted")
-            if isinstance(omitted, list):
-                allowed = {"memory_audit_history", "_pending_fenced_work", "file_snapshots", "raw_debug", "_agent_task_scope"}
-                safe_omitted = sorted({key for key in omitted if isinstance(key, str) and key in allowed})
-                if safe_omitted:
-                    projected_checkpoint["state_data_omitted"] = safe_omitted
-=======
         targets.extend(
             (
                 by_id.get(item.get("task_id"))
@@ -53,8 +34,6 @@ def restore_checkpoint_projection_fields(source: Any, target: Any) -> None:
     for raw_task, projected_task in zip(sources, targets):
         raw_checkpoint = raw_task.get("checkpoint") if isinstance(raw_task, dict) else None
         projected_checkpoint = projected_task.get("checkpoint") if isinstance(projected_task, dict) else None
-        if isinstance(projected_checkpoint, dict):
-            projected_checkpoint.setdefault("blockers", [])
         if (
             isinstance(raw_checkpoint, dict)
             and isinstance(projected_checkpoint, dict)
@@ -70,7 +49,6 @@ def restore_checkpoint_projection_fields(source: Any, target: Any) -> None:
                 safe_omitted.update(key for key in allowed if key in state_data)
             if safe_omitted:
                 projected_checkpoint["state_data_omitted"] = sorted(safe_omitted)
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def task_memory_audit_projection(value: Any) -> Any:

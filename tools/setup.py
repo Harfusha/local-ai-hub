@@ -357,89 +357,27 @@ def copy_install_tree(
     return success
 
 
-<<<<<<< HEAD
-def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dict[str, Any]:
-    """Run the one-time project cutover, ordered state migrations, and v8 vector reset."""
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
+def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_backup: bool = True) -> dict[str, Any]:
+    """Run project and ordered state migrations, then apply the v8 vector reset."""
     filename_migrated = prepare_canonical_agent_state_database(state_dir)
->>>>>>> codex/pr9-v4-snapshot
-=======
-    filename_migrated = prepare_canonical_agent_state_database(state_dir)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    filename_migrated = prepare_canonical_agent_state_database(state_dir)
->>>>>>> codex/pr9-v4-completion
-=======
-    filename_migrated = prepare_canonical_agent_state_database(state_dir)
->>>>>>> codex/pr9-v4-final-publish-20261130
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
-    if state_dir.is_dir() and (
-        project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
-    ):
+    if state_dir.is_dir() and (project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()):
         from local_ai_hub.agent_state_migration import migrate_project_state_on_update
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT, allow_partial=True)
-=======
-        project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT)
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> origin/feat/native-desktop-hub
-    result = run_state_migrations(state_dir, create_backup=create_backup)
-    if project_migration is not None:
-        result["project_state_migration"] = project_migration
-=======
-def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[str, Any]:
-    """Run ordered state migrations and the v8 vector reset for installer paths."""
-    result = run_state_migrations(state_dir)
->>>>>>> origin/feat/verified-execution-engine
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-        project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT)
     result = run_state_migrations(state_dir, create_backup=create_backup, filename_prepared=True)
     if filename_migrated:
         result["database_filename_migration"] = "legacy_filename_copied_to_canonical"
     if project_migration is not None:
         result["project_state_migration"] = project_migration
-=======
-    result = run_state_migrations(state_dir, create_backup=create_backup, filename_prepared=True)
-    if filename_migrated:
-        result["database_filename_migration"] = "legacy_filename_copied_to_canonical"
-    if project_migration is not None:
-        result["project_state_migration"] = project_migration
->>>>>>> codex/pr9-v4-completion
-=======
-    result = run_state_migrations(state_dir, create_backup=create_backup, filename_prepared=True)
-    if filename_migrated:
-        result["database_filename_migration"] = "legacy_filename_copied_to_canonical"
-    if project_migration is not None:
-        result["project_state_migration"] = project_migration
->>>>>>> codex/pr9-v4-final-publish-20261130
     if state_dir.is_dir():
         from local_ai_hub.agent_state_migration import migrate_project_projection_ownership_on_update
 
         result["project_projection_ownership_migration"] = (
             migrate_project_projection_ownership_on_update(state_dir)
         )
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
         reset = apply_embedding_reset(
@@ -2619,26 +2557,10 @@ def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> boo
     ]
     # Recognize the previous exact Hub-owned hook shape so it can be safely
     # removed when the native plugin becomes active after this upgrade.
-<<<<<<< HEAD
-<<<<<<< HEAD
-    for runner in (f'"{current_runner}"', current_runner, legacy_runner):
-        config = _antigravity_hook_config(runner)
-        config["PostToolUse"][0]["matcher"] = "edit_file|write_file"
-        generated_configs.append(config)
-=======
-    for config in list(generated_configs):
-        import copy
-
-        legacy = copy.deepcopy(config)
-        legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
-        generated_configs.append(legacy)
->>>>>>> origin/feat/git-change-intelligence
-=======
     for config in list(generated_configs):
         legacy = json.loads(json.dumps(config))
         legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
         generated_configs.append(legacy)
->>>>>>> origin/feat/verified-execution-engine
     # Earlier releases emitted only the narrow PreToolUse policy.
     generated_configs.append({
         "enabled": True,
@@ -4339,21 +4261,10 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> None:
-<<<<<<< HEAD
-<<<<<<< HEAD
-    if install_dir.resolve() == SOURCE_ROOT.resolve():
-        sync_packaged_defaults()
-    else:
-=======
     source_install = install_dir.resolve() == SOURCE_ROOT.resolve()
     if source_install:
         sync_packaged_defaults(SOURCE_ROOT)
-    elif (install_dir / "src" / "local_ai_hub").is_dir():
->>>>>>> origin/feat/git-change-intelligence
-=======
-    sync_packaged_defaults()
-    if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
->>>>>>> origin/feat/verified-execution-engine
+    elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
     write_all_generated(cfg, install_dir, hub_python, serena)
     if source_install:
@@ -5243,16 +5154,10 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
             write_all_generated(cfg, install_dir, hub_python)
-<<<<<<< HEAD
-            # Generate-only supports a fresh output directory, not just an installed checkout.
-            # Synchronize package defaults only when the actual package exists there.
-            if (install_dir / "src" / "local_ai_hub").is_dir():
-=======
             # Generate-only does not copy/install a source checkout. Only sync
             # an actual existing installation; never require a fresh target to
             # contain a repository defaults file.
             if (install_dir / "defaults.toml").is_file():
->>>>>>> origin/feat/verified-execution-engine
                 sync_packaged_defaults(install_dir)
         if not args.skip_agent_config and bool(cfg.get("setup", {}).get("install_agent_configs", True)):
             for manual_action in configure_agents(

@@ -4,7 +4,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import math
 from pathlib import Path
-import math
 import time
 from typing import Any
 import uuid
@@ -15,7 +14,6 @@ from .agent_task_models import (
     TaskCheckpoint,
     TaskState,
     TaskStatus,
-    ConcurrentTaskUpdateError,
     _canonical_repository_root,
     _preserve_checkpoint_memory_state,
     _task_scope_root,
@@ -65,6 +63,15 @@ def _validate_expected_task_binding(
         raise
     if _task_scope_root(current) != expected_canonical_root:
         raise ConcurrentTaskUpdateError("task root binding does not match")
+    from .verification_rules import validate_task_mutation_binding
+
+    validate_task_mutation_binding(
+        current,
+        actor=actor,
+        expected_binding=expected_binding,
+        expected_root=expected_root,
+        expected_criteria=expected_criteria,
+    )
 
 
 class TaskMutationMixin:
@@ -77,17 +84,10 @@ class TaskMutationMixin:
         capture_files: bool = False,
         actor: str = "agent",
         idempotency_key: str = "",
-<<<<<<< HEAD
         expected_binding: Mapping[str, Any] | None = None,
         expected_root: str | None = None,
         expected_criteria: Sequence[str] | None = None,
         expected_revision: float | None = None,
-=======
-        expected_revision: float | None = None,
-        expected_binding: Any = None,
-        expected_root: Any = None,
-        expected_criteria: Any = None,
->>>>>>> codex/pr9-v4-final-publish-20261130
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
         _allow_server_mutation_freshness_refresh: bool = False,
@@ -102,18 +102,21 @@ class TaskMutationMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
-<<<<<<< HEAD
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
-        if expected_revision is not None and (
-            isinstance(expected_revision, bool)
-            or not isinstance(expected_revision, (int, float))
-            or (isinstance(expected_revision, float) and not math.isfinite(expected_revision))
-            or expected_revision < 0
-        ):
-            raise ValueError("expected_revision must be a finite non-negative number")
-<<<<<<< HEAD
-<<<<<<< HEAD
-
+        if expected_revision is not None:
+            if (
+                isinstance(expected_revision, bool)
+                or not isinstance(expected_revision, (int, float))
+                or (isinstance(expected_revision, float) and not math.isfinite(expected_revision))
+                or expected_revision < 0
+            ):
+                raise ValueError("expected_revision must be a finite nonnegative timestamp")
+            if current.updated_at != expected_revision:
+                replay = self.state_store.event_by_idempotency_key(
+                    f"task:{task_id}", idempotency_key
+                ) if idempotency_key else None
+                if replay is None:
+                    raise ConcurrentTaskUpdateError(f"Task {task_id} revision changed; reload and retry")
         from .execution_problems import (PROBLEM_DISPOSITION_KEY, PROBLEM_REPORT_KEY, PROBLEM_STATE_KEY,
                                          record_disposition, record_problem, validate_resolution_order)
         from .execution_critic import CRITIC_REVIEW_STATE_KEY, normalize_critic_review
@@ -239,36 +242,6 @@ class TaskMutationMixin:
                 current.checkpoint.state_data.get(PROBLEM_STATE_KEY, {}),
             )
             checkpoint = replace(checkpoint, state_data=incoming)
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
-        if expected_revision is not None:
-            if (
-                isinstance(expected_revision, bool)
-                or not isinstance(expected_revision, (int, float))
-                or (isinstance(expected_revision, float) and not math.isfinite(expected_revision))
-                or expected_revision < 0
-            ):
-                raise ValueError("expected_revision must be a finite nonnegative timestamp")
-            if current.updated_at != expected_revision:
-                replay = self.state_store.event_by_idempotency_key(
-                    f"task:{task_id}", idempotency_key
-                ) if idempotency_key else None
-                if replay is None:
-                    raise ConcurrentTaskUpdateError(
-                        f"Task {task_id} revision changed; reload and retry"
-                    )
-        from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
-        validate_task_mutation_binding(
-            current,
-            actor=actor,
-            expected_binding=expected_binding if expected_binding is not None else _BINDING_UNSET,
-            expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
-            expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
-        )
->>>>>>> codex/pr9-v4-final-publish-20261130
 
         checkpoint = _preserve_checkpoint_memory_state(
             current.checkpoint.state_data,
@@ -277,14 +250,6 @@ class TaskMutationMixin:
             allow_server_execution_update=has_critic_review or has_problem_report or has_disposition,
             allow_server_mutation_freshness=_allow_server_mutation_freshness_refresh,
         )
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
         state_data = dict(checkpoint.state_data)
         state_data.pop("memory_audit_pending", None)
         memory = state_data.get("memory_context")
@@ -294,9 +259,6 @@ class TaskMutationMixin:
             state_data["memory_audit_pending"] = True
         if state_data != dict(checkpoint.state_data):
             checkpoint = replace(checkpoint, state_data=state_data)
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
         if has_problem_report:
             updated_data = dict(checkpoint.state_data)
             updated_data[PROBLEM_STATE_KEY] = record_problem(
@@ -326,17 +288,11 @@ class TaskMutationMixin:
                 current, checkpoint, now=time.time(), idempotency_key=idempotency_key,
             )
             checkpoint = replace(checkpoint, state_data=updated_data)
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
         if not _allow_server_memory_refresh:
-            self._validate_memory_audit(replace(current, checkpoint=checkpoint), require_audit=False)
-=======
-        if not _allow_server_memory_refresh and "memory_audit" in checkpoint.state_data:
-            self._validate_memory_audit(replace(current, checkpoint=checkpoint))
->>>>>>> codex/pr9-v4-final-publish-20261130
+            self._validate_memory_audit(
+                replace(current, checkpoint=checkpoint),
+                require_audit="memory_audit" in checkpoint.state_data,
+            )
 
         return self._persist_checkpoint(
             current, checkpoint, capture_files=capture_files,
@@ -468,20 +424,9 @@ class TaskMutationMixin:
             updated,
             event,
             allow_server_memory_refresh=_allow_server_memory_refresh,
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
             expected_revision=expected_revision,
-=======
             allow_server_execution_update=_allow_server_execution_update,
             allow_server_mutation_freshness=_allow_server_mutation_freshness_refresh,
->>>>>>> origin/feat/verified-execution-engine
-=======
-            expected_revision=expected_revision,
->>>>>>> codex/pr9-v4-snapshot
-=======
-            expected_revision=expected_revision,
->>>>>>> codex/pr9-v4-completion
         )
         try:
             from .repo_plan.host_adapters import (
@@ -800,31 +745,14 @@ class TaskMutationMixin:
         actor: str = "agent",
         idempotency_key: str = "",
         response_budget_tokens: int | None = None,
-<<<<<<< HEAD
         expected_binding: Mapping[str, Any] | None = None,
         expected_root: str | None = None,
         expected_criteria: Sequence[str] | None = None,
-=======
-        expected_binding: Any = None,
-        expected_root: Any = None,
-        expected_criteria: Any = None,
->>>>>>> codex/pr9-v4-final-publish-20261130
     ) -> TaskState:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
-<<<<<<< HEAD
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
-=======
-        from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
-        validate_task_mutation_binding(
-            current,
-            actor=actor,
-            expected_binding=expected_binding if expected_binding is not None else _BINDING_UNSET,
-            expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
-            expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
-        )
->>>>>>> codex/pr9-v4-final-publish-20261130
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
         if current.status == TaskStatus.ACTIVE and idempotency_key and expected_binding is None:
             return self._replay_same_status_transition(

@@ -65,7 +65,7 @@
         "Routing minimizes repeated reads and token use through indexed evidence, bounded artifact slices, compact responses, reuse keys, and no redundant retrieval; it respects latency and preprocessing rules.",
         "Semantic calls remain advisory where required; deterministic facts, tests, builds, security, permissions, user approval, task identity, and model capability/quality gates remain authoritative."
       ],
-      "blocker": "Laya/provider/Codex/Antigravity targeted tests pass 154/154; OpenCode coverage was verified separately. Live provider receipts remain absent. Fresh Hub status: gpu_admission_state=unknown and vram_pressure=unknown; reservation status is free but target-model admission is still unproven.",
+      "blocker": "Focused provider/setup, goal-completion, and stale-PID reaper checks passed; Laya/provider/Codex/Antigravity targeted tests passed 154/154, with OpenCode coverage verified separately. Live provider receipts are absent. Checkpoints disagree on runtime readiness: one recorded no listener at localhost:28894 and no active Ollama model; another recorded gpu_admission_state=unknown, vram_pressure=unknown, a free reservation, and unproven target-model admission. Neither report verifies live provider routing; preserve the blocked status until current receipts exist.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -137,7 +137,7 @@
       "depends_on": [],
       "description": "Checkpoint 2026-11-25: Gemini CLI workspace root was trusted with explicit user approval; gemini mcp list from Hub root now reports local-ai Connected. Cursor installed native plugin refreshed to 8.1.0 and its live MCP wrapper completed initialize/tools/list with 7 tools. Handshake verifier now compares Antigravity/Cursor native plugin versions against the source release; stale Cursor 6.1.0 regression was observed failing before the fix. Focused provider/setup suite: 194 passed; release_check --allow-installed passed; full provider verifier reports all configured provider bundles current, Codex runtime current, Hub ready, and stdio handshake 7/7. GPU reservation unknown fence was released through the authorized endpoint and rechecked free. Remaining work: investigate unattributed admin.action.result 500 telemetry; do not claim active app windows reloaded from wrapper evidence. Checkpoint 2026-11-25 21:42 CET: durable inventory recovery guidance now lives in tracked src/local_ai_hub/generator.py; provider bundle parity and runtime/release version consistency are regression-tested. Bumped package/runtime/manifests/docs to 8.2.1, refreshed Gemini extension, Cursor, and Antigravity/Multigravity profiles, restarted Hub; health and doctor both report 8.2.1. Fifteen source/installed MCP launchers plus four Multigravity profiles completed initialize/tools/list with 7 tools. Focused suites passed: 251 + 125; release_check, compileall and diff-check passed. Codex global skill and active cached launcher work, but plugin cache still reports 8.2.0: plugin inventory exceeded 30s and official cache refresh failed Access denied under running Codex app. Historical 8 admin.action.result 500s remain unattributed; current 8.2.1 runtime has no failures in its active preprocessing/scheduler status. Continue only after safe Codex host cache refresh and attributable historical failure evidence.",
       "kind": "code",
-      "next_action": "Find a supported Hub safe-admission path. After confirmed admission, perform authorized live OpenCode/Codex/Antigravity routing checks, attach authentic receipts, then complete the task.",
+      "next_action": "Find a supported Hub safe-admission path; after target-model admission and an active OpenCode listener/model are confirmed, run authorized Laya routing checks in OpenCode, Codex, and Antigravity, attach authentic live receipts, and complete the task only after verification.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md",
@@ -175,15 +175,7 @@
         "A committed completion can be read idempotently after an unknown response, without weakening receipt validation."
       ],
       "accountable_role": "primary_agent",
-<<<<<<< HEAD
-<<<<<<< HEAD
-      "blocker": "Fresh local_ai_status: gpu_admission_state=available but vram_pressure=unknown. Do not repeat model inference. Prior managed 8k acceptance smoke failed with Win32 (32, 'CreateFile'); source-only and isolated OpenCode/MCP tests do not localize this unreproduced failure. 128k/Q4 KV, model-driven task receipts, managed install/trust, and full sandbox acceptance remain unverified.",
-=======
-      "blocker": "OpenCode Python 282 passed, 2 skipped; Node 28/28; task fencing/reaper 17/17; Laya/provider/Codex/Antigravity 154 passed; release_check OK; diff-check clean. Fresh Hub status: gpu_admission_state=unknown, vram_pressure=unknown, active_model=qwen2.5-coder:7b-instruct-q4_K_M; separate GPU reservation status is free. Target Gemma admission remains unproven. Two old generated profile stages remain and policy rejected their deletion.",
->>>>>>> origin/feat/native-desktop-hub
-=======
-      "blocker": "OpenCode Python 282 passed, 2 skipped; Node 28/28; task fencing/reaper 17/17; Laya/provider/Codex/Antigravity 154 passed; release_check OK; diff-check clean. Fresh Hub status: gpu_admission_state=unknown, vram_pressure=unknown, active_model=qwen2.5-coder:7b-instruct-q4_K_M; separate GPU reservation status is free. Target Gemma admission remains unproven. Two old generated profile stages remain and policy rejected their deletion.",
->>>>>>> codex/pr9-v4-completion
+      "blocker": "Two validation checkpoints are retained: one reports 285 passed/4 skipped, real OpenCode 2.2.5 AppContainer startup and token/pipe cleanup succeeded, but installed OpenCode could not spawn its MCP server (Access denied) and the staged Python MCP child also exited Access denied; no Hub call succeeded, and no Hub listener at 127.0.0.1:11435 or OpenCode listener at 28894 was active. The other reports OpenCode Python 282 passed/2 skipped, Node 28/28, fencing/reaper 17/17, Laya/provider/Codex/Antigravity 154 passed, release_check and diff-check passed. They agree Gemma 4 12B Q4_K_M admission is unproven. The recorded active model is qwen2.5-coder:7b-instruct-q4_K_M; gpu_admission_state and VRAM pressure are unknown while the separate reservation is free. Two old generated profile stages remain and their deletion was rejected by policy. Keep the launcher fail-closed.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -249,15 +241,7 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-<<<<<<< HEAD
-<<<<<<< HEAD
-      "next_action": "Trace the nonreproduced CreateFile failure with bounded diagnostics without model inference. Find a supported live VRAM-capacity evidence source; after capacity is confirmed, run one bounded managed Gemma smoke, then verify session-bound task receipts, 128k/Q4 KV runtime, installation/trust, and sandbox criteria. Keep launcher fail-closed until all gates pass.",
-=======
-      "next_action": "Use an exposed Hub admission path and require explicit safe admission for Gemma before one authorized OpenCode run. Keep launcher fail-closed while status is unknown. Resolve stale generated descriptors only through an allowed cleanup mechanism.",
->>>>>>> origin/feat/native-desktop-hub
-=======
-      "next_action": "Use an exposed Hub admission path and require explicit safe admission for Gemma before one authorized OpenCode run. Keep launcher fail-closed while status is unknown. Resolve stale generated descriptors only through an allowed cleanup mechanism.",
->>>>>>> codex/pr9-v4-completion
+      "next_action": "Find a supported least-privilege path to launch the MCP runtime and connect its named-pipe bridge to the live Hub. Prove OpenCode initialize/tools/list and one safe Hub status call; obtain explicit safe admission before one authorized Gemma run, then capture GPU admission, Agent OS task, Gemma 4 12B Q4_K_M 128k/Q4 KV, and task/session receipt evidence. Recheck Laya routing and cleanup. Resolve stale generated descriptors only through an allowed cleanup mechanism; keep the launcher fail-closed until all acceptance gates pass.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
@@ -276,15 +260,7 @@
       ],
       "title": "Maximální bezpečná integrace Local AI Hub s OpenCode",
       "work_phase": "verification",
-<<<<<<< HEAD
-<<<<<<< HEAD
-      "work_status": "in_progress"
-=======
       "work_status": "blocked"
->>>>>>> origin/feat/native-desktop-hub
-=======
-      "work_status": "blocked"
->>>>>>> codex/pr9-v4-completion
     }
   },
   "title": "Make applicable Local AI Hub endpoints default in Codex and Antigravity"

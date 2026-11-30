@@ -59,15 +59,7 @@ def test_context_cancellation_interrupts_blocked_http_receive(tmp_path):
 
     config = tmp_path / "hub.toml"
     config.write_text(
-<<<<<<< HEAD
-<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport={listener.getsockname()[1]}\nstate_dir="{(tmp_path / "state").as_posix()}"\n',
-=======
-        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nport={listener.getsockname()[1]}\nstate_dir="{(tmp_path / "state").as_posix()}"\n'),
->>>>>>> origin/feat/git-change-intelligence
-=======
-        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nport={listener.getsockname()[1]}\nstate_dir="{(tmp_path / "state").as_posix()}"\n')),
->>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     hub = HubClient(config_path=str(config), auto_start=False)

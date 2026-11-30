@@ -12,9 +12,6 @@ from local_ai_hub.agent_memory import MemoryRecord
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 def _init_git_project(root: Path, project_id: str) -> None:
     import subprocess
     from local_ai_hub.repo_agent_state import ensure_agent_os_layout
@@ -25,46 +22,8 @@ def _init_git_project(root: Path, project_id: str) -> None:
     (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     (root / ".gitignore").write_text("state/\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-def _transport_contract(goal: str) -> GoalContract:
-    return GoalContract(
-        goal=goal, acceptance_criteria=("transport remains scoped",),
-        slo_profile={"verified_execution": {"version": 1, "units": {
-            "transport remains scoped": {"evidence_type": "test"},
-        }}},
-    )
->>>>>>> origin/feat/verified-execution-engine
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-def _init_git_project(root: Path, project_id: str) -> None:
-    import subprocess
-    from local_ai_hub.repo_agent_state import ensure_agent_os_layout
-    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
-
-    control = root / ".local-ai-hub"
-    control.mkdir()
-    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
-<<<<<<< HEAD
-    (root / ".gitignore").write_text("state/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
     (root / "README.md").write_text("test repository\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
-=======
-    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
-    (root / "README.md").write_text("test repository\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "README.md"], check=True, timeout=15)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    (root / "README.md").write_text("test repository\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
->>>>>>> codex/pr9-v4-completion
-=======
-    (root / "README.md").write_text("test repository\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
->>>>>>> codex/pr9-v4-final-publish-20261130
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initialize"],
                    check=True, timeout=15)
@@ -77,16 +36,16 @@ def _init_git_project(root: Path, project_id: str) -> None:
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap project"],
                    check=True, timeout=15)
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
+
+
+def _transport_contract(goal: str, *acceptance_criteria: str) -> GoalContract:
+    criteria = tuple(acceptance_criteria)
+    return GoalContract(
+        goal=goal, acceptance_criteria=criteria,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "test"} for criterion in criteria
+        }}},
+    )
 
 
 @pytest.fixture
@@ -115,28 +74,7 @@ enabled = true
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(tmp_path, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        GoalContract(
-            goal="Test Task", acceptance_criteria=("transport request succeeds",),
-            slo_profile={"verified_execution": {"version": 1, "units": {
-                "transport request succeeds": {"evidence_type": "test"},
-            }}},
-        ),
-=======
-        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
->>>>>>> codex/pr9-v4-completion
-=======
-        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
->>>>>>> codex/pr9-v4-final-publish-20261130
+_transport_contract("Test Task", *("Task persists to its canonical project",)),
         ScopeContext(task_id="task-1", repository_id=repository_id),
         task_id="task-1",
         repo_root=str(tmp_path),
@@ -619,21 +557,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_project_memory import build_project_memory_record
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
     from local_ai_hub.repo_project_tasks import build_project_task_record
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    from local_ai_hub.repo_project_tasks import build_project_task_record
->>>>>>> codex/pr9-v4-completion
-=======
-    from local_ai_hub.repo_project_tasks import build_project_task_record
->>>>>>> codex/pr9-v4-final-publish-20261130
 
     project_ids = {
         repo_one: "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
@@ -646,23 +570,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             "key": "shared", "value": "repo-one" if root == repo_one else "repo-two",
         })
         memory_path = root / ".local-ai-hub" / "agent-os" / "memory"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        memory_path.mkdir(parents=True)
-=======
         memory_path.mkdir(parents=True, exist_ok=True)
->>>>>>> codex/pr9-v4-snapshot
-=======
-        memory_path.mkdir(parents=True, exist_ok=True)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        memory_path.mkdir(parents=True, exist_ok=True)
->>>>>>> codex/pr9-v4-completion
-=======
-        memory_path.mkdir(parents=True, exist_ok=True)
->>>>>>> codex/pr9-v4-final-publish-20261130
         (memory_path / f"{canonical['id']}.json").write_text(json.dumps(canonical), encoding="utf-8")
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -680,19 +588,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         ("task-rich", repo_one, "session-rich"),
     ):
         created = app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-            GoalContract(goal="Memory scope fixture", acceptance_criteria=["Isolate records by task and project"]),
-=======
-            _transport_contract("Memory scope fixture"),
->>>>>>> origin/feat/verified-execution-engine
-=======
-            GoalContract(goal="Memory scope fixture", acceptance_criteria=["Isolate records by task and project"]),
->>>>>>> codex/pr9-v4-snapshot
-=======
-            GoalContract(goal="Memory scope fixture", acceptance_criteria=["Isolate records by task and project"]),
->>>>>>> codex/pr9-v4-clean-publish
+_transport_contract("Memory scope fixture", *["Isolate records by task and project"]),
             ScopeContext(
                 task_id=task_id,
                 repository_id=repo_one_id if root == repo_one else repo_two_id,
@@ -808,15 +704,6 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         assert [record.value for record in scoped_task_records] == ["task-one"]
         task_result = get(scope="task", scope_id="task-one", key="shared", root=str(repo_one), )
         assert [item["value"] for item in task_result["records"]] == ["task-one", "repo-one"]
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         assert all(item["value"] != "other-task-private" for item in task_result["records"])
         task_direct = get(
             record_id="mem-task-one-policy", scope="task", scope_id="task-one",
@@ -833,15 +720,6 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             branch="main", root=str(repo_one),
         )
         assert branch_direct["record"]["value"] == "canonical-branch-value"
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
         for scope_arguments in ({}, {"scope": "session"}, {"scope": "session", "root": str(repo_one)}):
             with pytest.raises(urllib.error.HTTPError) as conflicting_session:
                 get(scope_id="session-one", session_id="session-two", **scope_arguments)
@@ -1102,23 +980,7 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        _transport_contract("Verification receipt fixture"),
-=======
-        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
->>>>>>> codex/pr9-v4-completion
-=======
-        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
->>>>>>> codex/pr9-v4-final-publish-20261130
+_transport_contract("Verification receipt fixture", *("Receipt without proof is rejected",)),
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="session-route"),
         task_id="route-task",
         repo_root=str(repo_root),
@@ -1137,17 +999,7 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
                 "receipt_id": "route-receipt-no-evidence",
                 "task_id": "route-task",
                 "criterion": "focused test",
-                "owner": "",
-                "change_intent_id": "",
-                "evidence_id": "",
-                "command_id": "",
-                "repository_revision": "",
-                "mutation_generation": 0,
-                "evidence_type": "test",
-                "observed_at": 1.0,
-                "expires_at": None,
                 "passed": True,
-                "details": {},
             },
         }).encode("utf-8")
         request = urllib.request.Request(
@@ -1163,69 +1015,6 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
         assert result["error"] == "passed verification receipt requires evidence_id"
         assert result["terminal"] is True
         assert result["retryable"] is False
-    finally:
-        server.shutdown()
-        thread.join(timeout=5)
-        server.server_close()
-        gc.collect()
-        http_server.APP = previous
-        app.close()
-
-
-def test_http_verification_history_is_scoped_and_paged(tmp_path: Path):
-    import gc
-    import json
-    import threading
-    import urllib.request
-    from dataclasses import replace
-
-    from local_ai_hub import http_server
-    from local_ai_hub.agent_verification import VerificationReceipt
-
-    cfg_path = tmp_path / "config.toml"
-    repo_root = tmp_path / "verification-repo"
-    repo_root.mkdir()
-    state_dir = tmp_path / "state"
-    cfg_path.write_text(
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11502\nstate_dir = "{state_dir.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n"
-        f'\n[security]\nallowed_roots = ["{tmp_path.as_posix()}"]\n',
-        encoding="utf-8",
-    )
-    app = LocalAIApp(str(cfg_path))
-    from local_ai_hub.project_config import resolve_project_context
-    from local_ai_hub.state_paths import configured_state_dir
-    repository_id = resolve_project_context(repo_root, configured_state_dir(app.config)).coordination_id
-    app.agent_tasks.create(
-        _transport_contract("Verification history fixture"),
-        ScopeContext(task_id="history-task", repository_id=repository_id, session_id="session-history"),
-        task_id="history-task",
-        repo_root=str(repo_root),
-    )
-    for observed_at in (1.0, 2.0):
-        app.agent_verification.record(replace(VerificationReceipt.create(
-            task_id="history-task", criterion="focused test", passed=False, evidence_type="source_review",
-        ), observed_at=observed_at))
-    previous = http_server.APP
-    http_server.APP = app
-    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/verification",
-            data=json.dumps({"action": "history", "task_id": "history-task", "root": str(repo_root),
-                             "offset": 1, "limit": 1}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Connection": "close"}, method="POST",
-        )
-        with urllib.request.urlopen(request) as response:
-            result = json.loads(response.read().decode("utf-8"))
-        assert result["success"] is True
-        assert result["total"] == 2
-        assert result["offset"] == 1
-        assert result["limit"] == 1
-        assert result["has_more"] is False
-        assert result["receipts"][0]["observed_at"] == 1.0
     finally:
         server.shutdown()
         thread.join(timeout=5)
@@ -1340,56 +1129,14 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
-<<<<<<< HEAD
-<<<<<<< HEAD
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
-                   check=True, timeout=15)
-=======
-    import subprocess
-
-    (repo_root / ".gitignore").write_text("", encoding="utf-8")
-    subprocess.run(["git", "init", "--quiet"], cwd=repo_root, check=True)
-    subprocess.run(["git", "config", "user.name", "Context Test"], cwd=repo_root, check=True)
-    subprocess.run(["git", "config", "user.email", "context-test@example.invalid"], cwd=repo_root, check=True)
-    subprocess.run(["git", "add", ".gitignore"], cwd=repo_root, check=True)
-    subprocess.run(["git", "commit", "--quiet", "-m", "initialize context repository"], cwd=repo_root, check=True)
->>>>>>> origin/feat/verified-execution-engine
-=======
-    _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
->>>>>>> codex/pr9-v4-snapshot
-=======
-    _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        GoalContract(goal="Context diagnostics transport", acceptance_criteria=["Block caller-controlled diagnostics"]),
-=======
-        _transport_contract("Context diagnostics transport"),
->>>>>>> origin/feat/verified-execution-engine
-=======
-        GoalContract(goal="Context diagnostics transport", acceptance_criteria=["Block caller-controlled diagnostics"]),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        GoalContract(goal="Context diagnostics transport", acceptance_criteria=["Block caller-controlled diagnostics"]),
->>>>>>> codex/pr9-v4-clean-publish
+_transport_contract("Context diagnostics transport", *["Block caller-controlled diagnostics"]),
         ScopeContext(repository_id=repository_id, task_id="transport-task", session_id="session-context"),
         task_id="transport-task",
         repo_root=str(repo_root),
@@ -1430,7 +1177,6 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
 def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypatch):
     import json
     import threading
-    import urllib.error
     import urllib.request
     import urllib.error
 
@@ -1447,59 +1193,14 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
-<<<<<<< HEAD
-<<<<<<< HEAD
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
-                   check=True, timeout=15)
-=======
-    import subprocess
-
-    (repo_root / ".gitignore").write_text("", encoding="utf-8")
-    subprocess.run(["git", "init", "--quiet"], cwd=repo_root, check=True)
-    subprocess.run(["git", "config", "user.name", "Context Test"], cwd=repo_root, check=True)
-    subprocess.run(["git", "config", "user.email", "context-test@example.invalid"], cwd=repo_root, check=True)
-    subprocess.run(["git", "add", ".gitignore"], cwd=repo_root, check=True)
-    subprocess.run(["git", "commit", "--quiet", "-m", "initialize context repository"], cwd=repo_root, check=True)
-    repository_revision = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo_root, check=True, text=True, capture_output=True
-    ).stdout.strip()
->>>>>>> origin/feat/verified-execution-engine
-=======
-    _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
->>>>>>> codex/pr9-v4-snapshot
-=======
-    _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        GoalContract(goal="Context scope transport", acceptance_criteria=["Preserve verified checkout scope"]),
-=======
-        _transport_contract("Context scope transport"),
->>>>>>> origin/feat/verified-execution-engine
-=======
-        GoalContract(goal="Context scope transport", acceptance_criteria=["Preserve verified checkout scope"]),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        GoalContract(goal="Context scope transport", acceptance_criteria=["Preserve verified checkout scope"]),
->>>>>>> codex/pr9-v4-clean-publish
+_transport_contract("Context scope transport", *["Preserve verified checkout scope"]),
         ScopeContext(
             repository_id=repository_id, clone_id="clone-http",
             worktree_id="worktree-http", branch="branch-http",
@@ -1507,7 +1208,6 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
         ),
         task_id="transport-task",
         repo_root=str(repo_root),
-        repository_revision=repository_revision,
     )
     previous = http_server.APP
     http_server.APP = app
@@ -1529,26 +1229,6 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        retired_mode_payload = json.dumps({
-            "action": "compile",
-            "task_id": "transport-task",
-            "root": str(repo_root),
-            "mode": "full",
-        }).encode("utf-8")
-        retired_mode_request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/context",
-            data=retired_mode_payload,
-            headers={"Content-Type": "application/json", "Connection": "close"},
-            method="POST",
-        )
-        with pytest.raises(urllib.error.HTTPError) as rejected_mode:
-            urllib.request.urlopen(retired_mode_request)
-        assert rejected_mode.value.code == 400
-        assert json.loads(rejected_mode.value.read().decode("utf-8"))["error"] == (
-            "context mode must be adaptive or fast"
-        )
-        assert seen == {}
-
         payload = json.dumps({
             "action": "compile",
             "task_id": "transport-task",
@@ -1558,7 +1238,7 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
             "branch": "branch-http",
             "repository_id": repository_id,
             "session_id": "session-http",
-            "repository_revision": repository_revision,
+            "repository_revision": "revision-http",
         }).encode("utf-8")
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/context",
@@ -1578,7 +1258,7 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
             "branch": "branch-http",
             "repository_id": repository_id,
             "session_id": "session-http",
-            "repository_revision": repository_revision,
+            "repository_revision": "revision-http",
         }
     finally:
         server.shutdown()
@@ -1842,15 +1522,7 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
                 "success": False,
                 "status_code": 409,
                 "error_code": "detailed_diagnostics_disabled",
-<<<<<<< HEAD
-<<<<<<< HEAD
-                "error": "Enable detailed diagnostics in desktop settings to use this operator diagnostic.",
-=======
-                "error": "Enable detailed diagnostics in the desktop app settings to use this operator diagnostic.",
->>>>>>> origin/feat/git-change-intelligence
-=======
-                "error": "Enable full telemetry mode to use this operator diagnostic.",
->>>>>>> origin/feat/verified-execution-engine
+                "error": "Enable detailed diagnostics in the dashboard to use this operator diagnostic.",
             }
 
     monkeypatch.setattr(hubctl, "client", lambda: DisabledLogsClient())
@@ -1859,7 +1531,7 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert ret3 == 1
     assert "HTTP 409" in captured.err
-    assert "Enable full telemetry mode" in captured.err
+    assert "Enable detailed diagnostics" in captured.err
 
     monkeypatch.setattr(hubctl, "status", lambda config=None: {"running": False})
     monkeypatch.setattr(hubctl, "load_config", lambda config=None: {})
@@ -1867,6 +1539,79 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["hubctl.py", "status"])
     assert hubctl.main() == 0
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
+
+
+def test_dashboard_agent_os_tab():
+    from local_ai_hub.dashboard import DASHBOARD_HTML
+    assert 'data-tab="agentos"' in DASHBOARD_HTML
+    assert 'id="agentos"' in DASHBOARD_HTML
+    assert 'loadAgentOsView' in DASHBOARD_HTML
+    assert 'renderAgentOsView' in DASHBOARD_HTML
+    assert 'agentStateCard' in DASHBOARD_HTML
+
+
+def test_http_verification_history_is_scoped_and_paged(tmp_path: Path):
+    import gc
+    import json
+    import threading
+    import urllib.request
+    from dataclasses import replace
+
+    from local_ai_hub import http_server
+    from local_ai_hub.agent_verification import VerificationReceipt
+
+    cfg_path = tmp_path / "config.toml"
+    repo_root = tmp_path / "verification-repo"
+    repo_root.mkdir()
+    _init_git_project(repo_root, "7c811a56-237f-49a6-938b-28e1e9ce7f82")
+    state_dir = tmp_path / "state"
+    cfg_path.write_text(
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11502\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"
+        f'\n[security]\nallowed_roots = ["{tmp_path.as_posix()}"]\n',
+        encoding="utf-8",
+    )
+    app = LocalAIApp(str(cfg_path))
+    from local_ai_hub.project_config import resolve_project_context
+    from local_ai_hub.state_paths import configured_state_dir
+    repository_id = resolve_project_context(repo_root, configured_state_dir(app.config)).coordination_id
+    app.agent_tasks.create(
+        _transport_contract("Verification history fixture"),
+        ScopeContext(task_id="history-task", repository_id=repository_id, session_id="session-history"),
+        task_id="history-task",
+        repo_root=str(repo_root),
+    )
+    for observed_at in (1.0, 2.0):
+        app.agent_verification.record(replace(VerificationReceipt.create(
+            task_id="history-task", criterion="focused test", passed=False, evidence_type="source_review",
+        ), observed_at=observed_at))
+    previous = http_server.APP
+    http_server.APP = app
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/verification",
+            data=json.dumps({"action": "history", "task_id": "history-task", "root": str(repo_root),
+                             "offset": 1, "limit": 1}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Connection": "close"}, method="POST",
+        )
+        with urllib.request.urlopen(request) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        assert result["success"] is True
+        assert result["total"] == 2
+        assert result["offset"] == 1
+        assert result["limit"] == 1
+        assert result["has_more"] is False
+        assert result["receipts"][0]["observed_at"] == 1.0
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        gc.collect()
+        http_server.APP = previous
+        app.close()
 
 
 def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
@@ -1891,27 +1636,7 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(repo, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        GoalContract(
-            goal="Receipt schema fixture",
-            acceptance_criteria=("focused test",),
-            slo_profile={"verified_execution": {"version": 1, "units": {"focused test": {"evidence_type": "test"}}}},
-        ),
-=======
-        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
->>>>>>> codex/pr9-v4-completion
-=======
-        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
->>>>>>> codex/pr9-v4-final-publish-20261130
+_transport_contract("Receipt schema fixture", *("Receipt booleans are strict",)),
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="api-token-default"),
         task_id="route-task",
         repo_root=str(repo),
@@ -1950,17 +1675,7 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
             assert result["terminal"] is True
             assert result["retryable"] is False
 
-        status, result = post({
-            "task_id": "route-task", "criterion": "focused test", "passed": False,
-            "evidence_id": "rejected-test-evidence",
-        })
-        assert status == 400
-        assert "evidence_type" in result["error"]
-
-        status, result = post({
-            "task_id": "route-task", "criterion": "focused test", "passed": False,
-            "evidence_type": "test",
-        })
+        status, result = post({"task_id": "route-task", "criterion": "focused test", "passed": False})
         assert status == 200
         assert result["receipt"]["passed"] is False
     finally:

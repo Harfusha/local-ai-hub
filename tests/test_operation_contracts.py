@@ -31,12 +31,10 @@ from local_ai_hub.operation_contracts import (
 TOOL = "local_ai_artifact"
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 def test_legacy_board_adoption_is_not_a_runtime_coord_action():
     assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord")
-=======
+
+
 def test_split_changes_rejects_legacy_path_and_exposes_changed_paths():
     schema = operation_input_schema("local_ai_repo", "split_changes")
     assert "changed_paths" in schema["properties"]
@@ -74,15 +72,6 @@ def test_delta_contract_requires_prior_and_completed_current_summaries():
         "local_ai_repo", "split_changes",
         {"action": "split_changes", "root": "C:/fixture", "changed_paths": ["new.py"]},
     ) is None
->>>>>>> origin/feat/git-change-intelligence
-=======
-def test_legacy_board_adoption_is_not_a_runtime_coord_action():
-    assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord")
->>>>>>> codex/pr9-v4-snapshot
-=======
-def test_legacy_board_adoption_is_not_a_runtime_coord_action():
-    assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord")
->>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_session_briefing_requires_canonical_repository_scope():
@@ -169,10 +158,6 @@ def test_coord_task_create_requires_canonical_contract():
     assert validate_operation_arguments(
         "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g", "acceptance_criteria": ["criterion"]}},
     ) is None
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
@@ -183,14 +168,7 @@ def test_coord_task_create_contract_requires_non_empty_goal():
     error = validate_operation_arguments(
         "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
     )
-    assert error == "task_create requires contract.goal"
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-master-publish
+    assert error == "task_create requires a contract with a non-empty goal"
     for criteria in (None, [], ["  "], [1]):
         contract = {"goal": "g"}
         if criteria is not None:
@@ -218,26 +196,6 @@ def test_coord_task_create_non_empty_contract_uses_object_constraint():
     contract = task_create["properties"]["contract"]
     assert contract["required"] == ["goal", "acceptance_criteria"]
     assert contract["properties"]["acceptance_criteria"]["minItems"] == 1
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-completion
-    for field in ("goal", "objective", "task"):
-        assert validate_operation_arguments(
-            "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
-        ) is not None
-
-
-def test_coord_task_create_contract_requires_non_empty_goal():
-    error = validate_operation_arguments(
-        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
-    )
-    assert error == "task_create requires a contract with a non-empty goal"
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
 
 
 def test_context_guard_schema_requires_task_identity_when_guarded():
@@ -250,13 +208,6 @@ def test_context_guard_schema_requires_task_identity_when_guarded():
             and "task_id" in rule.get("then", {}).get("required", ())
             for rule in schema.get("allOf", ())
         )
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-master-publish
 
 
 def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():
@@ -820,23 +771,12 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "action" not in status
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
     assert "" in repo["phase"]["enum"]
-    assert {"plan", "discover", "edit", "implementation", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
-=======
-    assert "" not in repo["phase"]["enum"]
     assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
->>>>>>> origin/feat/native-desktop-hub
-=======
-    assert "" not in repo["phase"]["enum"]
-    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert "" not in repo["phase"]["enum"]
-    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
->>>>>>> codex/pr9-v4-completion
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]

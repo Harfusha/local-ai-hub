@@ -421,11 +421,8 @@ def test_http_route_evidence_status_captures_dynamic_and_backend_gates(tmp_path)
             if not getattr(APP, "agent_state", None) or not APP.agent_state.enabled:
                 return self._send(403, {"error": "agent state disabled"})
             return self.events()
-<<<<<<< HEAD
         if self.path == "/":
             return self._send(404, {"error": "not found"})
-=======
->>>>>>> origin/feat/verified-execution-engine
         if self.path == "/api/browser/capability":
             if not APP.config.get("browser_bridge", {}).get("enabled", True):
                 return self._send(501, {"error": "browser bridge disabled"})

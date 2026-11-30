@@ -23,25 +23,11 @@ def public_planner(tmp_path):
     return services, str(root)
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
 def test_legacy_board_import_is_not_a_runtime_operation(public_planner):
     services, _root = public_planner
     assert not hasattr(services, "plan_adopt_legacy_board")
     assert not hasattr(RepoPlanWorkspace, "adopt_legacy_board_items")
     assert validate_operation_arguments("local_ai_coord", "plan_adopt_legacy_board", {})
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
-
-
 def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
     import sys
     from tools import hubctl
@@ -52,38 +38,6 @@ def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
     with pytest.raises(SystemExit) as error:
         hubctl.main()
     assert error.value.code == 2
->>>>>>> codex/pr9-v4-clean-publish
-
-
-def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
-    import sys
-    from tools import hubctl
-
-    monkeypatch.setattr(sys, "argv", [
-        "hubctl.py", "knowledge", "handoff-preflight", "--root", ".",
-    ])
-    with pytest.raises(SystemExit) as error:
-        hubctl.main()
-    assert error.value.code == 2
->>>>>>> codex/pr9-v4-snapshot
-
-
-def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
-    import sys
-    from tools import hubctl
-
-    monkeypatch.setattr(sys, "argv", [
-        "hubctl.py", "knowledge", "handoff-preflight", "--root", ".",
-    ])
-    with pytest.raises(SystemExit) as error:
-        hubctl.main()
-    assert error.value.code == 2
-=======
->>>>>>> origin/feat/git-change-intelligence
-
-
-=======
->>>>>>> origin/feat/verified-execution-engine
 def test_real_public_plan_lifecycle(public_planner):
     services, root = public_planner
     assert services.plan_init(root=root)["success"]

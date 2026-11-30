@@ -1,8 +1,4 @@
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-"""Check for releases and hand off desktop-confirmed updates."""
-========
 """Check verified releases and hand off reviewed updates."""
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
 
 from __future__ import annotations
 
@@ -23,28 +19,12 @@ from .process_utils import hidden_run_kwargs
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 _REVISION = re.compile(r"[0-9a-f]{40}")
 _CHECK_TTL = 30 * 60
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-<<<<<<< HEAD
-_REPORT = "auto-update-desktop.json"
-=======
 _REPORT = "auto-update-report.json"
->>>>>>> origin/feat/git-change-intelligence
-========
-_REPORT = "auto-update-report.json"
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
 
 
 def _check_release(command: list[str]) -> dict:
     result = subprocess.run(
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-<<<<<<< HEAD
-        [*command, "--json", "--desktop"], check=False, capture_output=True, text=True,
-=======
         [*command, "--json"], check=False, capture_output=True, text=True,
->>>>>>> origin/feat/git-change-intelligence
-========
-        [*command, "--json"], check=False, capture_output=True, text=True,
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
         encoding="utf-8", timeout=70, **hidden_run_kwargs(),
     )
     payload = json.loads(result.stdout)
@@ -86,11 +66,7 @@ Start-ScheduledTask -TaskName $name
         raise RuntimeError((result.stderr or result.stdout).strip()[-1000:] or "The user service manager rejected the update.")
 
 
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-class DesktopUpdates:
-========
 class ReleaseUpdates:
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
     def __init__(self, config_path: str | None) -> None:
         prefix = Path(sys.prefix).absolute()
         self.root = prefix.parent
@@ -162,21 +138,13 @@ class ReleaseUpdates:
             ):
                 self._check = {"status": "checking"}
                 self._checked = time.monotonic()
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-                self._thread = threading.Thread(target=self._run_check, name="desktop-release-check", daemon=True)
-========
                 self._thread = threading.Thread(target=self._run_check, name="release-check", daemon=True)
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
                 self._thread.start()
             return {"success": True, "eligible": True, "check": dict(self._check), "report": report, "busy": busy}
 
     def install(self, version: str, revision: str) -> dict:
         if not self._eligible:
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-            raise ValueError("Desktop updates require a managed installation.")
-========
             raise ValueError("Managed updates require a managed installation.")
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
         with self._lock:
             if self._busy(self._report()):
                 raise ValueError("An update is already running or queued.")
@@ -188,15 +156,7 @@ class ReleaseUpdates:
                 or time.monotonic() - self._checked >= _CHECK_TTL
             ):
                 raise ValueError("Check for updates and review the current candidate before installing.")
-<<<<<<<< HEAD:src/local_ai_hub/desktop_updates.py
-<<<<<<< HEAD
-            command = [*self._command, "--apply", "--expect-version", version, "--expect-revision", revision, "--desktop"]
-=======
             command = [*self._command, "--apply", "--expect-version", version, "--expect-revision", revision]
->>>>>>> origin/feat/git-change-intelligence
-========
-            command = [*self._command, "--apply", "--expect-version", version, "--expect-revision", revision]
->>>>>>>> origin/feat/verified-execution-engine:src/local_ai_hub/release_updates.py
             job = "local-ai-hub-update-" + hashlib.sha256(os.fsencode(self.root)).hexdigest()[:16]
             self._queued_at = time.time()
             try:

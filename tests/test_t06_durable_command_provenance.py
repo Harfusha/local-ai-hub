@@ -62,14 +62,10 @@ def _task_store(state_dir: Path, repo: Path, *, create: bool = False) -> TaskSto
         store.create(
             GoalContract(
                 goal="record actual command execution",
-<<<<<<< HEAD
-                acceptance_criteria=["record an authentic command execution"],
-=======
-                acceptance_criteria=("pytest",),
+                acceptance_criteria=("record an authentic command execution", "pytest"),
                 slo_profile={"verified_execution": {"version": 1, "units": {
                     "pytest": {"evidence_type": "test"},
                 }}},
->>>>>>> origin/feat/verified-execution-engine
             ),
             ScopeContext(
                 task_id="task-1",

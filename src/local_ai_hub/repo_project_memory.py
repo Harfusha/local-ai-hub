@@ -37,11 +37,7 @@ def validate_project_memory_payload(record: Mapping[str, Any]) -> None:
         or not {"record_id", "kind", "scope", "key", "value"} <= set(payload)
         or set(payload) - {
             "record_id", "kind", "scope", "key", "value", "confidence",
-<<<<<<< HEAD
-            "scope_id",
-=======
             "scope_id", "status",
->>>>>>> codex/pr9-v4-final-publish-20261130
             "source", "sensitivity", "quarantine_reason", "contradicts_record_id",
             "supersedes_record_id", "expires_at", "created_at", "updated_at",
         }
@@ -49,13 +45,10 @@ def validate_project_memory_payload(record: Mapping[str, Any]) -> None:
         or record.get("id") != payload["record_id"]
         or not isinstance(payload["kind"], str)
         or payload["kind"] not in _ALLOWED_KINDS
-<<<<<<< HEAD
-=======
         or ("status" in payload and (
             not isinstance(payload["status"], str)
             or payload["status"] not in {"active", "confirmed", "quarantined", "superseded"}
         ))
->>>>>>> codex/pr9-v4-final-publish-20261130
         or not isinstance(payload["scope"], str)
         or payload["scope"] not in _ALLOWED_SCOPES
         or not _text(payload["key"], 256)
@@ -166,31 +159,9 @@ def build_project_memory_record(
         "payload": payload,
         "provenance": provenance or {"origin_kind": "manual"},
         "evidence": list(memory_data.get("evidence", []) or []),
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "relations": [],
-=======
         "relations": ([{
             "type": "belongs_to", "target_kind": scope, "target_id": scope_id,
         }] if scope in {"task", "branch"} else []),
->>>>>>> codex/pr9-v4-snapshot
-=======
-        "relations": ([{
-            "type": "belongs_to", "target_kind": scope, "target_id": scope_id,
-        }] if scope in {"task", "branch"} else []),
->>>>>>> codex/pr9-v4-clean-publish
-=======
-        "relations": ([{
-            "type": "belongs_to", "target_kind": scope, "target_id": scope_id,
-        }] if scope in {"task", "branch"} else []),
->>>>>>> codex/pr9-v4-completion
-=======
-        "relations": ([{
-            "type": "belongs_to", "target_kind": scope, "target_id": scope_id,
-        }] if scope in {"task", "branch"} else []),
->>>>>>> codex/pr9-v4-final-publish-20261130
     }
     validate_project_memory_payload(record)
     return record

@@ -247,12 +247,8 @@ def test_http_search_finds_hinted_file_beyond_git_inventory_cap(live_client, tmp
     })
     assert result["success"] is True, result
     assert "z_target.py" in {item["path"] for item in result["results"]}
-<<<<<<< HEAD
-    assert "coverage_complete" not in result
-    assert "path_hint_usage" not in result
-=======
     assert result["coverage_complete"] is False
->>>>>>> origin/feat/git-change-intelligence
+    assert result["path_hint_usage"]["hint_used"] is True
 
 
 @pytest.mark.parametrize("live_client", [True], indirect=True)

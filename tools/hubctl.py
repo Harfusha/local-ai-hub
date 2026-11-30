@@ -17,11 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config
 from local_ai_hub.llama_cpp_runtime import llama_cpp_backend_selection
-<<<<<<< HEAD
 from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state, terminate_tree
-=======
-from local_ai_hub.process_utils import hidden_run_kwargs
->>>>>>> origin/feat/native-desktop-hub
 
 ROOT_CONFIG = ROOT / "config.toml"
 ACTIVITY_MODES = ("active", "gaming", "maintenance", "preprocessing")
@@ -296,17 +292,8 @@ def status_inventory_lines(st: dict) -> tuple[str, str]:
 
 
 def main() -> int:
-<<<<<<< HEAD
-    parser = argparse.ArgumentParser(description="Control the Local AI Hub singleton")
-<<<<<<< HEAD
-    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "compress-instructions", "client", "knowledge"])
-=======
     parser = HubctlArgumentParser(description="Control the Local AI Hub singleton")
-    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "changes"])
->>>>>>> origin/feat/git-change-intelligence
-=======
-    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "execution"])
->>>>>>> origin/feat/verified-execution-engine
+    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "changes", "execution"])
     parser.add_argument("sub_arg", nargs="?", default=None, metavar="ARG", help="Mode name (for mode action) or client subcommand (status, detect, inject, remove, config)")
     parser.add_argument("--client", dest="client_name", type=str, default="", help="Client ID for client commands (antigravity, codex, claude, opencode, cursor, windsurf, devin, vscode, gemini_cli)")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
@@ -364,24 +351,19 @@ def main() -> int:
     parser.add_argument("--ports", action="store_true", help="Report listeners on ports 11436, 11437, 11439; do not signal them")
     parser.add_argument("-f", "--follow", action="store_true", help="Stream log output continuously (like tail -f)")
     parser.add_argument("--json", dest="raw_json", action="store_true", help="Output raw JSON")
-<<<<<<< HEAD
     parser.add_argument("--no-auto-start", action="store_true", help="Do not start Hub implicitly for knowledge operations")
-    args = parser.parse_args()
+    raw_args = sys.argv[1:]
+    args = parser.parse_args(raw_args)
+    if args.action != "changes" and (
+        args.change_limit != 8 or args.change_offset != 0 or args.continuation_revision is not None
+        or args.current_observation_revision is not None or args.continuation_token is not None
+    ):
+        parser.error("change pagination options require the changes action")
     if args.config is not None:
         config_path = _config_arg(args.config)
         if config_path is None:
             parser.error("--config contains an invalid path")
         os.environ["LOCAL_AI_CONFIG"] = config_path
-=======
-    raw_args = sys.argv[1:]
-    args = parser.parse_args(raw_args)
-    if args.action != "changes" and (
-        args.change_limit != 8 or args.change_offset != 0 or args.continuation_revision is not None
-        or args.current_observation_revision is not None
-        or args.continuation_token is not None
-    ):
-        parser.error("change pagination options require the changes action")
->>>>>>> origin/feat/git-change-intelligence
     if args.action == "mode":
         if args.sub_arg is not None and args.sub_arg not in ACTIVITY_MODES:
             parser.error(f"MODE must be one of: {', '.join(ACTIVITY_MODES)}")
@@ -479,33 +461,8 @@ def main() -> int:
             parser.error("commit-reconcile requires --apply")
         requested_mode = None
     elif args.action == "knowledge":
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
-=======
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
->>>>>>> origin/feat/native-desktop-hub
-=======
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
->>>>>>> origin/feat/git-change-intelligence
-=======
         if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild", "execution-publish"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover, projection-rebuild or execution-publish")
->>>>>>> origin/feat/verified-execution-engine
-=======
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
->>>>>>> codex/pr9-v4-snapshot
-=======
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
->>>>>>> codex/pr9-v4-clean-publish
+            parser.error("knowledge requires a supported catalog, query, audit, handoff, batch, projection, or execution-publish subcommand")
         if args.root is None:
             parser.error("knowledge requires an explicit --root")
         if args.sub_arg in {"init", "save", "review"} and (not args.apply or args.dry_run):
@@ -802,10 +759,6 @@ def main() -> int:
                 result = rebuild_agent_state_projection(store.root, config["server"]["state_dir"])
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0 if result.get("success") else 1
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
             if args.sub_arg == "handoff-preflight":
                 from local_ai_hub.repo_task_handoff import preflight_task_handoffs
 
@@ -819,11 +772,7 @@ def main() -> int:
                 )
                 tasks = response.get("tasks")
                 if response.get("success") is not True or not isinstance(tasks, list):
-<<<<<<< HEAD
                     print(json.dumps({"success": False, "error": "Scoped task inventory unavailable"}))
-=======
-                    print(json.dumps({"success": False, "error": "Scoped task snapshot inventory unavailable"}))
->>>>>>> origin/feat/verified-execution-engine
                     return 1
                 result = preflight_task_handoffs(
                     store, tasks[:args.limit],
@@ -833,11 +782,6 @@ def main() -> int:
                 return 0 if result["complete"] and all(
                     row["state"] in {"review_required", "already_published"} for row in result["records"]
                 ) else 1
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
             if args.sub_arg == "handoff-list":
                 from local_ai_hub.repo_task_handoff import list_task_handoffs
 

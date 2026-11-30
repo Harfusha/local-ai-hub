@@ -429,31 +429,14 @@ def test_task_scaffold(tmp_path: Path):
 @pytest.mark.parametrize(
     ("framework", "required", "incomplete_marker"),
     [
-<<<<<<< HEAD
-        ("pytest", "@pytest.mark.skip", "assert True"),
-<<<<<<< HEAD
-            ("nunit", "[Test, Ignore(", "Assert.Pass()"),
-        ("jest", "test.todo(", "expect(true).toBe(true)"),
-        ("other", "NotImplementedError(", "assert True"),
-=======
-        ("nunit", "[Test, Ignore(", "Assert.Pass()"),
-        ("jest", "it.skip(", "expect(true).toBe(true)"),
-        ("other", "[Test, Ignore(", "Assert.Pass()"),
->>>>>>> origin/feat/git-change-intelligence
-    ],
-)
-def test_generate_tests_template_scaffold_is_explicitly_incomplete(
-    tmp_path: Path, framework: str, required: str, forbidden: str,
-=======
         ("pytest", "@pytest.mark.skip", "TODO"),
-        ("nunit", "Ignore(", "Replace scaffold"),
+        ("nunit", "[Test, Ignore(", "Replace scaffold"),
         ("jest", "it.skip(", "TODO"),
-        ("other", "Ignore(", "Replace scaffold"),
+        ("other", "NotImplementedError(", "Replace scaffold"),
     ],
 )
 def test_generate_tests_template_scaffold_is_explicitly_incomplete(
     tmp_path: Path, framework: str, required: str, incomplete_marker: str,
->>>>>>> origin/feat/verified-execution-engine
 ):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
 
@@ -463,14 +446,8 @@ def test_generate_tests_template_scaffold_is_explicitly_incomplete(
 
     assert result["success"] is True
     assert result["method"] == "template-scaffold"
-<<<<<<< HEAD
-<<<<<<< HEAD
     assert result["complete"] is False
     assert result["requires_review"] is True
-=======
->>>>>>> origin/feat/git-change-intelligence
-=======
->>>>>>> origin/feat/verified-execution-engine
     assert required in result["test_code"]
     assert incomplete_marker in result["test_code"]
 
@@ -483,13 +460,10 @@ def test_generate_tests_template_jest_scaffold_escapes_symbol(tmp_path: Path):
         {"symbol": symbol, "framework": "jest", "template_only": True},
     )
 
-<<<<<<< HEAD
     assert "name____process_exit_1_____" in result["test_code"]
     assert "process.exit(1)" not in result["test_code"]
-=======
     assert symbol not in result["test_code"]
     assert "describe('name____process_exit_1_____'," in result["test_code"]
->>>>>>> origin/feat/git-change-intelligence
 
 
 def test_treesitter_go_and_rust():

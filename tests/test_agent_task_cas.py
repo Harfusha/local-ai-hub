@@ -2,54 +2,19 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
 import json
 from pathlib import Path
->>>>>>> codex/pr9-v4-snapshot
-=======
-import json
-from pathlib import Path
->>>>>>> codex/pr9-v4-clean-publish
-=======
-import json
-from pathlib import Path
->>>>>>> codex/pr9-v4-completion
-=======
-import json
-from pathlib import Path
->>>>>>> codex/pr9-v4-final-publish-20261130
 import sqlite3
 import subprocess
 import time
 from types import SimpleNamespace
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-from threading import Barrier, Event, local
-=======
 from threading import Barrier, Event
->>>>>>> codex/pr9-v4-snapshot
-=======
-from threading import Barrier, Event, local
->>>>>>> codex/pr9-v4-clean-publish
-=======
-from threading import Barrier, Event
->>>>>>> codex/pr9-v4-completion
-=======
-from threading import Barrier, Event
->>>>>>> codex/pr9-v4-final-publish-20261130
 from contextlib import closing
 import uuid
 
 import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
-from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub import http_server
 from local_ai_hub.http_post_tasks import handle_agent_state_tasks
@@ -62,21 +27,6 @@ from local_ai_hub.agent_tasks import (
     TaskStore,
 )
 from local_ai_hub.sqlite_support import connect_sqlite
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
-
-
-=======
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
 
 
@@ -97,16 +47,6 @@ def _init_shared_project(root: str) -> None:
                    check=True, timeout=15)
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume):
     original_acquire = FencingLeaseStore.acquire
 
@@ -158,36 +98,12 @@ def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, 
         results.put(f"error:{type(exc).__name__}:{exc}")
     else:
         results.put("accepted")
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
-
-
-def _task_contract(goal: str, evidence_type: str = "source_review") -> GoalContract:
-    return GoalContract(
-        goal=goal, acceptance_criteria=("task state is current",),
-        slo_profile={"verified_execution": {"version": 1, "units": {
-            "task state is current": {"evidence_type": evidence_type},
-        }}},
-    )
->>>>>>> origin/feat/verified-execution-engine
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-clean-publish
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_competing_generation_advances_do_not_silently_share_a_generation(tmp_path):
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
-    task = tasks.create(_task_contract("generation CAS"), ScopeContext(task_id="generation-cas"),
+    task = tasks.create(GoalContract(goal="generation CAS"), ScopeContext(task_id="generation-cas"),
                         task_id="generation-cas")
     barrier = Barrier(2)
     original_get = tasks.get
@@ -219,7 +135,7 @@ def test_competing_transitions_use_compare_and_set(tmp_path):
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        _task_contract("CAS transition"),
+        GoalContract(goal="CAS transition"),
         ScopeContext(task_id="cas-task"),
         task_id="cas-task",
     )
@@ -279,7 +195,7 @@ def test_competing_checkpoint_updates_use_compare_and_set(tmp_path):
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        _task_contract("CAS checkpoint"),
+        GoalContract(goal="CAS checkpoint"),
         ScopeContext(task_id="cas-checkpoint"),
         task_id="cas-checkpoint",
     )
@@ -329,15 +245,12 @@ def test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint(tmp_path):
     stale_checkpoint = TaskCheckpoint(phase="stale-client")
 
     second_store.checkpoint(task.task_id, TaskCheckpoint(phase="newer-client"))
-<<<<<<< HEAD
-=======
     for invalid_revision in (True, "stale", float("nan")):
         with pytest.raises(ValueError, match="expected_revision"):
             first_store.checkpoint(
                 task.task_id, stale_checkpoint, expected_revision=invalid_revision,
                 idempotency_key="invalid-checkpoint-revision",
             )
->>>>>>> codex/pr9-v4-final-publish-20261130
     with pytest.raises(ConcurrentTaskUpdateError, match="revision"):
         first_store.checkpoint(
             task.task_id, stale_checkpoint, expected_revision=task.updated_at,
@@ -426,22 +339,7 @@ def test_completion_fence_blocks_an_independent_process(tmp_path):
 
 def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(tmp_path):
     root = str(tmp_path.resolve())
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
     _init_shared_project(root)
->>>>>>> codex/pr9-v4-snapshot
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-clean-publish
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-completion
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-final-publish-20261130
     state_path = tmp_path / "agent-state.sqlite3"
     tasks = TaskStore(AgentStateStore(state_path))
     goal = "fence cross-process session lifecycle writes"
@@ -490,22 +388,12 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
 
 
 def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_path, monkeypatch):
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
         GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
         ScopeContext(task_id="receipt-gated-completion"),
         task_id="receipt-gated-completion",
-<<<<<<< HEAD
-<<<<<<< HEAD
     )
     original_claim = FencingLeaseStore.claim_attempt
     attempts = []
@@ -794,484 +682,46 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
 
 
 def test_competing_complete_calls_use_compare_and_set(tmp_path):
->>>>>>> codex/pr9-v4-clean-publish
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-<<<<<<< HEAD
-<<<<<<< HEAD
-        GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
-        ScopeContext(task_id="receipt-gated-completion"),
-        task_id="receipt-gated-completion",
-    )
-    original_claim = FencingLeaseStore.claim_attempt
-    attempts = []
-=======
-        _task_contract("CAS complete"),
+        GoalContract(goal="CAS complete"),
         ScopeContext(task_id="cas-complete"),
         task_id="cas-complete",
     )
-    tasks.transition(
-        task.task_id, TaskStatus.ACTIVE, reason="start", actor="test", idempotency_key="cas-active",
-    )
-    task = tasks.transition(
-        task.task_id, TaskStatus.VERIFYING, reason="verify", actor="test", idempotency_key="cas-verifying",
-    )
-    artifact_store = ArtifactStore(tmp_path / "artifacts")
-    verifier = VerificationStore(state_store, task_store=tasks, artifact_store=artifact_store)
-    criterion = "task state is current"
-    evidence_id = artifact_store.put_json({
-        "kind": "work_source_review", "passed": True, "task_id": task.task_id,
-        "owner": task.owner, "repository_revision": "", "mutation_generation": 0,
-        "criteria": [criterion],
-    }, kind="source_review")
-    verifier.record(VerificationReceipt.create(
-        task.task_id, criterion, evidence_type="source_review", evidence_id=evidence_id,
-        owner=task.owner,
-    ))
+    # Synchronize callers before complete() claims its per-task fence. Do not
+    # pause task reads or writes inside the fence's critical section.
     barrier = Barrier(2)
-    thread_state = local()
-    original_get = tasks.get
->>>>>>> origin/feat/verified-execution-engine
-=======
-        GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
-        ScopeContext(task_id="receipt-gated-completion"),
-        task_id="receipt-gated-completion",
-    )
-    original_claim = FencingLeaseStore.claim_attempt
-    attempts = []
->>>>>>> codex/pr9-v4-snapshot
-=======
-    )
-    original_claim = FencingLeaseStore.claim_attempt
-    attempts = []
->>>>>>> codex/pr9-v4-completion
-=======
-    )
-    original_claim = FencingLeaseStore.claim_attempt
-    attempts = []
->>>>>>> codex/pr9-v4-final-publish-20261130
 
-    def record_attempt(store, *args, **kwargs):
-        attempt = original_claim(store, *args, **kwargs)
-        attempts.append(attempt)
-        return attempt
+    def complete(key: str):
+        barrier.wait(timeout=5)
+        try:
+            return tasks.complete(
+                task.task_id,
+                actor="test",
+                idempotency_key=key,
+            )
+        except (ConcurrentTaskUpdateError, LeaseUnavailableError) as exc:
+            return exc
 
-    monkeypatch.setattr(FencingLeaseStore, "claim_attempt", record_attempt)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(complete, ("complete-one", "complete-two")))
 
-    with pytest.raises(CompletionGateError):
-        tasks.complete(task.task_id, actor="test")
-
-    assert tasks.get(task.task_id).status != TaskStatus.COMPLETED
-    with pytest.raises(CompletionGateError):
-        tasks.complete(task.task_id, actor="test")
-    assert tasks.get(task.task_id).status != TaskStatus.COMPLETED
-    assert len(attempts) == 2
-    assert attempts[1].fencing_token > attempts[0].fencing_token
-    assert attempts[1].owner_id != attempts[0].owner_id
-
-
-def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkeypatch):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
-    tasks = TaskStore(state_store)
-    task = tasks.create(
-        GoalContract(goal="unknown completion response"),
-        ScopeContext(task_id="unknown-completion-response"),
-        task_id="unknown-completion-response",
-    )
-    original_transition = tasks.transition
-    raise_after_commit = True
-
-    def commit_then_lose_response(*args, **kwargs):
-        nonlocal raise_after_commit
-        result = original_transition(*args, **kwargs)
-        if args[1] == TaskStatus.COMPLETED and raise_after_commit:
-            raise_after_commit = False
-            raise RuntimeError("completion committed but response was lost")
-        return result
-
-    monkeypatch.setattr(tasks, "transition", commit_then_lose_response)
-    with pytest.raises(RuntimeError, match="response was lost"):
-        tasks.complete(task.task_id, actor="test")
-
-    assert tasks.get(task.task_id).status == TaskStatus.COMPLETED
-    retried = tasks.complete(task.task_id, actor="test")
-    assert retried.status == TaskStatus.COMPLETED
-    assert tasks.get(task.task_id).status == TaskStatus.COMPLETED
-
-
-def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_path):
-    root = str(tmp_path.resolve())
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-snapshot
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-completion
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-final-publish-20261130
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
-    tasks = TaskStore(state_store)
-    goal = "cancel only the bound OpenCode task"
-    session_id = "opencode-session-cancel"
-    criteria = ("criterion one", "criterion two")
-    task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
-        ScopeContext(repository_id=root, task_id="cancel-bound", session_id=session_id),
-        task_id="cancel-bound",
-        actor="opencode-local",
-        root=root,
-    )
-
-    with pytest.raises(ConcurrentTaskUpdateError, match="binding"):
-        tasks.transition(
-            task.task_id,
-            TaskStatus.CANCELLED,
-            reason="cancelled by OpenCode",
-            actor="opencode-local",
-            idempotency_key="cancel-wrong-session",
-            expected_binding={"goal": goal, "session_id": "another-session"},
-            expected_root=root,
-            expected_criteria=criteria,
-        )
-    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
-
-    cancelled = tasks.transition(
-        task.task_id,
-        TaskStatus.CANCELLED,
-        reason="cancelled by OpenCode",
-        actor="opencode-local",
-        idempotency_key="cancel-bound-session",
-        expected_binding={"goal": goal, "session_id": session_id},
-        expected_root=root,
-        expected_criteria=criteria,
-    )
-    assert cancelled.status is TaskStatus.CANCELLED
-    retried = tasks.transition(
-        task.task_id,
-        TaskStatus.CANCELLED,
-        reason="cancelled by OpenCode",
-        actor="opencode-local",
-        idempotency_key="cancel-bound-session",
-        expected_binding={"goal": goal, "session_id": session_id},
-        expected_root=root,
-        expected_criteria=criteria,
-    )
-    assert retried.status is TaskStatus.CANCELLED
-
-
-def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_path, monkeypatch):
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    root = str(tmp_path.resolve())
-=======
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
-
-    root = str(tmp_path.resolve())
-    _init_shared_project(root)
-<<<<<<< HEAD
-<<<<<<< HEAD
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
-    tasks = TaskStore(state_store)
-    goal = "keep checkpoint and resume on the bound OpenCode task"
-    session_id = "opencode-session-lifecycle"
-    criteria = ("criterion",)
-    task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
-        ScopeContext(repository_id=root, task_id="bound-lifecycle", session_id=session_id),
-        task_id="bound-lifecycle",
-        actor="opencode-local",
-        root=root,
-    )
-    checkpoint = TaskCheckpoint(phase="work", next_action="continue")
-
-    with pytest.raises(ConcurrentTaskUpdateError, match="binding"):
-        tasks.checkpoint(
-            task.task_id, checkpoint, actor="opencode-local",
-            expected_binding={"goal": goal, "session_id": "other-session"},
-            expected_root=root, expected_criteria=criteria,
-        )
-    with pytest.raises(ConcurrentTaskUpdateError, match="root"):
-        tasks.checkpoint(
-            task.task_id, checkpoint, actor="opencode-local",
-            expected_binding={"goal": goal, "session_id": session_id},
-            expected_root=str(tmp_path.parent), expected_criteria=criteria,
-        )
-    with pytest.raises(ConcurrentTaskUpdateError, match="owner"):
-        tasks.checkpoint(
-            task.task_id, checkpoint, actor="other-agent",
-            expected_binding={"goal": goal, "session_id": session_id},
-            expected_root=root, expected_criteria=criteria,
-        )
-
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=tasks))
-
-    class Handler:
-        def __init__(self):
-            self.response = None
-
-        def _agent(self):
-            return "opencode-local"
-
-        def _request_task(self, task_id, request_root):
-            return tasks.get(task_id) if request_root == root else None
-
-        def _send(self, status, body):
-            self.response = (status, body)
-
-    handler = Handler()
-    checkpoint_payload = {
-        "action": "checkpoint", "root": root, "task_id": task.task_id,
-        "checkpoint": checkpoint.to_dict(), "expected_root": root,
-        "expected_binding": {"goal": goal, "session_id": session_id},
-        "expected_criteria": list(criteria), "expected_revision": task.updated_at,
-        "idempotency_key": "bound-checkpoint-write",
-    }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    handle_agent_state_tasks(handler, {
-        "action": "checkpoint", "root": root, "task_id": task.task_id,
-        "checkpoint": checkpoint.to_dict(), "expected_revision": task.updated_at,
-        "idempotency_key": "unbound-checkpoint-write",
-    })
-    assert handler.response[0] == 409
-    assert tasks.get(task.task_id).checkpoint == task.checkpoint
-    missing_revision = {**checkpoint_payload, "idempotency_key": "missing-revision-checkpoint"}
-    missing_revision.pop("expected_revision")
-    handle_agent_state_tasks(handler, missing_revision)
-    assert handler.response[0] == 409
-    missing_checkpoint_key = {**checkpoint_payload, "idempotency_key": ""}
-    handle_agent_state_tasks(handler, missing_checkpoint_key)
-    assert handler.response[0] == 409
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-    handle_agent_state_tasks(handler, checkpoint_payload)
-    assert handler.response[0] == 200
-    handle_agent_state_tasks(handler, checkpoint_payload)
-    assert handler.response[0] == 200
-    tasks.checkpoint(task.task_id, TaskCheckpoint(phase="intervening-write"), actor="opencode-local")
-    handle_agent_state_tasks(handler, {**checkpoint_payload, "idempotency_key": "stale-checkpoint-write"})
-    assert handler.response[0] == 409
-    assert tasks.get(task.task_id).checkpoint.phase == "intervening-write"
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    assert RepoKnowledgeStore(root).get("task", task.task_id)["record"]["payload"]["checkpoint"]["phase"] == (
-        "intervening-write"
-    )
->>>>>>> codex/pr9-v4-snapshot
-=======
-    assert RepoKnowledgeStore(root).get("task", task.task_id)["record"]["payload"]["checkpoint"]["phase"] == (
-        "intervening-write"
-    )
->>>>>>> codex/pr9-v4-completion
-=======
-    assert RepoKnowledgeStore(root).get("task", task.task_id)["record"]["payload"]["checkpoint"]["phase"] == (
-        "intervening-write"
-    )
->>>>>>> codex/pr9-v4-final-publish-20261130
-
-    active = tasks.transition(
-        task.task_id, TaskStatus.ACTIVE, reason="start", actor="opencode-local",
-        idempotency_key="start-bound-lifecycle",
-    )
-    waiting = tasks.transition(
-        task.task_id, TaskStatus.WAITING, reason="wait", actor="opencode-local",
-        idempotency_key="wait-bound-lifecycle",
-    )
-    assert active.status is TaskStatus.ACTIVE
-    assert waiting.status is TaskStatus.WAITING
-    with pytest.raises(ConcurrentTaskUpdateError, match="owner"):
-        tasks.resume(
-            task.task_id, actor="other-agent", idempotency_key="resume-wrong-owner",
-            expected_binding={"goal": goal, "session_id": session_id},
-            expected_root=root, expected_criteria=criteria,
-        )
-
-    resume_payload = {
-        "action": "resume", "root": root, "task_id": task.task_id,
-        "expected_root": root,
-        "expected_binding": {"goal": goal, "session_id": session_id},
-        "expected_criteria": list(criteria),
-        "idempotency_key": "http-resume-bound-session",
-    }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    handle_agent_state_tasks(handler, {
-        "action": "resume", "root": root, "task_id": task.task_id,
-        "idempotency_key": "http-resume-missing-binding",
-    })
-    assert handler.response[0] == 409
-    assert tasks.get(task.task_id).status is TaskStatus.WAITING
-    handle_agent_state_tasks(handler, {**resume_payload, "idempotency_key": ""})
-    assert handler.response[0] == 409
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-    handler.response = None
-    handle_agent_state_tasks(handler, {**resume_payload, "expected_root": str(tmp_path.parent)})
-    assert handler.response[0] == 409
-    handle_agent_state_tasks(handler, resume_payload)
-    assert handler.response[0] == 200
-    assert handler.response[1]["task"]["status"] == "active"
-    with pytest.raises(ConcurrentTaskUpdateError, match="binding"):
-        tasks.resume(
-            task.task_id, actor="opencode-local", idempotency_key="resume-wrong-session",
-            expected_binding={"goal": goal, "session_id": "other-session"},
-            expected_root=root, expected_criteria=criteria,
-        )
-    with pytest.raises(ConcurrentTaskUpdateError, match="root"):
-        tasks.resume(
-            task.task_id, actor="opencode-local", idempotency_key="resume-wrong-root",
-            expected_binding={"goal": goal, "session_id": session_id},
-            expected_root=str(tmp_path.parent), expected_criteria=criteria,
-        )
-    resumed = tasks.resume(
-        task.task_id, actor="opencode-local", idempotency_key="resume-bound-session",
-        expected_binding={"goal": goal, "session_id": session_id},
-        expected_root=root, expected_criteria=criteria,
-    )
-    assert resumed.status is TaskStatus.ACTIVE
-
-
-def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch(tmp_path, monkeypatch):
-    root = str(tmp_path.resolve())
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-snapshot
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-completion
-=======
-    _init_shared_project(root)
->>>>>>> codex/pr9-v4-final-publish-20261130
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
-    tasks = TaskStore(state_store)
-    goal = "cancel a session-bound task through HTTP"
-    session_id = "opencode-http-session"
-    criteria = ("one",)
-    task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
-        ScopeContext(repository_id=root, task_id="http-cancel", session_id=session_id),
-        task_id="http-cancel",
-        actor="opencode-local",
-        root=root,
-    )
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=tasks))
-
-    class Handler:
-        def __init__(self):
-            self.response = None
-
-        def _agent(self):
-            return "opencode-local"
-
-        def _request_task(self, task_id, request_root):
-            return tasks.get(task_id) if request_root == root else None
-
-        def _send(self, status, body):
-            self.response = (status, body)
-
-    handler = Handler()
-    payload = {
-        "action": "transition",
-        "root": root,
-        "task_id": task.task_id,
-        "status": "cancelled",
-        "reason": "cancelled by OpenCode goal command",
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-        "expected_root": root,
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-        "idempotency_key": "goal-cancel-http-test",
-        "expected_binding": {"goal": goal, "session_id": "wrong-session"},
-        "expected_criteria": list(criteria),
-    }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-    unbound_payload = {
-        key: value for key, value in payload.items()
-        if key not in {"expected_binding", "expected_criteria"}
-    }
-    handle_agent_state_tasks(handler, unbound_payload)
-    assert handler.response[0] == 409
-    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
-    unkeyed_payload = {
-        **payload,
-        "expected_binding": {"goal": goal, "session_id": session_id},
-        "idempotency_key": "",
-    }
-    handle_agent_state_tasks(handler, unkeyed_payload)
-    assert handler.response[0] == 409
-    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
-=======
->>>>>>> origin/feat/native-desktop-hub
-=======
->>>>>>> codex/pr9-v4-snapshot
-=======
->>>>>>> codex/pr9-v4-completion
-=======
->>>>>>> codex/pr9-v4-final-publish-20261130
-    handle_agent_state_tasks(handler, payload)
-    assert handler.response[0] == 409
-    assert handler.response[1]["error_code"] == "task_binding_conflict"
-    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
-
-    payload["expected_binding"] = {"goal": goal, "session_id": session_id}
-    payload["expected_root"] = str(tmp_path.parent)
-    handle_agent_state_tasks(handler, payload)
-    assert handler.response[0] == 409
-    assert handler.response[1]["error_code"] == "task_binding_conflict"
-    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
-
-    payload["expected_root"] = root
-    handle_agent_state_tasks(handler, payload)
-    assert handler.response[0] == 200
-    assert handler.response[1]["task"]["status"] == "cancelled"
+    successes = [outcome for outcome in outcomes if not isinstance(outcome, Exception)]
+    assert successes
+    assert all(isinstance(outcome, (ConcurrentTaskUpdateError, LeaseUnavailableError))
+               or outcome.status is TaskStatus.COMPLETED for outcome in outcomes)
+    current = tasks.get(task.task_id)
+    assert current is not None
+    assert current.status is TaskStatus.COMPLETED
+    transitions = [
+        event.payload for event in state_store.events(stream_id=f"task:{task.task_id}")
+        if event.kind == "task.transitioned"
+    ]
+    assert [(item["from_status"], item["to_status"]) for item in transitions[:3]] == [
+        ("planned", "active"), ("active", "verifying"), ("verifying", "completed"),
+    ]
+    assert all(item["to_status"] == "completed" for item in transitions[3:])
 
 
 def test_task_creation_rolls_back_projection_when_event_insert_fails(tmp_path):
@@ -1291,7 +741,7 @@ def test_task_creation_rolls_back_projection_when_event_insert_fails(tmp_path):
 
     with pytest.raises(sqlite3.IntegrityError, match="atomic test failure"):
         tasks.create(
-            _task_contract("atomic create"),
+            GoalContract(goal="atomic create"),
             ScopeContext(task_id="atomic-create"),
             task_id="atomic-create",
         )
@@ -1304,7 +754,7 @@ def test_checkpoint_write_budget_survives_brief_sqlite_contention(tmp_path, monk
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        _task_contract("bounded checkpoint write"),
+        GoalContract(goal="bounded checkpoint write"),
         ScopeContext(task_id="bounded-checkpoint"),
         task_id="bounded-checkpoint",
     )
