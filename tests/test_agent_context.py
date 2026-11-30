@@ -480,6 +480,7 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
     memory = MemoryStore(state)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     memory.record(MemoryRecord.create(
 =======
     memory._save_record(MemoryRecord.create(
@@ -487,6 +488,9 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
 =======
     memory._save_record(MemoryRecord.create(
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    memory._save_record(MemoryRecord.create(
+>>>>>>> codex/pr9-v4-completion
         kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="old_projection",
         value="stale SQLite answer", provenance={"repository_id": project_id},
     ))
@@ -501,9 +505,12 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 def test_canonical_memory_context_respects_task_and_branch_scopes(tmp_path: Path):
     from local_ai_hub.agent_context import _canonical_project_memory_records
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
@@ -699,9 +706,12 @@ def test_confirmed_task_memory_publishes_to_git_and_is_readable_without_local_pr
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 def test_memory_provider_failure_degrades_to_state_context_with_warning(tmp_path: Path):
     state_store = AgentStateStore(tmp_path / "state.sqlite3")
 

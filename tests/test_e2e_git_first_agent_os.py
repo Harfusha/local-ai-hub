@@ -79,6 +79,7 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     i = build_project_incident_record(store_a, {
         "incident_id": "inc-shared-fix",
         "operation_class": "agent",
@@ -92,6 +93,8 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     incident_store_a = IncidentStore(AgentStateStore(tmp_path / "incident-state-a" / "agent_state.sqlite"))
     incident = incident_store_a.capture(ToolOutcome(
         tool_name="agent", command="write project file", error="PermissionError: permission denied",
@@ -104,9 +107,12 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
         root=str(repo_a),
     )
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
     subprocess.run(["git", "-C", str(repo_a), "add", ".local-ai-hub/project.json",
                     ".local-ai-hub/.gitignore", ".local-ai-hub/agent-os"], check=True, timeout=15)
@@ -447,9 +453,13 @@ def test_e2e_ups_01_real_clone_shares_business_records_plans_findings_and_tasks(
 
 def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and_incidents(tmp_path: Path):
 <<<<<<< HEAD
+<<<<<<< HEAD
     from local_ai_hub.agent_context import ContextCompiler, ContextRequest, _canonical_project_memory_records
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    from local_ai_hub.agent_context import ContextCompiler, ContextRequest, _canonical_project_memory_records
+>>>>>>> codex/pr9-v4-completion
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_identity import AgentScope
     from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
@@ -520,10 +530,16 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
     subprocess.run(["git", "clone", "--quiet", str(repo_a), str(repo_b)], check=True, timeout=15)
     state_b = AgentStateStore(tmp_path / "developer-b-state" / "agent_state.sqlite")
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+    projection = rebuild_agent_state_projection(repo_b, state_b.db_path.parent)
+    assert projection["success"] is True
+>>>>>>> codex/pr9-v4-completion
     projected_memory = MemoryStore(state_b)
     assert projected_memory.find(
         root=str(repo_b), task_id=task_id, key="billing.payment_state", semantic=False,
     ) == []
+<<<<<<< HEAD
     canonical_records = list_project_memory(repo_b)
     canonical_payment = next(
         item for item in canonical_records
@@ -593,6 +609,8 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
         canonical_payment["id"], AgentScope.TASK, approver="human",
         root=str(repo_b), task_id=task_id,
     )
+=======
+>>>>>>> codex/pr9-v4-completion
     canonical_memory = _canonical_project_memory_records(ContextRequest(
         root=str(repo_b), repository_id=project_id, coordination_id=project_id, task_id=task_id,
         include_kinds=("decision", "negative_knowledge"),
@@ -608,6 +626,7 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
     incidents_b = IncidentStore(state_b).list_incidents(root=str(repo_b))
     assert len(incidents_b) == 1
     assert incidents_b[0].fingerprint.signature_hash == captured.fingerprint.signature_hash
+<<<<<<< HEAD
     (repo_b / "billing.py").write_text("PAYMENT_STATE_REQUIRED = False\n", encoding="utf-8")
     assert MemoryStore(AgentStateStore(state_c / "agent_state.sqlite")).get(
         canonical_payment["id"], root=str(repo_b), repository_id=project_id, task_id=task_id,
@@ -628,6 +647,8 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
     assert len(incidents_b) == 1
     assert incidents_b[0].fingerprint.signature_hash == captured.fingerprint.signature_hash
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_e2e_ups_13_offline_clones_publish_and_later_detect_competing_attempts(tmp_path: Path):

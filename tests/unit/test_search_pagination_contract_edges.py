@@ -444,9 +444,13 @@ def test_http_code_index_route_returns_bounded_400_for_upper_bound(
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_repo_code_index_1"})
 <<<<<<< HEAD
+<<<<<<< HEAD
     monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_repository_analysis")
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_repository_analysis")
+>>>>>>> codex/pr9-v4-completion
 
     handler = object.__new__(http_server.Handler)
     handler.path = "/api/repo/code-index"

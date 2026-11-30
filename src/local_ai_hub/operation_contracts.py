@@ -14,6 +14,7 @@ from .automation import AUTOMATION_REQUEST_SCHEMA
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
 =======
 from .context_phases import CONTEXT_PHASES
@@ -24,6 +25,9 @@ SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "rele
 =======
 REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
+>>>>>>> codex/pr9-v4-completion
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
@@ -514,6 +518,7 @@ _ACTION_SCOPED_FIELDS = {
     "local_ai_coord": {
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "expected_binding": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_root": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_criteria": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
@@ -524,6 +529,9 @@ _ACTION_SCOPED_FIELDS = {
 =======
         "contract": frozenset({"task_create", "task_update"}),
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        "contract": frozenset({"task_create", "task_update"}),
+>>>>>>> codex/pr9-v4-completion
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -2231,6 +2239,7 @@ def _cached_operation_parameters_schema(
     if tool == "local_ai_repo":
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         properties["phase"] = {"type": "string", "enum": list(REPO_PHASES)}
 =======
         properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
@@ -2238,6 +2247,9 @@ def _cached_operation_parameters_schema(
 =======
         properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
+>>>>>>> codex/pr9-v4-completion
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
         properties["steps"] = {
@@ -2399,6 +2411,7 @@ def _cached_operation_parameters_schema(
         })
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     if tool == "local_ai_repo" and "context" in available_actions:
 <<<<<<< HEAD
 =======
@@ -2416,6 +2429,20 @@ def _cached_operation_parameters_schema(
         ))
 =======
     if tool == "local_ai_repo" and "context" in available_actions:
+=======
+    if tool == "local_ai_repo" and "context" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {
+                    selector_field: {"const": "context"},
+                    "guarded": {"const": True},
+                },
+                "required": [selector_field, "guarded"],
+            },
+            "then": {"required": ["task_id"]},
+        })
+    if tool == "local_ai_artifact":
+>>>>>>> codex/pr9-v4-completion
         parameters.setdefault("allOf", []).append({
             "if": {
                 "properties": {
@@ -2452,7 +2479,10 @@ def _cached_operation_parameters_schema(
 =======
             "then": {
                 "properties": {"max_chars": {"minimum": 0}},
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
             },
             "then": {"required": ["task_id"]},
         })
@@ -2673,10 +2703,14 @@ def validate_operation_arguments(
     response_limit = arguments.get("max_response_tokens")
     if type(response_limit) is int and response_limit < 128:
 <<<<<<< HEAD
+<<<<<<< HEAD
         return "max_response_tokens must be at least 128 when provided"
 =======
         return f"max_response_tokens must be >= 128 for action='{action}'"
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        return "max_response_tokens must be at least 128 when provided"
+>>>>>>> codex/pr9-v4-completion
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 
@@ -2854,6 +2888,7 @@ def validate_operation_arguments(
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
 <<<<<<< HEAD
+<<<<<<< HEAD
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
 <<<<<<< HEAD
             return "max_chars must be an integer from 512 to 12000 for action='source'"
@@ -2868,6 +2903,10 @@ def validate_operation_arguments(
 =======
             return "max_chars must be between 512 and 12000 for action='source'"
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
+            return "max_chars must be a non-negative integer for action='source'"
+>>>>>>> codex/pr9-v4-completion
     if tool == "local_ai_coord" and action == "task_create":
         task_contract = arguments.get("contract")
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
@@ -2877,13 +2916,19 @@ def validate_operation_arguments(
                 or any(not isinstance(item, str) or not item.strip() for item in criteria)):
             return "task_create requires at least one non-empty acceptance criterion"
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     if tool == "local_ai_repo" and action == "context" and arguments.get("guarded") is True:
         task_id = arguments.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             return "guarded context requires a non-empty task_id"
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]

@@ -606,11 +606,16 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     control.mkdir()
     (control / ".gitignore").write_text("local/\n", encoding="utf-8")
 <<<<<<< HEAD
+<<<<<<< HEAD
     target = control / "local" / "rollback-target.txt"
     target.parent.mkdir(parents=True)
 =======
     target = tmp_path / "rollback-target.txt"
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    target = control / "local" / "rollback-target.txt"
+    target.parent.mkdir(parents=True)
+>>>>>>> codex/pr9-v4-completion
     target.write_text("baseline", encoding="utf-8")
     subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], check=True, timeout=15)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c",
@@ -636,6 +641,7 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(
             goal="exercise rollback",
             acceptance_criteria=("rollback",),
@@ -649,6 +655,9 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
 =======
         GoalContract(goal="exercise rollback", acceptance_criteria=("restore the baseline",)),
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        GoalContract(goal="exercise rollback", acceptance_criteria=("restore the baseline",)),
+>>>>>>> codex/pr9-v4-completion
         ScopeContext(
             repository_id=mcp_server.canonical_workspace_id(str(tmp_path.resolve())),
             task_id=task_id,

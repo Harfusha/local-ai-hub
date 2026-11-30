@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events"
 import test from "node:test"
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 =======
 import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
@@ -10,6 +11,9 @@ import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactiv
 =======
 import { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, selectHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 >>>>>>> origin/feat/git-change-intelligence
+=======
+import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+>>>>>>> codex/pr9-v4-completion
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -30,6 +34,7 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 test("OpenCode adds the canonical root to explicit Hub model requests", async () => {
   const request = new Request("http://127.0.0.1:11435/api/chat/completions", {
     method: "POST", headers: { "content-type": "application/json" },
@@ -44,11 +49,15 @@ test("OpenCode adds the canonical root to the Hub auto-model request", async () 
 =======
 test("OpenCode adds the canonical root only to the Hub auto-model request", async () => {
 >>>>>>> origin/feat/native-desktop-hub
+=======
+test("OpenCode adds the canonical root only to the Hub auto-model request", async () => {
+>>>>>>> codex/pr9-v4-completion
   const request = new Request("http://127.0.0.1:11435/api/chat/completions", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "auto", messages: [] }),
   })
   const event = { model: { id: "auto", providerID: "local-ai-hub" }, request }
+<<<<<<< HEAD
 <<<<<<< HEAD
   assert.equal(await routeHubModelRequest(event, "C:\\repo", "http://127.0.0.1:11435"), true)
   assert.deepEqual(await event.request.json(), { model: "auto", messages: [], root: "C:\\repo" })
@@ -56,17 +65,23 @@ test("OpenCode adds the canonical root only to the Hub auto-model request", asyn
 
 test("OpenCode rejects conflicting roots and non-JSON Hub requests", async () => {
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
   assert.equal(await routeHubAutoModelRequest(event, "C:\\repo", "http://127.0.0.1:11435"), true)
   assert.deepEqual(await event.request.json(), { model: "auto", messages: [], root: "C:\\repo" })
   assert.equal(await routeHubAutoModelRequest({ model: { id: "gemma4:12b", providerID: "local-ai-hub" }, request }, "C:\\repo", "http://127.0.0.1:11435"), false)
 })
 
 test("OpenCode rejects conflicting roots and non-JSON Hub auto requests", async () => {
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
   const request = (body, contentType = "application/json") => new Request("http://127.0.0.1:11435/api/chat/completions", {
     method: "POST", headers: { "content-type": contentType }, body,
   })
   const event = body => ({ model: { id: "auto", providerID: "local-ai-hub" }, request: body })
+<<<<<<< HEAD
 <<<<<<< HEAD
   await assert.rejects(routeHubModelRequest(event(request(JSON.stringify({ model: "auto", root: "C:\\other" }))), "C:\\repo", "http://127.0.0.1:11435"), /different repository root/)
   await assert.rejects(routeHubModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
@@ -85,6 +100,11 @@ test("OpenCode rejects a Hub request model that differs from the selected model"
   await assert.rejects(routeHubAutoModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
   await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), "C:\\repo", "http://localhost:11435"), /IPv4 loopback origin/)
 >>>>>>> origin/feat/native-desktop-hub
+=======
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto", root: "C:\\other" }))), "C:\\repo", "http://127.0.0.1:11435"), /different repository root/)
+  await assert.rejects(routeHubAutoModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), "C:\\repo", "http://localhost:11435"), /IPv4 loopback origin/)
+>>>>>>> codex/pr9-v4-completion
 })
 
 test("OpenCode scopes the routing hook to its Hub provider and disposes it", async () => {
@@ -141,8 +161,11 @@ test("managed OpenCode context hook gives accurate static guidance without proje
   assert.equal(event.system.some(part => part.text.includes("Laya")), false)
 })
 
+<<<<<<< HEAD
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
 test("managed MCP pipe retries pre-connect pipe races, then completes one authenticated request", async () => {
   const secret = "ab".repeat(32)
   const server = {

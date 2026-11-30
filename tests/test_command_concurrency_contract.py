@@ -683,6 +683,15 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch, s
         def readline(self, size=-1):
             return self._read(self._stream.readline, size)
 
+        def read(self, size=-1):
+            return self._read(self._stream.read, size)
+
+        def read1(self, size=-1):
+            return self._read(self._stream.read1, size)
+
+        def readline(self, size=-1):
+            return self._read(self._stream.readline, size)
+
         @property
         def closed(self):
             return self._stream.closed
@@ -691,15 +700,21 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch, s
             self._stream.close()
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     def popen_with_pipe_read_error(argv, **kwargs):
         assert argv[1:] == ["-m", "pytest", "-q"]
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
     def popen_with_stdout_read_error(*args, **kwargs):
         requested = args[0] if args else kwargs.get("args", "")
         requested_text = " ".join(requested) if isinstance(requested, (list, tuple)) else str(requested)
         if "pytest" not in requested_text:
             return real_popen(*args, **kwargs)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         process = real_popen([sys.executable, str(script_path)], **kwargs)
         spawned_pids.append(process.pid)
         stream = getattr(process, stream_name)

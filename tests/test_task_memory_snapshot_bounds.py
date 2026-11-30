@@ -19,16 +19,22 @@ from local_ai_hub.agent_memory import MemoryStatus
 from local_ai_hub.agent_memory import MemoryStore
 from local_ai_hub.agent_context import ContextCompiler
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_incidents import build_project_incident_record
 from local_ai_hub.repo_project_memory import build_project_memory_record
 import local_ai_hub.repo_project_incidents as repo_project_incidents
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
 from local_ai_hub.token_accounting import json_tokens
 
 
@@ -94,6 +100,7 @@ def setup(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
     project_dir = root / ".local-ai-hub"
     (project_dir / "agent-os" / "memory").mkdir(parents=True)
     (project_dir / "agent-os" / "incidents").mkdir(parents=True)
@@ -102,12 +109,17 @@ def setup(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
     control = root / ".local-ai-hub"
     (control / "agent-os" / "incidents").mkdir(parents=True)
     (control / "project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
     }), encoding="utf-8")
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     tasks = TaskStore(AgentStateStore(tmp_path / "state.sqlite3"))
     memory = Memory(root)
     compiler = Compiler(memory)
@@ -262,10 +274,14 @@ def test_metadata_heavy_snapshot_budget_counts_entire_serialized_envelope(setup)
     snapshot = lookup_after_bounded_deadline(setup)
     assert json_tokens(snapshot) <= 512
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert snapshot["items"], repr(snapshot)
 =======
     assert snapshot["items"], snapshot.get("warnings")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert snapshot["items"], snapshot.get("warnings")
+>>>>>>> codex/pr9-v4-completion
     item = snapshot["items"][0]
     assert item["id"] == record.record_id
     assert item["scope_id"] == record.scope_id
@@ -300,7 +316,10 @@ def test_negative_knowledge_preserves_version_expiry_and_skips_invalid_expired(s
     publish_incident(root, {"incident_id": "fresh", **base, "expires_at": expiry})
     publish_incident(root, {"incident_id": "expired", **base, "expires_at": time.time() - 1})
     snapshot = lookup_after_bounded_deadline(setup)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     assert [item["id"] for item in snapshot["items"]] == ["fresh"]
     assert snapshot["items"][0]["version"] == "rev-7"
     assert json_tokens(snapshot) <= 512
@@ -383,6 +402,7 @@ def test_task_creation_continues_when_real_backend_is_blocked(setup, monkeypatch
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             GoalContract(goal="use verified fact", acceptance_criteria=("verified memory context",)),
             context, task_id="snapshot-task", repo_root=str(root),
 =======
@@ -400,11 +420,16 @@ def test_task_creation_continues_when_real_backend_is_blocked(setup, monkeypatch
         )
         # The lookup owns the one-second deadline. Durable SQLite commits run
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
             GoalContract(goal="use verified fact", acceptance_criteria=("tests",)),
             context, task_id="snapshot-task", repo_root=str(root),
         )
         # The lookup owns the bounded deadline. Durable SQLite commits run
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         # afterwards and must not be mistaken for a blocked memory backend.
         assert timings["memory_lookup_seconds"] < 1.2, timings
         assert timings["backend_entered_before_lookup_return"], timings
@@ -450,6 +475,7 @@ def test_deadline_covers_relevance_guard_entry_without_late_compile(setup, monke
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_negative_snapshot_uses_full_canonical_incident_record(setup, monkeypatch):
     _, memory, _, _, _, _ = setup
     memory.records = []
@@ -460,6 +486,8 @@ def test_negative_snapshot_uses_full_canonical_incident_record(setup, monkeypatc
     }])
     snapshot = lookup(setup)
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
 def test_negative_incident_context_preserves_canonical_revision_and_expiry(setup):
     _, memory, _, _, root, _ = setup
     memory.records = []
@@ -471,13 +499,17 @@ def test_negative_incident_context_preserves_canonical_revision_and_expiry(setup
         "expires_at": expiry,
     })
     snapshot = lookup_after_bounded_deadline(setup)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     assert snapshot["items"][0]["version"] == "rev-9"
 
 
 def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_conventions(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
+<<<<<<< HEAD
 <<<<<<< HEAD
     project_dir = root / ".local-ai-hub"
     (project_dir / "agent-os" / "memory").mkdir(parents=True)
@@ -486,12 +518,17 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
         encoding="utf-8",
     )
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
     control = root / ".local-ai-hub"
     (control / "agent-os" / "memory").mkdir(parents=True)
     (control / "project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
     }), encoding="utf-8")
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     state = AgentStateStore(tmp_path / "ranked-state.sqlite3")
     tasks = TaskStore(state)
     memory = MemoryStore(state)
@@ -499,6 +536,7 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler)
     repository_id = project_config.resolve_project_context(root, tmp_path).coordination_id
     assert repository_id
+<<<<<<< HEAD
 <<<<<<< HEAD
     wanted = build_project_memory_record(RepoKnowledgeStore(root), {
         "record_id": "mem-renderer-theme", "kind": "fact", "scope": "project",
@@ -532,6 +570,26 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     for index in range(25):
         publish_memory(f"mem-rule-{index:02d}", "rule", f"rule{index}", "Keep files immutable")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    store = RepoKnowledgeStore(root)
+
+    def publish_memory(record_id, kind, key, value):
+        record = build_project_memory_record(store, {
+            "record_id": record_id, "kind": kind, "scope": "project", "key": key,
+            "value": value, "confidence": 1.0, "source": "user",
+        })
+        (control / "agent-os" / "memory" / f"{record_id}.json").write_text(
+            json.dumps(record, ensure_ascii=False), encoding="utf-8",
+        )
+        return record_id
+
+    wanted_id = publish_memory(
+        "mem-renderer-theme-cache", "fact", "renderer theme cache invalidation",
+        "Renderer theme cache invalidation uses the theme revision",
+    )
+    for index in range(25):
+        publish_memory(f"mem-rule-{index:02d}", "rule", f"rule{index}", "Keep files immutable")
+>>>>>>> codex/pr9-v4-completion
     compiled_ids = []
     compile_context = compiler.compile
 
@@ -544,6 +602,7 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
+<<<<<<< HEAD
 <<<<<<< HEAD
             GoalContract(
                 goal="Fix renderer theme cache invalidation",
@@ -583,6 +642,22 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
         snapshot = resumed.checkpoint.state_data["memory_context"]
         assert snapshot["items"][0]["id"] == wanted_id
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            GoalContract(goal="Fix renderer theme cache invalidation", acceptance_criteria=("Keep ranking stable",)),
+            ScopeContext(repository_id=repository_id, task_id="ranked-snapshot"),
+            task_id="ranked-snapshot", repo_root=str(root),
+        )
+        task = task_after_bounded_deadline(tasks, task)
+        assert wanted_id in compiled_ids[-1]
+        created_snapshot = task.checkpoint.state_data["memory_context"]
+        assert created_snapshot["items"][0]["id"] == wanted_id
+        assert json_tokens(created_snapshot) <= 512
+        resumed = tasks.resume(task.task_id, actor="user", idempotency_key="ranked-resume")
+        resumed = task_after_bounded_deadline(tasks, resumed)
+        assert wanted_id in compiled_ids[-1]
+        snapshot = resumed.checkpoint.state_data["memory_context"]
+        assert snapshot["items"][0]["id"] == wanted_id
+>>>>>>> codex/pr9-v4-completion
         assert json_tokens(snapshot) <= 512
     finally:
         trace_context.reset_context(token)

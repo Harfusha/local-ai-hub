@@ -782,6 +782,7 @@ class ManagedAppContainerProcessSession:
         if self.stage_cleanup_confirmed:
             self._remove_session_descriptors()
 <<<<<<< HEAD
+<<<<<<< HEAD
             if remove_stage and not preserve_recovery:
                 self.stage_cleanup_confirmed = self._remove_session_stage(remove=True)
         if preserve_recovery:
@@ -794,5 +795,9 @@ class ManagedAppContainerProcessSession:
             if remove_stage:
                 self.stage_cleanup_confirmed = self._remove_session_stage(remove=True)
 >>>>>>> origin/feat/native-desktop-hub
+=======
+            if remove_stage:
+                self.stage_cleanup_confirmed = self._remove_session_stage(remove=True)
+>>>>>>> codex/pr9-v4-completion
         self.profile.close()
         self.state = "closed"

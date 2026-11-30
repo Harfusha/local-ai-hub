@@ -23,6 +23,7 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
         assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
         assert "current `tools/list` schema is authoritative for tool availability" in skill
         assert "Laya does not fetch evidence or grant permissions" in skill
+        assert "plan_adopt_legacy_board" not in skill
 
 
 def test_provider_skills_do_not_advertise_retired_legacy_board_import():

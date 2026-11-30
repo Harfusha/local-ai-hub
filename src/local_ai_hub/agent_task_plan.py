@@ -541,19 +541,6 @@ class TaskPlanSyncMixin:
 
         def _do_commit(con: sqlite3.Connection) -> tuple[TaskState, list[AgentEvent]]:
             published.clear()
-            if canonical_project_root:
-                ownership_db = Path(self.state_store.db_path).parent / "agent_project_projection.sqlite"
-                attached = {str(row[1]) for row in con.execute("PRAGMA database_list")}
-                if "project_projection_meta" not in attached:
-                    con.execute("ATTACH DATABASE ? AS project_projection_meta", (str(ownership_db),))
-                con.execute(
-                    """CREATE TABLE IF NOT EXISTS project_projection_meta.records (
-                        repo_root TEXT NOT NULL,
-                        record_kind TEXT NOT NULL,
-                        record_id TEXT NOT NULL,
-                        PRIMARY KEY (repo_root, record_kind, record_id)
-                    )"""
-                )
             with write_transaction(
                 con, max_duration_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS,
                 rollback_label="Agent task create"
@@ -569,19 +556,26 @@ class TaskPlanSyncMixin:
                 if existing:
                     existing_event = AgentEvent.from_row(existing)
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
                     if (existing_event.kind != event.kind
                             or not _same_task_create_request(
                                 dict(existing_event.payload), dict(event.payload)
                             )):
+<<<<<<< HEAD
 =======
                     if existing_event.kind != event.kind or dict(existing_event.payload) != dict(event.payload):
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
                         if canonical_project_root:
                             current = con.execute(
                                 "SELECT * FROM agent_tasks_projection WHERE task_id = ?",
                                 (state.task_id,),
                             ).fetchone()
                             owner = con.execute(
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
                                 "SELECT 1 FROM project_projection_meta.records "
@@ -594,12 +588,19 @@ class TaskPlanSyncMixin:
                             if (current and owner
                                     and self._row_to_state(current).contract.to_dict() == state.contract.to_dict()):
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
                                 "SELECT 1 FROM agent_project_projection_records "
                                 "WHERE repo_root = ? AND record_kind = 'task' AND record_id = ?",
                                 (canonical_project_root, state.task_id),
                             ).fetchone()
+<<<<<<< HEAD
                             if current and owner and self._row_to_state(current).contract.to_dict() == state.contract.to_dict():
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                            if (current and owner
+                                    and self._row_to_state(current).contract.to_dict() == state.contract.to_dict()):
+>>>>>>> codex/pr9-v4-completion
                                 return self._row_to_state(current), []
                         raise TaskIdempotencyConflictError(
                             "task create idempotency key conflicts with a different event"
@@ -613,6 +614,7 @@ class TaskPlanSyncMixin:
                             con.execute(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                                 "INSERT OR IGNORE INTO project_projection_meta.records "
 =======
                                 "INSERT OR IGNORE INTO agent_project_projection_records "
@@ -620,6 +622,9 @@ class TaskPlanSyncMixin:
 =======
                                 "INSERT OR IGNORE INTO agent_project_projection_records "
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                                "INSERT OR IGNORE INTO agent_project_projection_records "
+>>>>>>> codex/pr9-v4-completion
                                 "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                                 (canonical_project_root, state.task_id),
                             )
@@ -654,6 +659,7 @@ class TaskPlanSyncMixin:
                     con.execute(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                         "INSERT OR IGNORE INTO project_projection_meta.records "
 =======
                         "INSERT OR IGNORE INTO agent_project_projection_records "
@@ -661,6 +667,9 @@ class TaskPlanSyncMixin:
 =======
                         "INSERT OR IGNORE INTO agent_project_projection_records "
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                        "INSERT OR IGNORE INTO agent_project_projection_records "
+>>>>>>> codex/pr9-v4-completion
                         "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                         (canonical_project_root, state.task_id),
                     )
@@ -699,6 +708,7 @@ class TaskPlanSyncMixin:
         allow_server_work_update: bool = False,
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         expected_revision: float | None = None,
 =======
         allow_server_execution_update: bool = False,
@@ -707,6 +717,9 @@ class TaskPlanSyncMixin:
 =======
         expected_revision: float | None = None,
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        expected_revision: float | None = None,
+>>>>>>> codex/pr9-v4-completion
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         if updated.updated_at <= current.updated_at:
@@ -870,10 +883,13 @@ class TaskPlanSyncMixin:
                 raise ConcurrentTaskUpdateError(f"Task {current.task_id} changed during transition; reload and retry")
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             self._publish_project_task_update(current, updated, event, root)
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
             replayed_event = (
                 self.state_store.event_by_idempotency_key(event.stream_id, event.idempotency_key)
                 if event.idempotency_key else None
@@ -885,9 +901,12 @@ class TaskPlanSyncMixin:
                     )
                 self._publish_project_task_update(current, updated, event, root)
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():
                 raise ValueError("checkpoint recovery binding is unavailable")
@@ -949,6 +968,7 @@ class TaskPlanSyncMixin:
         """CAS-publish shared task progress before updating its SQLite projection."""
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         project_dir = Path(root) / ".local-ai-hub"
         if not project_dir.exists():
             return
@@ -957,16 +977,20 @@ class TaskPlanSyncMixin:
             raise ValueError("A stable project identity must be bootstrapped before updating a project task")
 
         from .repo_knowledge import RepoKnowledgeStore
+=======
+>>>>>>> codex/pr9-v4-completion
         from .repo_plan.schema_validation import RepoPlanConflictError
-        from .repo_project_tasks import build_project_task_record, validate_project_task_payload
+        from .repo_project_tasks import (
+            build_historical_verification, build_project_task_record, validate_project_task_payload,
+        )
+        from .agent_task_core import _shared_project_task_store
 
-        store = RepoKnowledgeStore(root)
+        store = _shared_project_task_store(root)
         manifest, _ = store.manifest()
-        if manifest["mode"] != "shared":
-            return
         scope = current.checkpoint.state_data.get("_agent_task_scope", {})
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")
+<<<<<<< HEAD
 =======
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import (
@@ -994,6 +1018,13 @@ class TaskPlanSyncMixin:
         if scope.get("snapshot_id") != repository_snapshot_id(root):
             raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        from .project_identity import repository_snapshot_id
+
+        source_snapshot_id = repository_snapshot_id(root)
+        if scope.get("snapshot_id") != source_snapshot_id:
+            raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
+>>>>>>> codex/pr9-v4-completion
 
         try:
             existing = store.get("task", current.task_id, verify_sources=False)
@@ -1008,6 +1039,7 @@ class TaskPlanSyncMixin:
         def durable_projection(state: TaskState) -> dict[str, Any]:
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             candidate = build_project_task_record(store, {
 =======
             task_data: dict[str, Any] = {
@@ -1015,14 +1047,20 @@ class TaskPlanSyncMixin:
 =======
             candidate = build_project_task_record(store, {
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+            task_data: dict[str, Any] = {
+>>>>>>> codex/pr9-v4-completion
                 "task_id": state.task_id,
                 "status": state.status.value,
                 "contract": state.contract.to_dict(),
                 "checkpoint": state.checkpoint.to_dict(),
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             })
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
             }
             if (
                 state.status is TaskStatus.COMPLETED
@@ -1036,15 +1074,19 @@ class TaskPlanSyncMixin:
                     task_data, export.get("receipts", []), source_snapshot_id=source_snapshot_id,
                 )
             candidate = build_project_task_record(store, task_data)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
             })
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
             return candidate["payload"]
 
         current_payload = durable_projection(current)
         updated_payload = durable_projection(updated)
         actual_payload = existing_record.get("payload", {})
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
         durable_fields = ("task_id", "status", "contract", "checkpoint")
@@ -1054,6 +1096,9 @@ class TaskPlanSyncMixin:
 =======
         durable_fields = ("task_id", "status", "contract", "checkpoint")
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
+>>>>>>> codex/pr9-v4-completion
 
         def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
             return all(payload.get(key) == expected.get(key) for key in durable_fields)

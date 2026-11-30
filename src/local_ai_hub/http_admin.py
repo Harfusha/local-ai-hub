@@ -446,6 +446,7 @@ class HTTPAdminMixin:
                 active_tasks = [getattr(t, "task_id", "") for t in scoped_tasks if getattr(t, "status", None) == services_module.TaskStatus.ACTIVE]
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 scoped_incidents = read_agent_detail(
 =======
                 incidents = read_agent_detail(
@@ -453,15 +454,21 @@ class HTTPAdminMixin:
 =======
                 incidents = read_agent_detail(
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                incidents = read_agent_detail(
+>>>>>>> codex/pr9-v4-completion
                     "incidents",
                     lambda: services_module.APP.agent_incidents.list_incidents(root=scoped_root),
                     [],
                 ) if getattr(services_module.APP, "agent_incidents", None) else []
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
                 repository_key = services_module._incident_scope_key("repository", scoped_root)
                 scoped_incidents = [
                     incident for incident in incidents

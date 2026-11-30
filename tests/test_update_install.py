@@ -261,18 +261,24 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     (state / "service.managed").touch()
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     (state / "agent_state.sqlite").touch()
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
         con.execute("CREATE TABLE legacy_state (value TEXT NOT NULL)")
         con.execute("INSERT INTO legacy_state VALUES ('preserve')")
         con.commit()
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     write_state_version(state, version=1)
     config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
     fingerprint = update_install.rag_index_fingerprint(config)
@@ -299,6 +305,8 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     def migrate_project_state(state_dir, repo_root):
         project_migrations.append((state_dir, repo_root))
         events.append("project-state-migration")
+        with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+            assert con.execute("SELECT value FROM legacy_state").fetchone() == ("preserve",)
         return real_project_migration(state_dir, repo_root)
 >>>>>>> origin/feat/native-desktop-hub
 =======

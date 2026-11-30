@@ -70,6 +70,7 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 @pytest.mark.parametrize("budget", [0, 64])
 def test_registered_tool_rejects_explicit_small_response_budget_before_http(monkeypatch, budget):
     _use_active_operational_mode(monkeypatch)
@@ -96,6 +97,10 @@ def test_context_accepts_common_phase_aliases():
 def test_context_accepts_common_phase_aliases():
     for phase in ("plan", "planning", "discover", "discovery", "edit",
 >>>>>>> origin/feat/native-desktop-hub
+=======
+def test_context_accepts_common_phase_aliases():
+    for phase in ("plan", "planning", "discover", "discovery", "edit",
+>>>>>>> codex/pr9-v4-completion
                   "implementation", "review", "test", "testing", "handoff"):
         assert validate_operation_arguments(
             "local_ai_repo", "context", {"query": "Widget", "phase": phase},
@@ -106,6 +111,7 @@ def test_context_accepts_common_phase_aliases():
     error = validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
     )
+<<<<<<< HEAD
 <<<<<<< HEAD
     assert error is not None and "must be one of empty string, plan, planning" in error
     assert "must be one of" in error
@@ -131,11 +137,18 @@ def test_context_dispatch_accepts_empty_phase_as_unspecified(monkeypatch, tmp_pa
     assert "phase" not in captured["payload"]
 =======
     assert error is not None and "must be one of plan, planning" in error
+=======
+    assert error is not None and "must be one of plan, planning" in error
+    assert "must be one of ," not in error
+>>>>>>> codex/pr9-v4-completion
     empty_phase_error = validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": ""},
     )
     assert empty_phase_error == error
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
@@ -163,18 +176,27 @@ def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypat
 
 def test_task_create_requires_canonical_contract():
     assert validate_operation_arguments(
+<<<<<<< HEAD
         "local_ai_coord", "task_create", {"root": "C:/repo", "contract": {"goal": "Fix agent responses"}},
+=======
+        "local_ai_coord", "task_create", {"root": "C:/repo", "contract": {
+            "goal": "Fix agent responses", "acceptance_criteria": ["Fix the contract behavior"],
+        }},
+>>>>>>> codex/pr9-v4-completion
     ) is None
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/repo", field: "Fix agent responses"},
         ) is not None
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert validate_operation_arguments(
         "local_ai_coord", "task_create", {"root": "C:/repo", "objective": "Fix agent responses"},
     ) == "task_create does not accept objective; use contract.goal"
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_registered_task_create_contract_passes_public_mcp_dispatch(monkeypatch, tmp_path):
@@ -221,6 +243,7 @@ def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypat
 
     assert result[1]["success"] is False
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert result[1]["error"] == "task_create does not accept objective; use contract.goal"
     assert called is False
 
@@ -228,12 +251,17 @@ def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypat
 @pytest.mark.parametrize(("phase", "normalized"), [("planning", "plan"), ("", None)])
 def test_registered_context_phase_passes_public_mcp_dispatch(monkeypatch, tmp_path, phase, normalized):
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
     assert "unexpected argument" in result[1]["error"]
     assert called is False
 
 
 def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, tmp_path):
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
     _use_active_operational_mode(monkeypatch)
     captured = {}
 
@@ -246,14 +274,19 @@ def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, 
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
     result = _call_tool("local_ai_repo", {
 <<<<<<< HEAD
+<<<<<<< HEAD
         "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": phase,
 =======
         "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "planning",
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "planning",
+>>>>>>> codex/pr9-v4-completion
     })
 
     assert result[1]["success"] is True, result[1]
     assert captured["url"] == "/api/context/pack"
+<<<<<<< HEAD
 <<<<<<< HEAD
     if normalized is None:
         assert "phase" not in captured["payload"]
@@ -262,6 +295,9 @@ def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, 
 =======
     assert captured["payload"]["phase"] == "plan"
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    assert captured["payload"]["phase"] == "plan"
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeypatch, tmp_path):
@@ -282,10 +318,14 @@ def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeyp
 
     assert result[1]["success"] is False
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert "must be one of empty string, plan, planning" in result[1]["error"]
 =======
     assert "must be one of plan, planning" in result[1]["error"]
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    assert "must be one of plan, planning" in result[1]["error"]
+>>>>>>> codex/pr9-v4-completion
     assert called is False
 
 
@@ -336,7 +376,11 @@ def test_task_create_direct_dispatch_requires_contract_goal(monkeypatch, tmp_pat
     )
 
     assert result["success"] is False
+<<<<<<< HEAD
     assert result["error"] == "task_create requires contract.goal"
+=======
+    assert result["error"] == "task_create requires a contract with a non-empty goal"
+>>>>>>> codex/pr9-v4-completion
     assert called is False
 
 

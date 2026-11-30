@@ -1,10 +1,13 @@
 # GOAL: Complete Git Change Intelligence & Commit Orchestration end-to-end
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 Execution map: [`../plans/2026-11-27-git-change-intelligence-completion.md`](../plans/2026-11-27-git-change-intelligence-completion.md). The Hub plan `.local-ai-hub/plans/plan_7022c137eeae.plan.json` remains the sole source of task state and completion evidence.
 
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
 ## 1. Zadání a pracovní prostředí
 
 Pracuj přímo v repozitáři:
@@ -1039,7 +1042,11 @@ Až bude práce skutečně dokončena, poskytni konkrétní závěrečný report
 - Potvrzení skutečného stavu masteru.
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 **Konečný cíl: plnohodnotná, bezpečná, efektivní, jednotná a produkčně použitelná Git Change Intelligence integrovaná do Local AI Hubu a masteru, bez legacy chování, bez zbytečné architektonické duplicity a bez nedokončených částí, které bylo možné implementovat a ověřit.**
 =======
 **Konečný cíl: plnohodnotná, bezpečná, efektivní, jednotná a produkčně použitelná Git Change Intelligence integrovaná do Local AI Hubu a masteru, bez legacy chování, bez zbytečné architektonické duplicity a bez nedokončených částí, které bylo možné implementovat a ověřit.**
 >>>>>>> origin/feat/git-change-intelligence
+=======
+**Konečný cíl: plnohodnotná, bezpečná, efektivní, jednotná a produkčně použitelná Git Change Intelligence integrovaná do Local AI Hubu a masteru, bez legacy chování, bez zbytečné architektonické duplicity a bez nedokončených částí, které bylo možné implementovat a ověřit.**
+>>>>>>> codex/pr9-v4-completion

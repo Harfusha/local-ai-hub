@@ -5,6 +5,7 @@ import json
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 import os
 =======
 >>>>>>> origin/feat/native-desktop-hub
@@ -19,6 +20,11 @@ import os
 from pathlib import Path
 import stat
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+import os
+from pathlib import Path
+import stat
+>>>>>>> codex/pr9-v4-completion
 import subprocess
 import uuid
 
@@ -144,14 +150,15 @@ def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
 =======
 >>>>>>> origin/feat/native-desktop-hub
 def repository_snapshot_id(repo_root: str | Path) -> str:
-    """Return a local fence identity for the current Git branch and HEAD."""
+    """Return a local fence identity for HEAD and dirty source content."""
     root = Path(repo_root).expanduser().resolve(strict=True)
     from .repo_knowledge import _git_checkout_generation
+    from .process_utils import clean_git_env, hidden_run_kwargs
+    from .repo_plan.schema_validation import RepoPlanValidationError
 
     generation = _git_checkout_generation(root)
-    # HEAD is the repository content snapshot. Branch and worktree paths are
-    # tracked separately for projection refresh and local ownership.
     revision = generation[2] if generation is not None else None
+<<<<<<< HEAD
     encoded = json.dumps(revision, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 =======
@@ -166,6 +173,8 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
 
     generation = _git_checkout_generation(root)
     revision = generation[2] if generation is not None else None
+=======
+>>>>>>> codex/pr9-v4-completion
     digest = hashlib.sha256(json.dumps(revision, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     if generation is None:
         return digest.hexdigest()
@@ -244,6 +253,9 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
             raise RepoPlanValidationError("Repository source changed during snapshot verification")
     return digest.hexdigest()
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion

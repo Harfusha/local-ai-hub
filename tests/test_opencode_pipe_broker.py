@@ -118,6 +118,7 @@ def test_hub_request_parser_rejects_chunked_and_ambiguous_http():
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_managed_mcp_pipe_supports_status_and_fixed_root_read_only_repo_status():
     calls = []
     repo_calls = []
@@ -127,10 +128,19 @@ def test_managed_mcp_pipe_supports_status_and_fixed_root_read_only_repo_status()
     repo_status = {"success": True, "branch": "master", "modified_count": 0}
 =======
 def test_managed_mcp_pipe_supports_initialize_tools_list_and_status_only():
+=======
+def test_managed_mcp_pipe_supports_status_and_fixed_root_read_only_repo_status():
+>>>>>>> codex/pr9-v4-completion
     calls = []
+    repo_calls = []
+    repository_root = r"C:\repo"
     session_state = {"initialized": False}
     status = {"success": True, "hub_online": True, "active_model": "qwen2.5-coder:7b"}
+<<<<<<< HEAD
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    repo_status = {"success": True, "branch": "master", "modified_count": 0}
+>>>>>>> codex/pr9-v4-completion
 
     initialize = dispatch_managed_mcp_request({
         "jsonrpc": "2.0",
@@ -142,6 +152,7 @@ def test_managed_mcp_pipe_supports_initialize_tools_list_and_status_only():
             "clientInfo": {"name": "opencode", "version": "2.2.5"},
         },
 <<<<<<< HEAD
+<<<<<<< HEAD
     }, lambda args: calls.append(args) or status, session_state=session_state,
         repo_status_handler=lambda root: repo_calls.append(root) or repo_status,
         repository_root=repository_root)
@@ -156,17 +167,31 @@ def test_managed_mcp_pipe_supports_initialize_tools_list_and_status_only():
         "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {},
     }, lambda args: calls.append(args) or status, session_state=session_state)
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    }, lambda args: calls.append(args) or status, session_state=session_state,
+        repo_status_handler=lambda root: repo_calls.append(root) or repo_status,
+        repository_root=repository_root)
+    catalog = dispatch_managed_mcp_request({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {},
+    }, lambda args: calls.append(args) or status, session_state=session_state,
+        repo_status_handler=lambda root: repo_calls.append(root) or repo_status,
+        repository_root=repository_root)
+>>>>>>> codex/pr9-v4-completion
     called = dispatch_managed_mcp_request({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "local_ai_status", "arguments": {"detail": "brief"}},
     }, lambda args: calls.append(args) or status, session_state=session_state)
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
     repo_called = dispatch_managed_mcp_request({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "local_ai_repo", "arguments": {"action": "git_status"}},
     }, lambda args: calls.append(args) or status, session_state=session_state,
         repo_status_handler=lambda root: repo_calls.append(root) or repo_status,
         repository_root=repository_root)
+<<<<<<< HEAD
 
     assert initialize["id"] == 1
     assert initialize["result"]["protocolVersion"] == "2025-03-26"
@@ -178,15 +203,22 @@ def test_managed_mcp_pipe_supports_initialize_tools_list_and_status_only():
     assert calls == [{"detail": "brief", "response_profile": "minimal"}]
     assert repo_calls == [repository_root]
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
 
     assert initialize["id"] == 1
     assert initialize["result"]["protocolVersion"] == "2025-03-26"
-    assert catalog["result"]["tools"] == [catalog["result"]["tools"][0]]
-    assert catalog["result"]["tools"][0]["name"] == "local_ai_status"
+    assert [tool["name"] for tool in catalog["result"]["tools"]] == ["local_ai_status", "local_ai_repo"]
     assert called["id"] == 3
     assert json.loads(called["result"]["content"][0]["text"]) == status
+    assert repo_called["id"] == 4
+    assert json.loads(repo_called["result"]["content"][0]["text"]) == repo_status
     assert calls == [{"detail": "brief", "response_profile": "minimal"}]
+<<<<<<< HEAD
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    assert repo_calls == [repository_root]
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_managed_mcp_pipe_rejects_unapproved_dispatch_and_bad_status_arguments():
@@ -197,12 +229,18 @@ def test_managed_mcp_pipe_rejects_unapproved_dispatch_and_bad_status_arguments()
         {"jsonrpc": "2.0", "id": 1, "method": "resources/list", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "local_ai_repo", "arguments": {}}},
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "local_ai_repo", "arguments": {"action": "search", "query": "secret"}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "local_ai_repo", "arguments": {"action": "git_status", "root": "C:\\other"}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "local_ai_status", "arguments": {"unknown": True}}},
 =======
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "local_ai_status", "arguments": {"unknown": True}}},
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "local_ai_repo", "arguments": {"action": "search", "query": "secret"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "local_ai_repo", "arguments": {"action": "git_status", "root": "C:\\other"}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "local_ai_status", "arguments": {"unknown": True}}},
+>>>>>>> codex/pr9-v4-completion
     ):
         response = dispatch_managed_mcp_request(request, status)
         assert "error" in response

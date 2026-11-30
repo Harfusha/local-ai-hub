@@ -499,6 +499,7 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         local_ai_coord(action="negative_knowledge_preview", record={
             "message": "bug in regex", "operation_class": "ValueError", "affected_paths": ["src/re.py"],
 =======
@@ -524,6 +525,18 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+        project_dir = tmp_path / ".local-ai-hub"
+        project_dir.mkdir()
+        (project_dir / "project.json").write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "shared",
+        }), encoding="utf-8")
+        local_ai_coord(action="negative_knowledge_preview", record={
+            "operation_class": "agent", "error_class": "ValueError",
+            "signature_hash": "0123456789abcdef", "resolved": False,
+            "redacted_message": "bug in regex", "affected_paths": ["src/re.py"],
+>>>>>>> codex/pr9-v4-completion
         }, root=str(tmp_path))
         assert preview_result["success"] is True
         assert mock_client.post.called
@@ -561,9 +574,12 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
         assert record["payload"]["operation_class"] == "agent"
         assert record["payload"]["affected_paths"] == ["src/re.py"]
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_task_compress_and_review_use_canonical_inputs():

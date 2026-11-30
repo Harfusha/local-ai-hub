@@ -5,11 +5,14 @@ import os
 import subprocess
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 import uuid
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 from dataclasses import replace
 from pathlib import Path
 
@@ -31,11 +34,14 @@ from local_ai_hub.operation_contracts import operation_parameters_schema, valida
 from local_ai_hub.repo_agent_state import ensure_agent_os_layout
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 @pytest.fixture
@@ -48,6 +54,7 @@ def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: st
         local = root / ".local-ai-hub"
         local.mkdir(parents=True, exist_ok=True)
         (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+<<<<<<< HEAD
 <<<<<<< HEAD
         subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(root), "config", "user.name", "Fixture"], check=True, capture_output=True)
@@ -70,6 +77,8 @@ def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: st
         if root is not None else "logical-repository"
     )
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
         (local / "project.json").write_text(json.dumps({
             "schema_version": 1,
             "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
@@ -81,7 +90,10 @@ def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: st
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
                        check=True, capture_output=True)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     task = store.create(
 <<<<<<< HEAD
         GoalContract(
@@ -245,6 +257,7 @@ def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
                    check=True, capture_output=True)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 
     fresh_state_dir = tmp_path / "fresh"
     fresh_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "agent_state.sqlite"))
@@ -256,6 +269,8 @@ def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     checkout = tmp_path / "fresh-checkout"
     subprocess.run(["git", "clone", "--quiet", str(root), str(checkout)], check=True, capture_output=True)
 
@@ -267,9 +282,12 @@ def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
                                 (checkout / ".local-ai-hub/agent-os").exists(),
                                 list((checkout / ".local-ai-hub/agent-os").rglob("*.json")))
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     assert loaded.task_id == active.task_id
     assert loaded.status is active.status
     assert (fresh_state_dir / "agent_state.sqlite").is_file()

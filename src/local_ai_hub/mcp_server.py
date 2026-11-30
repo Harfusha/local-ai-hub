@@ -1270,8 +1270,11 @@ __all__ = [
     '_specialized_note',
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     '_task_delivery_contract',
     '_task_delivery_contract_impl',
 =======

@@ -101,6 +101,7 @@ compression_fallback = "qwen2.5-coder:1.5b"
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 opencode = "gemma4:12b-128k"
 =======
 =======
@@ -110,6 +111,9 @@ opencode = ""
 =======
 opencode = "gemma4:12b-128k"
 >>>>>>> codex/pr9-v4-snapshot
+=======
+opencode = "gemma4:12b-128k"
+>>>>>>> codex/pr9-v4-completion
 vision = "qwen3-vl:4b"
 context_relevance_model = "qwen2.5-coder:3b"
 embedding = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"

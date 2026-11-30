@@ -121,10 +121,13 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
     result = 2
     cleanup_error = None
 <<<<<<< HEAD
+<<<<<<< HEAD
     workspace_conflicts = ()
     recovery_root = None
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
     try:
         session = session_factory(project)
         stage = session.stage
@@ -133,6 +136,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             hub_api_token=os.environ.get("LOCAL_AI_HUB_API_TOKEN"),
             repository_root=str(project),
         )
+<<<<<<< HEAD
 <<<<<<< HEAD
         status_results = []
         if getattr(args, "acceptance_smoke", False):
@@ -146,6 +150,8 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             session.pipe_listener.mcp_status_handler = capture_status
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
         bridge_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_client.cjs"
         bridge_copy = stage / "opencode_pipe_client.cjs"
         shutil.copy2(bridge_source, bridge_copy)
@@ -187,6 +193,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                     "package": "@opencode/ai/providers/openai-compatible",
                     "settings": {"baseURL": f"http://127.0.0.1:{bridge_port}/api"},
 <<<<<<< HEAD
+<<<<<<< HEAD
                     "headers": {
                         "X-LocalAI-Agent": "opencode",
                         "X-LocalAI-Cancel-On-Disconnect": "1",
@@ -194,6 +201,9 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
 =======
                     "headers": {"X-LocalAI-Agent": "opencode"},
 >>>>>>> origin/feat/native-desktop-hub
+=======
+                    "headers": {"X-LocalAI-Agent": "opencode"},
+>>>>>>> codex/pr9-v4-completion
                     "models": {
                         "managed": {
                             "name": f"Local AI Hub ({args.model})",
@@ -217,10 +227,13 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             }],
         }
 <<<<<<< HEAD
+<<<<<<< HEAD
         if getattr(args, "acceptance_smoke", False):
             config["compaction"] = {"buffer": 1024}
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
         config_path.write_text(json.dumps(config), encoding="utf-8")
         for name in ("xdg-config", "xdg-data", "xdg-cache", "xdg-state", "tmpdir"):
             (stage / name).mkdir(exist_ok=True)
@@ -252,6 +265,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
         child_pid = session.launch(str(staged_executable), command, opencode_environment)
         result = session.wait_child(child_pid, int(float(args.timeout_seconds) * 1000))
 <<<<<<< HEAD
+<<<<<<< HEAD
         transfer = getattr(session, "workspace_transfer_result", None)
         workspace_conflicts = tuple(getattr(transfer, "conflicts", ()))
         if workspace_conflicts:
@@ -268,6 +282,8 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 print(f"Acceptance smoke verified Hub status request {status_results[0]['request_id']}.")
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
     except TimeoutError:
         print("Managed OpenCode reached its timeout and the owned Job was cancelled.", file=sys.stderr)
         result = 124
@@ -278,6 +294,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
         if session is not None:
             try:
                 session.close()
+<<<<<<< HEAD
 <<<<<<< HEAD
                 descriptors_live = (
                     (session.stage / "opencode.json").exists()
@@ -302,6 +319,8 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 elif (session.state != "closed" or not session_released
                         or not getattr(session, "stage_cleanup_confirmed", not session.stage.exists())):
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
                 if (session.state != "closed" or session.secret or session.pipe_listener is not None
                         or session.pipe_thread is not None or session.processes or session.job_handle
                         or session.stage_handle is not None
@@ -309,7 +328,10 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                         or (session.stage / "opencode.json").exists()
                         or (getattr(session, "bridge_port_path", None) is not None
                             and session.bridge_port_path.exists())):
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
                     raise RuntimeError("managed session cleanup was not fully confirmed")
             except Exception as exc:
                 cleanup_error = exc
@@ -323,10 +345,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Experimental Hub-backed OpenCode launcher")
     parser.add_argument("--model", help="Explicit installed Ollama model")
 <<<<<<< HEAD
+<<<<<<< HEAD
     parser.add_argument("--context-tokens", type=int, default=32768,
                         help="OpenCode model context limit (default: 32768)")
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    parser.add_argument("--context-tokens", type=int, default=32768,
+                        help="OpenCode model context limit (default: 32768)")
+>>>>>>> codex/pr9-v4-completion
     parser.add_argument(
         "--diagnostics",
         action="store_true",
@@ -348,6 +375,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--executable", type=Path, help="Verified OpenCode 2.2.5 executable")
     parser.add_argument("--timeout-seconds", type=float, default=28_800)
 <<<<<<< HEAD
+<<<<<<< HEAD
     parser.add_argument("--hub-port", type=int, default=11435, help="Loopback Local AI Hub HTTP port")
     parser.add_argument("opencode_args", nargs=argparse.REMAINDER,
                         help="Optional OpenCode command and arguments after --")
@@ -362,20 +390,33 @@ def main(argv: list[str] | None = None) -> int:
                     "the managed launcher uses a named-pipe bridge"
                 ),
 =======
+=======
+    parser.add_argument("--hub-port", type=int, default=11435, help="Loopback Local AI Hub HTTP port")
+    parser.add_argument("opencode_args", nargs=argparse.REMAINDER,
+                        help="Optional OpenCode command and arguments after --")
+>>>>>>> codex/pr9-v4-completion
     args = parser.parse_args(argv)
     if args.diagnostics:
-        manifest_path = Path(__file__).resolve().parents[1] / "generated" / "opencode-mcp.json"
         report = {
             "generated_manifest": {
                 "path": "generated/opencode-mcp.json",
+<<<<<<< HEAD
                 "status": "present" if manifest_path.is_file() else "not_present",
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                "status": "not_required",
+                "reason": (
+                    "OpenCode setup writes mcp.servers directly to its profile; "
+                    "the managed launcher uses a named-pipe bridge"
+                ),
+>>>>>>> codex/pr9-v4-completion
             },
             "configured": "NOT_VERIFIED",
             "installed": "NOT_VERIFIED",
             "trusted": "NOT_VERIFIED",
             "connected": "NOT_VERIFIED",
             "user_visible_tools": "NOT_VERIFIED",
+<<<<<<< HEAD
 <<<<<<< HEAD
             "launcher": {
                 "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
@@ -387,23 +428,34 @@ def main(argv: list[str] | None = None) -> int:
                     "Effective OpenCode context is capped at 65,536; 128K runtime capacity and Q4 KV cache use are not verified",
                     "Agent OS task/session lifecycle, authentic receipts, and completion are not verified",
 =======
+=======
+            "launcher": {
+                "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
+                "mode": "Windows AppContainer + named-pipe bridge",
+>>>>>>> codex/pr9-v4-completion
                 "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
                 "blockers": [
                     "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
                     "User-visible live Hub MCP invocation is not verified",
                     "128K context and Q4 KV capacity are not verified",
                     "Real-model GPU and task-receipt end-to-end acceptance is not verified",
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
                 ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
             },
 =======
             "launcher": {"status": "disabled", "reason": _SANDBOX_BLOCKER},
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
+            },
+>>>>>>> codex/pr9-v4-completion
         }
         print(json.dumps(report, sort_keys=True))
         return 0
     if args.model is None:
         parser.error("--model is required unless --diagnostics is used")
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
     if args.acceptance_smoke:
@@ -426,6 +478,9 @@ def main(argv: list[str] | None = None) -> int:
     print(_SANDBOX_BLOCKER, file=sys.stderr)
     return 2
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    return _run_managed(args)
+>>>>>>> codex/pr9-v4-completion
 
 
 if __name__ == "__main__":

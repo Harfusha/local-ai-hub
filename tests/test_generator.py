@@ -185,6 +185,7 @@ class TestSkillReferences:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     def test_references_required_semantic_second_pass(self):
         cfg = {"ollama": {"enabled": True}}
 =======
@@ -195,6 +196,10 @@ class TestSkillReferences:
     def test_references_require_semantic_second_pass_when_actions_are_exposed(self):
         cfg = {"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    def test_references_require_semantic_second_pass_when_actions_are_exposed(self):
+        cfg = {"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
+>>>>>>> codex/pr9-v4-completion
         refs = generate_skill_references(cfg)
         skill = generate_skill_markdown(cfg)
 
@@ -204,6 +209,7 @@ class TestSkillReferences:
             assert "after deterministic/indexed evidence" in normalized
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             assert "semantic output is advisory" in normalized
 =======
             assert "skip only for trivial or purely deterministic/exact work" in normalized
@@ -211,6 +217,9 @@ class TestSkillReferences:
 =======
             assert "skip only for trivial or purely deterministic/exact work" in normalized
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+            assert "skip only for trivial or purely deterministic/exact work" in normalized
+>>>>>>> codex/pr9-v4-completion
         assert "local_ai_status" in skill
 
     def test_references_gate_status_wording(self):
@@ -224,6 +233,7 @@ class TestSkillReferences:
             assert "required semantic second pass" in normalized
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             assert "semantic output is advisory" in normalized
 =======
             assert "skip only for trivial or purely deterministic/exact work" in normalized
@@ -231,6 +241,9 @@ class TestSkillReferences:
 =======
             assert "skip only for trivial or purely deterministic/exact work" in normalized
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+            assert "skip only for trivial or purely deterministic/exact work" in normalized
+>>>>>>> codex/pr9-v4-completion
             assert "local_ai_status" not in generated
 <<<<<<< HEAD
         assert "for semantic task triggers and action-specific input fields" in refs["tools.md"].lower()
@@ -255,15 +268,19 @@ class TestSkillReferences:
             assert "required semantic second pass" not in normalized
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             assert "local_ai_task" not in generated or "required semantic second pass" not in normalized
 =======
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -281,6 +298,10 @@ class TestSkillReferences:
         assert "required semantic second pass" in refs["tools.md"].lower()
         assert "skip only for trivial or purely deterministic/exact work" in refs["tools.md"].lower()
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        assert "required semantic second pass" in refs["tools.md"].lower()
+        assert "skip only for trivial or purely deterministic/exact work" in refs["tools.md"].lower()
+>>>>>>> codex/pr9-v4-completion
 
 
 class TestGlobalPolicyGeneration:
@@ -324,15 +345,19 @@ class TestGlobalPolicyGeneration:
 =======
         low = generate_skill_markdown({"hardware": {"profile": "low"}})
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
         balanced = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})
         high = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
         assert 'local_ai_task(action="compress", text="...")' in low
         assert 'local_ai_task(action="reason", problem="...")' not in low
         assert 'summarize_results=true' not in low
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -348,6 +373,10 @@ class TestGlobalPolicyGeneration:
         assert 'local_ai_task(action="reason",' in balanced
         assert 'local_ai_task(action="reason",' in high
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        assert 'local_ai_task(action="reason",' in balanced
+        assert 'local_ai_task(action="reason",' in high
+>>>>>>> codex/pr9-v4-completion
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
         assert 'local_ai_task(action="reason",' in high
@@ -384,6 +413,7 @@ class TestGlobalPolicyGeneration:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     def test_policy_requires_semantic_second_pass(self):
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
@@ -406,6 +436,14 @@ class TestGlobalPolicyGeneration:
         assert "required semantic second pass" in normalized
         assert "skip only for trivial or purely deterministic/exact work" in normalized
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    def test_policy_requires_semantic_second_pass_when_actions_are_exposed(self):
+        policy = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
+        normalized = policy.lower()
+
+        assert "required semantic second pass" in normalized
+        assert "skip only for trivial or purely deterministic/exact work" in normalized
+>>>>>>> codex/pr9-v4-completion
         assert "local_ai_task" in policy
 
     def test_disabled_local_tasks_do_not_claim_mandatory_local_execution(self):
@@ -569,6 +607,7 @@ class TestMcpSchemasGeneration:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             assert "required semantic second pass" in normalized
             assert "semantic output is advisory" in normalized
 =======
@@ -582,12 +621,17 @@ class TestMcpSchemasGeneration:
             assert "required semantic second pass" in normalized
             assert "skip only for trivial or purely deterministic/exact work" in normalized
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+            assert "required semantic second pass" in normalized
+            assert "skip only for trivial or purely deterministic/exact work" in normalized
+>>>>>>> codex/pr9-v4-completion
 
     def test_schema_handoff_contract_respects_status_gate(self):
         schemas = generate_mcp_tool_schemas({"features": {"status": False, "local_semantic_analysis": True}, "ollama": {"enabled": True}, "hardware": {"profile": "high"}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -601,6 +645,9 @@ class TestMcpSchemasGeneration:
 =======
             assert "required semantic second pass" in description.lower()
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+            assert "required semantic second pass" in description.lower()
+>>>>>>> codex/pr9-v4-completion
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(

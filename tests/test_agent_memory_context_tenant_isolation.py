@@ -160,6 +160,7 @@ def test_owner_global_memory_is_available_without_repository_context(tmp_path: P
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 @pytest.mark.parametrize("seed_projections", [False, True])
 def test_context_compiler_excludes_sqlite_repository_memory(tmp_path: Path, seed_projections):
 <<<<<<< HEAD
@@ -168,6 +169,9 @@ def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path)
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path):
+>>>>>>> codex/pr9-v4-completion
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     memory = MemoryStore(state)
     root = tmp_path / "repo"
@@ -198,6 +202,7 @@ def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path)
         if element.source_kind == "memory_record"
     }
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert memory_ids == {
         records["task_current"].record_id,
         records["global"].record_id,
@@ -215,6 +220,12 @@ def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tm
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    assert memory_ids == {records["global"].record_id}
+
+
+def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tmp_path: Path):
+>>>>>>> codex/pr9-v4-completion
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
     memory = MemoryStore(state)
@@ -226,6 +237,7 @@ def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tm
     )
     root = tmp_path / "repo"
     root.mkdir()
+<<<<<<< HEAD
 <<<<<<< HEAD
     foreign_root.mkdir()
     from local_ai_hub.project_config import resolve_project_context
@@ -263,6 +275,11 @@ def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tm
         _record(scope=AgentScope.GLOBAL, key="global-one"),
         _record(scope=AgentScope.GLOBAL, key="global-two"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    globals_ = (
+        _record(scope=AgentScope.GLOBAL, key="global-one"),
+        _record(scope=AgentScope.GLOBAL, key="global-two"),
+>>>>>>> codex/pr9-v4-completion
     )
     for record in globals_:
         memory.record(record, actor="user")

@@ -105,6 +105,7 @@ def test_laya_runtime_decision_uses_existing_metadata_telemetry():
         metadata,
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1", "provider_label": "generic_mcp"},
 =======
         {
@@ -130,6 +131,10 @@ def test_laya_runtime_decision_uses_existing_metadata_telemetry():
         {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
          "provider_label": "generic_mcp"},
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
+         "provider_label": "generic_mcp"},
+>>>>>>> codex/pr9-v4-completion
     )]
     assert calls[0][0]["provider_label"] == "generic_mcp"
 

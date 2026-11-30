@@ -1,6 +1,7 @@
 # OpenCode integration (in progress)
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 ## Latest managed-runtime checkpoint (2026-11-30)
 
 - Isolated OpenCode 2.2.5 ran in the managed AppContainer with the configured
@@ -109,6 +110,8 @@
 
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
 ## Continuation status (2026-11-27)
 
 - `opencode mcp list` reports `local-ai-hub` and `browser-mcp` connected. The
@@ -1553,6 +1556,7 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 - Fresh focused validation: `python -m pytest tests/test_opencode_gateway.py tests/test_setup.py -q` — **150 passed**. This covers isolated setup and mocked Hub routing; it does not prove the live profile, active Hub process, GPU admission, or real inference.
 - No service, OpenCode profile, model, or GPU state changed. Managed AppContainer launch remains fail-closed because OpenCode's internal local client/server transport is denied by strict ProcessContainer networking (`EACCES`).
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 ### Continuation checkpoint — 2026-11-29, lifecycle fencing and state migration
 
@@ -1576,3 +1580,5 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 - Conflict and normal-copyback Windows regressions passed (**3 passed**): `test_managed_launcher_reports_and_retains_workspace_conflicts`, `test_managed_workspace_conflict_preserves_recovery_and_fails_closed`, and `test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files`. No full suite ran.
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion

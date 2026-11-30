@@ -169,7 +169,11 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
         assert result["task_context"]["complete"] is True
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         assert "repository fresh value" not in result["task_context"]["text"]
+=======
+        assert "repository fresh value" in result["task_context"]["text"]
+>>>>>>> codex/pr9-v4-completion
         assert "repository evidence" in result["task_context"]["text"]
 =======
         assert "repository fresh" in result["task_context"]["text"]
@@ -240,6 +244,7 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
         assert unavailable["task_context"]["repository"]["degraded"] is True
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         assert not any(
             element["element_id"] == safe.record_id
             for element in result["task_context"]["agent_state"]["elements"]
@@ -254,6 +259,11 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
         assert any(element["element_id"] == "mem-fresh-context" for element in memory_elements)
         assert not any(element["element_id"] == "mem-stale-context" for element in memory_elements)
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        memory_elements = result["task_context"]["agent_state"]["elements"]
+        assert any(element["element_id"] == "mem-fresh-context" for element in memory_elements)
+        assert not any(element["element_id"] == "mem-stale-context" for element in memory_elements)
+>>>>>>> codex/pr9-v4-completion
         task = app.agent_tasks.get(task_id)
         evidence_id = app.artifacts.put_json(
             {

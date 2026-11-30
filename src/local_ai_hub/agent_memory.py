@@ -822,11 +822,15 @@ class MemoryStore:
                          MemoryKind.GOTCHA, MemoryKind.PLAYBOOK)
         if target_record.scope is AgentScope.REPOSITORY and target_record.kind in durable_kinds:
 <<<<<<< HEAD
+<<<<<<< HEAD
             raise ValueError("durable repository memory must be published through canonical Git knowledge")
 =======
             if self._canonical_project_memory_root(target_record):
                 raise ValueError("repository memory must be published through canonical Git knowledge")
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+            raise ValueError("durable repository memory must be published through canonical Git knowledge")
+>>>>>>> codex/pr9-v4-completion
         if (
             effective_idempotency_key and target_record.scope in (AgentScope.TASK, AgentScope.BRANCH)
             and target_record.status in (MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED)
@@ -858,6 +862,7 @@ class MemoryStore:
         return saved_record
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     @staticmethod
     def _canonical_project_memory_root(record: MemoryRecord) -> bool:
@@ -873,6 +878,8 @@ class MemoryStore:
             return False
 
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     def _publish_canonical_scoped_memory(self, record: MemoryRecord) -> str | None:
         """Publish durable task/branch facts to Git before updating the local projection."""
         if record.scope not in (AgentScope.TASK, AgentScope.BRANCH) or record.status not in (
@@ -897,15 +904,21 @@ class MemoryStore:
 
         repo = RepoKnowledgeStore(root)
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
         try:
             manifest, _ = repo.manifest()
         except FileNotFoundError as exc:
             raise ValueError(
                 "A stable project identity must be bootstrapped before project memory operations"
             ) from exc
+<<<<<<< HEAD
 =======
         manifest, _ = repo.manifest()
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
         if record.provenance.get("repository_id") not in (None, manifest["project_id"]):
             raise ValueError("memory repository identity does not match the Git project")
         scope_id = record.scope_id
@@ -965,9 +978,12 @@ class MemoryStore:
                 and current["payload"].get("value") == canonical["payload"].get("value")
                 and current.get("evidence") == canonical.get("evidence")
 <<<<<<< HEAD
+<<<<<<< HEAD
                 and not current["payload"].get("quarantine_reason")
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
             ):
                 return manifest["project_id"]
             raise ValueError("canonical memory record already exists with different content")
@@ -985,6 +1001,7 @@ class MemoryStore:
         )
         return manifest["project_id"]
 
+<<<<<<< HEAD
 <<<<<<< HEAD
     def _publish_canonical_memory_lifecycle(self, record: MemoryRecord) -> str | None:
         """Publish a Git-owned memory status change before updating its projection."""
@@ -1176,6 +1193,8 @@ class MemoryStore:
 
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     def _record_event_and_save(
         self,
         record: MemoryRecord,
@@ -1435,10 +1454,14 @@ class MemoryStore:
         if not current:
             raise KeyError(f"Memory record {record_id} not found")
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
         if target_scope is AgentScope.REPOSITORY:
             raise ValueError("repository memory must be published through canonical Git knowledge")
 
         promoted = current.with_scope(target_scope, MemoryStatus.CONFIRMED)
+<<<<<<< HEAD
         if current.provenance.get("_agent_project_scope") and target_scope is not current.scope:
             raise ValueError("Git-backed scoped memory must retain its canonical task or branch scope")
         project_id = self._publish_canonical_memory_lifecycle(promoted)
@@ -1451,6 +1474,9 @@ class MemoryStore:
         promoted = current.with_scope(target_scope, MemoryStatus.CONFIRMED)
         project_id = self._publish_canonical_scoped_memory(promoted)
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        project_id = self._publish_canonical_scoped_memory(promoted)
+>>>>>>> codex/pr9-v4-completion
         if project_id:
             provenance = dict(promoted.provenance)
             provenance["_agent_project_scope"] = {

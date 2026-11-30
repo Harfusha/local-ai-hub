@@ -9,6 +9,7 @@ import subprocess
 import sys
 >>>>>>> origin/feat/native-desktop-hub
 from pathlib import Path
+<<<<<<< HEAD
 =======
 from pathlib import Path
 import subprocess
@@ -19,6 +20,10 @@ from pathlib import Path
 import subprocess
 import sys
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+import subprocess
+import sys
+>>>>>>> codex/pr9-v4-completion
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
@@ -183,6 +188,17 @@ def test_legacy_record_publish_is_not_a_runtime_knowledge_action(tmp_path):
     )
     assert response["status_code"] == 400
     assert response["error"] == "Invalid knowledge management action or fields"
+
+
+def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
+    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
+    for command in ("legacy-memory-batch", "legacy-incident-batch"):
+        result = subprocess.run(
+            [sys.executable, str(cli), "knowledge", command, "--root", str(tmp_path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 2
+        assert "knowledge requires catalog" in result.stderr
 
 
 def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):

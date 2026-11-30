@@ -117,6 +117,7 @@ def test_source_budget_trimming_returns_partial_page_with_cursor(tmp_path, monke
     assert ("x" * 10000 + "\n").startswith(payload["text"])
     assert payload["next_offset"] == len(payload["text"])
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 
 def test_source_slice_honors_small_page_size_and_advances_offset(tmp_path):
@@ -130,6 +131,8 @@ def test_source_slice_honors_small_page_size_and_advances_offset(tmp_path):
     assert page["next_offset"] == 1
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_source_paginates_long_unicode_line_and_fences_revisions(tmp_path, monkeypatch):

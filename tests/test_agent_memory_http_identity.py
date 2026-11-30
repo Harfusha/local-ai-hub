@@ -20,9 +20,12 @@ from local_ai_hub.app import LocalAIApp
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 def test_repository_memory_listing_maps_invalid_canonical_inventory_to_client_error(monkeypatch, tmp_path):
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
@@ -60,9 +63,12 @@ def test_repository_memory_listing_maps_invalid_canonical_inventory_to_client_er
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 def test_http_repository_memory_is_git_owned_and_global_identity_stays_scoped(tmp_path, monkeypatch):
     state_dir = tmp_path / "state"
     repo_a = tmp_path / "repo-a"

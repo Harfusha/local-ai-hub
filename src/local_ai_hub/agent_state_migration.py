@@ -450,6 +450,7 @@ def preview_legacy_memory_batch(
             rows = con.execute(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 f"""SELECT record_id, kind, scope, key, value, confidence, source, sensitivity, quarantine_reason
 =======
                 f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
@@ -459,6 +460,10 @@ def preview_legacy_memory_batch(
                 f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
                           quarantine_reason, provenance
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
+                          quarantine_reason, provenance
+>>>>>>> codex/pr9-v4-completion
                    FROM agent_memory_records
                    WHERE record_id > ? AND sensitivity != 'confidential' AND status = 'active'
                      AND COALESCE(json_extract(
@@ -600,6 +605,7 @@ def preview_legacy_incident_batch(
                 f"""SELECT incident_id, operation_class, error_class, signature_hash,
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths
 =======
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
@@ -609,6 +615,10 @@ def preview_legacy_incident_batch(
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
                           updated_at, expires_at, created_at
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                          resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
+                          updated_at, expires_at, created_at
+>>>>>>> codex/pr9-v4-completion
                    FROM agent_incidents
                    WHERE incident_id > ? AND resolved = 1 AND length(verified_fix) > 0
                          AND trim(lower(verified_fix)) != 'resolved'
@@ -807,6 +817,7 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                     identity_field = {
                         "task": "source_task_id", "memory": "source_record_id",
                         "incident": "source_incident_id",
@@ -837,6 +848,9 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 =======
                     raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                    raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
+>>>>>>> codex/pr9-v4-completion
                 records = batch["batch"]["records"]
                 if records:
                     preview = batch.get("preview")
@@ -883,9 +897,12 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dict[str, Any]:
     """Import old checkout ownership markers once; runtime never reads the retired sidecar."""
     state = Path(state_dir).expanduser().resolve(strict=True)
@@ -991,9 +1008,12 @@ def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dic
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 def _write_project_migration_marker(marker: Path, saved: dict[str, Any]) -> None:
     """Persist the one-time cutover marker atomically inside local state."""
     marker.parent.mkdir(parents=True, exist_ok=True)

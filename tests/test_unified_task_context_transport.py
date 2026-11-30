@@ -25,6 +25,7 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n'
@@ -34,6 +35,10 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> codex/pr9-v4-completion
         "\n[agent_state]\nenabled = true\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -68,6 +73,7 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
     app.agent_tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(
             goal="compose task and repository context",
             acceptance_criteria=("task context",),
@@ -81,6 +87,9 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
 =======
         GoalContract(goal="compose task and repository context", acceptance_criteria=("compose both contexts",)),
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        GoalContract(goal="compose task and repository context", acceptance_criteria=("compose both contexts",)),
+>>>>>>> codex/pr9-v4-completion
         ScopeContext(repository_id=coordination_id, task_id="task-1", session_id="session-1"),
         task_id="task-1",
         actor="agent",
@@ -148,11 +157,14 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
         assert result["context_id"] == result["task_context"]["context_id"]
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         assert result.get("stale", False) is False
 =======
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
         assert result["next_action"] == "use_compiled_context"
         assert seen["request"].phase == "review"
         assert seen["request"].focus == ("context",)

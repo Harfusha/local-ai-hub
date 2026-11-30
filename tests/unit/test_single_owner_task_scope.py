@@ -40,6 +40,7 @@ def _init_project(root):
                    check=True, timeout=15)
     return project_id
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 
 def _contract(goal: str) -> GoalContract:
@@ -52,6 +53,8 @@ def _contract(goal: str) -> GoalContract:
     )
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 @pytest.mark.parametrize("method,arguments", [
@@ -73,6 +76,7 @@ def test_create_pins_root_without_transport_identity(tmp_path):
     task = store.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         _contract("Preserve root scope"), ScopeContext(repository_id="logical-repository", session_id="chat-one"),
 =======
         GoalContract(goal="Preserve root scope", acceptance_criteria=("Root identity is pinned",)),
@@ -82,6 +86,10 @@ def test_create_pins_root_without_transport_identity(tmp_path):
         GoalContract(goal="Preserve root scope", acceptance_criteria=("Root identity is pinned",)),
         ScopeContext(repository_id=project_id, session_id="chat-one"),
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        GoalContract(goal="Preserve root scope", acceptance_criteria=("Root identity is pinned",)),
+        ScopeContext(repository_id=project_id, session_id="chat-one"),
+>>>>>>> codex/pr9-v4-completion
         task_id="task-one", repo_root=str(tmp_path),
     )
     assert task.checkpoint.state_data["_agent_task_scope"] == {
@@ -111,18 +119,24 @@ def test_retired_checkpoint_blocks_startup_without_rewriting_projection(tmp_path
     store = TaskStore(AgentStateStore(db_path))
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     task = store.create(_contract("Preserve saved scope"), ScopeContext(), task_id="task-one", repo_root=str(tmp_path))
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     task = store.create(
         GoalContract(goal="Preserve saved scope", acceptance_criteria=("Retired scope is rejected",)),
         ScopeContext(repository_id=project_id), task_id="task-one", repo_root=str(tmp_path),
     )
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     with closing(sqlite3.connect(db_path)) as con:
         checkpoint = json.loads(con.execute("SELECT checkpoint FROM agent_tasks_projection WHERE task_id = ?", (task.task_id,)).fetchone()[0])
         checkpoint["state_data"]["_agent_task_scope"] = {"version": 3, "repo_root": str(tmp_path), "tenant_key": "preserve-old-key"}
@@ -158,18 +172,24 @@ def test_watchdog_root_inventory_is_expired_only_and_cursor_bounded(tmp_path):
         roots.append(str(root.resolve()))
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         store.create(_contract("Scoped watchdog"), ScopeContext(), task_id=name, repo_root=str(root))
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
         store.create(
             GoalContract(goal="Scoped watchdog", acceptance_criteria=("Scope is isolated",)),
             ScopeContext(repository_id=project_id), task_id=name, repo_root=str(root),
         )
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     with closing(sqlite3.connect(db_path)) as con:
         con.execute("UPDATE agent_tasks_projection SET heartbeat_expires_at = 10")
         con.execute("UPDATE agent_tasks_projection SET heartbeat_expires_at = 30 WHERE task_id = 'c'")

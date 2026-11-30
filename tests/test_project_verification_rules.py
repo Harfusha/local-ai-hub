@@ -214,12 +214,15 @@ def test_http_task_completion_uses_persisted_project_receipts(
 >>>>>>> origin/feat/verified-execution-engine
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[local_ai_hub]\nconfig_schema_version = 1\n"
+<<<<<<< HEAD
 =======
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
 >>>>>>> origin/feat/native-desktop-hub
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
         "\n[agent_state]\nenabled = true\n"
         '[security]\n'),
         encoding="utf-8",

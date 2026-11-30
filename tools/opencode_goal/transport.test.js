@@ -93,9 +93,12 @@ test("task cancellation sends the exact binding and accepts only its confirmed t
   assert.equal(request.payload.task_id, state.taskId)
   assert.deepEqual(request.payload.expected_binding, { goal: state.goal, session_id: sessionId })
 <<<<<<< HEAD
+<<<<<<< HEAD
   assert.equal(request.payload.expected_root, root)
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
   assert.deepEqual(request.payload.expected_criteria, state.criteria)
   assert.equal(request.payload.idempotency_key.length, "goal-cancel-".length + 32)
   assert.equal(request.init.headers["X-LocalAI-Request-ID"].length, 32)
@@ -264,9 +267,12 @@ test("task completion sends the session binding only after fresh receipt validat
   assert.equal(requests.length, 2)
   assert.deepEqual(requests[0].payload, { action: "completion", root, task_id: state.taskId })
 <<<<<<< HEAD
+<<<<<<< HEAD
   assert.match(requests[1].payload.idempotency_key, /^opencode-goal-complete-[a-f0-9]{32}$/)
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
   assert.deepEqual(requests[1].payload, {
     action: "complete",
     root,
@@ -274,9 +280,12 @@ test("task completion sends the session binding only after fresh receipt validat
     expected_criteria: state.criteria,
     expected_binding: { goal: state.goal, session_id: sessionId },
 <<<<<<< HEAD
+<<<<<<< HEAD
     expected_root: root,
     idempotency_key: requests[1].payload.idempotency_key,
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
   })
 })

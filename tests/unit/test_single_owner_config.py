@@ -54,6 +54,7 @@ def test_knowledge_auto_publish_roots_requires_bounded_absolute_paths(tmp_path):
         validate_config({"security": {"knowledge_auto_publish_roots": ["relative"]}})
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         validate_config(_versioned_config(server={"bind": "0.0.0.0"}))
 >>>>>>> origin/feat/verified-execution-engine
@@ -61,3 +62,5 @@ def test_knowledge_auto_publish_roots_requires_bounded_absolute_paths(tmp_path):
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion

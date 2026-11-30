@@ -48,6 +48,7 @@ from local_ai_hub.telemetry_contracts import (
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 _EMBEDDING_SPACE_RECOVERY_MESSAGE = (
     "Embedding space metadata is missing. Run an explicit workspace reindex after verifying "
     "the configured embedding model."
@@ -60,6 +61,10 @@ _AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:
 _AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
 _AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+_AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
+_AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"
+>>>>>>> codex/pr9-v4-completion
 
 
 class StateMigration:
@@ -2422,6 +2427,92 @@ def _state_schema_v14(state: Path) -> bool:
 >>>>>>> codex/pr9-v4-clean-publish
 
 
+def _laya_candidate_hashes_v14(state: Path) -> bool:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm"))
+    if not database.is_file() or database.is_symlink():
+        return False
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+            con.row_factory = sqlite3.Row
+            tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "laya_candidates" not in tables:
+                return True
+            columns = {str(row[1]) for row in con.execute("PRAGMA table_info(laya_candidates)")}
+            if not {"candidate_id", "repository_scope", "task_id", "session_id", "content_hash", "candidate_json"} <= columns:
+                return False
+            from local_ai_hub.laya_candidates import _candidate_content_hash
+
+            return all(
+                row["content_hash"] == _candidate_content_hash(
+                    row["repository_scope"], row["task_id"], row["session_id"], row["candidate_json"]
+                )
+                for row in con.execute(
+                    "SELECT repository_scope,task_id,session_id,content_hash,candidate_json FROM laya_candidates"
+                )
+            )
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return False
+
+
+def _migrate_laya_candidate_hashes_13_to_14(state: Path) -> None:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm")):
+            raise RuntimeError("agent state sidecar exists without database during 13->14 migration")
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("agent state path is not a regular database file during 13->14 migration")
+    from local_ai_hub.laya_candidates import (
+        _candidate_content_hash,
+        _captured_candidate_hash,
+    )
+
+    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=15000")
+        tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "laya_candidates" not in tables:
+            return
+        columns = {str(row[1]) for row in con.execute("PRAGMA table_info(laya_candidates)")}
+        if not {"candidate_id", "repository_scope", "task_id", "session_id", "content_hash", "candidate_json"} <= columns:
+            raise RuntimeError("unsupported laya_candidates schema for state 13->14 migration")
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            rows = con.execute(
+                "SELECT candidate_id,repository_scope,task_id,session_id,content_hash,candidate_json "
+                "FROM laya_candidates"
+            ).fetchall()
+            for row in rows:
+                content_hash = _candidate_content_hash(
+                    row["repository_scope"], row["task_id"], row["session_id"], row["candidate_json"]
+                )
+                legacy_hash = _captured_candidate_hash(row["candidate_json"])
+                if row["content_hash"] == content_hash:
+                    continue
+                if row["content_hash"] != legacy_hash:
+                    raise RuntimeError("unrecognized laya candidate hash during state 13->14 migration")
+                updated = con.execute(
+                    "UPDATE laya_candidates SET content_hash=? WHERE candidate_id=? AND content_hash=?",
+                    (content_hash, row["candidate_id"], row["content_hash"]),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("Laya candidate changed during state 13->14 migration")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("agent state database failed integrity check after 13->14 migration")
+    if not _laya_candidate_hashes_v14(state):
+        raise RuntimeError("Laya candidate hash migration failed verification after 13->14 conversion")
+
+
+def _state_schema_v14(state: Path) -> bool:
+    return _state_schema_v13(state) and _laya_candidate_hashes_v14(state)
+
+
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
     database = state / "agent_state.sqlite"
     if database.exists():
@@ -2621,6 +2712,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
 <<<<<<< HEAD
     StateMigration(11, 12, _migrate_task_scopes_11_to_12, _state_schema_v12),
     StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
+<<<<<<< HEAD
 =======
     StateMigration(11, 12, _migrate_change_snapshot_sessions_11_to_12, _state_schema_v12),
     StateMigration(12, 13, _migrate_change_snapshot_sessions_12_to_13, _state_schema_v13),
@@ -2649,6 +2741,9 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
     StateMigration(13, 14, _migrate_laya_candidate_hashes_13_to_14, _state_schema_v14),
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+    StateMigration(13, 14, _migrate_laya_candidate_hashes_13_to_14, _state_schema_v14),
+>>>>>>> codex/pr9-v4-completion
 )
 
 
@@ -3217,9 +3312,12 @@ def run_state_migrations(
     create_backup: bool = True,
     filename_prepared: bool = False,
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 ) -> dict[str, object]:
     root = Path(state_dir)
     filename_migrated = False if filename_prepared else prepare_canonical_agent_state_database(root)
@@ -3232,6 +3330,7 @@ def run_state_migrations(
     plan = inspect_state_migration_path(root, migrations=migrations, target_version=target_version)
     if plan["status"] == "initialize":
         result = ensure_state_version(root, target_version)
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
         if target_version >= 12:
@@ -3268,15 +3367,26 @@ def run_state_migrations(
     current = int(plan["version"])
     if plan["status"] == "current":
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        return {
+            **result, "backups": [],
+            **({"database_filename_migration": filename_status} if filename_status else {}),
+        }
+    current = int(plan["version"])
+    if plan["status"] == "current":
+>>>>>>> codex/pr9-v4-completion
         backups = [str(_make_backup(root, current))] if backup_current and create_backup else []
         return {
             "status": "current", "version": current, "backups": backups,
             **({"database_filename_migration": filename_status} if filename_status else {}),
         }
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     by_source: dict[int, StateMigration] = {}
     for migration in migrations:
         by_source[migration.source_version] = migration

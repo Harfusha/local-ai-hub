@@ -248,11 +248,15 @@ export async function cancelTask(state, sessionId, options) {
     action: "transition", root: state.root, task_id: state.taskId, status: "cancelled",
     reason: "cancelled by OpenCode goal command", idempotency_key: idempotencyKey,
 <<<<<<< HEAD
+<<<<<<< HEAD
     expected_binding: { goal: state.goal, session_id: sessionId }, expected_root: state.root,
     expected_criteria: state.criteria,
 =======
     expected_binding: { goal: state.goal, session_id: sessionId }, expected_criteria: state.criteria,
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    expected_binding: { goal: state.goal, session_id: sessionId }, expected_criteria: state.criteria,
+>>>>>>> codex/pr9-v4-completion
   }, true, requestId)
   const task = result?.task
   const actual = task?.contract?.acceptance_criteria

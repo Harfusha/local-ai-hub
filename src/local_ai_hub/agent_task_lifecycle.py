@@ -2,6 +2,7 @@ from __future__ import annotations
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from collections.abc import Mapping, Sequence
 =======
 _PLAN_RECONCILIATION_AUTHORITY = object()
@@ -11,6 +12,9 @@ from collections.abc import Mapping
 =======
 from collections.abc import Mapping, Sequence
 >>>>>>> codex/pr9-v4-snapshot
+=======
+from collections.abc import Mapping, Sequence
+>>>>>>> codex/pr9-v4-completion
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
@@ -421,8 +425,11 @@ class TaskLifecycleMixin:
             raise KeyError(f"Task {task_id} not found")
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         if expected_binding is not None and (
             not _task_matches_scope(current, expected_root, task_id)
             or current.owner != actor
@@ -432,12 +439,15 @@ class TaskLifecycleMixin:
         ):
             raise ConcurrentTaskUpdateError("task session binding does not match")
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         if current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
             raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -1181,9 +1191,12 @@ class TaskLifecycleMixin:
             raise ValueError("acceptance_criteria must be an array of strings")
         current = self._task_for_mutation(task_id)
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
         if current is None:
             raise KeyError(f"Task {task_id} not found")
         if actor != current.owner:

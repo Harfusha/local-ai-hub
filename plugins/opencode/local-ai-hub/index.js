@@ -11,19 +11,28 @@ const HOOK_TIMEOUT_MS = 4000
 const MAX_HOOK_OUTPUT = 65536
 const MAX_STATIC_HOOKS = 4
 <<<<<<< HEAD
+<<<<<<< HEAD
 const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
+>>>>>>> codex/pr9-v4-completion
 const MAX_PIPE_FRAME = 65536
 const MAX_MCP_PIPE_RESPONSE = 65536
 const MAX_MCP_PIPE_WIRE = MAX_MCP_PIPE_RESPONSE + 16384
 const MAX_PIPE_CONNECT_ATTEMPTS = 40
 const MCP_STATUS_TOOL = "local_ai_status"
 <<<<<<< HEAD
+<<<<<<< HEAD
 const MCP_REPO_TOOL = "local_ai_repo"
 const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+const MCP_REPO_TOOL = "local_ai_repo"
+const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
+>>>>>>> codex/pr9-v4-completion
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
 const CORE_HUB_TOOLS = new Set([
   "local_ai_status",
@@ -53,6 +62,9 @@ export function usesManagedMcpPipe(server) {
 }
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
 export function openCodeSessionMeta(context) {
   const sessionID = context?.sessionID
   if (sessionID === undefined) return {}
@@ -62,6 +74,7 @@ export function openCodeSessionMeta(context) {
   return { _meta: { "ai.opencode/sessionID": sessionID } }
 }
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 export async function routeHubModelRequest(event, root, configuredHubURL) {
   if (event?.model?.providerID !== "local-ai-hub") return false
@@ -73,6 +86,10 @@ export async function routeHubModelRequest(event, root, configuredHubURL) {
 export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
 >>>>>>> origin/feat/native-desktop-hub
+=======
+export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
+  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
+>>>>>>> codex/pr9-v4-completion
   let hub
   try { hub = new URL(configuredHubURL) } catch { throw new Error("invalid Local AI Hub route URL") }
   if (hub.protocol !== "http:" || hub.hostname !== "127.0.0.1" || !hub.port ||
@@ -81,15 +98,20 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   }
   if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096) {
 <<<<<<< HEAD
+<<<<<<< HEAD
     throw new Error("OpenCode project root is unavailable for Hub routing")
 =======
     throw new Error("OpenCode project root is unavailable for Hub auto routing")
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    throw new Error("OpenCode project root is unavailable for Hub auto routing")
+>>>>>>> codex/pr9-v4-completion
   }
   const request = event.request
   const url = new URL(request?.url ?? "")
   const expectedURL = new URL("/api/chat/completions", hub.origin)
   if (request?.method !== "POST" || url.href !== expectedURL.href) {
+<<<<<<< HEAD
 <<<<<<< HEAD
     throw new Error("Local AI Hub route endpoint did not match the configured provider")
   }
@@ -98,13 +120,18 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   const reader = request.clone().body?.getReader()
   if (!reader) throw new Error("Local AI Hub route request body is unavailable")
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
     throw new Error("Local AI Hub auto route endpoint did not match the configured provider")
   }
   const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
   if (contentType !== "application/json") throw new Error("Local AI Hub auto route requires a JSON request")
   const reader = request.clone().body?.getReader()
   if (!reader) throw new Error("Local AI Hub auto route request body is unavailable")
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
   const chunks = []
   let size = 0
   try {
@@ -115,10 +142,14 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
       if (size > MAX_HUB_ROUTE_BODY) {
         await reader.cancel()
 <<<<<<< HEAD
+<<<<<<< HEAD
         throw new Error("Local AI Hub route request exceeds the size limit")
 =======
         throw new Error("Local AI Hub auto route request exceeds the size limit")
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        throw new Error("Local AI Hub auto route request exceeds the size limit")
+>>>>>>> codex/pr9-v4-completion
       }
       chunks.push(value)
     }
@@ -131,6 +162,7 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   let payload
   try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) }
 <<<<<<< HEAD
+<<<<<<< HEAD
   catch { throw new Error("Local AI Hub route request is not valid JSON") }
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== modelID) {
     throw new Error("Local AI Hub route model did not match the selected OpenCode model")
@@ -138,13 +170,18 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   if (payload.root !== undefined && payload.root !== root) {
     throw new Error("Local AI Hub route request contains a different repository root")
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
   catch { throw new Error("Local AI Hub auto route request is not valid JSON") }
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== "auto") {
     throw new Error("Local AI Hub auto route model did not match the selected OpenCode model")
   }
   if (payload.root !== undefined && payload.root !== root) {
     throw new Error("Local AI Hub auto route request contains a different repository root")
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
   }
   if (payload.root === root) return false
   payload.root = root
@@ -154,6 +191,7 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   return true
 }
 
+<<<<<<< HEAD
 export function selectManagedHubTools(catalogTools) {
   if (!Array.isArray(catalogTools) || catalogTools.length !== 3 ||
       catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL ||
@@ -162,6 +200,12 @@ export function selectManagedHubTools(catalogTools) {
 export function selectManagedHubTools(catalogTools) {
   if (!Array.isArray(catalogTools) || catalogTools.length !== 1 || catalogTools[0]?.name !== MCP_STATUS_TOOL) {
 >>>>>>> origin/feat/git-change-intelligence
+=======
+export function selectManagedHubTools(catalogTools) {
+  if (!Array.isArray(catalogTools) || catalogTools.length !== 3 ||
+      catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL ||
+      catalogTools[2]?.name !== MCP_GOAL_TASK_TOOL) {
+>>>>>>> codex/pr9-v4-completion
     throw new Error("managed MCP pipe exposed an unexpected tool catalog")
   }
   return catalogTools
@@ -804,18 +848,24 @@ export default {
       let permissionRegistration = null
       let contextRegistration = null
 <<<<<<< HEAD
+<<<<<<< HEAD
       let routeRegistration = null
       if (typeof ctx.session?.hook === "function") {
 =======
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.session?.hook === "function") {
         const activeContextHooks = { count: 0 }
 >>>>>>> origin/feat/git-change-intelligence
+=======
+      let routeRegistration = null
+      if (typeof ctx.session?.hook === "function") {
+>>>>>>> codex/pr9-v4-completion
         try {
           contextRegistration = await ctx.session.hook("context", makeOpenCodeContextHook(ctx, serverConfig))
         } catch (error) {
           console.error("Local AI Hub OpenCode context hook registration failed", error)
         }
       }
+<<<<<<< HEAD
 <<<<<<< HEAD
       if (ctx.options?.hubURL !== undefined) {
         if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
@@ -829,6 +879,14 @@ export default {
       }
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+      if (ctx.options?.hubURL !== undefined) {
+        if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
+        routeRegistration = await ctx.session.hook("http.request", async event => {
+          await routeHubAutoModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
+        }, { providerID: "local-ai-hub" })
+      }
+>>>>>>> codex/pr9-v4-completion
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {
         const activeStaticHooks = { count: 0 }
         const activePreToolHooks = { count: 0 }

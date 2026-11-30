@@ -4,11 +4,14 @@ from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
 from .repo_plan.schema_validation import RepoPlanValidationError
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 _RAG_WORKSPACE_PAGE_LIMIT = 100
 _RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 class HttpGetMixin:
@@ -378,6 +381,7 @@ class HttpGetMixin:
                     incidents = _canonical_project_incidents(request_root, limit=limit)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 except (OSError, ValueError) as exc:
 =======
                 except (OSError, ValueError, RepoPlanValidationError) as exc:
@@ -385,6 +389,9 @@ class HttpGetMixin:
 =======
                 except (OSError, ValueError, RepoPlanValidationError) as exc:
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                except (OSError, ValueError, RepoPlanValidationError) as exc:
+>>>>>>> codex/pr9-v4-completion
                     self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                 if resolved_raw is not None:
                     resolved = str(resolved_raw).strip().lower() in {"true", "1", "yes"}
@@ -426,22 +433,45 @@ class HttpGetMixin:
                     scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-clean-publish
                     if scope_val is services_module.AgentScope.REPOSITORY:
+=======
+                    if scope_val in (
+                        services_module.AgentScope.REPOSITORY,
+                        services_module.AgentScope.TASK,
+                        services_module.AgentScope.BRANCH,
+                    ):
+>>>>>>> codex/pr9-v4-completion
                         if not root_val:
-                            self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
+                            self._send(400, {"success": False, "error": "canonical memory requires root", "terminal": True, "retryable": False}); return
                         from .http_post_memory import _canonical_project_memory
                         try:
+<<<<<<< HEAD
                             records = _canonical_project_memory(str(root_val), record_id=rec_id)
 <<<<<<< HEAD
                         except (OSError, ValueError) as exc:
 =======
                         except (OSError, ValueError, RepoPlanValidationError) as exc:
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                            canonical_scope = (
+                                "repository" if scope_val is services_module.AgentScope.REPOSITORY
+                                else scope_val.value
+                            )
+                            records = _canonical_project_memory(
+                                str(root_val), record_id=rec_id, scope=canonical_scope,
+                                scope_id=str(scope_id_val or ""),
+                            )
+                        except (OSError, ValueError, RepoPlanValidationError) as exc:
+>>>>>>> codex/pr9-v4-completion
                             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-                        if not records:
+                        if records:
+                            self._send(200, {"success": True, "record": records[0]}); return
+                        if scope_val is services_module.AgentScope.REPOSITORY:
                             self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
+<<<<<<< HEAD
                         self._send(200, {"success": True, "record": records[0]}); return
 <<<<<<< HEAD
 =======
@@ -471,6 +501,8 @@ class HttpGetMixin:
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
                     if scope_val is services_module.AgentScope.TASK:
                         task_id_val = scope_id_val
                     elif scope_val is services_module.AgentScope.SESSION:
@@ -542,6 +574,7 @@ class HttpGetMixin:
                         records = _canonical_project_memory(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                             str(root_val), key=str(key_val or ""), query=str(query_val or ""), limit=limit_val,
                         )
                     except (OSError, ValueError) as exc:
@@ -556,6 +589,12 @@ class HttpGetMixin:
                         )
                     except (OSError, ValueError, RepoPlanValidationError) as exc:
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+                            str(root_val), key=str(key_val or ""), query=str(query_val or ""),
+                            limit=limit_val, scope="repository",
+                        )
+                    except (OSError, ValueError, RepoPlanValidationError) as exc:
+>>>>>>> codex/pr9-v4-completion
                         self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                     self._send(200, {"success": True, "records": records}); return
                 if scope_val is services_module.AgentScope.TASK:
@@ -586,9 +625,12 @@ class HttpGetMixin:
                     try:
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                         serialized.extend(_canonical_project_memory(str(root_val), limit=limit_val))
                     except (OSError, ValueError) as exc:
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
                         canonical_filters = [("repository", "")]
                         if scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH):
                             canonical_filters.append((scope_val.value, str(scope_id_val or "")))
@@ -598,11 +640,14 @@ class HttpGetMixin:
                                 limit=limit_val, scope=canonical_scope, scope_id=canonical_scope_id,
                             ))
                     except (OSError, ValueError, RepoPlanValidationError) as exc:
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
                         serialized.extend(_canonical_project_memory(str(root_val), limit=limit_val))
                     except (OSError, ValueError, RepoPlanValidationError) as exc:
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
                         self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                 self._send(200, {"success": True, "records": serialized[:limit_val]}); return
             if path == "/api/agent-state/events":

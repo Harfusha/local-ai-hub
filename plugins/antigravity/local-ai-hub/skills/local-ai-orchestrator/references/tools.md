@@ -62,8 +62,11 @@ Use this for non-trivial multi-step, long-running, delegated, or acceptance-crit
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
 - `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
 =======
 >>>>>>> origin/feat/git-change-intelligence

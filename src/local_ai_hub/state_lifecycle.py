@@ -16,6 +16,7 @@ from typing import Any, Iterator
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 CURRENT_STATE_VERSION = 13
 =======
 CURRENT_STATE_VERSION = 16
@@ -29,6 +30,9 @@ CURRENT_STATE_VERSION = 14
 =======
 CURRENT_STATE_VERSION = 14
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+CURRENT_STATE_VERSION = 14
+>>>>>>> codex/pr9-v4-completion
 STATE_VERSION_FILE = "state_version.json"
 BOOTSTRAP_STATE_ENTRIES = {
     STATE_VERSION_FILE,

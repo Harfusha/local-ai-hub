@@ -171,6 +171,7 @@ def test_coord_task_create_requires_canonical_contract():
     ) is None
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
@@ -185,6 +186,8 @@ def test_coord_task_create_contract_requires_non_empty_goal():
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     for criteria in (None, [], ["  "], [1]):
         contract = {"goal": "g"}
         if criteria is not None:
@@ -213,6 +216,9 @@ def test_coord_task_create_non_empty_contract_uses_object_constraint():
     assert contract["required"] == ["goal", "acceptance_criteria"]
     assert contract["properties"]["acceptance_criteria"]["minItems"] == 1
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
@@ -224,7 +230,10 @@ def test_coord_task_create_contract_requires_non_empty_goal():
         "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
     )
     assert error == "task_create requires a contract with a non-empty goal"
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_context_guard_schema_requires_task_identity_when_guarded():
@@ -237,8 +246,11 @@ def test_context_guard_schema_requires_task_identity_when_guarded():
             and "task_id" in rule.get("then", {}).get("required", ())
             for rule in schema.get("allOf", ())
         )
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():
@@ -804,6 +816,7 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "dry_run" not in repo and "edits" not in repo
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert "" in repo["phase"]["enum"]
     assert {"plan", "discover", "edit", "implementation", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
 =======
@@ -814,6 +827,10 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "" not in repo["phase"]["enum"]
     assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
+>>>>>>> codex/pr9-v4-completion
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]

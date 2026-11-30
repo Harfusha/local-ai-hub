@@ -5,6 +5,7 @@ from typing import Any
 from .agent_task_models import ConcurrentTaskUpdateError
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 def _session_bound_fields_missing(
     task: Any,
@@ -28,6 +29,8 @@ def _session_bound_fields_missing(
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -391,6 +394,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": "expected_binding is supported only for cancellation", "terminal": True, "retryable": False}); return
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         if target_status is services_module.TaskStatus.CANCELLED:
             task_state = services_module.APP.agent_tasks.get(str(payload.get("task_id", "")))
             if _session_bound_fields_missing(task_state, payload, idempotency_key):
@@ -402,6 +406,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         checkpoint_data = payload.get("checkpoint")
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
@@ -669,12 +675,15 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
             }); return
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         except PermissionError as exc:
             self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         except ConcurrentTaskUpdateError as exc:
             self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:

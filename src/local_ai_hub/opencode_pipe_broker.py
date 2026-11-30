@@ -14,6 +14,7 @@ from collections.abc import Callable
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 from typing import Any
 >>>>>>> origin/feat/native-desktop-hub
@@ -23,6 +24,9 @@ from typing import Any
 =======
 from typing import Any
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+from typing import Any
+>>>>>>> codex/pr9-v4-completion
 
 
 MAX_PIPE_FRAME_BYTES = 65_536
@@ -35,10 +39,15 @@ MAX_MCP_RESPONSE_BYTES = 65_536
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_STATUS_TOOL_NAME = "local_ai_status"
 <<<<<<< HEAD
+<<<<<<< HEAD
 MCP_REPO_TOOL_NAME = "local_ai_repo"
 MCP_GOAL_TASK_TOOL_NAME = "local_ai_goal_task"
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+MCP_REPO_TOOL_NAME = "local_ai_repo"
+MCP_GOAL_TASK_TOOL_NAME = "local_ai_goal_task"
+>>>>>>> codex/pr9-v4-completion
 MCP_STATUS_TOOL_SCHEMA = {
     "name": MCP_STATUS_TOOL_NAME,
     "description": "Read-only Hub and local-model readiness status.",
@@ -53,6 +62,9 @@ MCP_STATUS_TOOL_SCHEMA = {
     "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 }
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
 MCP_REPO_TOOL_SCHEMA = {
     "name": MCP_REPO_TOOL_NAME,
     "description": "Read-only status of the managed project repository.",
@@ -259,8 +271,11 @@ def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, reposit
     finally:
         if client is not None:
             client.close()
+<<<<<<< HEAD
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
 
 
 def _is_local_absolute_windows_path(value: str) -> bool:
@@ -461,6 +476,7 @@ def dispatch_managed_mcp_request(
     payload: dict[str, Any], status_handler: Callable[[dict[str, Any]], Any],
     *, session_state: dict[str, Any] | None = None,
 <<<<<<< HEAD
+<<<<<<< HEAD
     repo_status_handler: Callable[[str], Any] | None = None,
     goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
     repository_root: str | None = None,
@@ -477,6 +493,17 @@ def dispatch_managed_mcp_request(
     Only initialize, initialized notification, tools/list and local_ai_status are
     reachable. All other tools and protocol methods fail closed.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    repo_status_handler: Callable[[str], Any] | None = None,
+    goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
+    repository_root: str | None = None,
+) -> dict[str, Any] | None:
+    """Implement a deliberately narrow MCP surface for one managed session.
+
+    Only initialize, initialized notification, tools/list, local_ai_status,
+    fixed-root read-only local_ai_repo git_status, and the typed session-bound
+    local_ai_goal_task capability are reachable. All else fails closed.
+>>>>>>> codex/pr9-v4-completion
     """
     if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
@@ -535,21 +562,30 @@ def dispatch_managed_mcp_request(
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": "Pagination is not supported"}}
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
         tools = [MCP_STATUS_TOOL_SCHEMA]
         if repo_status_handler is not None and repository_root is not None:
             tools.append(MCP_REPO_TOOL_SCHEMA)
         if goal_task_handler is not None and repository_root is not None:
             tools.append(MCP_GOAL_TASK_TOOL_SCHEMA)
         return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}}
+<<<<<<< HEAD
 =======
         return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": [MCP_STATUS_TOOL_SCHEMA]}}
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
 
     if method == "tools/call":
         if state.get("initialized") is not True:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32002, "message": "Server not initialized"}}
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
         if set(params) - {"name", "arguments", "_meta"} or not {"name", "arguments"}.issubset(params):
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": "Invalid tool parameters"}}
@@ -599,6 +635,7 @@ def dispatch_managed_mcp_request(
             safe_arguments = dict(arguments)
             error_label = MCP_GOAL_TASK_TOOL_NAME
         else:
+<<<<<<< HEAD
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32601, "message": "Tool is unavailable"}}
         try:
@@ -613,31 +650,25 @@ def dispatch_managed_mcp_request(
                 "content": [{"type": "text", "text": f"{error_label} failed"}], "isError": True,
 =======
         if set(params) != {"name", "arguments"} or params.get("name") != MCP_STATUS_TOOL_NAME:
+=======
+>>>>>>> codex/pr9-v4-completion
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32601, "message": "Tool is unavailable"}}
-        arguments = params.get("arguments")
-        if not isinstance(arguments, dict) or set(arguments) - {"detail", "response_profile"}:
-            return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32602, "message": "Invalid status arguments"}}
-        if (arguments.get("detail", "brief") != "brief"
-                or arguments.get("response_profile", "minimal") not in {"minimal", "compact"}):
-            return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32602, "message": "Invalid status arguments"}}
-        safe_arguments = {
-            "detail": arguments.get("detail", "brief"),
-            "response_profile": arguments.get("response_profile", "minimal"),
-        }
         try:
-            result = status_handler(safe_arguments)
+            result = handler(safe_arguments)
             if not isinstance(result, dict):
-                raise TypeError("status handler returned a non-object")
+                raise TypeError("managed MCP handler returned a non-object")
             encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             if len(encoded.encode("utf-8")) > MAX_MCP_RESPONSE_BYTES - 512:
-                raise ValueError("status response exceeds limit")
+                raise ValueError("managed MCP response exceeds limit")
         except Exception:
             return {"jsonrpc": "2.0", "id": request_id, "result": {
+<<<<<<< HEAD
                 "content": [{"type": "text", "text": "local_ai_status failed"}], "isError": True,
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                "content": [{"type": "text", "text": f"{error_label} failed"}], "isError": True,
+>>>>>>> codex/pr9-v4-completion
             }}
         return {"jsonrpc": "2.0", "id": request_id, "result": {
             "content": [{"type": "text", "text": encoded}],
@@ -851,6 +882,9 @@ def _call_local_ai_status(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
 def _call_local_ai_repo_status(repository_root: str) -> dict[str, Any]:
     """Read repository status for the fixed project root; expose no caller path."""
     from .mcp_tools_repo import local_ai_repo
@@ -858,8 +892,11 @@ def _call_local_ai_repo_status(repository_root: str) -> dict[str, Any]:
     return local_ai_repo(action="git_status", root=repository_root)
 
 
+<<<<<<< HEAD
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
 class WindowsOpenCodePipeListener:
     """One-request Windows listener bound to an AppContainer and logon session.
 
@@ -880,10 +917,15 @@ class WindowsOpenCodePipeListener:
         io_timeout: float = 120.0,
         mcp_status_handler: Callable[[dict[str, Any]], Any] | None = None,
 <<<<<<< HEAD
+<<<<<<< HEAD
         mcp_repo_status_handler: Callable[[str], Any] | None = None,
         mcp_goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        mcp_repo_status_handler: Callable[[str], Any] | None = None,
+        mcp_goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
+>>>>>>> codex/pr9-v4-completion
     ) -> None:
         self.session_id = session_id
         self.pipe_name = build_pipe_name(session_id)
@@ -920,10 +962,15 @@ class WindowsOpenCodePipeListener:
         self.io_timeout = float(io_timeout)
         self.mcp_status_handler = mcp_status_handler or _call_local_ai_status
 <<<<<<< HEAD
+<<<<<<< HEAD
         self.mcp_repo_status_handler = mcp_repo_status_handler or _call_local_ai_repo_status
         self.mcp_goal_task_handler = mcp_goal_task_handler or _call_local_ai_goal_task
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        self.mcp_repo_status_handler = mcp_repo_status_handler or _call_local_ai_repo_status
+        self.mcp_goal_task_handler = mcp_goal_task_handler or _call_local_ai_goal_task
+>>>>>>> codex/pr9-v4-completion
         self.pipe_ready = threading.Event()
         self._stop_event = threading.Event()
         self._mcp_session_state: dict[str, Any] = {"initialized": False}
@@ -1142,13 +1189,19 @@ class WindowsOpenCodePipeListener:
                 payload = parse_hub_mcp_request(request)
                 rpc_response = dispatch_managed_mcp_request(
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
                     payload, self.mcp_status_handler, session_state=self._mcp_session_state,
                     repo_status_handler=self.mcp_repo_status_handler,
                     goal_task_handler=self.mcp_goal_task_handler,
                     repository_root=self.repository_root,
+<<<<<<< HEAD
 =======
                     payload, self.mcp_status_handler, session_state=self._mcp_session_state
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
                 )
                 if rpc_response is None:
                     status, content_type, response_body = 204, "application/json", b""

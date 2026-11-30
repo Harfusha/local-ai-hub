@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ def _activate_coord(monkeypatch):
 
 def _contract() -> GoalContract:
     return GoalContract(
+<<<<<<< HEAD
         goal="preflight task", acceptance_criteria=("preflight check",), scope=AgentScope.TASK,
         slo_profile={"verified_execution": {
             "version": 1, "units": {"preflight check": {"evidence_type": "source_review"}},
@@ -49,6 +51,10 @@ def _record_completion_receipt(store: TaskStore, task) -> None:
         evidence_id="fixture-source-review", evidence_type="source_review",
     )
     VerificationStore(store.state_store, task_store=store).record(receipt)
+=======
+        goal="preflight task", acceptance_criteria=("complete preflight task",), scope=AgentScope.TASK,
+    )
+>>>>>>> codex/pr9-v4-completion
 
 
 def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> dict[str, object]:
@@ -71,6 +77,19 @@ def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> 
 
 
 def _store(tmp_path) -> TaskStore:
+    control = tmp_path / ".local-ai-hub"
+    control.mkdir(exist_ok=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, capture_output=True)
     return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
 
 
@@ -445,7 +464,6 @@ def test_auto_worktree_git_failure_keeps_started_operation_unknown(tmp_path, mon
 def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
@@ -454,7 +472,11 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
-    completed = store.complete(created.task_id, actor=created.owner)
+    completed = store.complete(
+        created.task_id,
+        actor=created.owner,
+        operator_waiver={"consent": True, "reason": "unit test cleanup lifecycle"},
+    )
 
     assert completed.status is TaskStatus.COMPLETED
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
@@ -465,12 +487,15 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
 def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+<<<<<<< HEAD
     _record_completion_receipt(store, created)
+=======
+    waiver = {"consent": True, "reason": "unit test cleanup lifecycle"}
+>>>>>>> codex/pr9-v4-completion
     active = store.transition(
         created.task_id, TaskStatus.ACTIVE, reason="activate", actor=created.owner,
         idempotency_key="activate-transition-cleanup",
@@ -482,7 +507,7 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
 
     completed = store.transition(
         created.task_id, TaskStatus.COMPLETED, reason="complete", actor=created.owner,
-        idempotency_key="complete-transition-cleanup",
+        idempotency_key="complete-transition-cleanup", _operator_waiver=waiver,
     )
 
     assert active.status is TaskStatus.ACTIVE
@@ -497,13 +522,20 @@ def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypa
 
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+<<<<<<< HEAD
     _record_completion_receipt(store, created)
     completed = store.complete(created.task_id, actor=created.owner)
+=======
+    completed = store.complete(
+        created.task_id,
+        actor=created.owner,
+        operator_waiver={"consent": True, "reason": "unit test cleanup lifecycle"},
+    )
+>>>>>>> codex/pr9-v4-completion
     monkeypatch.setattr(
         process_utils,
         "process_owner_state",
@@ -551,6 +583,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     with pytest.raises(ValueError, match="task contract requires a non-empty contract.goal"):
 =======
     with pytest.raises(ValueError, match="task contract requires goal"):
@@ -561,6 +594,9 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
 =======
     with pytest.raises(ValueError, match="task contract fields are not canonical"):
 >>>>>>> origin/feat/verified-execution-engine
+=======
+    with pytest.raises(ValueError, match="task contract requires goal"):
+>>>>>>> codex/pr9-v4-completion
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -615,6 +651,7 @@ def test_http_task_create_rejects_conflicting_goal_sources():
         _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
 def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path):
@@ -752,6 +789,8 @@ def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidatio
 
 
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
 def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
     tmp_path, monkeypatch
 ):
@@ -974,6 +1013,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
             "root": str(Path.cwd()),
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             "contract": {"goal": "wire task"},
 =======
                 "contract": {"goal": "wire task"},
@@ -981,6 +1021,12 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
 =======
             "contract": _contract().to_dict(),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+            "contract": {
+                "goal": "wire task",
+                "acceptance_criteria": ["preflight full memory response"],
+            },
+>>>>>>> codex/pr9-v4-completion
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -991,17 +1037,22 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     soft_limited, soft_limited_structured = invoke(128)
 =======
     rejected, rejected_structured = invoke(128)
     assert client.requests, rejected
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    soft_limited, soft_limited_structured = invoke(128)
+>>>>>>> codex/pr9-v4-completion
     assert client.requests[-1]["response_budget_tokens"] == 128
     assert soft_limited_structured["success"] is False
     assert soft_limited_structured["request_id"] == "request-wire"
     assert soft_limited_structured["mutation_applied"] is False
     assert soft_limited_structured["operation_not_started"] is True
     assert soft_limited_structured["response_budget"]["returned_tokens"] <= 128
+<<<<<<< HEAD
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
@@ -1016,6 +1067,8 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
     }
     assert rejected_structured["operation_not_started"] is True
     assert rejected_structured["request_id"] == "request-wire"
+=======
+>>>>>>> codex/pr9-v4-completion
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget

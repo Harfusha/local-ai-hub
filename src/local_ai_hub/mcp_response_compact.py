@@ -50,6 +50,7 @@ def _compact(
                 if profile == "delta":
                     memory_projection["unchanged"] = True
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
                     if isinstance(value.get("task"), dict):
                         memory_projection["task"] = services_module._task_private_state_projection(
@@ -59,6 +60,8 @@ def _compact(
                             "task_id", memory_projection["task"].get("task_id")
                         )
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         projected_memory = services_module.account_projection(value, memory_projection)
         services_module._restore_checkpoint_projection_fields(value, projected_memory)
         return services_module._normalize_task_memory_response(projected_memory)
@@ -425,6 +428,7 @@ def _compact(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         if isinstance(returned_text, str) and returned_text.endswith(marker):
 =======
         if (
@@ -439,6 +443,9 @@ def _compact(
 =======
         if isinstance(returned_text, str) and returned_text.endswith(marker):
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        if isinstance(returned_text, str) and returned_text.endswith(marker):
+>>>>>>> codex/pr9-v4-completion
             returned_text = returned_text[:-len(marker)]
         if (
             not isinstance(compacted, dict)
@@ -448,17 +455,23 @@ def _compact(
         ):
             compacted = {key: raw_value[key] for key in (
 <<<<<<< HEAD
+<<<<<<< HEAD
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
             ) if key in raw_value}
 <<<<<<< HEAD
 <<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
+            ) if key in raw_value}
+>>>>>>> codex/pr9-v4-completion
             compacted.update(text=exact_artifact_text[:max(1, requested // 16)],
                              next_offset=raw_value["offset"] + min(len(exact_artifact_text), max(1, requested // 16)), partial=True,
                              truncated=True, complete=False, has_more=True, budget_limited=True)
         else:
             compacted["text"] = returned_text
+<<<<<<< HEAD
 <<<<<<< HEAD
             next_offset = raw_value["offset"] + len(returned_text)
             raw_next_offset = raw_value.get("next_offset")
@@ -494,6 +507,8 @@ def _compact(
         else:
             compacted["text"] = returned_text
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
             if raw_value.get("next_offset") is None:
                 compacted["next_offset"] = None
             else:
@@ -501,7 +516,10 @@ def _compact(
             if type(raw_value.get("next_offset")) is int and compacted["next_offset"] < raw_value["next_offset"]:
                 compacted.update(partial=True, truncated=True, complete=False, has_more=True)
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     if source_slice and raw_value.get("success") is True and exact_source_text is not None:
         identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None
@@ -541,6 +559,7 @@ def _compact(
             compacted["complete"] = not compacted["truncated"]
             if len(returned_text) < len(raw_value["text"]):
                 compacted["partial"] = True
+<<<<<<< HEAD
 =======
     if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
         if any(compacted.get(key) != raw_value.get(key) for key in SOURCE_SLICE_FIELDS):
@@ -549,6 +568,8 @@ def _compact(
                 "error": "Exact source slice exceeds response budget; increase max_response_tokens or reduce the range/max_chars",
             }
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
     if (
         task_kind == "code_index"
         and isinstance(raw_value, dict)

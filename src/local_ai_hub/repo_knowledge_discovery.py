@@ -276,11 +276,14 @@ def publish_process_card_candidate(
             expected = prior["revision"]
         else:
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
             catalog = store.catalog(verify_sources=False)
             if not catalog["complete"] or len(catalog["records"]) >= 128:
                 return "inventory_bound"
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion
             expected = ""
 
         def authorized() -> bool:

@@ -156,6 +156,7 @@ def build_project_memory_record(
         "evidence": list(memory_data.get("evidence", []) or []),
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "relations": [],
 =======
         "relations": ([{
@@ -167,6 +168,11 @@ def build_project_memory_record(
             "type": "belongs_to", "target_kind": scope, "target_id": scope_id,
         }] if scope in {"task", "branch"} else []),
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        "relations": ([{
+            "type": "belongs_to", "target_kind": scope, "target_id": scope_id,
+        }] if scope in {"task", "branch"} else []),
+>>>>>>> codex/pr9-v4-completion
     }
     validate_project_memory_payload(record)
     return record

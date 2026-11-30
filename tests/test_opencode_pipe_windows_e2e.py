@@ -256,11 +256,15 @@ socket.on('error', error => {{ if (ackSent) return; clearTimeout(timer); process
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
 def _managed_mcp_client_js(
     pipe_basename: str, secret: bytes, status: dict[str, object],
     repo_status: dict[str, object], repository_root: str, goal_task_result: dict[str, object],
 ) -> str:
     """Exercise status, fixed-root repo status and bound task dispatch over one secured MCP pipe session."""
+<<<<<<< HEAD
     pipe_path = json.dumps(r"\\.\pipe" + "\\" + pipe_basename)
     encoded_secret = json.dumps(secret.hex())
     expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
@@ -273,16 +277,28 @@ def _managed_mcp_client_js(pipe_basename: str, secret: bytes, status: dict[str, 
     encoded_secret = json.dumps(secret.hex())
     expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    pipe_path = json.dumps(r"\\.\pipe" + "\\" + pipe_basename)
+    encoded_secret = json.dumps(secret.hex())
+    expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
+    expected_repo_status = json.dumps(json.dumps(repo_status, separators=(",", ":")))
+    expected_goal_task = json.dumps(json.dumps(goal_task_result, separators=(",", ":")))
+>>>>>>> codex/pr9-v4-completion
     return f"""
 const net = require('node:net');
 const pipe = {pipe_path};
 const secret = {encoded_secret};
 const expectedStatus = {expected_status};
 <<<<<<< HEAD
+<<<<<<< HEAD
 const expectedRepoStatus = {expected_repo_status};
 const expectedGoalTask = {expected_goal_task};
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+const expectedRepoStatus = {expected_repo_status};
+const expectedGoalTask = {expected_goal_task};
+>>>>>>> codex/pr9-v4-completion
 const timer = setTimeout(() => process.exit(250), 15000);
 function transact(message) {{
   return new Promise((resolve, reject) => {{
@@ -343,6 +359,7 @@ function transact(message) {{
   if (ready !== undefined) process.exit(232);
   const catalog = await transact({{jsonrpc:'2.0',id:2,method:'tools/list',params:{{}}}}).catch(() => process.exit(242));
 <<<<<<< HEAD
+<<<<<<< HEAD
   if (catalog.id !== 2 || catalog.result.tools.length !== 3 || catalog.result.tools[0].name !== 'local_ai_status' || catalog.result.tools[1].name !== 'local_ai_repo' || catalog.result.tools[2].name !== 'local_ai_goal_task') process.exit(233);
   const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}},_meta:{{'ai.opencode/sessionID':'ses_appcontainer_test'}}}}}}).catch(() => process.exit(243));
   if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
@@ -370,6 +387,30 @@ function transact(message) {{
   const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}}}}}}).catch(() => process.exit(243));
   if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
 >>>>>>> origin/feat/git-change-intelligence
+=======
+  if (catalog.id !== 2 || catalog.result.tools.length !== 3 || catalog.result.tools[0].name !== 'local_ai_status' || catalog.result.tools[1].name !== 'local_ai_repo' || catalog.result.tools[2].name !== 'local_ai_goal_task') process.exit(233);
+  const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}},_meta:{{'ai.opencode/sessionID':'ses_appcontainer_test'}}}}}}).catch(() => process.exit(243));
+  if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
+  const calledRepo = await transact({{jsonrpc:'2.0',id:4,method:'tools/call',params:{{name:'local_ai_repo',arguments:{{action:'git_status'}}}}}}).catch(() => process.exit(244));
+  if (calledRepo.id !== 4 || calledRepo.result.isError !== false || calledRepo.result.content[0].text !== expectedRepoStatus) process.exit(245);
+  const callGoalTask = (id, args) => transact({{jsonrpc:'2.0',id,method:'tools/call',params:{{name:'local_ai_goal_task',arguments:args,_meta:{{'ai.opencode/sessionID':'ses_appcontainer_test'}}}}}});
+  const created = await callGoalTask(5, {{action:'create',task_id:'task-safe',goal:'safe managed task',acceptance_criteria:['inspect safely']}}).catch(() => process.exit(246));
+  if (created.id !== 5 || created.result.isError !== false || JSON.parse(created.result.content[0].text).task?.status !== 'planned') process.exit(247);
+  const calledGoalTask = await callGoalTask(6, {{action:'get',task_id:'task-safe'}}).catch(() => process.exit(248));
+  if (calledGoalTask.id !== 6 || calledGoalTask.result.isError !== false || calledGoalTask.result.content[0].text !== expectedGoalTask) process.exit(249);
+  const checkpoint = {{phase:'pipe checkpoint',next_action:'resume through MCP',affected_paths:[],evidence_ids:[],blockers:[],state_data:{{probe:'isolated'}}}};
+  const checkpointed = await callGoalTask(7, {{action:'checkpoint',task_id:'task-safe',checkpoint}}).catch(() => process.exit(250));
+  if (checkpointed.id !== 7 || checkpointed.result.isError !== false || JSON.parse(checkpointed.result.content[0].text).success !== true) process.exit(251);
+  const resumed = await callGoalTask(8, {{action:'resume',task_id:'task-safe'}}).catch(() => process.exit(252));
+  if (resumed.id !== 8 || resumed.result.isError !== false || JSON.parse(resumed.result.content[0].text).task?.status !== 'active') process.exit(253);
+  const verified = await callGoalTask(9, {{action:'verify',task_id:'task-safe',alias:'safe-alias'}}).catch(() => process.exit(254));
+  if (verified.id !== 9 || verified.result.isError !== false || JSON.parse(verified.result.content[0].text).receipt?.passed !== true) process.exit(255);
+  const completed = await callGoalTask(10, {{action:'complete',task_id:'task-safe'}}).catch(() => process.exit(256));
+  const completionResult = JSON.parse(completed.result.content[0].text);
+  if (completed.id !== 10 || completed.result.isError !== false || completionResult.success !== false || completionResult.outcome_unknown !== true) process.exit(257);
+  const cancelled = await callGoalTask(11, {{action:'cancel',task_id:'task-safe'}}).catch(() => process.exit(258));
+  if (cancelled.id !== 11 || cancelled.result.isError !== false || JSON.parse(cancelled.result.content[0].text).task?.status !== 'cancelled') process.exit(259);
+>>>>>>> codex/pr9-v4-completion
   process.exit(0);
 }})().catch(() => process.exit(235));
 """
@@ -570,6 +611,9 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     mcp_requests: list[dict[str, object]] = []
     mcp_status = {"success": True, "hub_online": True, "active_model": "test-safe-status"}
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
     mcp_repo_status = {"success": True, "branch": "master", "modified_count": 0}
     repository_root = r"C:\\opencode-test"
     mcp_repo_calls: list[str] = []
@@ -630,6 +674,7 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     monkeypatch.setattr(hub_client, "HubClient", NoAutostartHubClient)
     goal_task_result = {"success": True, "task": bound_goal_task}
     expected_goal_task = json.dumps(goal_task_result, separators=(",", ":"))
+<<<<<<< HEAD
     if client_kind == "node-mcp":
         dispatch_original = broker.dispatch_managed_mcp_request
 
@@ -651,15 +696,32 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         return broker._call_local_ai_goal_task(arguments, session, root)
 
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
     if client_kind == "node-mcp":
         dispatch_original = broker.dispatch_managed_mcp_request
 
-        def record_mcp_request(payload, status_handler, *, session_state=None):
+        def record_mcp_request(
+            payload, status_handler, *, session_state=None,
+            repo_status_handler=None, goal_task_handler=None, repository_root=None,
+        ):
             mcp_requests.append(payload)
-            return dispatch_original(payload, status_handler, session_state=session_state)
+            return dispatch_original(
+                payload, status_handler, session_state=session_state,
+                repo_status_handler=repo_status_handler, goal_task_handler=goal_task_handler,
+                repository_root=repository_root,
+            )
 
         monkeypatch.setattr(broker, "dispatch_managed_mcp_request", record_mcp_request)
+<<<<<<< HEAD
 >>>>>>> origin/feat/git-change-intelligence
+=======
+
+    def call_goal_task(arguments, session, root):
+        mcp_goal_calls.append((arguments, session, root))
+        return broker._call_local_ai_goal_task(arguments, session, root)
+
+>>>>>>> codex/pr9-v4-completion
     listener = broker.WindowsOpenCodePipeListener(
         session_id=session_id,
         appcontainer_sid=sid_text.value,
@@ -669,13 +731,19 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         io_timeout=15,
         mcp_status_handler=(lambda args: mcp_calls.append(args) or mcp_status) if client_kind == "node-mcp" else None,
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
         repository_root=repository_root if client_kind == "node-mcp" else None,
         mcp_repo_status_handler=(lambda root: mcp_repo_calls.append(root) or mcp_repo_status)
         if client_kind == "node-mcp" else None,
         mcp_goal_task_handler=call_goal_task
         if client_kind == "node-mcp" else None,
+<<<<<<< HEAD
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-completion
     )
     if client_kind == "powershell-createfile":
         listener.pipe_name = rf"\\.\pipe\LOCAL\lah-opencode-{session_id}"
@@ -710,12 +778,18 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     )
     if client_kind == "node-mcp":
 <<<<<<< HEAD
+<<<<<<< HEAD
         client_script = _managed_mcp_client_js(
             f"lah-opencode-{session_id}", secret, mcp_status, mcp_repo_status, repository_root, goal_task_result
         )
 =======
         client_script = _managed_mcp_client_js(f"lah-opencode-{session_id}", secret, mcp_status)
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        client_script = _managed_mcp_client_js(
+            f"lah-opencode-{session_id}", secret, mcp_status, mcp_repo_status, repository_root, goal_task_result
+        )
+>>>>>>> codex/pr9-v4-completion
     try:
         if client_kind in dotnet_cases:
             assert dotnet_server is not None and dotnet_server.stdout is not None
@@ -817,6 +891,7 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
             assert observed == {}
             assert [request["method"] for request in mcp_requests] == [
 <<<<<<< HEAD
+<<<<<<< HEAD
                 "initialize", "notifications/initialized", "tools/list", *(["tools/call"] * 9),
             ]
             assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
@@ -861,6 +936,47 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
             ]
             assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                "initialize", "notifications/initialized", "tools/list", *(["tools/call"] * 9),
+            ]
+            assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
+            assert mcp_requests[3]["params"]["_meta"] == {"ai.opencode/sessionID": "ses_appcontainer_test"}
+            assert mcp_repo_calls == [repository_root]
+            goal_calls = mcp_requests[5:]
+            assert [request["params"]["arguments"]["action"] for request in goal_calls] == [
+                "create", "get", "checkpoint", "resume", "verify", "complete", "cancel",
+            ]
+            assert all(request["params"]["_meta"] == {"ai.opencode/sessionID": "ses_appcontainer_test"}
+                       for request in goal_calls)
+            assert [call[0]["action"] for call in mcp_goal_calls] == [
+                "create", "get", "checkpoint", "resume", "verify", "complete", "cancel",
+            ]
+            assert all(call[1:] == ("ses_appcontainer_test", repository_root) for call in mcp_goal_calls)
+            assert goal_task_client_started == [False] * 7
+            assert goal_task_client_calls == [
+                ("task_create", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_checkpoint", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_resume", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_complete", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_transition", repository_root, "task-safe"),
+            ]
+            assert goal_task_client_closed == [True] * 7
+            assert len(goal_task_post_calls) == 1
+            verify_path, verify_payload, verify_timeout, verify_request_id = goal_task_post_calls[0]
+            assert verify_path == "/api/agent-state/verification"
+            assert verify_payload == {
+                "action": "project_command", "root": repository_root, "task_id": "task-safe",
+                "session_id": "ses_appcontainer_test", "alias": "safe-alias",
+            }
+            assert verify_timeout == 30.0
+            assert len(verify_request_id) == 32 and all(char in "0123456789abcdef" for char in verify_request_id)
+>>>>>>> codex/pr9-v4-completion
         else:
             assert observed == {"path": "/api/chat/completions", "body": b"{}"}
     finally:
@@ -1171,6 +1287,7 @@ def test_managed_session_close_invalidates_credentials_and_removes_stage():
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 @pytest.mark.parametrize("managed_tool", ["repo", "status"])
 def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch, managed_tool):
     import importlib.util
@@ -1195,22 +1312,35 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
     import importlib.util
     from types import SimpleNamespace
 
+=======
+def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch):
+    import importlib.util
+    from types import SimpleNamespace
+
+>>>>>>> codex/pr9-v4-completion
     observed: dict[str, object] = {"requests": [], "repo_roots": []}
 
     def fake_repo_status(root):
         observed["repo_roots"].append(root)
         return {"success": True, "root": root, "branch": "mcp-e2e", "is_git": True}
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
 
     real_listener = broker.WindowsOpenCodePipeListener
 
     def test_listener(**kwargs):
+<<<<<<< HEAD
 <<<<<<< HEAD
         if managed_tool == "repo":
             kwargs["mcp_repo_status_handler"] = track_actual_repo_status
 =======
         kwargs["mcp_repo_status_handler"] = fake_repo_status
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        kwargs["mcp_repo_status_handler"] = fake_repo_status
+>>>>>>> codex/pr9-v4-completion
         listener = real_listener(**kwargs)
         serve_once = listener.serve_once
         def track_pipe_instance():
@@ -1224,6 +1354,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         observed["pipe_listener"] = listener
         return listener
 
+<<<<<<< HEAD
 <<<<<<< HEAD
     # Both read-only Hub calls use the live endpoint without starting the service.
     monkeypatch.setattr(broker, "WindowsOpenCodePipeListener", test_listener)
@@ -1248,6 +1379,10 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
     # Exercise the real repo MCP handler while keeping its Hub HTTP client offline.
     monkeypatch.setattr(broker, "WindowsOpenCodePipeListener", test_listener)
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    # Exercise the real repo MCP handler while keeping its Hub HTTP client offline.
+    monkeypatch.setattr(broker, "WindowsOpenCodePipeListener", test_listener)
+>>>>>>> codex/pr9-v4-completion
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -1269,17 +1404,22 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                     for message in request.get("messages", [])
                 )
 <<<<<<< HEAD
+<<<<<<< HEAD
                 if managed_tool == "repo" and "local_ai_repo" in tool_names and not observed.get("repo_tool_requested"):
                     observed["repo_tool_requested"] = True
 =======
                 if "local_ai_repo" in tool_names and not tool_result_seen:
 >>>>>>> origin/feat/native-desktop-hub
+=======
+                if "local_ai_repo" in tool_names and not tool_result_seen:
+>>>>>>> codex/pr9-v4-completion
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                           "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_repo_status","type":"function","function":{"name":"local_ai_repo","arguments":"{\"action\":\"git_status\"}"}}]},"finish_reason":None}]},
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                          "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
                     ]
+<<<<<<< HEAD
 <<<<<<< HEAD
                 elif managed_tool == "status" and "local_ai_status" in tool_names and not tool_result_seen:
                     chunks = [
@@ -1290,6 +1430,8 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                     ]
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
                 else:
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
@@ -1330,6 +1472,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         with tempfile.TemporaryDirectory(prefix="lah-opencode-managed-roundtrip-") as temp_root:
             project_root = Path(temp_root) / "authorized-project"
             project_root.mkdir()
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
             if managed_tool == "repo":
@@ -1397,11 +1540,14 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
                 / "2.2.5"
                 / "opencode.exe"
 =======
+=======
+>>>>>>> codex/pr9-v4-completion
             opencode = shutil.which("opencode") or (
                 Path.home() / "AppData/Local/Programs/OpenCode-LocalAIHub/2.2.5/opencode.exe"
 >>>>>>> origin/feat/verified-execution-engine
             )
             assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
+<<<<<<< HEAD
             staged_opencode = stage / "opencode.exe"
             shutil.copy2(opencode, staged_opencode)
             config_path = stage / "opencode.json"
@@ -1464,11 +1610,14 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             if not opencode or not os.path.isfile(opencode):
                 pytest.skip("OpenCode 2.2.5 executable is not installed")
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
             script = Path(__file__).resolve().parents[1] / "tools" / "opencode_local.py"
             spec = importlib.util.spec_from_file_location("opencode_local_acceptance", script)
             launcher = importlib.util.module_from_spec(spec)
             assert spec.loader is not None
             spec.loader.exec_module(launcher)
+<<<<<<< HEAD
 <<<<<<< HEAD
             prompt = (
                 "call local_ai_repo git_status, then report its branch"
@@ -1477,6 +1626,8 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             )
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
             args = SimpleNamespace(
                 model="auto",
                 project=project_root,
@@ -1487,10 +1638,14 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
                 opencode_args=[
                     "--print-logs", "--log-level", "error", "run", "--standalone",
 <<<<<<< HEAD
+<<<<<<< HEAD
                     "--format", "json", prompt,
 =======
                     "--format", "json", "call local_ai_repo git_status, then report its branch",
 >>>>>>> origin/feat/native-desktop-hub
+=======
+                    "--format", "json", "call local_ai_repo git_status, then report its branch",
+>>>>>>> codex/pr9-v4-completion
                 ],
             )
             # Exercise the isolated mechanics without opening the public launcher gate.
@@ -1519,11 +1674,14 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
                 f"pipe_errors={observed.get('pipe_errors', [])}"
             )
 <<<<<<< HEAD
+<<<<<<< HEAD
             assert not any((project_root / path).exists() for path in (
                 "opencode.json", "opencode.exe", "opencode_pipe_client.cjs", "plugins",
             )), "managed runtime files or pipe secret leaked into the project workspace"
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
             first_request = requests[0]
             assert observed["path"] == "/api/chat/completions"
             assert first_request["model"] == "auto"
@@ -1533,14 +1691,19 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
                 for request in requests for tool in request.get("tools", [])
             ), f"local_ai_repo tool was not advertised in model requests: {requests}"
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
             assert observed["repo_roots"] == [str(project_root.resolve())]
 >>>>>>> origin/feat/native-desktop-hub
+=======
+            assert observed["repo_roots"] == [str(project_root.resolve())]
+>>>>>>> codex/pr9-v4-completion
             tool_messages = [
                 message for request in requests for message in request.get("messages", [])
                 if message.get("role") == "tool"
             ]
             assert len(tool_messages) == 1
+<<<<<<< HEAD
 <<<<<<< HEAD
             if managed_tool == "repo":
                 assert observed["repo_roots"] == [str(project_root.resolve())]
@@ -1565,16 +1728,24 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             assert any("call local_ai_repo git_status" in str(message.get("content"))
                        for message in first_request["messages"])
 >>>>>>> origin/feat/native-desktop-hub
+=======
+            assert "mcp-e2e" in str(tool_messages[0].get("content", ""))
+            assert any("call local_ai_repo git_status" in str(message.get("content"))
+                       for message in first_request["messages"])
+>>>>>>> codex/pr9-v4-completion
             assert int(observed.get("request_count", 0)) >= 2
             assert observed.get("response_sent_count") == observed.get("request_count")
             assert observed.get("model") == "auto"
             assert observed.get("stream") is True
     finally:
 <<<<<<< HEAD
+<<<<<<< HEAD
         if status_client is not None:
             status_client.close()
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-completion
         hub.shutdown()
         hub_thread.join(timeout=2)
         hub.server_close()

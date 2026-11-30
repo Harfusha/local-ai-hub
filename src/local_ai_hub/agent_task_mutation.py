@@ -102,6 +102,7 @@ class TaskMutationMixin:
         ):
             raise ValueError("expected_revision must be a finite non-negative number")
 <<<<<<< HEAD
+<<<<<<< HEAD
 
         from .execution_problems import (PROBLEM_DISPOSITION_KEY, PROBLEM_REPORT_KEY, PROBLEM_STATE_KEY,
                                          record_disposition, record_problem, validate_resolution_order)
@@ -230,6 +231,8 @@ class TaskMutationMixin:
             checkpoint = replace(checkpoint, state_data=incoming)
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
 
         checkpoint = _preserve_checkpoint_memory_state(
             current.checkpoint.state_data,
@@ -240,8 +243,11 @@ class TaskMutationMixin:
         )
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         state_data = dict(checkpoint.state_data)
         state_data.pop("memory_audit_pending", None)
         memory = state_data.get("memory_context")
@@ -251,6 +257,7 @@ class TaskMutationMixin:
             state_data["memory_audit_pending"] = True
         if state_data != dict(checkpoint.state_data):
             checkpoint = replace(checkpoint, state_data=state_data)
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
         if has_problem_report:
@@ -285,6 +292,8 @@ class TaskMutationMixin:
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         if not _allow_server_memory_refresh:
             self._validate_memory_audit(replace(current, checkpoint=checkpoint), require_audit=False)
 
@@ -420,6 +429,7 @@ class TaskMutationMixin:
             allow_server_memory_refresh=_allow_server_memory_refresh,
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             expected_revision=expected_revision,
 =======
             allow_server_execution_update=_allow_server_execution_update,
@@ -428,6 +438,9 @@ class TaskMutationMixin:
 =======
             expected_revision=expected_revision,
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            expected_revision=expected_revision,
+>>>>>>> codex/pr9-v4-completion
         )
         try:
             from .repo_plan.host_adapters import (

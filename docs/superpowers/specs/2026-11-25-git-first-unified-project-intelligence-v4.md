@@ -2194,6 +2194,9 @@ Praktický druhý update nejprve odhalil konflikt: filename migrace zachovávala
 |---|---|---|
 | `python -m pytest tests/test_e2e_git_first_agent_os.py -q` | 4 passed | Zahrnuje offline E13 s nezávislými Agent State DB: oba klony provedou handoff preview, `TaskStore.create`, lokální claim/aktivaci; po publikaci/merge projekce ukáže oba konkurenční attempt IDs a lease druhého klonu se nepřenese. Ověřuje task state, ne dlouhotrvající modelovou práci ani více fyzických strojů. |
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
 
 ### 40.20 Live browser business-workflow acceptance (2026-11-29)
 
@@ -2222,6 +2225,7 @@ Kanonické dokončení tasku nyní publikuje pouze bounded SHA-256 shrnutí kaž
 | `local_ai_repo(action="security_audit", root=..., limit=20)` | Incomplete | Audit zastavil na limitu: 20 untriaged příkladů (7 high), 1 441 scanned, 406 skipped a `docs/API_COVERAGE.json` oversized. Nálezy jsou převážně test fixtures; jde o starší/širší inventář, nikoli cílený review změněných souborů. Celkový security gate zůstává otevřený. |
 
 Tento dílčí důkaz uzavírá KI-111 implementaci v kandidátním stromu, ne celé V4. Stále otevřené zůstávají storage/consumer inventory, crash/privacy/performance/churn matice, provider/Laya a browser parity, zbývající E01–E18/UPS scénáře, full test suite a release/integrační brány.
+<<<<<<< HEAD
 
 ### 40.22 Git-owned memory lifecycle parity (2026-11-30)
 
@@ -2251,3 +2255,5 @@ Scoped `MemoryStore.get()` nesmí po nenalezení canonical Git záznamu vrátit 
 Full test suite zůstává odložená do dokončení implementace podle uživatelova pokynu. Zbývající storage/cutover, privacy/crash/churn, provider/Laya a úplná E01–E18/UPS matice zůstávají otevřené.
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+>>>>>>> codex/pr9-v4-completion

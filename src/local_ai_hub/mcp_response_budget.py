@@ -6,6 +6,9 @@ from .mcp_context_guard import get_mcp_server_module
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-completion
 def _explicit_budget_rejection(arguments: dict[str, Any]) -> dict[str, Any] | None:
 =======
 def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -> dict[str, Any] | None:
@@ -31,6 +34,7 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
             "retryable": False,
             "error": "max_response_tokens must be at least 128 when provided",
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         }
     contract = get_mcp_server_module().operation_contract(tool_name) if tool_name else None
@@ -46,6 +50,8 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
             "mutation_applied": False,
             "error": "Mutation requires max_response_tokens of at least 512",
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
         }
     return None
 
@@ -576,12 +582,15 @@ def _validate_context_pack_inputs(
             return services_module._context_input_error(f"{name} must be non-negative")
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     if max_tokens and token_budget and max_tokens != token_budget:
         return services_module._context_input_error("max_tokens and token_budget must match")
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-completion
     if not isinstance(include_diagnostics, bool):
         return services_module._context_input_error("include_diagnostics must be boolean")
     guarded_requested = (
