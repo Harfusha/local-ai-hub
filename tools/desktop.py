@@ -52,7 +52,7 @@ VIEWS = {
     "Runtime health": "/api/live/status?light=1&scope=1h",
     "Settings": "/api/config",
     "Trace index": "/api/debug-traces?limit=100",
-    "Projects": "/api/preprocess/status",
+    "Projects": "/api/live/status",
     "Tasks": "/api/agent-state/tasks?limit=100&include_stale=true",
     "Memory": "/api/agent-state/memory",
     "Activity": "/api/live",
@@ -182,6 +182,12 @@ class HubControl:
             if type(after) is not int or after < 0:
                 raise ValueError("Activity cursor must be a non-negative integer")
             path = "/api/live?" + urlencode({"after": after, "limit": 50})
+        elif view == "Projects":
+            # The preprocessing GET route requires one repository. Projects is
+            # the global operator inventory, including before a root is chosen.
+            # Let the server choose its permitted detail level instead of
+            # forcing diagnostics or discarding available indexing details.
+            path = "/api/live/status?" + urlencode({"scope": period})
         elif path.startswith("/api/live/status?"):
             path = "/api/live/status?" + urlencode({"light": 1, "scope": period})
         elif view == "Process sessions":
@@ -198,6 +204,22 @@ class HubControl:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
             data = client.get(path, timeout=15.0, requires_heavy_work=False)
+            if view == "Projects" and not data.get("outcome_unknown"):
+                inventory = data.get("preprocessing")
+                dependencies = data.get("dependency_status")
+                dependency = dependencies.get("preprocessing.status") if isinstance(dependencies, dict) else None
+                if isinstance(dependency, dict) and dependency.get("degraded") is True:
+                    raise RuntimeError("Project inventory is temporarily unavailable. Try refreshing again.")
+                if (
+                    not isinstance(inventory, dict)
+                    or inventory.get("success") is not True
+                    or not isinstance(inventory.get("projects"), list)
+                ):
+                    error = inventory.get("error") if isinstance(inventory, dict) else None
+                    raise RuntimeError(str(error or data.get("error") or "Project inventory unavailable"))
+                # Other live-status dependencies may be degraded independently.
+                # Only this section's observed success establishes its inventory.
+                data = inventory
             if data.get("success") is False or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
             if view == "Activity":

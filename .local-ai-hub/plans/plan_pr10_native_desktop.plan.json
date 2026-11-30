@@ -143,7 +143,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
       ],
-      "blocker": "Bounded Linux interaction and local source gates pass. Full integration, remaining historical parity, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance evidence and signed/notarized release installation remain open. The isolated recorder trace does not establish model inference or GPU performance.",
+      "blocker": "Bounded Linux interaction and current local source gates pass. Full integration, remaining historical parity, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance evidence and signed/notarized release installation remain open. The isolated fixture establishes UI behavior, not model inference or GPU performance.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,12 +157,12 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Current product-polish source passes 347 Rust desktop tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 15 desktop packaging/release Python tests and working-checkout release checks. Font attribution is included in packaged dependency notices. Native Linux release interaction at 1200x760/800x500 plus Home capture at1200x800 covers responsive navigation/boards, preserved drafts, centered inspector, appearance and summary period controls. Eight captures are in docs/images/native-ui-polish. Earlier 399-Python and recorder-trace receipts apply to their stated candidate. Inspect published-candidate CI and continue platform/accessibility/performance/release gates; evidence is in docs/DESKTOP_PARITY.md.",
+      "next_action": "Current refinement passes 358 Rust tests, format, all-target Clippy with warnings denied, locked offline debug/release builds, 345 desktop-control/release Python tests and working-checkout release check. Native Linux release interaction confirms the recorded standard/compact project, task, draft and knowledge journeys; six screenshots are in docs/images/native-workflow-refinement. Native automation disconnected before the additional light-theme pass, so earlier light captures remain historical evidence. Inspect published-candidate CI and continue the broader gates recorded in docs/DESKTOP_PARITY.md.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "ee43ba35b906cf86de79132aa883c2b2b6153b1aac6c64871a6ef6c4387238bf",
+            "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
             "kind": "working"
           }
         },
@@ -228,6 +228,28 @@
           ],
           "summary": "User asks for a substantially more attractive, clear and intuitive product than the first UI overhaul. Refine navigation, visual hierarchy, primary actions, guided Home, and meaningful plan/task cards while retaining all existing features and drafts.",
           "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_workflow_refinement_20261130",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User requests more improvement and polish. Remove duplicated information and oversized controls, improve Home, projects, task inventories and Knowledge workflows while retaining all existing functions, scope and drafts. Verify actual compact and standard native layouts.",
+          "supersedes": []
         }
       ],
       "depends_on": [
@@ -238,12 +260,12 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Product polish follow-up implemented and verified: one responsive sidebar, embedded Open Sans, clear primary actions, guided Home, compact Models navigation, flat whole-card board, guided task editor and capacity-first summaries. Current source passes 347 Rust tests, fmt, all-target Clippy with warnings denied, debug/release builds, 15 desktop release Python tests and release check. Native Linux review covers standard and compact layouts, exact project navigation, cards, drafts, sidebar expansion, light appearance and protected close; final release rechecks Home, Models, compact board paging and summary metrics controls. Eight actual captures are in docs/images/native-ui-polish. Publish the verified candidate and continue broader acceptance under task_pr10_ux_acceptance.",
+      "next_action": "Everyday-workflow refinement implemented and verified: compact Home and project chooser, project library/configuration, responsive task cards and scoped search locking, Knowledge Browse/Declarations/Advanced, and compact Results/Workspace controls. Current source passes 358 Rust desktop tests, format, all-target Clippy, debug/release builds and 345 desktop-control/release Python tests. Native Linux release journeys at 1200x760 and 800x500 and six screenshots are recorded in docs/DESKTOP_PARITY.md#everyday-workflow-refinement--2026-11-30. Broader integration/platform/release gates remain with the journey and acceptance tasks.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "ee43ba35b906cf86de79132aa883c2b2b6153b1aac6c64871a6ef6c4387238bf",
+            "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
             "kind": "working"
           }
         },
@@ -294,7 +316,7 @@
         "Home, project, work/task/run, knowledge, models, diagnostics and settings expose supported backend actions without CLI/raw JSON/internal IDs.",
         "Ordinary navigation preserves view state and scope changes isolate data."
       ],
-      "blocker": "The visual overhaul and bounded native journeys are verified. Complete historical dashboard/CLI behavior and the broader full-integration matrix remain unestablished; current candidate CI must be inspected after publication. The trace exercise uses an isolated recorder fixture, not model inference.",
+      "blocker": "Requested daily UI refinements and bounded Linux journeys are verified. Remaining historical behavior parity and full current integration are not yet established; physical Windows/macOS, OS screen-reader, installed-service/GPU/performance and release acceptance remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -304,12 +326,12 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "The 2026-11-30 product-polish follow-up retains canonical destinations, scope, drafts and operation targets. Current local verification: 347 Rust tests, 15 desktop release Python tests, fmt/Clippy/debug/release and release check. Actual native review verifies project selection, command search, whole-card detail, column paging, exact task draft Back/Resume, compact navigation expansion, hardware and light appearance. The prior 399-Python/332-Rust and completed 77-event recorder-trace evidence remains historical in docs/DESKTOP_PARITY.md. Inspect published-candidate CI and continue remaining historical behavior parity.",
+      "next_action": "Current refinement verifies native project opening/global inventory, full-card navigation, Ctrl+F/Enter task search, exact task selection, New/Back/Resume draft retention, guarded project change, Knowledge Enter search/declaration selection and Results/Workspace return. Publish the exact tested tree to PR #10 and inspect candidate CI; continue remaining historical parity and complete integration gates. Evidence and current 358 Rust/345 Python receipts: docs/DESKTOP_PARITY.md.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "ee43ba35b906cf86de79132aa883c2b2b6153b1aac6c64871a6ef6c4387238bf",
+            "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
             "kind": "working"
           }
         },

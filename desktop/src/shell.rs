@@ -10,6 +10,7 @@ pub(super) struct State {
     command_index: usize,
     command_focus: bool,
     pub project_open: bool,
+    project_focus: bool,
     pub results_open: bool,
     pub drafts_open: bool,
     project_draft: String,
@@ -114,6 +115,7 @@ impl Desktop {
 
     pub(super) fn choose_repository(&mut self) {
         self.shell.project_draft = self.repo.clone();
+        self.shell.project_focus = true;
         self.shell.project_open = true;
     }
 
@@ -418,12 +420,13 @@ impl Desktop {
                         {
                             self.refresh(ctx);
                         }
+                        if self.workspace_mode_in_heading() {
+                            self.shell_workspace_mode(ui, ctx);
+                        }
                         if self.is_task_result() {
                             ui.checkbox(&mut self.raw_view, "Technical data");
                         } else {
-                            ui.menu_button("View options", |ui| {
-                                ui.checkbox(&mut self.raw_view, "Technical data");
-                            });
+                            ui.menu_button("View options", |ui| self.shell_view_options(ui));
                         }
                     }
                     if PAGES[self.page].1.len() > quick.len() {
@@ -484,7 +487,13 @@ impl Desktop {
             return;
         }
         ui.horizontal(|ui| {
-            let tools_width = if self.is_task_result() { 210.0 } else { 180.0 };
+            let tools_width = if self.workspace_mode_in_heading() {
+                300.0
+            } else if self.is_task_result() {
+                210.0
+            } else {
+                180.0
+            };
             let title_width = (ui.available_width() - tools_width).max(100.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(title_width, 0.0),
@@ -506,10 +515,7 @@ impl Desktop {
                     ui.checkbox(&mut self.raw_view, "Technical data")
                         .on_hover_text("Inspect the bounded response fields");
                 } else {
-                    ui.menu_button("View options", |ui| {
-                        ui.checkbox(&mut self.raw_view, "Technical data")
-                            .on_hover_text("Inspect the bounded response fields");
-                    });
+                    ui.menu_button("View options", |ui| self.shell_view_options(ui));
                 }
                 ui.add_enabled_ui(self.can_edit_context(), |ui| {
                     if theme::quiet_button(ui, "Refresh")
@@ -519,6 +525,9 @@ impl Desktop {
                         self.refresh(ctx);
                     }
                 });
+                if self.workspace_mode_in_heading() {
+                    self.shell_workspace_mode(ui, ctx);
+                }
             });
         });
         if !short {
@@ -529,6 +538,62 @@ impl Desktop {
             );
         }
         ui.add_space(if short { 8.0 } else { 16.0 });
+    }
+
+    pub(super) fn workspace_mode_in_heading(&self) -> bool {
+        !self.shell.expanded_actions
+            && matches!(self.current(), "Projects" | "Project config" | "Knowledge")
+    }
+
+    fn shell_workspace_mode(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let key = egui::Id::unique(("workspace_panel", self.scope_id, self.current()));
+        let workspace = ctx
+            .data_mut(|data| data.get_temp::<bool>(key))
+            .unwrap_or(true)
+            && !self.raw_view;
+        let result_ready = self.snapshot.is_some()
+            && self.snapshot_view != self.current()
+            && self.snapshot_view != "Operator catalog";
+        let label = if !workspace {
+            "Workspace"
+        } else if result_ready {
+            "View result"
+        } else {
+            "Results"
+        };
+        if theme::quiet_button(ui, label)
+            .on_hover_text(if workspace {
+                if result_ready {
+                    "A new operation result is ready. Open its recorded response."
+                } else {
+                    "Inspect the latest response. Your workspace and edits are kept."
+                }
+            } else {
+                "Return to the workspace and your preserved edits."
+            })
+            .clicked()
+        {
+            if !workspace {
+                self.raw_view = false;
+            }
+            ctx.data_mut(|data| data.insert_temp(key, !workspace));
+        }
+    }
+
+    fn shell_view_options(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.raw_view, "Technical data")
+            .on_hover_text("Inspect the bounded response fields");
+        if self.current() == "Tasks" && !self.shell.expanded_actions {
+            ui.separator();
+            if ui
+                .button("Expand workspace")
+                .on_hover_text("Open all task controls. Your result and edits are kept.")
+                .clicked()
+            {
+                self.shell.expanded_actions = true;
+                ui.close();
+            }
+        }
     }
 
     pub(super) fn shell_dialogs(&mut self, ctx: &egui::Context) {
@@ -618,23 +683,39 @@ impl Desktop {
         if self.shell.project_open {
             let mut open = true;
             let mut selected = None;
+            let viewport = ctx.input(|input| input.content_rect());
+            let width = (viewport.width() - 72.0).clamp(280.0, 620.0);
             egui::Window::new("Choose a project")
                 .open(&mut open)
                 .collapsible(false)
-                .default_width(550.0)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .default_width(width)
+                .max_width(width)
                 .show(ctx, |ui| {
-                    ui.label("Select the repository you want to work in.");
-                    ui.small(
-                        "If you have unsaved work, you can review it before switching projects.",
-                    );
+                    ui.label("Open a local folder or continue with a recent project.");
                     let label = ui.label("Repository path");
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.shell.project_draft)
-                                .hint_text("Repository path")
-                                .desired_width(370.0),
-                        )
-                        .labelled_by(label.id);
+                        let input_width = (ui.available_width() - 106.0).max(120.0);
+                        let mut edit = egui::TextEdit::singleline(&mut self.shell.project_draft)
+                            .hint_text("Paste a repository folder path")
+                            .desired_width(input_width)
+                            .show(ui);
+                        let response = edit.response.response.labelled_by(label.id);
+                        if self.shell.project_focus {
+                            response.request_focus();
+                            edit.state.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::select_all_str(&self.shell.project_draft),
+                            ));
+                            edit.state.store(ctx, response.id);
+                            self.shell.project_focus = false;
+                        }
+                        if response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                            && !self.shell.project_draft.trim().is_empty()
+                        {
+                            selected = Some(self.shell.project_draft.trim().to_owned());
+                        }
                         if ui.button("Browse…").clicked() {
                             if let Some(path) = rfd::FileDialog::new()
                                 .set_title("Select repository")
@@ -646,31 +727,71 @@ impl Desktop {
                     });
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(
-                                !self.shell.project_draft.trim().is_empty(),
-                                egui::Button::new("Open project"),
-                            )
+                            .add_enabled_ui(!self.shell.project_draft.trim().is_empty(), |ui| {
+                                theme::primary_button(ui, "Open project")
+                            })
+                            .inner
                             .clicked()
                         {
                             selected = Some(self.shell.project_draft.trim().to_owned());
                         }
-                        if ui.button("Show all projects").clicked() {
+                        if theme::quiet_button(ui, "Show all projects").clicked() {
                             selected = Some(String::new());
                         }
                     });
                     if !self.shell.recent_repositories.is_empty() {
                         ui.separator();
                         theme::section(ui, "RECENT PROJECTS");
-                        for root in &self.shell.recent_repositories {
-                            if ui
-                                .button(repository_name(root))
-                                .on_hover_text(root)
-                                .clicked()
-                            {
-                                selected = Some(root.clone());
-                            }
-                            ui.small(root);
-                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("project_chooser_recent")
+                            .max_height((viewport.height() - 330.0).clamp(72.0, 250.0))
+                            .show(ui, |ui| {
+                                for root in &self.shell.recent_repositories {
+                                    let frame = egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(theme::title(repository_name(root), 14.0));
+                                            if root == &self.repo {
+                                                theme::badge(ui, "Current", theme::muted(ui));
+                                            }
+                                        });
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(root)
+                                                    .size(12.0)
+                                                    .color(theme::muted(ui)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    let response = ui
+                                        .interact(
+                                            frame.response.rect,
+                                            ui.make_persistent_id(("recent_project", root)),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(root);
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            ui.is_enabled(),
+                                            format!("Open {} · {root}", repository_name(root)),
+                                        )
+                                    });
+                                    if response.hovered() || response.has_focus() {
+                                        ui.painter().rect_stroke(
+                                            frame.response.rect,
+                                            7.0,
+                                            egui::Stroke::new(1.0, theme::accent(ui)),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if response.clicked() {
+                                        selected = Some(root.clone());
+                                    }
+                                }
+                            });
                     }
                 });
             self.shell.project_open = open;
@@ -791,6 +912,82 @@ mod tests {
         assert!(
             app.operations.is_empty(),
             "Changing navigation must not dispatch a Hub operation"
+        );
+    }
+
+    #[test]
+    fn project_picker_focuses_the_path_and_enter_preserves_dirty_work_before_switching() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo/original".into();
+        let (page, view) = view_destination("Tasks").unwrap();
+        app.navigate(page, view);
+        app.goal = "Keep this unfinished task".into();
+        app.shell.remember_repository("/work/one/shared");
+        app.shell.remember_repository("/work/two/shared");
+        app.choose_repository();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |_| app.shell_dialogs(&ctx),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        for label in [
+            "Open project",
+            "Open shared · /work/one/shared",
+            "Open shared · /work/two/shared",
+        ] {
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(
+                bounds.x0 >= 0.0 && bounds.y0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y1 <= 500.0,
+                "{label}: {bounds:?}"
+            );
+        }
+        let path = "/work/Žlutý projekt";
+        let _ = frame(&mut app, vec![egui::Event::Text(path.into())]);
+        assert_eq!(
+            app.shell.project_draft, path,
+            "Typing must replace the focused current path"
+        );
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            app.drafts.pending.is_some(),
+            "Enter must request the normal guarded project transition"
+        );
+        assert_eq!(app.repo, "/repo/original");
+        assert_eq!(app.goal, "Keep this unfinished task");
+        assert!(!app.shell.project_open);
+        assert!(
+            app.operations.is_empty(),
+            "Switching dirty work must wait for its existing guard"
         );
     }
 

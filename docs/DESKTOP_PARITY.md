@@ -5,6 +5,82 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
+## Everyday workflow refinement — 2026-11-30
+
+This iteration makes the daily project, task and knowledge workflows more
+compact and easier to operate. Home tools and workload metrics respond across
+their full cards and expose keyboard focus. The centered project chooser
+focuses and selects its path, accepts Enter, and keeps exact recent roots and
+the existing unsaved-work guard.
+
+Tasks use responsive cards with the goal, reported state, owner, update time
+and next step or blocker. A flat toolbar replaces the nested action panel;
+Ctrl/Cmd+F focuses server search and Enter submits it. Loaded-page filtering
+is explicitly separate. A conflicting task-page request temporarily locks
+server query, state, page size and paging, including an already-focused text
+field, so an older response cannot appear beneath a newly selected filter.
+Local filtering remains available during that read.
+
+Projects use a compact library toolbar and project-specific destinations.
+Indexing maintenance and detailed metadata remain accessible in menus, and
+configuration keeps its exact-root, revision-checked save/review contract.
+Native review found that the old global inventory request used a now
+repository-scoped endpoint. The bridge now extracts the explicit preprocessing
+section from the existing global live-status read, retaining all projects and
+the server's permitted detail level. Missing or degraded inventory is an error,
+not an empty successful list.
+
+Knowledge uses Browse, Declarations, Task handoffs and Advanced tabs. Search
+accepts Enter, result statements are visible sooner, and declaration editing
+shows Write → Review → Save. Revision comparison and impact remain under
+Advanced → Repository changes. Projects, project configuration and Knowledge
+place Results/View result beside Refresh; Workspace returns to the preserved
+form without an extra row of mode tabs. Source freshness has an explicit label.
+
+### Refinement verification
+
+| Check | Confirmed result |
+| --- | --- |
+| Complete Rust desktop suite | **358 passed** |
+| Rust formatting and all-target Clippy with `-D warnings` | Passed |
+| Locked offline debug and release builds | Both passed |
+| `tests/test_desktop_control.py` and `tests/test_desktop_release.py` | **345 passed** |
+| Working-checkout release check | Passed |
+| Canonical plan validation and whitespace checks | Passed |
+
+New real egui input/layout regressions cover whole-card pointer and keyboard
+activation, duplicate-title identity, project chooser focus and guarded Enter,
+task search/cursor/draft retention, an in-flight task-page response, and complete
+first project/task/knowledge content inside the actual 800 × 500 clip. The
+Knowledge check caught and corrected a statement below its clip. The in-flight
+test also caught disabled-but-focused text input remaining editable; the
+query now explicitly disables text interaction while that read is pending.
+
+### Refinement Linux native review
+
+The release was exercised with an isolated real HTTP Hub, registered sample
+project, two execution tasks and two reviewed declaration records. Model
+startup and background indexing remained disabled. The native review confirmed
+project opening by Enter, the global project list, Home/card-padding navigation,
+Ctrl+F/Enter task search, selection of its exact result, New task → Back → Resume,
+and preserved text through a guarded project change. Knowledge Browse all,
+Enter search, declaration selection and Results → Workspace were also exercised.
+
+| Screenshot | Observed evidence |
+| --- | --- |
+| [Home](images/native-workflow-refinement/home.png) | Full-card tools and concise health at 1200 × 760 |
+| [Projects](images/native-workflow-refinement/projects.png) | Real global inventory, measured metadata and project actions at 1200 × 760 |
+| [Compact tasks](images/native-workflow-refinement/tasks-compact.png) | Goal, reported state and full next step at 800 × 500 |
+| [Retained task draft](images/native-workflow-refinement/task-draft-compact.png) | Exact text restored by Resume at 800 × 500 |
+| [Project chooser](images/native-workflow-refinement/project-chooser.png) | Centered, focused chooser with the exact recent project at 800 × 500 |
+| [Compact knowledge](images/native-workflow-refinement/knowledge-compact.png) | Search and a complete first declaration at 800 × 500 |
+
+Native automation disconnected before this iteration's additional light-theme
+pass; that pass is not claimed here. Earlier light-theme captures below remain
+historical evidence. This review establishes the stated Linux interactions,
+not OS screen-reader acceptance, model inference or GPU/platform performance.
+The broader cutover remains a draft with the acceptance gates below open.
+
 ## Product polish follow-up — 2026-11-30
 
 The follow-up replaces the two navigation rails with one 204 px sidebar

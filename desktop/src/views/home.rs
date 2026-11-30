@@ -74,28 +74,80 @@ fn home_action_card(
     action: &str,
     icon: usize,
 ) -> bool {
-    theme::card(ui)
-        .inner_margin(15)
+    let frame = theme::card(ui).inner_margin(15).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 9.0, ui.visuals().selection.bg_fill);
+            theme::icon(ui.painter(), rect.shrink(7.0), icon, theme::accent(ui));
+            ui.add(egui::Label::new(theme::title(title, 16.0)).wrap());
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(detail)
+                    .size(12.0)
+                    .color(theme::muted(ui)),
+            )
+            .wrap(),
+        );
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(action)
+                    .size(12.0)
+                    .color(theme::accent(ui)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("›").size(18.0).color(theme::accent(ui)));
+            });
+        });
+    });
+    let response = ui
+        .interact(
+            frame.response.rect,
+            ui.make_persistent_id(("home_tool_card", action)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), action));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            12.0,
+            egui::Stroke::new(1.5, theme::accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.clicked()
+}
+
+fn home_metric_link(ui: &mut egui::Ui, label: &str, value: &str, action: &str) -> bool {
+    let frame = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-                theme::icon(ui.painter(), rect.shrink(3.0), icon, theme::accent(ui));
-                ui.add(egui::Label::new(theme::title(title, 16.0)).wrap());
-            });
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(detail)
-                        .size(12.0)
-                        .color(theme::muted(ui)),
-                )
-                .wrap(),
-            );
-            ui.add_space(5.0);
-            theme::quiet_button(ui, action).clicked()
-        })
-        .inner
+            ui.small(label);
+            ui.add(egui::Label::new(theme::title(value, 27.0)).truncate())
+                .on_hover_text(value);
+        });
+    let response = ui
+        .interact(
+            frame.response.rect,
+            ui.make_persistent_id(("home_metric", action)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("Open {action} · {value}"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), action));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            6.0,
+            egui::Stroke::new(1.0, theme::accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.clicked()
 }
 
 fn home_latency_values(samples: &[summary::LiveTelemetrySample]) -> Vec<Option<f64>> {
@@ -119,6 +171,11 @@ fn home_latency_chart(ui: &mut egui::Ui, samples: &[summary::LiveTelemetrySample
             ui.label(theme::title(format!("{value:.0} ms"), 13.0));
         }
     });
+    if values.iter().all(Option::is_none) {
+        ui.add(egui::Label::new(egui::RichText::new("No response-time samples yet.").size(12.0).color(theme::muted(ui))).wrap())
+            .on_hover_text("Latency appears after requests are recorded. An unavailable measurement is not a zero response time.");
+        return;
+    }
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width().max(1.0), 62.0),
         egui::Sense::hover(),
@@ -157,15 +214,6 @@ fn home_latency_chart(ui: &mut egui::Ui, samples: &[summary::LiveTelemetrySample
     }
     for point in points.iter().flatten() {
         ui.painter().circle_filled(*point, 2.2, color);
-    }
-    if values.iter().all(Option::is_none) {
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Latency appears after requests are recorded",
-            egui::FontId::proportional(11.0),
-            theme::muted(ui),
-        );
     }
     if let Some(pointer) = response.hover_pos() {
         let index = (((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0)
@@ -466,18 +514,6 @@ impl Desktop {
         });
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
-            if theme::quiet_button(
-                ui,
-                if self.repo.is_empty() {
-                    "Choose project…"
-                } else {
-                    "Switch project…"
-                },
-            )
-            .clicked()
-            {
-                self.choose_repository();
-            }
             if theme::quiet_button(ui, "Browse projects").clicked() {
                 target = Some("Projects");
             }
@@ -546,15 +582,13 @@ impl Desktop {
             ui.columns(count, |columns| {
                 for (index, (label, value, action, destination)) in values.into_iter().enumerate() {
                     let ui = &mut columns[index % count];
-                    ui.small(label);
-                    ui.add(egui::Label::new(theme::title(&value, 27.0)).truncate()).on_hover_text(&value);
-                    if theme::quiet_button(ui, action).clicked() { target = Some(destination); }
+                    if home_metric_link(ui, label, &value, action) { target = Some(destination); }
                 }
             });
             ui.add_space(9.0);
             home_latency_chart(ui, &self.live_telemetry_samples, self.auto_probe);
             ui.add_space(6.0);
-            ui.small("Last loaded Hub observations · — means unavailable, not zero");
+            ui.small("Last reported · — unavailable").on_hover_text("These are the last loaded Hub observations. Unavailable measurements are not counted as zero.");
             if snapshot.is_some() && reported_online != Some(true) {
                 ui.colored_label(ui.visuals().warn_fg_color, "These are cached observations. Refresh after the Hub reconnects to see current activity.");
             }
@@ -651,6 +685,89 @@ mod tests {
                 |ui| render(ui),
             );
         }
+    }
+
+    #[test]
+    fn home_tool_opens_from_card_padding_and_keyboard_focus() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut activations = 0;
+        let frame = |activations: &mut usize, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360.0, 240.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if home_action_card(
+                        ui,
+                        "Plans & tasks",
+                        "Organize tasks and next steps.",
+                        "View plan board",
+                        2,
+                    ) {
+                        *activations += 1;
+                    }
+                },
+            )
+        };
+        let _ = frame(&mut activations, vec![]);
+        let output = frame(&mut activations, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("View plan board")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap();
+        let padding = egui::pos2(bounds.x0 as f32 + 3.0, bounds.y0 as f32 + 3.0);
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut activations,
+                vec![
+                    egui::Event::PointerMoved(padding),
+                    egui::Event::PointerButton {
+                        pos: padding,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(activations, 1, "The whole card should open its destination");
+        let _ = frame(
+            &mut activations,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = frame(
+            &mut activations,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            activations, 2,
+            "Keyboard focus must expose the same card action"
+        );
     }
 
     #[test]
@@ -1072,9 +1189,7 @@ mod tests {
             .collect();
         assert!(labels.iter().any(|text| text == "Offline"));
         assert!(labels.iter().any(|text| text == "Metrics period"));
-        assert!(labels
-            .iter()
-            .any(|text| text.starts_with("Last loaded Hub observations")));
+        assert!(labels.iter().any(|text| text.starts_with("Last reported")));
         assert!(labels
             .iter()
             .any(|text| text.contains("cached observations")));

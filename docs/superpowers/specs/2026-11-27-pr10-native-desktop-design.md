@@ -80,3 +80,7 @@ The user rejects the current text-heavy presentation and requests a complete mod
 ## Product polish steering — 2026-11-30
 
 The user rejects the first visual overhaul as insufficiently attractive, clear and intuitive. Refine the existing implementation in PR #10 into a coherent everyday desktop product: reduce navigation chrome, use clear typography and one primary action per working area, provide a guided Home with useful next steps, and make plan/task cards convey meaning rather than look like nested boxes. Keep every supported destination and operation reachable, preserve keyboard navigation, project scope and unsaved drafts, and retain honest recorded metrics. The current task remains `task_pr10_ux_foundation`; verify real native layouts at standard and compact sizes and preserve before/after screenshot evidence.
+
+## Everyday workflow refinement — 2026-11-30
+
+The user requests further improvement and polish of the published product-polish candidate. Remove remaining duplicated headings, fields and oversized control surfaces; make Home, project discovery, task inventories and Knowledge work consistent and immediately understandable. Prioritize readable content, clear next actions, useful empty states, keyboard navigation and compact layouts. Retain all supported operations, exact scoped identities, drafts, reviewed writes, original request/output data and unknown-versus-zero semantics. Keep changes in PR #10, update the existing foundation/journey tasks, and validate actual native interaction and screenshots after implementation.

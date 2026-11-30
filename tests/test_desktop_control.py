@@ -95,6 +95,71 @@ def test_scoped_read_encodes_root(tmp_path):
         client.close.assert_called_once()
 
 
+@pytest.mark.parametrize("selected_root", ["", "/missing/selected/repository", "/repo/first"])
+@pytest.mark.parametrize("period", ["process", "window"])
+def test_projects_inventory_keeps_global_scope_and_observed_details(selected_root, period):
+    inventory = {"success": True, "enabled": False, "paused": True, "projects": [
+        {"project": "Shared", "root": "/repo/first", "status": "paused", "files": 12,
+         "external_indexes": {"serena": {"status": "ready"}}},
+        {"project": "Shared", "root": "/repo/second", "status": "queued"},
+    ]}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "preprocessing": inventory}
+
+        result = desktop.HubControl().read("Projects", selected_root, period=period)
+
+        assert result is inventory
+        assert [project["root"] for project in result["projects"]] == ["/repo/first", "/repo/second"]
+        assert "files" not in result["projects"][1]
+        client.get.assert_called_once_with(
+            f"/api/live/status?scope={period}", timeout=15.0, requires_heavy_work=False,
+        )
+        client.post.assert_not_called()
+        factory.assert_called_once_with(config_path=desktop.HubControl().config, auto_start=False)
+        client.close.assert_called_once()
+
+
+def test_projects_inventory_preserves_healthy_data_when_an_unrelated_status_probe_fails():
+    inventory = {"success": True, "enabled": True, "paused": False, "projects": []}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": False, "preprocessing": inventory,
+            "dependency_status": {"runtime.online": {"degraded": True},
+                                  "preprocessing.status": {"degraded": False}}}
+
+        assert desktop.HubControl().read("Projects") is inventory
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("response", [
+    {"success": True},
+    {"success": False, "error": "denied"},
+    {"success": True, "preprocessing": []},
+    {"success": True, "preprocessing": {"projects": []}},
+    {"success": True, "preprocessing": {"success": False, "projects": []}},
+    {"success": True, "preprocessing": {"success": True}},
+    {"success": True, "preprocessing": {"success": True, "projects": {}}},
+    {"success": True, "outcome_unknown": True,
+     "preprocessing": {"success": True, "projects": []}},
+    {"success": True, "preprocessing": {"success": True, "outcome_unknown": True, "projects": []}},
+    {"success": True, "preprocessing": {"success": True, "projects": []},
+     "dependency_status": {"preprocessing.status": {"degraded": True}}},
+])
+def test_projects_inventory_unavailable_is_not_presented_as_an_empty_list(response):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = response
+
+        with pytest.raises(RuntimeError):
+            desktop.HubControl().read("Projects")
+
+        client.close.assert_called_once()
+
+
 @pytest.mark.parametrize("action", ["stop", "restart"])
 def test_lifecycle_reuses_existing_cli(action):
     control = desktop.HubControl("config.toml")

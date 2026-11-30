@@ -221,6 +221,145 @@ fn task_title(task: &Value) -> String {
         .unwrap_or_else(|| "Selected task".into())
 }
 
+fn task_state_label(state: &str) -> String {
+    let text = state.replace('_', " ");
+    let mut characters = text.chars();
+    characters.next().map_or_else(
+        || "Unknown state".into(),
+        |first| first.to_uppercase().collect::<String>() + characters.as_str(),
+    )
+}
+
+fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize) {
+    let mut font = if heading {
+        egui::TextStyle::Heading
+    } else {
+        egui::TextStyle::Body
+    }
+    .resolve(ui.style());
+    font.size = if heading { 15.0 } else { 12.0 };
+    let color = if heading {
+        ui.visuals().text_color()
+    } else {
+        theme::muted(ui)
+    };
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, ui.available_width());
+    job.wrap.max_rows = rows;
+    ui.add(egui::Label::new(job).wrap().selectable(false))
+        .on_hover_text(text);
+}
+
+fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egui::Response {
+    let displayed = inspector::sanitized_record(task);
+    let title = records::field(&displayed, "goal")
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("Untitled task");
+    let state = records::field(&displayed, "status").as_str().unwrap_or("");
+    let identity = records::selection_id("Tasks", task);
+    let mut metadata = Vec::new();
+    if let Some(owner) = displayed["owner"]
+        .as_str()
+        .filter(|owner| !owner.is_empty())
+    {
+        metadata.push(owner.to_owned());
+    }
+    let updated = records::field(&displayed, "updated_at");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs_f64());
+    if let Some(relative) = records::relative_time("updated_at", updated, now) {
+        metadata.push(format!("Updated {relative}"));
+    } else if let Some(updated) = updated.as_str().filter(|value| !value.is_empty()) {
+        metadata.push(format!("Updated {updated}"));
+    }
+    let next_step = displayed
+        .pointer("/checkpoint/next_action")
+        .or_else(|| displayed.get("next_action"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty());
+    let blocker = displayed
+        .pointer("/checkpoint/blockers")
+        .and_then(Value::as_array)
+        .and_then(|blockers| blockers.iter().find_map(Value::as_str))
+        .filter(|text| !text.trim().is_empty());
+    let mut tooltip = format!(
+        "{title}\nTask: {}\nReported state: {}",
+        identity.unwrap_or("Identity not reported"),
+        task_state_label(state)
+    );
+    if !metadata.is_empty() {
+        tooltip.push('\n');
+        tooltip.push_str(&metadata.join(" · "));
+    }
+    tooltip.push_str("\nOpen the task to review its contract, run history and verification.");
+    ui.add_enabled_ui(can_select && identity.is_some(), |ui| {
+        let background = ui.painter().add(egui::Shape::Noop);
+        let frame = egui::Frame::new().inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            task_inventory_text(ui, title, true, 2);
+            ui.horizontal(|ui| {
+                theme::badge(ui, &task_state_label(state), theme::state_color(ui, state));
+                if !metadata.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(metadata.join(" · "))
+                                .size(11.5)
+                                .color(theme::muted(ui)),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                }
+            });
+            if let Some(blocker) = blocker.filter(|_| state == "blocked") {
+                task_inventory_text(ui, &format!("Blocked · {blocker}"), false, 2);
+            } else if let Some(next_step) = next_step {
+                task_inventory_text(ui, &format!("Next · {next_step}"), false, 2);
+            }
+        });
+        let response = ui.interact(
+            frame.response.rect,
+            ui.make_persistent_id("open_task_inventory_card"),
+            egui::Sense::click(),
+        );
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+        let active = response.hovered() || response.has_focus();
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(
+                response.rect,
+                10,
+                if active {
+                    ui.visuals().widgets.hovered.bg_fill
+                } else {
+                    ui.visuals().window_fill
+                },
+            ),
+        );
+        ui.painter().rect_stroke(
+            response.rect,
+            10,
+            egui::Stroke::new(
+                1.0,
+                if active {
+                    theme::accent(ui)
+                } else {
+                    ui.visuals().window_stroke.color
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tooltip)
+    })
+    .inner
+}
+
 fn completion_outcome(completion: &Value) -> (&'static str, &'static str, Option<bool>) {
     match completion["complete"].as_bool() {
         Some(true) => (
@@ -1119,6 +1258,50 @@ impl Desktop {
 
     fn task_composer_id(&self) -> egui::Id {
         egui::Id::unique(("task_contract_composer", self.scope_id, &self.entity))
+    }
+
+    pub(crate) fn task_inventory_loading(&self) -> bool {
+        let payload = request(
+            "task_page",
+            json!({"root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
+                "status":self.task_status, "query":self.task_query}),
+        );
+        let (key, mutating) = request_operation_key(&payload);
+        self.operation_conflicts_in_scope(&key, mutating, &self.repo)
+    }
+
+    /// Returns the original record so the caller keeps its exact scoped
+    /// selection and request contract. Filtering and page counts stay with
+    /// the inventory that supplied these rows.
+    pub(crate) fn task_inventory_cards(
+        ui: &mut egui::Ui,
+        records: &[&Value],
+        can_select: bool,
+    ) -> Option<Value> {
+        let columns = if ui.available_width() >= 900.0 { 2 } else { 1 };
+        let mut selected = None;
+        for (row, group) in records.chunks(columns).enumerate() {
+            ui.columns(columns, |columns| {
+                for (column, task) in group.iter().enumerate() {
+                    let response = columns[column]
+                        .push_id(
+                            (
+                                "task_inventory",
+                                records::selection_id("Tasks", task),
+                                row,
+                                column,
+                            ),
+                            |ui| task_inventory_card(ui, task, can_select),
+                        )
+                        .inner;
+                    if response.clicked() {
+                        selected = Some((*task).clone());
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
+        selected
     }
 
     fn task_primary_actions(&mut self, ui: &mut egui::Ui) {
@@ -2020,122 +2203,221 @@ impl Desktop {
             }
             ui.add_space(6.0);
         }
-        ui.small(format!(
-            "Task scope: {}",
-            if self.repo.trim().is_empty() {
-                "select a repository root"
-            } else {
-                self.repo.trim()
-            }
-        ));
+        let previous_status = self.task_status.clone();
+        let previous_limit = self.task_limit;
+        let mut query_changed = false;
+        let mut search_requested = false;
+        let mut local_filter_changed = false;
+        let server_loading = self.task_inventory_loading();
+        let search_id = egui::Id::unique(("task_inventory_search", self.scope_id, self.current()));
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Server-side task search");
-            let query_changed = ui
-                .text_edit_singleline(&mut self.task_query)
-                .labelled_by(label.id)
-                .changed();
-            let previous_status = self.task_status.clone();
-            let previous_limit = self.task_limit;
-            egui::ComboBox::from_label("Task status filter")
-                .selected_text(if self.task_status.is_empty() {
-                    "All states"
+            let label = ui
+                .label("Search tasks")
+                .on_hover_text(if self.repo.trim().is_empty() {
+                    "Choose a project to search its tasks.".to_owned()
                 } else {
-                    &self.task_status
-                })
-                .show_ui(ui, |ui| {
-                    for state in [
-                        "",
-                        "draft",
-                        "planned",
-                        "active",
-                        "verifying",
-                        "completed",
-                        "waiting",
-                        "blocked",
-                        "failed",
-                        "cancelled",
-                        "abandoned",
-                    ] {
-                        ui.selectable_value(
-                            &mut self.task_status,
-                            state.into(),
-                            if state.is_empty() {
-                                "All states"
-                            } else {
-                                state
-                            },
-                        );
-                    }
+                    format!("Search tasks in {}", self.repo)
                 });
-            egui::ComboBox::from_label("Task page size")
-                .selected_text(format!("{} rows", self.task_limit))
-                .show_ui(ui, |ui| {
-                    for size in [25, 50, 100, 250] {
-                        ui.selectable_value(&mut self.task_limit, size, format!("{size} rows"));
-                    }
-                });
-            if query_changed
-                || previous_status != self.task_status
-                || previous_limit != self.task_limit
-            {
-                self.task_offset = 0;
-                self.task_back.clear();
-                self.clear_response();
-            }
-            if ui
+            let search = ui
                 .add_enabled(
-                    !self.repo.trim().is_empty(),
-                    egui::Button::new("Search tasks"),
+                    !server_loading,
+                    egui::TextEdit::singleline(&mut self.task_query)
+                        .id(search_id)
+                        .interactive(!server_loading)
+                        .hint_text("Goal, keyword or task ID…")
+                        .desired_width(220.0),
                 )
-                .clicked()
+                .labelled_by(label.id);
+            query_changed = search.changed();
+            if !self.raw_view
+                && !server_loading
+                && self.can_edit_context()
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
             {
-                self.task_offset = 0;
-                self.task_back.clear();
-                self.refresh(ctx);
+                search.request_focus();
             }
-            let next = self
+            search_requested = !server_loading
+                && search.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            ui.add_enabled_ui(!server_loading, |ui| {
+                egui::ComboBox::from_label("State")
+                    .width(112.0)
+                    .selected_text(if self.task_status.is_empty() {
+                        "All states".to_owned()
+                    } else {
+                        task_state_label(&self.task_status)
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.add_enabled_ui(!server_loading, |ui| {
+                            for state in [
+                                "",
+                                "draft",
+                                "planned",
+                                "active",
+                                "verifying",
+                                "completed",
+                                "waiting",
+                                "blocked",
+                                "failed",
+                                "cancelled",
+                                "abandoned",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.task_status,
+                                    state.into(),
+                                    if state.is_empty() {
+                                        "All states".into()
+                                    } else {
+                                        task_state_label(state)
+                                    },
+                                );
+                            }
+                        });
+                    });
+            });
+            search_requested |= ui
+                .add_enabled(
+                    !server_loading && !self.repo.trim().is_empty(),
+                    egui::Button::new("Search"),
+                )
+                .on_hover_text("Search all tasks in this project · Enter")
+                .clicked();
+            ui.menu_button(
+                if self.filter.is_empty() {
+                    "More filters"
+                } else {
+                    "More filters (1)"
+                },
+                |ui| {
+                    ui.set_min_width(260.0);
+                    ui.label(theme::title("Loaded results", 14.0));
+                    ui.small("Narrow the tasks already loaded on this page.");
+                    let label = ui.label("Filter loaded tasks");
+                    local_filter_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Filter this page…")
+                                .desired_width(250.0),
+                        )
+                        .labelled_by(label.id)
+                        .changed();
+                    if !self.filter.is_empty() && ui.button("Clear loaded filter").clicked() {
+                        self.filter.clear();
+                        local_filter_changed = true;
+                    }
+                    ui.separator();
+                    ui.add_enabled_ui(!server_loading, |ui| {
+                        egui::ComboBox::from_label("Tasks per page")
+                            .selected_text(self.task_limit.to_string())
+                            .show_ui(ui, |ui| {
+                                ui.add_enabled_ui(!server_loading, |ui| {
+                                    for size in [25, 50, 100, 250] {
+                                        ui.selectable_value(
+                                            &mut self.task_limit,
+                                            size,
+                                            size.to_string(),
+                                        );
+                                    }
+                                });
+                            });
+                    });
+                    ui.small("Changing page size loads the first page again.");
+                },
+            );
+        });
+        if local_filter_changed {
+            self.refilter();
+        }
+        let server_filter_changed =
+            previous_status != self.task_status || previous_limit != self.task_limit;
+        if query_changed || server_filter_changed || search_requested {
+            self.task_offset = 0;
+            self.task_back.clear();
+            self.clear_response();
+        }
+        if (search_requested || server_filter_changed) && !self.repo.trim().is_empty() {
+            self.refresh(ctx);
+        }
+        let server_loading = self.task_inventory_loading();
+        if server_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.small("Loading tasks… Search and paging resume when it finishes.");
+            });
+        }
+        if self.repo.trim().is_empty() {
+            ui.small("Choose a project to search or create tasks.");
+        }
+        if !self.filter.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("Loaded filter: {}", self.filter))
+                            .small()
+                            .weak(),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&self.filter);
+                if ui.small_button("Clear loaded filter").clicked() {
+                    self.filter.clear();
+                    self.refilter();
+                }
+            });
+        }
+        let next = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == self.current())
+            .filter(|value| value["has_more"] == true)
+            .and_then(|value| value["next_offset"].as_i64())
+            .filter(|next| *next > self.task_offset);
+        if next.is_some() || !self.task_back.is_empty() || self.task_offset > 0 {
+            ui.horizontal_wrapped(|ui| {
+                ui.small(format!("Page {}", self.task_back.len() + 1))
+                    .on_hover_text(format!(
+                        "Server offset {} · up to {} tasks per page",
+                        self.task_offset, self.task_limit
+                    ));
+                if ui
+                    .add_enabled(
+                        !server_loading && !self.task_back.is_empty(),
+                        egui::Button::new("Previous page"),
+                    )
+                    .clicked()
+                {
+                    self.task_offset = self.task_back.pop().expect("enabled only with history");
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+                if ui
+                    .add_enabled(
+                        !server_loading
+                            && !self.repo.trim().is_empty()
+                            && next.is_some()
+                            && self.task_back.len() < 500,
+                        egui::Button::new("Next page"),
+                    )
+                    .clicked()
+                {
+                    self.task_back.push(self.task_offset);
+                    self.task_offset = next.expect("enabled only with advancing server cursor");
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+            });
+        }
+        if self.snapshot_view == self.current()
+            && self
                 .snapshot
                 .as_ref()
-                .filter(|_| self.snapshot_view == self.current())
-                .filter(|v| v["has_more"] == true)
-                .and_then(|v| v["next_offset"].as_i64())
-                .filter(|next| *next > self.task_offset);
-            if ui
-                .add_enabled(
-                    !self.task_back.is_empty(),
-                    egui::Button::new("Previous page"),
-                )
-                .clicked()
-            {
-                self.task_offset = self.task_back.pop().expect("enabled only with history");
-                self.clear_response();
-                self.refresh(ctx);
-            }
-            if ui
-                .add_enabled(
-                    !self.repo.trim().is_empty() && next.is_some() && self.task_back.len() < 500,
-                    egui::Button::new("Next page"),
-                )
-                .clicked()
-            {
-                self.task_back.push(self.task_offset);
-                self.task_offset = next.expect("enabled only with advancing server cursor");
-                self.clear_response();
-                self.refresh(ctx);
-            }
-            if self.snapshot_view == self.current()
-                && self
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|v| v["query_truncated"] == true)
-            {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Incomplete bounded search; refine filters.",
-                );
-            }
-            ui.label(format!("Offset {}", self.task_offset));
-        });
+                .is_some_and(|value| value["query_truncated"] == true)
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Search is incomplete; refine the search or filters.",
+            );
+        }
         if self.current() == "Tasks" {
             let plan_binding = self
                 .plan_draft
@@ -2197,12 +2479,13 @@ impl Desktop {
             if self.current() != "Tasks" {
                 return;
             }
-            if ui
-                .add_enabled(
-                    !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
-                    egui::Button::new("Open selected task run history"),
-                )
-                .clicked()
+            if !self.entity.trim().is_empty()
+                && ui
+                    .add_enabled(
+                        !self.repo.trim().is_empty(),
+                        egui::Button::new("Open selected task run history"),
+                    )
+                    .clicked()
             {
                 self.open_task_result(ctx, TaskResultKind::Events, 0);
             }
@@ -2229,7 +2512,9 @@ impl Desktop {
             });
             return;
         }
-        self.render_task_workflow(ui, ctx);
+        if self.shell.expanded_actions {
+            self.render_task_workflow(ui, ctx);
+        }
     }
 }
 
@@ -2845,6 +3130,443 @@ mod tests {
             assert_eq!(app.task_contract_revision, "1");
             assert!(app.pending.is_none());
         }
+    }
+
+    #[test]
+    fn task_inventory_cards_keep_exact_identity_keyboard_selection_and_compact_bounds() {
+        use eframe::egui;
+        let title = "Review the shared workspace and preserve the original task identity";
+        let values = [
+            json!({"task_id":"task_first", "goal":title, "status":"active", "owner":"Team", "checkpoint":{"next_action":"Inspect the current result"}}),
+            json!({"task_id":"task_second", "goal":title, "status":"blocked", "owner":"Team", "checkpoint":{"blockers":["Review evidence is missing"]}}),
+            json!({"goal":"A task without a recorded identity", "status":"planned"}),
+        ];
+        let records = values.iter().collect::<Vec<_>>();
+        for width in [520.0, 980.0] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.enable_accesskit();
+            let frame = |events| {
+                let mut selected = None;
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        selected = Desktop::task_inventory_cards(ui, &records, true);
+                    },
+                );
+                (output, selected)
+            };
+            let key = |key| {
+                vec![
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let _ = frame(vec![]);
+            let (output, _) = frame(vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let mut cards = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(title)
+                })
+                .map(|(_, node)| node.bounds().unwrap())
+                .collect::<Vec<_>>();
+            cards.sort_by(|left, right| {
+                left.y0
+                    .total_cmp(&right.y0)
+                    .then(left.x0.total_cmp(&right.x0))
+            });
+            assert_eq!(cards.len(), 2);
+            for bounds in &cards {
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                    "Card must stay within {width}px: {bounds:?}"
+                );
+            }
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("A task without a recorded identity")
+                    && node.is_disabled()
+            }));
+            let _ = frame(key(egui::Key::Tab));
+            assert_eq!(frame(key(egui::Key::Enter)).1, Some(values[0].clone()));
+            let _ = frame(key(egui::Key::Tab));
+            assert_eq!(frame(key(egui::Key::Enter)).1, Some(values[1].clone()));
+            let position = egui::pos2((cards[1].x1 - 5.0) as f32, (cards[1].y1 - 5.0) as f32);
+            let mut selected = None;
+            for pressed in [true, false] {
+                selected = frame(vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ])
+                .1
+                .or(selected);
+            }
+            assert_eq!(
+                selected,
+                Some(values[1].clone()),
+                "Padding must select the exact second record, not another task with the same goal"
+            );
+        }
+    }
+
+    #[test]
+    fn task_search_shortcut_and_enter_reload_the_first_page_without_touching_a_draft() {
+        use eframe::egui;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-task-search-test-installation".into();
+        app.repo = "/repo".into();
+        (app.page, app.view) = crate::view_destination("Tasks").unwrap();
+        app.task_query = "parser".into();
+        app.task_status = "active".into();
+        app.task_limit = 25;
+        app.task_offset = 75;
+        app.task_back = vec![0, 25, 50];
+        app.goal = "Keep this unfinished task".into();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.tasks(ui, &ctx),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(egui::Id::unique((
+                "task_inventory_search",
+                app.scope_id,
+                "Tasks"
+            )))
+        );
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.task_offset, 0);
+        assert!(app.task_back.is_empty());
+        assert_eq!(app.task_query, "parser");
+        assert_eq!(app.task_status, "active");
+        assert_eq!(app.task_limit, 25);
+        assert_eq!(app.goal, "Keep this unfinished task");
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].label, "Tasks");
+    }
+
+    #[test]
+    fn in_flight_task_search_keeps_query_state_size_and_page_with_the_matching_inventory() {
+        use eframe::egui;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo/exact".into();
+        (app.page, app.view) = crate::view_destination("Tasks").unwrap();
+        app.scope_id = 7;
+        app.view_id = 11;
+        app.task_query = "parser".into();
+        app.task_status = "active".into();
+        app.task_limit = 25;
+        app.task_offset = 25;
+        app.task_back = vec![0];
+        app.snapshot_view = "Tasks".into();
+        let inventory = json!({"success":true, "tasks":[{"task_id":"task_original","goal":"Review parser"}],
+            "has_more":true,"next_offset":50});
+        app.snapshot = Some(inventory.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.tasks(ui, &ctx),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        let payload = crate::request(
+            "task_page",
+            json!({"root":app.repo, "query":app.task_query,
+            "status":app.task_status, "limit":app.task_limit, "offset":app.task_offset}),
+        );
+        let (key, mutating) = crate::request_operation_key(&payload);
+        let (sender, receiver) = mpsc::channel();
+        app.next_request_id = 1;
+        app.operation_views.insert(1, app.view_id);
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: key.clone(),
+            conflict_scope: app.repo.clone(),
+            label: "Tasks".into(),
+            mutating,
+            receiver,
+        });
+        assert!(app.task_inventory_loading());
+        let output = frame(
+            &mut app,
+            vec![
+                egui::Event::Text("different query".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            app.task_query, "parser",
+            "An already focused search cannot edit an in-flight query"
+        );
+        assert_eq!(
+            app.task_offset, 25,
+            "Input must not reset the in-flight page"
+        );
+        assert_eq!(
+            app.snapshot,
+            Some(inventory.clone()),
+            "Input must preserve the matching inventory"
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        for label in ["Search", "Previous page", "Next page"] {
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::Role::Button
+                        && node.label() == Some(label)
+                        && node.is_disabled()
+                }),
+                "{label} must wait for the current inventory"
+            );
+        }
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::Role::ComboBox
+                    && node.value() == Some("Active")
+                    && node.is_disabled()
+            }),
+            "The reported State cannot advance ahead of its request"
+        );
+        let menu = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("More filters")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Loaded filtering stays available");
+        let pos = egui::pos2(
+            ((menu.x0 + menu.x1) / 2.0) as f32,
+            ((menu.y0 + menu.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let output = frame(&mut app, vec![]);
+        assert!(
+            output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.role() == egui::Role::ComboBox
+                        && node.value() == Some("25")
+                        && node.is_disabled()
+                }),
+            "Page size must wait even while the loaded-filter menu is open"
+        );
+        assert_eq!(app.task_query, "parser");
+        assert_eq!(app.task_status, "active");
+        assert_eq!(app.task_limit, 25);
+        assert_eq!(app.task_offset, 25);
+        assert_eq!(app.task_back, [0]);
+        assert_eq!(app.snapshot, Some(inventory));
+        assert_eq!((app.scope_id, app.view_id), (7, 11));
+        assert_eq!(app.repo, "/repo/exact");
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].key, key);
+        assert_eq!(app.operations[0].conflict_scope, "/repo/exact");
+        assert_eq!(app.next_request_id, 1, "No dropped replacement request");
+        let refreshed = json!({"success":true,"tasks":[{"task_id":"task_updated","goal":"Review parser"}],
+            "has_more":false});
+        sender
+            .send(Completed {
+                request_id: 1,
+                scope_id: 7,
+                view_id: 11,
+                label: "Tasks".into(),
+                result: Ok(refreshed.clone()),
+                probe: false,
+                live: false,
+            })
+            .unwrap();
+        app.receive();
+        assert!(!app.task_inventory_loading());
+        assert_eq!(app.snapshot, Some(refreshed));
+        let output = frame(&mut app, vec![]);
+        assert!(
+            output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.role() == egui::Role::ComboBox
+                        && node.value() == Some("Active")
+                        && !node.is_disabled()
+                }),
+            "Search controls resume after the matching response"
+        );
+    }
+
+    #[test]
+    fn compact_task_inventory_shows_a_complete_first_card_below_its_controls() {
+        use eframe::egui;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-task-inventory-test-installation".into();
+        app.repo = "/repo".into();
+        (app.page, app.view) = crate::view_destination("Tasks").unwrap();
+        app.snapshot_view = "Tasks".into();
+        let title = "Review the current workspace";
+        let next = "Open the task and inspect its recorded next step";
+        app.snapshot = Some(json!({"success":true,"tasks":[
+            {"task_id":"task_exact", "goal":title, "status":"active", "owner":"Team", "checkpoint":{"next_action":next}}
+        ]}));
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app);
+        let output = frame(&mut app);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(title)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("The first task card is reachable");
+        assert!(
+            bounds.x1 <= 800.0 && bounds.y1 <= 444.0,
+            "The first task must fit with its actions at 800×500: {bounds:?}"
+        );
+        let text = format!("Next · {next}");
+        let painted = output
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                if let egui::Shape::Text(shape) = &clipped.shape {
+                    if shape.galley.job.text == text {
+                        return Some((
+                            clipped.clip_rect,
+                            shape.galley.rect.translate(shape.pos.to_vec2()),
+                        ));
+                    }
+                }
+                None
+            })
+            .expect("Next step is painted in the first viewport");
+        assert!(
+            painted.0.contains_rect(painted.1),
+            "Next step is fully inside its clip: {painted:?}"
+        );
     }
 
     #[test]

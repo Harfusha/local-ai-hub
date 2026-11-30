@@ -196,7 +196,7 @@ impl Desktop {
             let workspace_key = egui::Id::unique(("workspace_panel", self.scope_id, self.current()));
             let mut show_workspace = ctx.data_mut(|data| data.get_temp::<bool>(workspace_key)).unwrap_or(form_first);
             if self.shell.open_plan_editor { self.shell.expanded_actions = true; }
-            if form_first && !self.shell.expanded_actions {
+            if form_first && !self.shell.expanded_actions && !self.workspace_mode_in_heading() {
                 ui.horizontal_wrapped(|ui| {
                     if theme::tab(ui, "Workspace", show_workspace).clicked() {
                         show_workspace = true;
@@ -237,6 +237,9 @@ impl Desktop {
             }
             let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board");
             if !form_first && !self.is_task_result() && has_controls {
+                if self.current() == "Tasks" {
+                    ui.add_enabled_ui(self.can_edit_context(), |ui| self.operations(ui, ctx));
+                } else {
                 ui.add_enabled_ui(self.can_edit_context(), |ui| {
                     theme::card(ui).inner_margin(12).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -259,6 +262,7 @@ impl Desktop {
                             .max_height(height).auto_shrink([false, true]).show(ui, |ui| self.operations(ui, ctx));
                     });
                 });
+                }
             }
             ui.add_space(8.0);
             if !form_first && !has_controls && matches!(self.current(), "Models & search" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests") {
@@ -273,7 +277,7 @@ impl Desktop {
             }
             let has_inventory = self.current() == "Plan board" || self.current() == "Service health"
                 || self.snapshot.as_ref().is_some_and(|snapshot| records::records(self.current(), snapshot).is_some());
-            if (has_inventory && !self.is_task_result()) || self.raw_view {
+            if (has_inventory && !self.is_task_result() && self.current() != "Tasks") || self.raw_view {
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Filter");
                 let filter_hint = if self.current() == "Plan board" { "Search task, plan, blocker or next step…" } else { "Filter this view…" };
@@ -528,9 +532,14 @@ impl Desktop {
                             filtered.retain(|item| records::trace_matches(item, &self.trace_query));
                             records::sort_trace_records(&mut filtered, &self.trace_sort);
                         }
-                        ui.horizontal(|ui| {
-                            theme::section_heading(ui, "Records", "Select a row to see its details and available actions.");
-                            theme::badge(ui, &format!("{} shown", filtered.len()), theme::accent(ui));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(if self.current() == "Tasks" { "Tasks" } else { "Records" }).size(13.0).strong());
+                            ui.small(if filtered.len() == loaded_count {
+                                format!("{} loaded", loaded_count)
+                            } else {
+                                format!("{} shown of {} loaded", filtered.len(), loaded_count)
+                            });
+                            ui.add(egui::Label::new(egui::RichText::new("Select to open details").size(12.0).color(theme::muted(ui))).truncate());
                         });
                         if snapshot["success"] == true && !table.present {
                             ui.colored_label(
@@ -544,25 +553,43 @@ impl Desktop {
                         }
                         if filtered.is_empty() && table.present {
                             let mut clear_search = false;
+                            let mut clear_task_search = false;
+                            let task_inventory = self.current() == "Tasks";
+                            let task_search_active = !self.task_query.trim().is_empty() || !self.task_status.is_empty();
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.heading(if loaded_count == 0 { "No records returned" } else { "No matching records" });
-                                ui.label(if loaded_count == 0 {
+                                ui.label(theme::title(if task_inventory {
+                                    if task_search_active || loaded_count > 0 { "No tasks match this search" } else { "Start with a clear outcome" }
+                                } else if loaded_count == 0 { "No records returned" } else { "No matching records" }, 18.0));
+                                ui.label(if task_inventory && !task_search_active && loaded_count == 0 {
+                                    "Choose New task to describe what you want to achieve and how you will check the result."
+                                } else if task_inventory {
+                                    "Try a different goal, choose another state, or clear the search."
+                                } else if loaded_count == 0 {
                                     "This request returned an empty list. Review the search and filters, or refresh for current data."
                                 } else {
                                     "The loaded records do not match the current filters. Adjust the search to see more."
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     if !self.filter.is_empty() && ui.button("Clear text filter").clicked() { clear_search = true; }
-                                    if ui.button("Review actions & filters").clicked() { self.shell.expanded_actions = true; }
+                                    if task_inventory {
+                                        if task_search_active && ui.add_enabled(!self.task_inventory_loading(), egui::Button::new("Clear task search")).clicked() { clear_task_search = true; }
+                                    } else if ui.button("Review actions & filters").clicked() { self.shell.expanded_actions = true; }
                                 });
                             });
                             if clear_search { self.filter.clear(); self.refilter(); }
+                            if clear_task_search {
+                                self.task_query.clear(); self.task_status.clear(); self.task_offset = 0; self.task_back.clear();
+                                self.clear_response(); self.refresh(ctx);
+                            }
                             return;
                         }
-                        let mut selected = None;
+                        let mut selected = if self.current() == "Tasks" {
+                            Self::task_inventory_cards(ui, &filtered, self.can_edit_context())
+                        } else { None };
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                             .ok().map(|duration| duration.as_secs_f64());
+                        if self.current() != "Tasks" {
                         egui::ScrollArea::horizontal().id_salt("records").show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for column in table.columns {
@@ -613,6 +640,7 @@ impl Desktop {
                                 }
                             });
                         });
+                        }
                         if let Some(item) = selected {
                             if self.current() == "Plans" {
                                 if self.select_plan_target(
@@ -1417,8 +1445,8 @@ mod event_follow_tests {
             .map(String::as_str)
             .collect();
 
-        assert!(input_names.contains(&"Excluded paths, one relative path per line"));
-        assert!(input_names.contains(&"Forced include paths, one relative path per line"));
+        assert!(input_names.contains(&"Excluded paths"));
+        assert!(input_names.contains(&"Always include"));
     }
 
     #[test]
