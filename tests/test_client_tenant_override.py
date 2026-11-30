@@ -49,6 +49,7 @@ def _client(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 39131\nstate_dir = "{state_dir.as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
@@ -57,6 +58,9 @@ def _client(
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 39131\nstate_dir = "{state_dir.as_posix()}"\n'
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 39131\nstate_dir = "{state_dir.as_posix()}"\n'
+>>>>>>> codex/pr9-v4-clean-publish
         "[client]\nstartup_wait_seconds = 1\nstartup_poll_seconds = 0.01\n"
         + "\n".join(security_lines)
         + "\n"),

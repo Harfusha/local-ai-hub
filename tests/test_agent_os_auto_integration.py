@@ -222,6 +222,9 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     root = tmp_path / "repo"
     root.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     control = root / ".local-ai-hub"
     control.mkdir()
     (control / "project.json").write_text(json.dumps({
@@ -235,9 +238,12 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True)
     subprocess.run(["git", "add", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize project identity"], cwd=root, check=True)
+<<<<<<< HEAD
 =======
     _bootstrap_shared_project(root, "b8075df8-9f84-4a87-95d3-387a074be146")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     cfg_path = tmp_path / "config.toml"
     # This scope contract does not need installed code-intelligence tools or models.
     # Keep its Hub instance independent of optional tools in the user's setup.

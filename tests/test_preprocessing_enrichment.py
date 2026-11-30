@@ -757,7 +757,10 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         "purpose": "Payment retry identity",
         "side_effects": ["Payment retries reuse the same idempotency key."],
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         "process_flow": {
             "entry": "payment_check",
             "steps": [
@@ -766,18 +769,27 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
             ],
             "transitions": [{"from": "payment_check", "to": "charge", "condition": "retry is allowed"}],
         },
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         "evidence": [{
             "field": "side_effects",
             "value": "Payment retries reuse the same idempotency key.",
             "quote": "idempotency_key=idempotency_key",
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         }, {
             "field": "process_flow",
             "value": "Payment retry passes the same request identity to the gateway.",
             "quote": "return gateway.charge(order_id, idempotency_key=idempotency_key)",
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         }],
     }
     config = {
@@ -800,11 +812,17 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
                                      capture_output=True, text=True).stdout.strip()
         index_before = (root / ".git" / "index").read_bytes()
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
+                                     capture_output=True, text=True).stdout.strip()
+        index_before = (root / ".git" / "index").read_bytes()
+>>>>>>> codex/pr9-v4-clean-publish
         digest = _card_ref(prep, root, "billing.py", (root / "billing.py").read_bytes())
         assert prep._file_card_enrichment_enabled()
         with closing(prep._connect()) as con:
@@ -820,7 +838,10 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         observations = [row for row in records if row["record"]["kind"] == "observation"]
         assert len(observations) == 1
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         processes = [row for row in records if row["record"]["kind"] == "process"]
         assert len(processes) == 1
         assert processes[0]["record"]["payload"]["flow"] == card["process_flow"]
@@ -828,7 +849,10 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip() == head_before
         assert (root / ".git" / "index").read_bytes() == index_before
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         observation = observations[0]["record"]
         assert observation["payload"]["layer"] == "interpretation"
         assert observation["evidence"][0]["content_digest"] == digest
@@ -844,21 +868,31 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert "unreviewed" in business_context[0].content.casefold()
         assert "idempotency key" in business_context[0].content.casefold()
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         process_context = context.get_elements_by_kind("business_process")
         assert len(process_context) == 1
         assert "interpretation" in process_context[0].content.casefold()
         assert "Check payment retry" in process_context[0].content
         assert process_context[0].element_id == f"business_process_{processes[0]['record']['id']}"
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         unrelated_context = ContextCompiler(AgentStateStore(tmp_path / "context-unrelated.sqlite")).compile(
             ContextRequest(task_id="css-only", root=str(root), changed_paths=("styles.css",)),
         )
         assert not unrelated_context.get_elements_by_kind("business_observation")
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         assert not unrelated_context.get_elements_by_kind("business_process")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        assert not unrelated_context.get_elements_by_kind("business_process")
+>>>>>>> codex/pr9-v4-clean-publish
         (root / "billing.py").write_text(source.replace("idempotency_key=idempotency_key", "idempotency_key=other_key"),
                                           encoding="utf-8")
         stale_context = ContextCompiler(AgentStateStore(tmp_path / "context-stale.sqlite")).compile(ContextRequest(
@@ -866,9 +900,13 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         ))
         assert not stale_context.get_elements_by_kind("business_observation")
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         assert not stale_context.get_elements_by_kind("business_process")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        assert not stale_context.get_elements_by_kind("business_process")
+>>>>>>> codex/pr9-v4-clean-publish
         (root / "billing.py").write_text(source, encoding="utf-8")
         publish_files = subprocess.run(git_args + ["add", "-f", ".local-ai-hub/project.json",
                                                    ".local-ai-hub/knowledge"], capture_output=True)
@@ -886,7 +924,10 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
                                               hashlib.sha256((clone / "billing.py").read_bytes()).hexdigest(), digest)
         assert clone_observations[0].element_id == business_context[0].element_id
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         clone_processes = [row for row in RepoKnowledgeStore(clone).catalog()["records"]
                            if row["record"]["kind"] == "process"]
         assert len(clone_processes) == 1
@@ -894,7 +935,10 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         clone_process_context = clone_context.get_elements_by_kind("business_process")
         assert len(clone_process_context) == 1
         assert clone_process_context[0].element_id == process_context[0].element_id
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     finally:
         prep.close()
 

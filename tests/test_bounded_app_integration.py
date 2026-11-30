@@ -758,10 +758,14 @@ def test_task_bound_rollback_conflict_preserves_foreign_change_and_barrier(tmp_p
     try:
         store = app.work_orchestrator.verification_store.task_store
 <<<<<<< HEAD
+<<<<<<< HEAD
         task = store.create(GoalContract(goal="change", acceptance_criteria=("preserve foreign change",)), ScopeContext(task_id="task"),
 =======
         task = store.create(_contract("change", "a.txt updated"), ScopeContext(task_id="task"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        task = store.create(GoalContract(goal="change", acceptance_criteria=("preserve foreign change",)), ScopeContext(task_id="task"),
+>>>>>>> codex/pr9-v4-clean-publish
                             task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         calls = []

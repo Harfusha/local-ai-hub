@@ -125,6 +125,7 @@ def test_all_agent_mcp_entries_roundtrip_and_user_edits_survive(tmp_path: Path, 
     home.mkdir()
     install.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
     (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
     (install / "src" / "local_ai_hub").mkdir(parents=True)
 =======
@@ -134,6 +135,10 @@ def test_all_agent_mcp_entries_roundtrip_and_user_edits_survive(tmp_path: Path, 
     packaged_defaults = ROOT / "src" / "local_ai_hub" / "defaults.toml"
     original_packaged_defaults = packaged_defaults.read_bytes()
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
+    (install / "src" / "local_ai_hub").mkdir(parents=True)
+>>>>>>> codex/pr9-v4-clean-publish
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.setattr(setup, "get_user_homes", lambda: [home])

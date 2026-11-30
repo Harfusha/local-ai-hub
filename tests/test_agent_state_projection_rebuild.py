@@ -9,9 +9,13 @@ import subprocess
 import sys
 import uuid
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 from types import SimpleNamespace
 >>>>>>> codex/pr9-v4-snapshot
+=======
+from types import SimpleNamespace
+>>>>>>> codex/pr9-v4-clean-publish
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from dataclasses import replace
@@ -34,10 +38,14 @@ from local_ai_hub.agent_incidents import _incident_scope_key
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint
 =======
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
 >>>>>>> codex/pr9-v4-snapshot
+=======
+from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
+>>>>>>> codex/pr9-v4-clean-publish
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
@@ -102,6 +110,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         assert con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_records'"
 <<<<<<< HEAD
+<<<<<<< HEAD
         ).fetchone() is None
         t_row = con.execute(
             "SELECT status, contract, checkpoint FROM agent_tasks_projection WHERE task_id='task-rebuild-1'"
@@ -125,6 +134,8 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
             "state_data": {"_agent_task_scope": {"version": 2, "repo_root": str(root)}},
         }
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         ).fetchone() is not None
         assert con.execute(
             "SELECT COUNT(*) FROM agent_project_projection_records"
@@ -148,7 +159,10 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         assert con.execute(
             "SELECT 1 FROM agent_task_search_grams WHERE task_id='task-rebuild-1' AND gram='reb'"
         ).fetchone() is not None
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
         m_row = con.execute("SELECT key, value FROM agent_memory_records WHERE record_id='mem-rebuild-1'").fetchone()
         assert m_row is not None
@@ -163,12 +177,16 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
             "SELECT repository_key FROM agent_incidents WHERE incident_id='inc-rebuild-1'"
         ).fetchone()[0] == _incident_scope_key("repository", project)
 <<<<<<< HEAD
+<<<<<<< HEAD
 
     with closing(sqlite3.connect(state_dir / "agent_project_projection.sqlite")) as con:
         assert con.execute("SELECT COUNT(*) FROM records").fetchone()[0] == 3
 =======
     assert not (state_dir / "agent_project_projection.sqlite").exists()
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert not (state_dir / "agent_project_projection.sqlite").exists()
+>>>>>>> codex/pr9-v4-clean-publish
     AgentStateStore(db)._preflight_schema_read_only()
     with closing(sqlite3.connect(db)) as con:
         original_generation = con.execute(
@@ -785,14 +803,20 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
         repo_root=str(repo),
     )
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     assert not (tmp_path / "state" / "agent_project_projection.sqlite").exists()
     with closing(sqlite3.connect(tmp_path / "state" / "agent_state.sqlite")) as con:
         assert con.execute(
             "SELECT 1 FROM agent_project_projection_records WHERE repo_root=? AND record_kind='task' AND record_id=?",
             (str(repo), runtime_task.task_id),
         ).fetchone() is not None
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     assert {item.task_id for item in store.list_tasks(repo_root=str(repo)).tasks} == {
         "task-branch-snapshot", runtime_task.task_id,
     }
@@ -815,7 +839,10 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -970,7 +997,10 @@ def test_repository_snapshot_tracks_unborn_checkout_sources(tmp_path: Path):
     assert repository_snapshot_id(repo) != before
 
 
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_change(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1040,6 +1070,7 @@ def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_
     assert subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--quiet"]).returncode == 0
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
 def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path: Path):
@@ -1119,6 +1150,8 @@ def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path:
 
 
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1179,7 +1212,10 @@ def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_
     assert checkpoint["next_action"] in {"agent-a progress", "agent-b progress"}
     assert (checkpoint["phase"] == "agent_a") == (checkpoint["next_action"] == "agent-a progress")
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Path, monkeypatch):
@@ -1231,4 +1267,7 @@ def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Pa
     assert restored is not None
     assert restored.checkpoint.phase == "recovered"
     assert restored.checkpoint.next_action == "rebuild local projection"
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish

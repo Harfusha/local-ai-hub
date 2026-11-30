@@ -29,6 +29,7 @@ def test_plan_update_retry_through_real_http_and_mcp(tmp_path, monkeypatch, acti
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
@@ -41,6 +42,9 @@ def test_plan_update_retry_through_real_http_and_mcp(tmp_path, monkeypatch, acti
 =======
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
+>>>>>>> codex/pr9-v4-clean-publish
         f'\n[security]\nallowed_roots = ["{root.as_posix()}"]\n',
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'

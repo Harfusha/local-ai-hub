@@ -1180,7 +1180,10 @@ class TaskLifecycleMixin:
         if type(acceptance_criteria) not in (list, tuple):
             raise ValueError("acceptance_criteria must be an array of strings")
         current = self._task_for_mutation(task_id)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if current is None:
             raise KeyError(f"Task {task_id} not found")
         if actor != current.owner:

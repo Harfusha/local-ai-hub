@@ -337,6 +337,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_desktop
 | MCP action local_ai_coord | negative_knowledge_find | confirmed | src/local_ai_hub/generator.py | op-d40ecfa5c1c9 |
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 | MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
 =======
 | MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-565b1684340b |
@@ -347,6 +348,9 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_desktop
 >>>>>>> origin/feat/git-change-intelligence
 =======
 >>>>>>> origin/feat/verified-execution-engine
+=======
+| MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
+>>>>>>> codex/pr9-v4-clean-publish
 | MCP action local_ai_coord | plan_archive | confirmed | src/local_ai_hub/generator.py | op-cab729821b3e |
 | MCP action local_ai_coord | plan_bind_task | confirmed | src/local_ai_hub/generator.py | op-f722d32ece3d |
 | MCP action local_ai_coord | plan_board_view | confirmed | src/local_ai_hub/generator.py | op-89489a592e6d |

@@ -60,18 +60,25 @@ def make_task(tmp_path):
         tasks.set_memory_adoption(memory_store=memory, context_compiler=ContextCompiler(state, task_store=tasks, memory_store=memory))
 <<<<<<< HEAD
         task_id = f"checkpoint-memory-{count}"
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         original_memory_context = tasks._task_memory_context
         if record is not None:
             memory_snapshot = {
                 "schema_version": 2,
                 "context": {
 <<<<<<< HEAD
+<<<<<<< HEAD
                     "root": str(root), "coordination_id": repository_id, "task_id": task_id,
 =======
                     "root": str(root), "coordination_id": project_id, "task_id": task_id,
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                    "root": str(root), "coordination_id": repository_id, "task_id": task_id,
+>>>>>>> codex/pr9-v4-clean-publish
                     "session_id": "", "clone_id": "", "worktree_id": "", "branch": "",
                 },
                 "instruction": "",
@@ -93,6 +100,7 @@ def make_task(tmp_path):
             task_id=task_id, repo_root=str(root),
         )
         tasks._task_memory_context = original_memory_context
+<<<<<<< HEAD
 =======
             GoalContract(goal="Fix parser identifier tokenization", acceptance_criteria=("tests",)),
             ScopeContext(
@@ -104,6 +112,8 @@ def make_task(tmp_path):
         if record is not None:
             assert task.checkpoint.state_data["memory_context"]["items"][0]["id"] == record.record_id
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         return tasks, memory, root, task, record
 
     try:

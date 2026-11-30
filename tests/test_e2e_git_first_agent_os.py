@@ -8,10 +8,13 @@ from contextlib import closing
 from pathlib import Path
 import subprocess
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 
 import pytest
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_tasks import build_project_task_record
@@ -75,6 +78,7 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
                  authorize_write=lambda: True)
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     i = build_project_incident_record(store_a, {
         "incident_id": "inc-shared-fix",
         "operation_class": "agent",
@@ -86,6 +90,8 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
     store_a.save(i, expected_revision="", owner="agent-a", idempotency_key="inc-shared-fix",
                  authorize_write=lambda: True)
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     incident_store_a = IncidentStore(AgentStateStore(tmp_path / "incident-state-a" / "agent_state.sqlite"))
     incident = incident_store_a.capture(ToolOutcome(
         tool_name="agent", command="write project file", error="PermissionError: permission denied",
@@ -97,7 +103,10 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
         verified_fix="Set umask and enforce safe directory permissions",
         root=str(repo_a),
     )
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
     subprocess.run(["git", "-C", str(repo_a), "add", ".local-ai-hub/project.json",
                     ".local-ai-hub/.gitignore", ".local-ai-hub/agent-os"], check=True, timeout=15)
@@ -437,7 +446,10 @@ def test_e2e_ups_01_real_clone_shares_business_records_plans_findings_and_tasks(
 
 
 def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and_incidents(tmp_path: Path):
+<<<<<<< HEAD
     from local_ai_hub.agent_context import ContextCompiler, ContextRequest, _canonical_project_memory_records
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_identity import AgentScope
     from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
@@ -507,6 +519,7 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
     repo_b = tmp_path / "developer-b"
     subprocess.run(["git", "clone", "--quiet", str(repo_a), str(repo_b)], check=True, timeout=15)
     state_b = AgentStateStore(tmp_path / "developer-b-state" / "agent_state.sqlite")
+<<<<<<< HEAD
     projected_memory = MemoryStore(state_b)
     assert projected_memory.find(
         root=str(repo_b), task_id=task_id, key="billing.payment_state", semantic=False,
@@ -599,6 +612,22 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
     assert MemoryStore(AgentStateStore(state_c / "agent_state.sqlite")).get(
         canonical_payment["id"], root=str(repo_b), repository_id=project_id, task_id=task_id,
     ) is None
+=======
+    projection = rebuild_agent_state_projection(repo_b, state_b.db_path.parent)
+    assert projection["success"] is True
+    memories_b = MemoryStore(state_b).find(
+        root=str(repo_b), task_id=task_id, key="billing.payment_state", semantic=False,
+    )
+    assert len(memories_b) == 1 and memories_b[0].value == "Paid orders retain their payment state."
+    negative_b = MemoryStore(state_b).find(
+        root=str(repo_b), task_id=task_id, key="billing.payment_retry", semantic=False,
+    )
+    assert len(negative_b) == 1 and negative_b[0].value == \
+        "Do not retry payment mutation after an unknown outcome."
+    incidents_b = IncidentStore(state_b).list_incidents(root=str(repo_b))
+    assert len(incidents_b) == 1
+    assert incidents_b[0].fingerprint.signature_hash == captured.fingerprint.signature_hash
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_e2e_ups_13_offline_clones_publish_and_later_detect_competing_attempts(tmp_path: Path):

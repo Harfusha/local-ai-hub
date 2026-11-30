@@ -10,9 +10,12 @@ import pytest
 
 from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, read_state_version, write_state_version
 <<<<<<< HEAD
+<<<<<<< HEAD
 from tools import state_migrations
 from tools.state_migrations import StateMigrationError, discard_stale_migration_artifacts, run_state_migrations
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 from local_ai_hub.laya_candidates import (
     _candidate_content_hash,
     _candidate_hash_matches,
@@ -24,7 +27,10 @@ from tools.state_migrations import (
     StateMigrationError, discard_stale_migration_artifacts,
     prepare_canonical_agent_state_database, run_state_migrations,
 )
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def _state_with_v6_agent_schema(root: Path, *, old_embeddings: bool = False, version: int | None = 6) -> Path:
@@ -335,6 +341,7 @@ def test_v10_to_v11_normalizes_incident_placeholder(tmp_path: Path):
         con.commit()
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     result = run_state_migrations(state, target_version=11)
 
     assert result["status"] == "migrated"
@@ -351,6 +358,14 @@ def test_v10_to_v11_normalizes_incident_placeholder(tmp_path: Path):
     assert repeated["status"] == "current"
     assert read_state_version(state) == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    result = run_state_migrations(state)
+    repeated = run_state_migrations(state)
+
+    assert result["status"] == "migrated"
+    assert repeated["status"] == "current"
+    assert read_state_version(state) == 14
+>>>>>>> codex/pr9-v4-clean-publish
     with closing(sqlite3.connect(database)) as con:
         assert con.execute(
             "SELECT incident_id,verified_fix,resolved,root_cause FROM agent_incidents ORDER BY incident_id"
@@ -532,6 +547,7 @@ def test_v9_to_v10_migrates_exact_legacy_laya_snapshot_and_preserves_values(tmp_
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert read_state_version(state) == 13
 =======
     assert read_state_version(state) == CURRENT_STATE_VERSION
@@ -543,6 +559,10 @@ def test_v9_to_v10_migrates_exact_legacy_laya_snapshot_and_preserves_values(tmp_
     assert repeated["status"] == "current"
     assert read_state_version(state) == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert repeated["status"] == "current"
+    assert read_state_version(state) == 14
+>>>>>>> codex/pr9-v4-clean-publish
     with closing(sqlite3.connect(database)) as con:
         stored = json.loads(con.execute("SELECT metrics_json FROM snapshots WHERE name='laya_decision'").fetchone()[0])
     assert stored == {
@@ -593,6 +613,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert CURRENT_STATE_VERSION == 13
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == 13
@@ -611,6 +632,11 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert CURRENT_STATE_VERSION == 14
+    assert result["status"] == "migrated"
+    assert read_state_version(tmp_path / "state") == 14
+>>>>>>> codex/pr9-v4-clean-publish
     with closing(sqlite3.connect(database)) as con:
         relation = con.execute(
             "SELECT relation_id,source_entity,relation,target_entity,weight,metadata,created_at,updated_at,repository_id "
@@ -629,6 +655,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
         ]
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 def test_update_migrates_old_commit_journal_once_and_preserves_intents(tmp_path: Path):
@@ -861,6 +888,8 @@ def test_v13_to_v14_rewrites_only_obsolete_preprocessing_error_and_preserves_pau
                 ("C:/other", "error", 0, "unrelated failure", "inventory"),
             ],
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_v13_to_v14_migrates_unscoped_laya_candidate_hash_once(tmp_path: Path):
     state = tmp_path / "state"
     database = _state_with_v6_agent_schema(state)
@@ -889,11 +918,15 @@ def test_v13_to_v14_migrates_unscoped_laya_candidate_hash_once(tmp_path: Path):
         con.execute(
             "INSERT INTO laya_dataset_assignments VALUES(?,?,?,?,?)",
             ("snapshot-1", "candidate-1", "group-1", "train", dataset_hash),
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         )
         con.commit()
 
     result = run_state_migrations(state)
+<<<<<<< HEAD
 <<<<<<< HEAD
 
     assert result["version"] == CURRENT_STATE_VERSION
@@ -914,6 +947,8 @@ def test_v13_to_v14_migrates_unscoped_laya_candidate_hash_once(tmp_path: Path):
         ).fetchone()[0] == 1
 >>>>>>> origin/feat/verified-execution-engine
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     repeated = run_state_migrations(state)
 
     assert result["status"] == "migrated"
@@ -956,7 +991,10 @@ def test_v13_to_v14_rejects_unknown_candidate_hash_without_changing_source(tmp_p
 
     assert database.read_bytes() == original
     assert read_state_version(state) == 13
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_v6_to_v7_migration_upgrades_exact_older_embedding_table(tmp_path: Path):
@@ -983,6 +1021,7 @@ def test_v6_to_v7_migration_is_idempotent_for_canonical_agent_schema(tmp_path: P
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert read_state_version(tmp_path / "state") == 13
 =======
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
@@ -993,6 +1032,9 @@ def test_v6_to_v7_migration_is_idempotent_for_canonical_agent_schema(tmp_path: P
 =======
     assert read_state_version(tmp_path / "state") == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert read_state_version(tmp_path / "state") == 14
+>>>>>>> codex/pr9-v4-clean-publish
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT repository_id FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == ("",)
 
@@ -1027,6 +1069,7 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 7}
     assert result["status"] == "migrated"
     assert read_state_version(state) == 13
@@ -1046,6 +1089,11 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     assert result["status"] == "migrated"
     assert read_state_version(state) == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 8}
+    assert result["status"] == "migrated"
+    assert read_state_version(state) == 14
+>>>>>>> codex/pr9-v4-clean-publish
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -1359,6 +1407,7 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert read_state_version(state) == 13
 =======
     assert read_state_version(state) == CURRENT_STATE_VERSION
@@ -1369,6 +1418,9 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
 =======
     assert read_state_version(state) == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert read_state_version(state) == 14
+>>>>>>> codex/pr9-v4-clean-publish
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute("PRAGMA table_info(source_index)")] == [
             "root", "path", "content_hash", "text", "updated_at", "text_origin",
@@ -1504,6 +1556,7 @@ def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Pa
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert read_state_version(state) == 13
 =======
     assert read_state_version(state) == CURRENT_STATE_VERSION
@@ -1514,6 +1567,9 @@ def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Pa
 =======
     assert read_state_version(state) == 14
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert read_state_version(state) == 14
+>>>>>>> codex/pr9-v4-clean-publish
     assert not database.exists()
     assert (state / ARCHIVE_NAME).is_file()
     assert read_legacy_board_archive(state) == [{

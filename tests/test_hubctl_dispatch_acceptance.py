@@ -15,11 +15,14 @@ import tools
 import tools.hubctl as hubctl
 import pytest
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.repo_agent_state import ensure_agent_os_layout
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_tasks import build_project_task_record
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def _invoke(monkeypatch, *args: str) -> int:
@@ -35,6 +38,7 @@ def test_hubctl_status_dispatch_reports_offline(monkeypatch, capsys):
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 def test_hubctl_plans_reports_transport_failure_instead_of_empty_plan_list(monkeypatch, capsys, tmp_path):
     class OfflineClient:
@@ -73,6 +77,8 @@ def test_hubctl_plan_get_preserves_transport_failure_as_json(monkeypatch, capsys
 
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [
         "hubctl.py", "knowledge", "catalog", "--root", str(Path.cwd()),
@@ -86,6 +92,7 @@ def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
     assert "unrecognized arguments" in capsys.readouterr().err
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 @pytest.mark.parametrize("removed_command", ["legacy-memory-batch", "legacy-incident-batch"])
 def test_hubctl_rejects_removed_legacy_batch_commands(monkeypatch, capsys, removed_command):
@@ -166,6 +173,8 @@ def test_hubctl_projection_rebuild_publishes_canonical_task_to_sqlite(monkeypatc
 
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_hubctl_start_dispatch_calls_start_and_reports_result(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(hubctl, "start", lambda: calls.append("start") or True)

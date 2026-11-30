@@ -26,7 +26,10 @@ from .agent_task_models import (
     _canonical_repository_root,
     _task_matches_scope,
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     _task_scope_root,
 >>>>>>> codex/pr9-v4-snapshot
 )
@@ -64,6 +67,7 @@ class TaskCoreMixin:
         if not repo_root:
             return True
 <<<<<<< HEAD
+<<<<<<< HEAD
         from .repo_knowledge import RepoKnowledgeStore
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record
@@ -79,11 +83,16 @@ class TaskCoreMixin:
         if manifest["mode"] != "shared":
             return None
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record
         store = _shared_project_task_store(repo_root)
         manifest, _ = store.manifest()
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         task_payload: dict[str, Any] = {
             "task_id": state.task_id,
             "status": state.status.value,
@@ -113,10 +122,14 @@ class TaskCoreMixin:
                 and existing_payload.get("contract") == record["payload"]["contract"]
             ):
 <<<<<<< HEAD
+<<<<<<< HEAD
                 return False
 =======
                 return False if existing_payload == record["payload"] else None
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                return False if existing_payload == record["payload"] else None
+>>>>>>> codex/pr9-v4-clean-publish
             raise RepoPlanConflictError("Canonical project task already exists with different contents")
         result = store.save(
             record, expected_revision="", owner="agent-task-create",
@@ -140,10 +153,14 @@ class TaskCoreMixin:
                     and concurrent_payload.get("contract") == record["payload"]["contract"]
                 ):
 <<<<<<< HEAD
+<<<<<<< HEAD
                     return False
 =======
                     return False if concurrent_payload == record["payload"] else None
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                    return False if concurrent_payload == record["payload"] else None
+>>>>>>> codex/pr9-v4-clean-publish
             raise RepoPlanConflictError("Canonical project task publication was not confirmed")
         return True
 
@@ -196,6 +213,7 @@ class TaskCoreMixin:
                 ) from exc
             raise
 <<<<<<< HEAD
+<<<<<<< HEAD
         from .execution_inventory import check_repository_scope, repository_scope
         from .verified_execution import EXECUTION_KEY
 
@@ -215,6 +233,10 @@ class TaskCoreMixin:
         if canonical_root:
             _shared_project_task_store(canonical_root)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        if canonical_root:
+            _shared_project_task_store(canonical_root)
+>>>>>>> codex/pr9-v4-clean-publish
         if _handoff_resume is not None:
             from .repo_task_handoff import validate_resume_creation
 
@@ -339,6 +361,7 @@ class TaskCoreMixin:
                 idempotency_key=event.idempotency_key,
             )
 <<<<<<< HEAD
+<<<<<<< HEAD
             if canonical_root and project_task_created is False:
                 from .repo_agent_state import rebuild_agent_state_projection
 
@@ -349,6 +372,8 @@ class TaskCoreMixin:
                     )
                 existing = self.get(t_id, repo_root=canonical_root)
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             if canonical_root and project_task_created is not True:
                 if project_task_created is False:
                     existing = self.get(t_id)
@@ -366,7 +391,10 @@ class TaskCoreMixin:
                     raise TaskIdempotencyConflictError(
                         f"Canonical project task projection refresh failed: {exc}"
                     ) from exc
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 if existing is None:
                     raise TaskIdempotencyConflictError("Canonical project task is unavailable after projection refresh")
                 return existing
@@ -445,7 +473,10 @@ class TaskCoreMixin:
             return None
         return task
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
     def _task_for_mutation(self, task_id: str) -> TaskState | None:
         task = self.get(task_id)
@@ -458,7 +489,10 @@ class TaskCoreMixin:
         if refreshed is None:
             raise ConcurrentTaskUpdateError("task no longer belongs to its recorded repository")
         return refreshed
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
     @staticmethod
     def _normalize_search_text(value: Any) -> str:

@@ -23,9 +23,13 @@ _CONTRACT_FIELDS = {
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
 _ALLOWED_STATUSES = {status.value for status in TaskStatus}
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 _MAX_PROJECT_TASKS = 10000
 >>>>>>> codex/pr9-v4-snapshot
+=======
+_MAX_PROJECT_TASKS = 10000
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def _reject(message: str = "Invalid canonical project task") -> RepoPlanValidationError:

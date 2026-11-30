@@ -174,6 +174,7 @@ def add_memory(
         expires_at=expires_at,
     )
 <<<<<<< HEAD
+<<<<<<< HEAD
     saved = memory.record(record, actor="user", idempotency_key=f"memory-{record.record_id}")
     if (root is not None and scope is AgentScope.REPOSITORY
             and status in {MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED}
@@ -181,6 +182,8 @@ def add_memory(
         from local_ai_hub.repo_knowledge import RepoKnowledgeStore
         from local_ai_hub.repo_project_memory import build_project_memory_record
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     if root is None or scope is not AgentScope.REPOSITORY:
         return memory.record(record, actor="user", idempotency_key=f"memory-{record.record_id}")
 
@@ -188,7 +191,10 @@ def add_memory(
             and sensitivity == "normal" and expires_at is None):
         from local_ai_hub.repo_knowledge import RepoKnowledgeStore
         from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
         root.mkdir(parents=True, exist_ok=True)
         if not (root / ".git").exists():
@@ -198,11 +204,15 @@ def add_memory(
             gitignore.write_text(".local-ai-hub/local/\n", encoding="utf-8")
         config_dir = root / ".local-ai-hub"
 <<<<<<< HEAD
+<<<<<<< HEAD
         memory_dir = config_dir / "agent-os" / "memory"
         memory_dir.mkdir(parents=True, exist_ok=True)
 =======
         config_dir.mkdir(parents=True, exist_ok=True)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        config_dir.mkdir(parents=True, exist_ok=True)
+>>>>>>> codex/pr9-v4-clean-publish
         manifest_path = config_dir / "project.json"
         if not manifest_path.exists():
             project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, str(root.resolve())))
@@ -219,6 +229,7 @@ def add_memory(
                 "user.email=test@example.invalid", "commit", "--quiet", "-m", "test fixture",
             ], check=True, capture_output=True)
 <<<<<<< HEAD
+<<<<<<< HEAD
         canonical = build_project_memory_record(RepoKnowledgeStore(root), {
             "record_id": saved.record_id, "kind": "fact", "scope": "project",
             "key": text, "value": text, "source": "acceptance_fixture", "sensitivity": "internal",
@@ -231,6 +242,8 @@ def add_memory(
         )
     return saved
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         evidence = []
         stale_source = None
         if status is MemoryStatus.STALE:
@@ -264,7 +277,10 @@ def add_memory(
             },
         )
     return record
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def task_context(root: Path, *, memory: MemoryStore | None = None) -> ScopeContext:
@@ -388,6 +404,7 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Private task prompt: use matching fact and shared global and without-session global facts"),
 =======
             _memory_task_contract("Private task prompt: use matching fact and shared global and without-session global facts"),
@@ -395,6 +412,9 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
 =======
             _task_contract(goal="Private task prompt: use matching fact and shared global and without-session global facts"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Private task prompt: use matching fact and shared global and without-session global facts"),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(branch="main", task_id="task-local"),
             task_id="create-scope",
             repo_root=str(root_a),
@@ -420,6 +440,7 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
         agent_b_task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="second agent task: use other agent fact and without-session global fact"),
 =======
             _memory_task_contract("second agent task: use other agent fact and without-session global fact"),
@@ -427,6 +448,9 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
 =======
             _task_contract(goal="second agent task: use other agent fact and without-session global fact"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="second agent task: use other agent fact and without-session global fact"),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(branch="main", task_id="task-local-b"),
             task_id="create-scope-b",
             repo_root=str(root_a),
@@ -442,6 +466,7 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
     no_session = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         _task_contract(goal="task without a session uses owner-global and matching repository memory"),
 =======
         _memory_task_contract("task without a session uses owner-global and matching repository memory"),
@@ -449,6 +474,9 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
 =======
         _task_contract(goal="task without a session uses owner-global and matching repository memory"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        _task_contract(goal="task without a session uses owner-global and matching repository memory"),
+>>>>>>> codex/pr9-v4-clean-publish
         ScopeContext(branch="main", task_id="task-no-session"),
         task_id="create-scope-no-session",
         repo_root=str(root_a),
@@ -517,15 +545,20 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="failure"),
 =======
             _memory_task_contract("failure"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+            _task_contract(goal="failure"),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(branch="main", task_id="incident-task"),
             task_id="incident-context",
             repo_root=str(root_a),
         )
         initial = task.checkpoint.state_data.get("memory_context", {}).get("items", [])
+<<<<<<< HEAD
 =======
             _task_contract(goal="failure"),
             task_context(root_a),
@@ -535,6 +568,8 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
         initial_context = task.checkpoint.state_data.get("memory_context") or {}
         initial = initial_context.get("items", [])
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="test", idempotency_key="incident-start")
         tasks.transition(task.task_id, TaskStatus.BLOCKED, reason="wait", actor="test", idempotency_key="incident-block")
         resumed = tasks.resume(task.task_id, actor="test", idempotency_key="incident-resume")
@@ -543,11 +578,15 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
         trace_context.reset_context(token)
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     current = resumed.checkpoint.state_data.get("memory_context", {}).get("items", [])
 =======
     current_context = resumed.checkpoint.state_data.get("memory_context") or {}
     current = current_context.get("items", [])
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    current = resumed.checkpoint.state_data.get("memory_context", {}).get("items", [])
+>>>>>>> codex/pr9-v4-clean-publish
     assert initial == current == []
     assert repeated_resume.checkpoint.state_data.get("memory_context") == resumed.checkpoint.state_data.get("memory_context")
     assert str(root_a) not in str(current)
@@ -594,6 +633,7 @@ def test_task_memory_consumer_filters_foreign_root_from_leaky_store_results(
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Use current fact while filtering foreign repository memory"),
 =======
             _memory_task_contract("Use current fact while filtering foreign repository memory"),
@@ -601,6 +641,9 @@ def test_task_memory_consumer_filters_foreign_root_from_leaky_store_results(
 =======
             _task_contract(goal="Use current fact while filtering foreign repository memory"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Use current fact while filtering foreign repository memory"),
+>>>>>>> codex/pr9-v4-clean-publish
             context,
             task_id=task_id,
             repo_root=str(root),
@@ -664,6 +707,7 @@ def test_task_memory_consumer_isolates_git_project_identity(
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Use shared namespace facts"),
 =======
             _memory_task_contract("Use shared namespace facts"),
@@ -671,6 +715,9 @@ def test_task_memory_consumer_isolates_git_project_identity(
 =======
             _task_contract(goal="Use shared namespace facts"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Use shared namespace facts"),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(repository_id=repository_id(memory, root_a), branch="main", task_id="namespace-task"),
             task_id="namespace-memory-scope",
             repo_root=str(root_a),
@@ -694,6 +741,7 @@ def test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle(tmp_path: Pat
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Resume task using first fact and second fact"),
 =======
             _memory_task_contract("Resume task using first fact and second fact"),
@@ -701,6 +749,9 @@ def test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle(tmp_path: Pat
 =======
             _task_contract(goal="Resume task using first fact and second fact"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Resume task using first fact and second fact"),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(branch="main", task_id="resume-local"),
             task_id="resume-memory",
             repo_root=str(root),
@@ -739,6 +790,7 @@ def test_empty_lookup_is_silent_and_unavailable_lookup_fails_open(tmp_path: Path
     empty = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         _task_contract(goal="no memory"), task_context(root), task_id="memory-empty", repo_root=str(root)
 =======
         _memory_task_contract("no memory"), task_context(root), task_id="memory-empty", repo_root=str(root)
@@ -751,6 +803,9 @@ def test_empty_lookup_is_silent_and_unavailable_lookup_fails_open(tmp_path: Path
         not empty_context["items"]
         and empty_context["warnings"] == [{"code": "memory_lookup_deadline_exceeded"}]
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        _task_contract(goal="no memory"), task_context(root), task_id="memory-empty", repo_root=str(root)
+>>>>>>> codex/pr9-v4-clean-publish
     )
 
     class UnavailableCompiler:
@@ -761,6 +816,7 @@ def test_empty_lookup_is_silent_and_unavailable_lookup_fails_open(tmp_path: Path
     failed_open = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         _task_contract(goal="still runs"), task_context(root), task_id="memory-unavailable", repo_root=str(root)
 =======
         _memory_task_contract("still runs"), task_context(root), task_id="memory-unavailable", repo_root=str(root)
@@ -768,6 +824,9 @@ def test_empty_lookup_is_silent_and_unavailable_lookup_fails_open(tmp_path: Path
 =======
         _task_contract(goal="still runs"), task_context(root), task_id="memory-unavailable", repo_root=str(root)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        _task_contract(goal="still runs"), task_context(root), task_id="memory-unavailable", repo_root=str(root)
+>>>>>>> codex/pr9-v4-clean-publish
     )
     bundle = failed_open.checkpoint.state_data["memory_context"]
     assert bundle["items"] == []
@@ -785,6 +844,7 @@ def test_lookup_bundle_respects_item_and_token_caps(tmp_path: Path):
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="bounded facts"), task_context(root), task_id="memory-bounded",
 =======
             _memory_task_contract("bounded facts"), task_context(root), task_id="memory-bounded",
@@ -792,6 +852,9 @@ def test_lookup_bundle_respects_item_and_token_caps(tmp_path: Path):
 =======
             _task_contract(goal="bounded facts"), task_context(root), task_id="memory-bounded",
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="bounded facts"), task_context(root), task_id="memory-bounded",
+>>>>>>> codex/pr9-v4-clean-publish
             repo_root=str(root),
     )
     finally:
@@ -832,6 +895,7 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
     corrupt = tasks._task_memory_context(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "corrupt-task", _task_contract(goal="corrupt lookup"), task_context(tmp_path, memory=memory),
 =======
         "corrupt-task", _memory_task_contract("corrupt lookup"), task_context(tmp_path, memory=memory),
@@ -839,6 +903,9 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
 =======
         "corrupt-task", _task_contract(goal="corrupt lookup"), task_context(tmp_path, memory=memory),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        "corrupt-task", _task_contract(goal="corrupt lookup"), task_context(tmp_path, memory=memory),
+>>>>>>> codex/pr9-v4-clean-publish
         root_override=str(tmp_path),
     )
     assert corrupt is not None and corrupt["items"] == []
@@ -854,6 +921,7 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
     overdue = tasks._task_memory_context(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "deadline-task", _task_contract(goal="deadline lookup"), task_context(tmp_path, memory=memory),
 =======
         "deadline-task", _memory_task_contract("deadline lookup"), task_context(tmp_path, memory=memory),
@@ -861,6 +929,9 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
 =======
         "deadline-task", _task_contract(goal="deadline lookup"), task_context(tmp_path, memory=memory),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        "deadline-task", _task_contract(goal="deadline lookup"), task_context(tmp_path, memory=memory),
+>>>>>>> codex/pr9-v4-clean-publish
         root_override=str(tmp_path),
     )
     assert overdue is not None and overdue["items"] == []
@@ -872,8 +943,11 @@ def test_stale_canonical_memory_is_excluded_from_context(tmp_path: Path):
     root = tmp_path / "repo"
     root.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
     add_memory(memory, root=root, text="stale fact", status=MemoryStatus.STALE)
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     stale = add_memory(memory, root=root, text="stale fact", status=MemoryStatus.STALE)
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     assert RepoKnowledgeStore(root).get("memory", stale.record_id)["freshness"] == "stale"
@@ -890,11 +964,15 @@ def test_expired_memory_is_skipped_with_bounded_warnings(tmp_path: Path):
     root = tmp_path / "repo"
     root.mkdir()
     context = task_context(root, memory=memory)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     add_memory(memory, root=None, text="expired fact", scope=AgentScope.GLOBAL, expires_at=time.time() - 1)
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
             _task_contract(goal="skip stale context"), task_context(root), task_id="memory-stale",
@@ -904,14 +982,20 @@ def test_expired_memory_is_skipped_with_bounded_warnings(tmp_path: Path):
 =======
             _task_contract(goal="skip stale context"), context, task_id="memory-stale",
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="skip stale context"), task_context(root), task_id="memory-stale",
+>>>>>>> codex/pr9-v4-clean-publish
             repo_root=str(root),
     )
     finally:
         trace_context.reset_context(token)
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     record_task_receipt(tasks, task.task_id)
     bundle = task.checkpoint.state_data["memory_context"]
     warning_codes = {item["code"] for item in bundle["warnings"]}
@@ -986,8 +1070,11 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             _task_contract(goal="Audit volatile fact"), task_context(root), task_id="memory-audit",
             repo_root=str(root),
 =======
@@ -1000,9 +1087,12 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
     finally:
         trace_context.reset_context(token)
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     record_task_receipt(tasks, task.task_id)
 
     stored = tasks.checkpoint(
@@ -1062,8 +1152,11 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
     )
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     with pytest.raises(CompletionGateError, match="receipt.*missing, failed, spoofed"):
         tasks.transition(
             task.task_id,
@@ -1072,6 +1165,7 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
             actor="test",
             idempotency_key="complete-with-source",
         )
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
     _record_memory_receipt(tasks, tasks.get(task.task_id))
@@ -1086,6 +1180,8 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
@@ -1106,6 +1202,9 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             _task_contract(goal="Preserve authoritative fact through transition checkpoints"),
             task_context(root),
 =======
@@ -1121,6 +1220,7 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
     )
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         record_task_receipt(tasks, task_id)
 =======
         _record_memory_receipt(tasks, task)
@@ -1129,6 +1229,9 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
         task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
         record_task_receipt(tasks, task_id)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        record_task_receipt(tasks, task_id)
+>>>>>>> codex/pr9-v4-clean-publish
         authoritative = task.checkpoint.state_data["memory_context"]
         if task.status is not TaskStatus.ACTIVE:
             tasks.transition(
@@ -1241,8 +1344,11 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         with pytest.raises(CompletionGateError, match="receipt.*missing, failed, spoofed"):
             tasks.transition(
                 task_id,
@@ -1261,6 +1367,7 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
                 ),
             )
         assert tasks.get(task_id).status is TaskStatus.VERIFYING
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
         completed = tasks.transition(
@@ -1287,6 +1394,8 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     finally:
         trace_context.reset_context(token)
 
@@ -1302,6 +1411,7 @@ def test_shared_task_update_preserves_and_rejects_memory_context_changes(tmp_pat
         current = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Shared task updates preserve authoritative fact"),
 =======
             _memory_task_contract("Shared task updates preserve authoritative fact"),
@@ -1309,6 +1419,9 @@ def test_shared_task_update_preserves_and_rejects_memory_context_changes(tmp_pat
 =======
             _task_contract(goal="Shared task updates preserve authoritative fact"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Shared task updates preserve authoritative fact"),
+>>>>>>> codex/pr9-v4-clean-publish
             task_context(root),
             task_id=task_id,
             repo_root=str(root),
@@ -1397,6 +1510,7 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Use current repository fact in scoped context"), context, task_id=task_id, repo_root=str(root_a)
 =======
             _memory_task_contract("Use current repository fact in scoped context"), context, task_id=task_id, repo_root=str(root_a)
@@ -1404,6 +1518,9 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
 =======
             _task_contract(goal="Use current repository fact in scoped context"), context, task_id=task_id, repo_root=str(root_a)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Use current repository fact in scoped context"), context, task_id=task_id, repo_root=str(root_a)
+>>>>>>> codex/pr9-v4-clean-publish
         )
         task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
         compiled = compiler.compile(
@@ -1507,6 +1624,7 @@ def test_create_and_resume_lookup_scoped_memory_without_unscoped_get(
         task = tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             _task_contract(goal="Use matching repository fact in scoped memory task"),
 =======
             _memory_task_contract("Use matching repository fact in scoped memory task"),
@@ -1514,6 +1632,9 @@ def test_create_and_resume_lookup_scoped_memory_without_unscoped_get(
 =======
             _task_contract(goal="Use matching repository fact in scoped memory task"),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            _task_contract(goal="Use matching repository fact in scoped memory task"),
+>>>>>>> codex/pr9-v4-clean-publish
             task_context(root),
             task_id="scoped-memory-create-resume",
             repo_root=str(root),

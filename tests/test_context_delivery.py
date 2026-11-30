@@ -614,11 +614,15 @@ def test_taskless_context_pack_cache_identity_includes_repository_root(monkeypat
     cfg_path.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> codex/pr9-v4-clean-publish
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n',
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -678,6 +682,7 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
     cfg_path.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -686,6 +691,9 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> codex/pr9-v4-clean-publish
         "\n[agent_state]\nenabled = true\n"
         "\n[telemetry]\nmode = \"full\"\n"
         "\n[agent_output]\ndetailed_diagnostics = true\n"),
@@ -1803,11 +1811,15 @@ def test_context_http_preflights_guard_task_and_returns_bounded_failure(tmp_path
     cfg_path.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> codex/pr9-v4-clean-publish
         "\n[agent_state]\nenabled = true\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'

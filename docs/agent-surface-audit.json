@@ -2000,6 +2000,7 @@
       }
     },
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     "MCP local_ai_coord.negative_knowledge_record": {
       "decision": "retain",
@@ -2027,6 +2028,8 @@
 >>>>>>> origin/feat/git-change-intelligence
 =======
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     "MCP local_ai_coord.plan_archive": {
       "decision": "retain",
       "role": "agent",
@@ -9610,6 +9613,9 @@
       }
     },
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     "MCP local_ai_coord.negative_knowledge_preview": {
       "decision": "retain",
       "role": "agent",
@@ -9631,6 +9637,7 @@
           "terminal"
         ]
       }
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
     },
@@ -9834,6 +9841,8 @@
         "action_literals": []
       }
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     }
   }
 }

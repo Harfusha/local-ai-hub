@@ -552,6 +552,7 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
         except BaseException as startup_error:
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             if getattr(self, "_close_lock", None) is not None:
 =======
             if getattr(self, "_close_lock", None) is not None and not getattr(self, "_closed", False):
@@ -559,6 +560,9 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
 =======
             if getattr(self, "_close_lock", None) is not None:
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            if getattr(self, "_close_lock", None) is not None:
+>>>>>>> codex/pr9-v4-clean-publish
                 try:
                     if not self.close():
                         startup_error.add_note("LocalAIApp startup cleanup could not be confirmed")

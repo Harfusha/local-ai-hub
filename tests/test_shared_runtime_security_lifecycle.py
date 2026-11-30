@@ -1408,6 +1408,7 @@ def scoped_reaper_store(tmp_path, monkeypatch, shared_project_templates):
             store.create(GoalContract(
                 goal="Recover scoped expired work",
 <<<<<<< HEAD
+<<<<<<< HEAD
                 acceptance_criteria=("reap stale task",),
                 slo_profile={"verified_execution": {"version": 1, "units": {
                     "reap stale task": {"evidence_type": "test"},
@@ -1419,6 +1420,11 @@ def scoped_reaper_store(tmp_path, monkeypatch, shared_project_templates):
             ), ScopeContext(
                 repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                acceptance_criteria=("Expired task recovery preserves its repository scope",),
+            ), ScopeContext(
+                repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
+>>>>>>> codex/pr9-v4-clean-publish
             ), task_id=task_id, repo_root=str(task_root), actor="owner")
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key=f"start-{task_id}")
         finally:
@@ -2365,8 +2371,11 @@ def test_authenticated_learning_route_dispatches_candidate_mutation(monkeypatch)
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatch, tmp_path):
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, tmp_path, shared_project_templates):
     root = tmp_path / "project"
     _copy_shared_project(shared_project_templates[0], root)
@@ -2386,7 +2395,10 @@ def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, 
         record, expected_revision="", owner="fixture",
         idempotency_key="incident-timeout-fixture", authorize_write=lambda: True,
     )["success"] is True
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     calls = []
     incidents = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
@@ -2416,11 +2428,16 @@ def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, 
 
     assert responses[0][0] == 200
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert calls == [("TimeoutError", 100, str(tmp_path.resolve()))]
 =======
     assert calls == []
     assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert calls == []
+    assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_debug_trace_keeps_user_facing_error_but_not_internal_exception_text(monkeypatch):

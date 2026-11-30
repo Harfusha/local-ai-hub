@@ -128,8 +128,13 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
                        check=True, timeout=15)
+<<<<<<< HEAD
     from local_ai_hub.project_identity import project_scope_id
     repository_id = project_scope_id(repo)
+=======
+    from local_ai_hub.project_config import resolve_project_context
+    repository_id = resolve_project_context(repo, tmp_path).coordination_id
+>>>>>>> codex/pr9-v4-clean-publish
     expected = _memory(repository_id, root=str(repo))
     calls = _CapturedCalls()
     calls.handler_errors = []
@@ -148,6 +153,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         tasks = TaskStore(state_store)
         memory_store = MemoryStore(state_store)
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         task_contract = GoalContract(
             goal="Verify renderer cache theme revision",
@@ -161,6 +167,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             task_id=TASK_ID, repo_root=str(repo), actor="wire-owner",
         )
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         record = replace(MemoryRecord.create(
             kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id=TASK_ID,
             key="renderer cache", value="Renderer cache uses the current theme revision",
@@ -168,6 +176,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             provenance={"root": str(repo), "repository_id": repository_id,
                         "task_id": TASK_ID, "version": "v1"},
         ), record_id="mem_store_wire")
+<<<<<<< HEAD
 <<<<<<< HEAD
         memory_store.record(record, actor="user")
 =======
@@ -178,6 +187,9 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             if isinstance(audit, dict) and audit.get("used_ids") == ["mem_store_wire"]:
                 audit["used_ids"] = [calls.memory_id]
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        memory_store.record(record, actor="user")
+>>>>>>> codex/pr9-v4-clean-publish
         tasks.set_memory_adoption(memory_store=memory_store,
             context_compiler=ContextCompiler(state_store, task_store=tasks, memory_store=memory_store))
 
@@ -208,6 +220,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                     if action == "create":
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                         task = tasks.create(GoalContract(goal="Verify renderer cache theme revision"),
                             ScopeContext(repository_id=repository_id, task_id=TASK_ID,
                                          session_id="session-wire", clone_id="clone-wire",
@@ -217,11 +230,16 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                             ScopeContext(repository_id=repository_id, task_id=TASK_ID), task_id=TASK_ID,
 >>>>>>> origin/feat/verified-execution-engine
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                         task = tasks.create(GoalContract.from_dict(body["contract"]),
                             ScopeContext(repository_id=repository_id, task_id=TASK_ID,
                                          session_id="session-wire", clone_id="clone-wire",
                                          worktree_id="worktree-wire", branch="test"), task_id=TASK_ID,
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                             repo_root=str(repo), actor="wire-owner")
                     elif action == "checkpoint":
                         try:
@@ -382,6 +400,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         assert validate_operation_output("local_ai_coord", request["action"], payload) is None
         wire_tokens = json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True))
         requested = request.get("max_response_tokens", 3200)
+<<<<<<< HEAD
         if requested >= 128:
             assert wire_tokens <= requested
 <<<<<<< HEAD
@@ -427,6 +446,16 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        assert wire_tokens <= requested
+        if payload.get("success") is True:
+            assert payload["request_id"] == calls[index]["request_id"]
+            assert payload["response_budget"]["returned_tokens"] <= requested
+        if detailed_diagnostics:
+            assert payload["response_budget"]["returned_tokens"] == wire_tokens
+        else:
+            assert not {"token_efficiency", "reused"}.intersection(payload)
+>>>>>>> codex/pr9-v4-clean-publish
     if return_store:
         return expected, calls, results, tasks
     return expected, calls, results
@@ -436,11 +465,15 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
     audit = {"used_ids": ["mem_store_wire"]}
     requests = [
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
 =======
         {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
         {"action": "task_resume"},
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
+>>>>>>> codex/pr9-v4-clean-publish
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -477,6 +510,9 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
         assert context["items"][0]["origin"] == "memory_store"
         assert context["items"][0]["scope"] == "task"
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         assert context["items"][0]["version"] == "v1"
 =======
         assert context["items"][0]["version"]
@@ -495,11 +531,15 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
 def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatch):
     requests = [
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
 =======
         {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
         {"action": "task_resume"},
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
+>>>>>>> codex/pr9-v4-clean-publish
         {"action": "task_get", "response_profile": "delta", "reuse_key": "task-delta-wire"},
         {"action": "task_get", "response_profile": "delta", "reuse_key": "task-delta-wire"},
     ]
@@ -508,6 +548,7 @@ def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatc
     assert first.get("unchanged") is not True
     assert repeated["unchanged"] is True
     assert repeated["task_id"] == TASK_ID
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -522,6 +563,9 @@ def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatc
     assert repeated["request_id"] == calls[-1]["request_id"]
     assert repeated["response_budget"]["returned_tokens"] <= 3200
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert repeated["request_id"] == calls[-1]["request_id"]
+>>>>>>> codex/pr9-v4-clean-publish
     assert repeated["task"]["checkpoint"]["state_data"]["memory_context"] == (
         first["task"]["checkpoint"]["state_data"]["memory_context"]
     )
@@ -531,11 +575,15 @@ def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_
     audit = {"used_ids": ["mem_store_wire"]}
     _, calls, results, tasks = _round_trip(tmp_path, [
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
 =======
         {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
         {"action": "task_resume"},
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
+>>>>>>> codex/pr9-v4-clean-publish
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -553,6 +601,7 @@ def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     if "request_id" in payload:
         assert payload["request_id"] == calls[-1]["request_id"]
 =======
@@ -567,6 +616,10 @@ def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_
     assert isinstance(payload.get("response_budget"), dict)
     assert payload["response_budget"]["returned_tokens"] <= 128
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert payload["request_id"] == calls[-1]["request_id"]
+    assert isinstance(payload.get("response_budget"), dict)
+>>>>>>> codex/pr9-v4-clean-publish
     assert json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True)) <= 128
     task = tasks.get(TASK_ID)
     assert task.checkpoint.state_data["memory_audit"]["used_ids"] == []
@@ -581,11 +634,15 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     audit = {"used_ids": ["mem_store_wire"]}
     _, calls, results, tasks = _round_trip(tmp_path, [
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
 =======
         {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
         {"action": "task_resume"},
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
+>>>>>>> codex/pr9-v4-clean-publish
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -597,6 +654,7 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     payload = results[2].structuredContent
     assert payload["success"] is True, _request_diagnostics(
         calls, 1, {"action": "task_checkpoint"})
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -635,6 +693,13 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     assert payload["response_budget"]["returned_tokens"] <= 3200
     assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert payload["request_id"] == calls[-1]["request_id"]
+    assert payload["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
+    assert payload["response_budget"]["returned_tokens"] <= 3200
+    if detailed_diagnostics:
+        assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
+>>>>>>> codex/pr9-v4-clean-publish
     assert tasks.get(TASK_ID).checkpoint.state_data["memory_audit"] == audit
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 3
     assert calls[-1]["body"]["response_budget_tokens"] == 3200
@@ -643,10 +708,14 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
 def test_registered_mcp_checkpoint_rejects_malformed_audit_before_preflight(tmp_path, monkeypatch):
     _, calls, results, tasks = _round_trip(tmp_path, [
 <<<<<<< HEAD
+<<<<<<< HEAD
         {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
 =======
         {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision", "acceptance_criteria": ["Verify current theme revision is used"]}},
+>>>>>>> codex/pr9-v4-clean-publish
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -683,6 +752,7 @@ def test_registered_mcp_large_checkpoint_error_keeps_mutation_flags(tmp_path, mo
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["response_budget"]["returned_tokens"] <= 512
 =======
@@ -694,6 +764,9 @@ def test_registered_mcp_large_checkpoint_error_keeps_mutation_flags(tmp_path, mo
     assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["response_budget"]["returned_tokens"] <= 512
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert payload["request_id"] == calls[-1]["request_id"]
+>>>>>>> codex/pr9-v4-clean-publish
     text_payload = json.loads(results[0].content[0].text)
     assert text_payload["mutation_applied"] is False
     assert text_payload["operation_not_started"] is True
@@ -737,6 +810,7 @@ def test_stdio_reused_memory_pointer_still_delivers_complete_advice(tmp_path, mo
     for call, result in zip(calls, results, strict=True):
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         assert result.structuredContent["request_id"] == call["request_id"]
 <<<<<<< HEAD
         assert result.structuredContent["response_budget"]["returned_tokens"] <= 2000
@@ -748,6 +822,9 @@ def test_stdio_reused_memory_pointer_still_delivers_complete_advice(tmp_path, mo
         assert result.structuredContent["request_id"] == call["request_id"]
         assert result.structuredContent["response_budget"]["returned_tokens"] <= 2000
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        assert result.structuredContent["request_id"] == call["request_id"]
+>>>>>>> codex/pr9-v4-clean-publish
         assert result.structuredContent["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -755,6 +832,7 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
     expected, _, results = _round_trip(tmp_path, [
         {"action": "task_create", "contract": {"goal": "wire task", "acceptance_criteria": ["Complete the task"]}}], monkeypatch)
     payload = results[0].structuredContent
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -773,6 +851,9 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
 =======
     assert payload["response_budget"]["returned_tokens"] <= 3200
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert payload["response_budget"]["returned_tokens"] <= 3200
+>>>>>>> codex/pr9-v4-clean-publish
     assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -798,6 +879,7 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
 =======
             assert "original_tokens" not in payload["response_budget"]
@@ -812,6 +894,9 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
             assert payload["response_budget"]["returned_tokens"] <= 3200
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            assert payload["response_budget"]["returned_tokens"] <= 3200
+>>>>>>> codex/pr9-v4-clean-publish
     if profile == "delta":
         assert "delta" in results[1].structuredContent
 
@@ -929,6 +1014,7 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert structured["response_budget"]["rejected"] is True
 <<<<<<< HEAD
 =======
@@ -944,6 +1030,9 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
     assert structured["response_budget"]["rejected"] is True
     assert structured["response_budget"]["returned_tokens"] <= 128
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert structured["response_budget"]["rejected"] is True
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_task_memory_wire_keeps_unchanged_when_optional_metadata_is_trimmed(tmp_path):

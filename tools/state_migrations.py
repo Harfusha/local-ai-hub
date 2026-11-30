@@ -25,6 +25,7 @@ from local_ai_hub.state_lifecycle import (
 )
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.project_identity import project_scope_id, unavailable_task_scope, worktree_scope_id
 =======
 from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
@@ -32,6 +33,9 @@ from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
 =======
 from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
 >>>>>>> codex/pr9-v4-snapshot
+=======
+from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
+>>>>>>> codex/pr9-v4-clean-publish
 from local_ai_hub.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
 from local_ai_hub.endpoint_stats import ENDPOINT_CALL_IDS_TABLE_SIGNATURE, ENDPOINT_STATS_TABLE_SIGNATURE
 from local_ai_hub.telemetry_contracts import (
@@ -43,6 +47,7 @@ from local_ai_hub.telemetry_contracts import (
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 <<<<<<< HEAD
+<<<<<<< HEAD
 _EMBEDDING_SPACE_RECOVERY_MESSAGE = (
     "Embedding space metadata is missing. Run an explicit workspace reindex after verifying "
     "the configured embedding model."
@@ -51,6 +56,10 @@ _EMBEDDING_SPACE_RECOVERY_MESSAGE = (
 _AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
 _AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"
 >>>>>>> codex/pr9-v4-snapshot
+=======
+_AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
+_AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 class StateMigration:
@@ -537,8 +546,11 @@ def _migrate_incident_placeholder_10_to_11(state: Path) -> None:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
     database = state / "agent_state.sqlite"
     if not database.exists():
@@ -550,6 +562,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
         tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "agent_tasks_projection" not in tables:
             return True
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
         rows = con.execute(
@@ -567,6 +580,11 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
         converted: list[tuple[str, str]] = []
         for task_id, raw in rows:
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        rows = con.execute("SELECT task_id, checkpoint FROM agent_tasks_projection").fetchall()
+        converted: list[tuple[str, str]] = []
+        for task_id, raw in rows:
+>>>>>>> codex/pr9-v4-clean-publish
             try:
                 checkpoint = json.loads(raw or "{}")
             except (TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -579,6 +597,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
             scope = state_data["_agent_task_scope"]
             if not isinstance(scope, dict):
                 raise RuntimeError(f"task scope is invalid during 11->12 migration: {task_id}")
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
             next_status, next_lease, next_heartbeat = str(status), str(lease_id), float(heartbeat)
@@ -619,6 +638,8 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
 =======
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             if scope.get("version") == 2 and set(scope) == {"version", "repo_root"}:
                 root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
                 if not root.is_dir():
@@ -638,13 +659,17 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
                 root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
                 if (
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                     scope["project_id"] != project_scope_id(root)
                     or scope["worktree_id"] != worktree_scope_id(root)
                 ):
                     raise RuntimeError(f"task scope identity mismatch during 11->12 migration: {task_id}")
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
             elif (
@@ -660,11 +685,14 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             else:
                 raise RuntimeError(f"unsupported task scope during 11->12 migration: {task_id}")
         if migrate:
             con.execute("BEGIN IMMEDIATE")
             try:
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
                 for status, lease_id, heartbeat, checkpoint_json, task_id in converted:
@@ -675,10 +703,13 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
 =======
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 for checkpoint_json, task_id in converted:
                     changed = con.execute(
                         "UPDATE agent_tasks_projection SET checkpoint=? WHERE task_id=?",
                         (checkpoint_json, task_id),
+<<<<<<< HEAD
 <<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
                     ).rowcount
@@ -1422,14 +1453,22 @@ def _migrate_git_change_ledger_13_to_14(state: Path) -> None:
                     if changed != 1:
                         raise RuntimeError(f"task changed during 11->12 migration: {task_id}")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                    ).rowcount
+                    if changed != 1:
+                        raise RuntimeError(f"task changed during 11->12 migration: {task_id}")
+>>>>>>> codex/pr9-v4-clean-publish
                 con.commit()
             except Exception:
                 con.rollback()
                 raise
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         elif converted:
             return False
         return con.execute("PRAGMA quick_check").fetchone() == ("ok",)
@@ -1451,6 +1490,7 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         migration = migrate_runtime_task_scopes_on_update(state)
         if migration.get("status") == "blocked":
             task_ids = ", ".join(migration.get("blocked_task_ids", []))
@@ -1465,12 +1505,16 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
 =======
         migrate_runtime_task_scopes_on_update(state)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        migrate_runtime_task_scopes_on_update(state)
+>>>>>>> codex/pr9-v4-clean-publish
     if not database.is_file():
         return True
     if database.is_symlink():
         return False
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
     database = state / "agent_state.sqlite"
@@ -1946,6 +1990,8 @@ def _vee_contracts_18(state: Path) -> bool:
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -1953,8 +1999,11 @@ def _vee_contracts_18(state: Path) -> bool:
                 return True
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             for (raw,) in con.execute("SELECT checkpoint FROM agent_tasks_projection"):
                 try:
                     checkpoint = json.loads(raw or "{}")
@@ -1989,6 +2038,7 @@ def _state_schema_v13(state: Path) -> bool:
 def _migrate_task_scopes_12_to_13(state: Path) -> None:
     if not _task_scopes_v13(state, migrate=True):
         raise RuntimeError("task scope migration failed verification after 12->13 conversion")
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
         if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
@@ -2031,11 +2081,17 @@ def _blackboard_json_state_v19(state: Path) -> bool:
 
 def _laya_candidate_hashes_v14(state: Path) -> bool:
 >>>>>>> codex/pr9-v4-snapshot
+=======
+
+
+def _laya_candidate_hashes_v14(state: Path) -> bool:
+>>>>>>> codex/pr9-v4-clean-publish
     database = state / "agent_state.sqlite"
     if not database.exists():
         return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm"))
     if not database.is_file() or database.is_symlink():
         return False
+<<<<<<< HEAD
 <<<<<<< HEAD
     uri = database.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
@@ -2214,6 +2270,8 @@ def _migrate_preprocess_phase_19_to_20(state: Path) -> None:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise RuntimeError("preprocessing phase migration failed database integrity check")
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
             con.row_factory = sqlite3.Row
@@ -2280,11 +2338,15 @@ def _migrate_laya_candidate_hashes_13_to_14(state: Path) -> None:
                 )
                 if updated.rowcount != 1:
                     raise RuntimeError("Laya candidate changed during state 13->14 migration")
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             con.commit()
         except Exception:
             con.rollback()
             raise
+<<<<<<< HEAD
 <<<<<<< HEAD
 
 
@@ -2344,6 +2406,8 @@ def _migrate_problem_dispositions_12_to_13_checked(state: Path) -> None:
         raise RuntimeError("execution problem disposition migration failed verification")
 >>>>>>> origin/feat/verified-execution-engine
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise RuntimeError("agent state database failed integrity check after 13->14 migration")
     if not _laya_candidate_hashes_v14(state):
@@ -2352,7 +2416,10 @@ def _migrate_problem_dispositions_12_to_13_checked(state: Path) -> None:
 
 def _state_schema_v14(state: Path) -> bool:
     return _state_schema_v13(state) and _laya_candidate_hashes_v14(state)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
@@ -2551,6 +2618,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     StateMigration(11, 12, _migrate_task_scopes_11_to_12, _state_schema_v12),
     StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
 =======
@@ -2576,6 +2644,11 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
     StateMigration(13, 14, _migrate_laya_candidate_hashes_13_to_14, _state_schema_v14),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    StateMigration(11, 12, _migrate_task_scopes_11_to_12, _state_schema_v12),
+    StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
+    StateMigration(13, 14, _migrate_laya_candidate_hashes_13_to_14, _state_schema_v14),
+>>>>>>> codex/pr9-v4-clean-publish
 )
 
 
@@ -3143,7 +3216,10 @@ def run_state_migrations(
 =======
     create_backup: bool = True,
     filename_prepared: bool = False,
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 ) -> dict[str, object]:
     root = Path(state_dir)
     filename_migrated = False if filename_prepared else prepare_canonical_agent_state_database(root)
@@ -3156,6 +3232,7 @@ def run_state_migrations(
     plan = inspect_state_migration_path(root, migrations=migrations, target_version=target_version)
     if plan["status"] == "initialize":
         result = ensure_state_version(root, target_version)
+<<<<<<< HEAD
 <<<<<<< HEAD
         if target_version >= 12:
             from local_ai_hub.change_snapshot_sessions import (
@@ -3183,12 +3260,23 @@ def run_state_migrations(
         }
     current = int(plan["version"])
     if plan["status"] == "current":
+=======
+        return {
+            **result, "backups": [],
+            **({"database_filename_migration": filename_status} if filename_status else {}),
+        }
+    current = int(plan["version"])
+    if plan["status"] == "current":
+>>>>>>> codex/pr9-v4-clean-publish
         backups = [str(_make_backup(root, current))] if backup_current and create_backup else []
         return {
             "status": "current", "version": current, "backups": backups,
             **({"database_filename_migration": filename_status} if filename_status else {}),
         }
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     by_source: dict[int, StateMigration] = {}
     for migration in migrations:
         by_source[migration.source_version] = migration

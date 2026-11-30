@@ -162,9 +162,12 @@ def test_owner_global_memory_is_available_without_repository_context(tmp_path: P
 <<<<<<< HEAD
 @pytest.mark.parametrize("seed_projections", [False, True])
 def test_context_compiler_excludes_sqlite_repository_memory(tmp_path: Path, seed_projections):
+<<<<<<< HEAD
 =======
 def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path):
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     memory = MemoryStore(state)
     root = tmp_path / "repo"
@@ -203,12 +206,15 @@ def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path)
 
 @pytest.mark.parametrize("seed_projections", [False, True])
 def test_task_create_and_resume_keep_global_without_sqlite_repository_memory(tmp_path: Path, seed_projections):
+<<<<<<< HEAD
 =======
     assert memory_ids == {records["global"].record_id}
 
 
 def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tmp_path: Path):
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
     memory = MemoryStore(state)

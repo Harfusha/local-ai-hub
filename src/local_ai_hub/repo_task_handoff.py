@@ -594,6 +594,7 @@ def list_task_handoffs(store: RepoKnowledgeStore, *, limit: int = 32) -> dict[st
     return result
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 
 
@@ -671,3 +672,5 @@ def preflight_task_handoffs(
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish

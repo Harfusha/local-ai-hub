@@ -749,6 +749,7 @@ class CommandRunMixin:
             if not expected_no_match:
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
                 if not result.get("success") and self.incident_store is not None:
                     try:
@@ -774,6 +775,8 @@ class CommandRunMixin:
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 try:
                     from .repo_project_incidents import find_project_incidents
                     target_paths = set(diag_paths)

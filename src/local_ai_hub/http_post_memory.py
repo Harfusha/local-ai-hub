@@ -56,6 +56,7 @@ def _canonical_project_memory(
             break
     return matches
 
+<<<<<<< HEAD
 
 def _canonical_project_memory(root: str, *, record_id: str = "", key: str = "", query: str = "", limit: int = 100) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
@@ -97,6 +98,8 @@ def _canonical_project_memory(root: str, *, record_id: str = "", key: str = "", 
             break
     return matches
 
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -293,6 +296,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             scope_val = services_module.AgentScope.GLOBAL
         scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
 <<<<<<< HEAD
+<<<<<<< HEAD
         if scope_val is services_module.AgentScope.REPOSITORY:
             if not root_val:
                 self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
@@ -302,6 +306,8 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             if not records:
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if scope_val in (services_module.AgentScope.REPOSITORY, services_module.AgentScope.TASK,
                          services_module.AgentScope.BRANCH):
             if not root_val:
@@ -333,7 +339,10 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                         services_module.MemoryKind.PLAYBOOK,
                     ):
                         self._send(200, {"success": True, "record": rec.to_dict()}); return
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "record": records[0]}); return
         if scope_val is services_module.AgentScope.TASK:
@@ -427,7 +436,10 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         if scope_val is None:
             scope_val = services_module.AgentScope.GLOBAL
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if (
             scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH)
             and rec.kind in (
@@ -442,7 +454,10 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 "terminal": True,
                 "retryable": False,
             }); return
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if scope_val is services_module.AgentScope.REPOSITORY:
             self._send(409, {
                 "success": False,
@@ -518,6 +533,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": "ambiguous memory scope identity", "terminal": True, "retryable": False}); return
         scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
 <<<<<<< HEAD
+<<<<<<< HEAD
         if scope_val is services_module.AgentScope.REPOSITORY:
             if not root_val:
                 self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
@@ -527,6 +543,8 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 )
             except (OSError, ValueError) as exc:
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if scope_val in (services_module.AgentScope.REPOSITORY, services_module.AgentScope.TASK,
                          services_module.AgentScope.BRANCH):
             if not root_val:
@@ -537,7 +555,10 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                     scope=scope_val.value, scope_id=str(scope_id_val or ""),
                 )
             except (OSError, ValueError, RepoPlanValidationError) as exc:
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "records": records}); return
         if scope_val is services_module.AgentScope.TASK:

@@ -370,6 +370,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     assert app.agent_tasks.state_store is app.agent_memory.state_store
     store = RepoKnowledgeStore(root)
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 <<<<<<< HEAD
     def record_memory(key: str, record_id: str) -> dict:
@@ -426,6 +427,23 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         return record
 >>>>>>> codex/pr9-v4-snapshot
 
+=======
+
+    def record_memory(key: str, record_id: str) -> dict:
+        record = build_project_memory_record(store, {
+            "record_id": record_id, "kind": "fact", "scope": "project",
+            "key": key, "value": key, "source": "user",
+        }, provenance={"origin_kind": "acceptance_fixture", "version": record_id})
+        path = memory_file_path(root, record_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", str(path.relative_to(root))], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", record_id],
+                       check=True)
+        return record
+
+>>>>>>> codex/pr9-v4-clean-publish
     first = record_memory("matching parser fact", "mem-app-memory-first")
     from local_ai_hub.agent_context import ContextRequest, _canonical_project_memory_records
     canonical = _canonical_project_memory_records(
@@ -437,6 +455,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         task = app.agent_tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
 =======
             memory_contract("matching parser fact"),
@@ -444,6 +463,9 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
 =======
             GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-task"),
             task_id="app-memory-task",
             repo_root=str(root),
@@ -491,6 +513,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         completed = app.agent_tasks.complete(
             task.task_id,
@@ -507,6 +530,8 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         learned = record_memory(
             "confirmed post-task learning sentinel",
             "mem-app-memory-post-task-learning",
@@ -518,6 +543,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         follow_up = app.agent_tasks.create(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
 =======
             memory_contract("confirmed post-task learning sentinel"),
@@ -525,6 +551,9 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
 =======
             GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+            GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
+>>>>>>> codex/pr9-v4-clean-publish
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-follow-up"),
             task_id="app-memory-follow-up",
             repo_root=str(root),

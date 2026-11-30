@@ -406,12 +406,16 @@ class TaskMemoryMixin:
                             record_id=record_id,
                             kind=SimpleNamespace(value=str(provenance.get("project_memory_kind", "fact"))),
 <<<<<<< HEAD
+<<<<<<< HEAD
                             scope=SimpleNamespace(value="repository"),
 =======
                             scope=SimpleNamespace(value=(
                                 "task" if provenance.get("project_memory_scope") == "task" else "repository"
                             )),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                            scope=SimpleNamespace(value="repository"),
+>>>>>>> codex/pr9-v4-clean-publish
                             scope_id=str(provenance.get("scope_id", "")),
                             key=str(provenance.get("key", "")),
                             value=provenance.get("value"),
@@ -419,6 +423,7 @@ class TaskMemoryMixin:
                             source=str(provenance.get("source", "git")),
                             sensitivity=str(provenance.get("sensitivity", "internal")),
                             expires_at=provenance.get("expires_at"),
+<<<<<<< HEAD
 <<<<<<< HEAD
                             provenance={**dict(provenance), "repository_id": str(provenance["canonical_project_id"])},
 =======
@@ -428,6 +433,9 @@ class TaskMemoryMixin:
                                 "root": root,
                             },
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                            provenance={**dict(provenance), "repository_id": str(provenance["canonical_project_id"])},
+>>>>>>> codex/pr9-v4-clean-publish
                             evidence_ids=tuple(provenance.get("evidence_ids", ())),
                             created_at=0.0, updated_at=float(getattr(element, "freshness", 0.0)),
                         )
@@ -588,6 +596,7 @@ class TaskMemoryMixin:
                             continue
                         payload = incident.get("payload", {})
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
                         expires_at = payload.get("expires_at")
                         if expires_at is not None:
@@ -598,6 +607,8 @@ class TaskMemoryMixin:
                             except (TypeError, ValueError, OverflowError):
                                 continue
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                         detail = str(payload.get("verified_fix") or payload.get("root_cause")
                                      or payload.get("redacted_message") or "").strip()
                         if not detail:
@@ -621,10 +632,14 @@ class TaskMemoryMixin:
                             "content": content, "source": "git_incident", "scope": "repository",
                             "scope_id": str(manifest.get("project_id", "")), "status": "active",
 <<<<<<< HEAD
+<<<<<<< HEAD
                             "version": str(incident.get("provenance", {}).get("repository_revision", ""))[:128],
 =======
                             "version": str(payload.get("state_revision") or incident.get("provenance", {}).get("repository_revision", ""))[:128],
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                            "version": str(incident.get("provenance", {}).get("repository_revision", ""))[:128],
+>>>>>>> codex/pr9-v4-clean-publish
                             "validity": {"updated_at": float(payload.get("updated_at", 0.0) or 0.0),
                                          "expires_at": payload.get("expires_at")},
                             "confidence": float(payload.get("confidence", 0.9)), "volatile": False,
@@ -634,10 +649,14 @@ class TaskMemoryMixin:
                         used_tokens += item_tokens
                 except (OSError, ValueError):
 <<<<<<< HEAD
+<<<<<<< HEAD
                     pass
 =======
                     warnings.append({"code": "negative_knowledge_unavailable"})
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                    pass
+>>>>>>> codex/pr9-v4-clean-publish
                 except Exception:
                     warnings.append({"code": "negative_knowledge_unavailable"})
             self._check_memory_deadline(deadline, cancelled)

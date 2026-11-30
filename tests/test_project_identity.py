@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 import json
 import shutil
 import subprocess
@@ -92,6 +95,7 @@ def test_git_checkout_requires_update_migrated_project_manifest(tmp_path: Path):
     _git(checkout, "config", "--local", "local-ai-hub.project-id", str(uuid4()))
     with pytest.raises(ValueError, match="conflicts with project manifest"):
         project_scope_id(checkout)
+<<<<<<< HEAD
 =======
 from pathlib import Path
 from local_ai_hub.preprocess import _project_git_identity
@@ -126,3 +130,5 @@ def test_project_git_identity_uses_git_metadata_not_directory_name(tmp_path: Pat
     assert separate_identity != linked_identity
     assert is_worktree is False
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-clean-publish

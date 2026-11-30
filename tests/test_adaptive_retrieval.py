@@ -466,11 +466,14 @@ def test_external_candidate_extractor_accepts_nested_backend_payload(tmp_path: P
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert not hasattr(LocalAIServices, "_external_candidate_paths")
 =======
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     result = collect_external_candidate_paths(str(tmp_path), payload)
 
     assert result == ["src/routes.py"]

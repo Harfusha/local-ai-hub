@@ -270,5 +270,8 @@ def test_repository_memory_direct_write_is_blocked_for_two_active_chats(isolated
 =======
         assert status == 200 and found["success"] is True, found
         assert found["records"] == []
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         assert f"repository-{1 - index}-private-value" not in json.dumps(found)

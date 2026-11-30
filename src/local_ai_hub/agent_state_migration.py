@@ -23,6 +23,7 @@ from .project_identity import (
     persist_git_project_id, project_scope_id, read_git_project_id,
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     repository_snapshot_id, unavailable_task_scope, worktree_scope_id,
 =======
     repository_snapshot_id, worktree_scope_id,
@@ -30,6 +31,9 @@ from .project_identity import (
 =======
     repository_snapshot_id, worktree_scope_id,
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    repository_snapshot_id, worktree_scope_id,
+>>>>>>> codex/pr9-v4-clean-publish
 )
 
 _MAX_BATCH = 16
@@ -445,11 +449,16 @@ def preview_legacy_memory_batch(
             con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             rows = con.execute(
 <<<<<<< HEAD
+<<<<<<< HEAD
                 f"""SELECT record_id, kind, scope, key, value, confidence, source, sensitivity, quarantine_reason
 =======
                 f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
                           quarantine_reason, provenance
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
+                          quarantine_reason, provenance
+>>>>>>> codex/pr9-v4-clean-publish
                    FROM agent_memory_records
                    WHERE record_id > ? AND sensitivity != 'confidential' AND status = 'active'
                      AND COALESCE(json_extract(
@@ -590,11 +599,16 @@ def preview_legacy_incident_batch(
             rows = con.execute(
                 f"""SELECT incident_id, operation_class, error_class, signature_hash,
 <<<<<<< HEAD
+<<<<<<< HEAD
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths
 =======
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
                           updated_at, expires_at, created_at
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                          resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
+                          updated_at, expires_at, created_at
+>>>>>>> codex/pr9-v4-clean-publish
                    FROM agent_incidents
                    WHERE incident_id > ? AND resolved = 1 AND length(verified_fix) > 0
                          AND trim(lower(verified_fix)) != 'resolved'
@@ -656,6 +670,7 @@ def preview_legacy_incident_batch(
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 def migrate_project_state_on_update(
     state_dir: Path | str, repo_root: Path | str, *, allow_partial: bool = False,
 ) -> dict[str, Any]:
@@ -665,6 +680,9 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 =======
 def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str) -> dict[str, Any]:
 >>>>>>> codex/pr9-v4-snapshot
+=======
+def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str) -> dict[str, Any]:
+>>>>>>> codex/pr9-v4-clean-publish
     """One-time, restartable import of portable records during an explicit Hub update."""
     from .repo_knowledge_batch import apply_knowledge_batch
 
@@ -757,12 +775,15 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
     counts = {"task": 0, "memory": 0, "incident": 0}
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     blocked_records: list[dict[str, str]] = []
     blocked_count = 0
 =======
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     plans = tuple(plan for plan in (
         ("task", "agent_tasks_projection", preview_legacy_canonical_task_batch, "after_task_id", "next_after_task_id"),
         ("memory", "agent_memory_records", preview_legacy_memory_batch, "after_record_id", "next_after_record_id"),
@@ -783,6 +804,7 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
                 states = batch["states"]
                 blocked = [item for item in states if item["state"] not in {"review_required", "already_published", "blocked_live_attempt"}]
                 if blocked:
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
                     identity_field = {
@@ -812,6 +834,9 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 =======
                     raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                    raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
+>>>>>>> codex/pr9-v4-clean-publish
                 records = batch["batch"]["records"]
                 if records:
                     preview = batch.get("preview")
@@ -838,6 +863,7 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
         raise RepoPlanValidationError("Legacy project state snapshot changed before migration cutover")
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     if blocked_count:
         return {
             "status": "partial", "project_id": project_id, "records": counts,
@@ -848,13 +874,18 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     saved["projects"][project_id] = {"status": "complete", "records": counts}
     _write_project_migration_marker(marker, saved)
     return {"status": "migrated", "project_id": project_id, "records": counts}
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dict[str, Any]:
     """Import old checkout ownership markers once; runtime never reads the retired sidecar."""
     state = Path(state_dir).expanduser().resolve(strict=True)
@@ -959,7 +990,10 @@ def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dic
     return {"status": status, "records": len(imported)}
 
 
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def _write_project_migration_marker(marker: Path, saved: dict[str, Any]) -> None:
     """Persist the one-time cutover marker atomically inside local state."""
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1001,12 +1035,15 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
     retired = 0
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     blocked_task_ids: list[str] = []
     blocked_task_count = 0
 =======
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=2.0, isolation_level=None)) as con:
         con.execute("PRAGMA trusted_schema=OFF")
         con.execute("BEGIN IMMEDIATE")
@@ -1047,6 +1084,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                     raise ValueError
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 root_path = Path(old_root).expanduser()
                 try:
                     root = root_path.resolve(strict=True)
@@ -1072,6 +1110,9 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
 =======
                 root = Path(old_root).resolve(strict=True)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                root = Path(old_root).resolve(strict=True)
+>>>>>>> codex/pr9-v4-clean-publish
                 if not root.is_dir():
                     raise ValueError
                 scope = {
@@ -1096,6 +1137,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
             except (OSError, RuntimeError, TypeError, ValueError):
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 blocked_task_count += 1
                 if len(blocked_task_ids) < _MAX_BATCH:
                     blocked_task_ids.append(str(task_id))
@@ -1111,6 +1153,8 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
 =======
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 state_data.pop("_agent_task_scope", None)
                 state_data["_retired_repository_scope"] = hashlib.sha256(
                     str(old_root).encode("utf-8", errors="replace")
@@ -1125,9 +1169,12 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                 )
                 retired += 1
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         con.commit()
 
     _write_scope_migration_marker(marker, {"schema_version": 1, "converted": converted, "retired": retired})

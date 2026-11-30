@@ -151,7 +151,10 @@ def test_source_card_with_credential_in_business_claim_cannot_publish(tmp_path):
     assert publish_file_card_candidate(config, str(root), "order.py", digest, card, "model") == "no_candidate"
     assert RepoKnowledgeStore(root).catalog()["records"] == []
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_process_flow_candidate_is_source_bound_opt_in_and_preserves_human_edit(tmp_path):
@@ -218,4 +221,7 @@ def test_process_flow_candidate_is_source_bound_opt_in_and_preserves_human_edit(
     changed_digest = hashlib.sha256(source.read_bytes()).hexdigest()
     assert publish_process_card_candidate(config, str(root), "order.py", changed_digest, card, "model") == "human_preserved"
     assert store.get("process", item["record"]["id"])["record"]["payload"]["statement"] == "Human corrected process interpretation"
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish

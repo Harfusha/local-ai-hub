@@ -31,8 +31,11 @@ _INCIDENT_RECORD_SCHEMA = {
     "properties": {
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         "incident_id": {"type": "string", "maxLength": 128},
         "operation_class": {"type": "string", "enum": ["agent", "command", "tool", "mcp", "verification"]},
         "error_class": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -43,6 +46,7 @@ _INCIDENT_RECORD_SCHEMA = {
         "verified_fix": {"type": "string", "maxLength": 1500},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "affected_paths": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 512}},
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
         "root_cause": {"type": "string", "maxLength": 4096},
@@ -57,6 +61,8 @@ _INCIDENT_RECORD_SCHEMA = {
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     },
     "required": ["operation_class", "error_class", "signature_hash", "resolved"],
     "additionalProperties": False,
@@ -323,6 +329,7 @@ _COORD_ACTIONS = (
     "memory_promote", "memory_delete", "context_compile",
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
 =======
     "verify_receipt", "verify_completion", "critic_review", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision",
@@ -330,6 +337,9 @@ _COORD_ACTIONS = (
 =======
     "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
+>>>>>>> codex/pr9-v4-clean-publish
     "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_merge", "blackboard_delete",
     "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease",
     "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "curate_dataset", "task_sync",
@@ -503,6 +513,7 @@ _ACTION_SCOPED_FIELDS = {
     },
     "local_ai_coord": {
 <<<<<<< HEAD
+<<<<<<< HEAD
         "expected_binding": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_root": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_criteria": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
@@ -510,6 +521,9 @@ _ACTION_SCOPED_FIELDS = {
 =======
         "contract": frozenset({"task_create", "task_update"}),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        "contract": frozenset({"task_create", "task_update"}),
+>>>>>>> codex/pr9-v4-clean-publish
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -2658,7 +2672,11 @@ def validate_operation_arguments(
         return f"invalid action for {tool}: expected one of {supported}"
     response_limit = arguments.get("max_response_tokens")
     if type(response_limit) is int and response_limit < 128:
+<<<<<<< HEAD
         return "max_response_tokens must be at least 128 when provided"
+=======
+        return f"max_response_tokens must be >= 128 for action='{action}'"
+>>>>>>> codex/pr9-v4-clean-publish
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 
@@ -2837,6 +2855,7 @@ def validate_operation_arguments(
         max_chars = arguments["max_chars"]
 <<<<<<< HEAD
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
+<<<<<<< HEAD
             return "max_chars must be an integer from 512 to 12000 for action='source'"
 >>>>>>> origin/feat/native-desktop-hub
     if tool == "local_ai_coord" and action == "task_create":
@@ -2846,6 +2865,9 @@ def validate_operation_arguments(
 =======
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
             return "max_chars must be a non-negative integer for action='source'"
+=======
+            return "max_chars must be between 512 and 12000 for action='source'"
+>>>>>>> codex/pr9-v4-clean-publish
     if tool == "local_ai_coord" and action == "task_create":
         task_contract = arguments.get("contract")
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
@@ -2854,11 +2876,14 @@ def validate_operation_arguments(
         if (not isinstance(criteria, list) or not criteria
                 or any(not isinstance(item, str) or not item.strip() for item in criteria)):
             return "task_create requires at least one non-empty acceptance criterion"
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
     if tool == "local_ai_repo" and action == "context" and arguments.get("guarded") is True:
         task_id = arguments.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             return "guarded context requires a non-empty task_id"
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]

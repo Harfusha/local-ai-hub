@@ -860,7 +860,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
              <button class="btn" id="knowledgeReviewPreviewBtn">Preview decision</button>
              <button class="btn warn" id="knowledgeReviewApplyBtn" disabled>Publish reviewed decision</button>
              <button class="btn" id="knowledgeRemediationBtn">Preview remediation task</button>
+<<<<<<< HEAD
              <button class="btn ok" id="knowledgeRemediationCreateBtn" disabled>Create remediation task</button>
+=======
+>>>>>>> codex/pr9-v4-clean-publish
            </div>
            <pre id="knowledgeReviewResult" class="tiny" style="white-space:pre-wrap;max-height:300px;overflow:auto" aria-live="polite"></pre>
          </div>
@@ -7843,13 +7846,19 @@ switchTab(initTab);
 loadCoordinationView();
 let knowledgeFindings=[];
 let knowledgeReviewPreview=null;
+<<<<<<< HEAD
 let knowledgeRemediationPreview=null;
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 let knowledgeRecordPreview=null;
 function knowledgeRootValue(){return String($('knowledgeRoot')?.value||'').trim()}
 function knowledgeShow(id,value){const node=$(id);if(node)node.textContent=typeof value==='string'?value:JSON.stringify(value,null,2)}
 function knowledgeSetStatus(value,isError=false){const node=$('knowledgeStatus');if(!node)return;node.textContent=value;node.className=`tiny ${isError?'bad-t':'muted'}`}
 function knowledgeResetPreview(){knowledgeReviewPreview=null;if($('knowledgeReviewApplyBtn'))$('knowledgeReviewApplyBtn').disabled=true}
+<<<<<<< HEAD
 function knowledgeResetRemediationPreview(){knowledgeRemediationPreview=null;if($('knowledgeRemediationCreateBtn'))$('knowledgeRemediationCreateBtn').disabled=true}
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 function knowledgeResetRecordPreview(){knowledgeRecordPreview=null;if($('knowledgeRecordPublishBtn'))$('knowledgeRecordPublishBtn').disabled=true}
 function knowledgePopulateRoots(){
   const roots=[...new Set((last?.preprocessing?.projects||[]).map(item=>String(item?.root||'').trim()).filter(Boolean))].sort();
@@ -7861,16 +7870,25 @@ async function knowledgeRefreshInbox(){
   try{
     const [audit,sync]=await Promise.all([knowledgeManage('audit'),knowledgeManage('sync_status')]);
     knowledgeFindings=Array.isArray(audit.findings)?audit.findings:[];
+<<<<<<< HEAD
     const resolutions=Array.isArray(audit.resolutions)?audit.resolutions:[];
     const select=$('knowledgeFinding');select.replaceChildren();
     if(!knowledgeFindings.length){const option=document.createElement('option');option.value='';option.textContent='No current findings';select.append(option)}
     for(const finding of knowledgeFindings){const option=document.createElement('option');option.value=finding.id;option.textContent=`${finding.type||'finding'} · ${finding.review_disposition||'unreviewed'} · ${finding.id}`;select.append(option)}
     knowledgeShow('knowledgeReviewResult',{finding_count:knowledgeFindings.length,resolutions,inventory_complete:audit.inventory_complete,quality:audit.summary||audit.counts,sync});
     knowledgeSetStatus(`Loaded ${knowledgeFindings.length} findings · ${resolutions.filter(item=>item.status==='resolved_verified').length} verified resolutions · ${resolutions.filter(item=>item.status==='reopened').length} reopened · sync ${sync.status||'unknown'}`);
+=======
+    const select=$('knowledgeFinding');select.replaceChildren();
+    if(!knowledgeFindings.length){const option=document.createElement('option');option.value='';option.textContent='No current findings';select.append(option)}
+    for(const finding of knowledgeFindings){const option=document.createElement('option');option.value=finding.id;option.textContent=`${finding.type||'finding'} · ${finding.review_disposition||'unreviewed'} · ${finding.id}`;select.append(option)}
+    knowledgeShow('knowledgeReviewResult',{finding_count:knowledgeFindings.length,inventory_complete:audit.inventory_complete,quality:audit.summary||audit.counts,sync});
+    knowledgeSetStatus(`Loaded ${knowledgeFindings.length} findings · sync ${sync.status||'unknown'}`);
+>>>>>>> codex/pr9-v4-clean-publish
   }catch(error){knowledgeFindings=[];knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgeQuery(){
   knowledgeSetStatus('Querying project declarations…');
+<<<<<<< HEAD
   try{
     const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});
     knowledgeShow('knowledgeAnswer',result);
@@ -7879,6 +7897,9 @@ async function knowledgeQuery(){
     else if(result.answer_status==='declarations_only')status=result.match_count>0?'Declaration-only result; source evidence is not verified.':'No matching project declaration was found.';
     knowledgeSetStatus(status);
   }
+=======
+  try{const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});knowledgeShow('knowledgeAnswer',result);knowledgeSetStatus(result.success===false?'Query incomplete; inspect its status.':'Project answer ready.');}
+>>>>>>> codex/pr9-v4-clean-publish
   catch(error){knowledgeShow('knowledgeAnswer',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgeImpact(){
@@ -7903,6 +7924,7 @@ async function knowledgeApplyReview(){
   catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgePreviewRemediation(){
+<<<<<<< HEAD
   knowledgeResetRemediationPreview();
   const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
   knowledgeSetStatus('Preparing a remediation preview…');
@@ -7922,6 +7944,13 @@ async function knowledgeCreateRemediationTask(){
   knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',{task_id:result.task.task_id,finding_id:preview.finding_id,subject_digest:preview.subject_digest,task:result.task});knowledgeSetStatus(`Remediation task ${result.task.task_id} created and linked to this finding.`);
   try{await loadAgentOsView();renderTaskModal(result.task)}catch(error){knowledgeSetStatus(`Task ${result.task.task_id} was created; task list refresh failed: ${error.message||error}`,true)}
 }
+=======
+  const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
+  knowledgeSetStatus('Preparing a remediation preview…');
+  try{const result=await knowledgeManage('preview_remediation',{finding_id:finding.id,subject_digest:finding.subject_digest});knowledgeShow('knowledgeReviewResult',result);knowledgeSetStatus('Preview only; no task was created.')}
+  catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+>>>>>>> codex/pr9-v4-clean-publish
 async function knowledgePreviewRecord(){
   knowledgeResetRecordPreview();
   let record;
@@ -7956,8 +7985,11 @@ function bindKnowledgeUI(){
   $('knowledgeReviewPreviewBtn')?.addEventListener('click',knowledgePreviewReview);
   $('knowledgeReviewApplyBtn')?.addEventListener('click',knowledgeApplyReview);
   $('knowledgeRemediationBtn')?.addEventListener('click',knowledgePreviewRemediation);
+<<<<<<< HEAD
   $('knowledgeRemediationCreateBtn')?.addEventListener('click',knowledgeCreateRemediationTask);
   $('knowledgeFinding')?.addEventListener('change',knowledgeResetRemediationPreview);
+=======
+>>>>>>> codex/pr9-v4-clean-publish
   $('knowledgeRecordPreviewBtn')?.addEventListener('click',knowledgePreviewRecord);
   $('knowledgeRecordPublishBtn')?.addEventListener('click',knowledgePublishRecord);
   $('knowledgeRecordJson')?.addEventListener('input',knowledgeResetRecordPreview);

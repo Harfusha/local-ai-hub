@@ -17,11 +17,15 @@ def test_uninstall_removes_only_owned_instruction_blocks(tmp_path: Path, monkeyp
     home.mkdir()
     install.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
     (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
 =======
     # Match the installed source layout required by canonical defaults loading.
     shutil.copyfile(ROOT / "defaults.toml", install / "defaults.toml")
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
+>>>>>>> codex/pr9-v4-clean-publish
     (install / "src" / "local_ai_hub").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(setup, "get_user_homes", lambda: [home])

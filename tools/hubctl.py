@@ -483,6 +483,7 @@ def main() -> int:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
             parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
 =======
@@ -501,6 +502,10 @@ def main() -> int:
         if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
             parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
+            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
+>>>>>>> codex/pr9-v4-clean-publish
         if args.root is None:
             parser.error("knowledge requires an explicit --root")
         if args.sub_arg in {"init", "save", "review"} and (not args.apply or args.dry_run):
@@ -799,6 +804,7 @@ def main() -> int:
                 return 0 if result.get("success") else 1
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
             if args.sub_arg == "handoff-preflight":
                 from local_ai_hub.repo_task_handoff import preflight_task_handoffs
@@ -830,6 +836,8 @@ def main() -> int:
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             if args.sub_arg == "handoff-list":
                 from local_ai_hub.repo_task_handoff import list_task_handoffs
 

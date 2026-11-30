@@ -746,8 +746,11 @@ def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = N
             return False
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         canonical_root = _canonical_repository_root(repo_root)
         if scope.get("project_id") != project_scope_id(canonical_root):
             return False
@@ -760,10 +763,13 @@ def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = N
             and _canonical_repository_root(scope.get("repo_root", "")) == canonical_root
         )
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         return TaskScopeSnapshot.capture(repo_root).matches(task, task_id)
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     except (OSError, RuntimeError, TypeError, ValueError):
         return False

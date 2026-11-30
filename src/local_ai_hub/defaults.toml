@@ -100,8 +100,11 @@ general = "qwen2.5-coder:7b"
 compression_fallback = "qwen2.5-coder:1.5b"
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 opencode = "gemma4:12b-128k"
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 opencode = ""
 >>>>>>> origin/feat/verified-execution-engine
 =======

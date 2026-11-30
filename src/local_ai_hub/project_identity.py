@@ -4,6 +4,7 @@ import hashlib
 import json
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 import os
 =======
 >>>>>>> origin/feat/native-desktop-hub
@@ -13,6 +14,11 @@ import os
 from pathlib import Path
 import stat
 >>>>>>> codex/pr9-v4-snapshot
+=======
+import os
+from pathlib import Path
+import stat
+>>>>>>> codex/pr9-v4-clean-publish
 import subprocess
 import uuid
 
@@ -118,6 +124,7 @@ def worktree_scope_id(repo_root: str | Path) -> str:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
     """Build a non-addressable scope for preserving tasks whose checkout is gone."""
     root = Path(repo_root).expanduser()
@@ -148,6 +155,8 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     encoded = json.dumps(revision, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def repository_snapshot_id(repo_root: str | Path) -> str:
     """Return a local fence identity for HEAD and dirty source content."""
     root = Path(repo_root).expanduser().resolve(strict=True)
@@ -234,4 +243,7 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
         ):
             raise RepoPlanValidationError("Repository source changed during snapshot verification")
     return digest.hexdigest()
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish

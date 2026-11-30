@@ -37,6 +37,7 @@ def _post_incident(monkeypatch, tmp_path, record):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_http_rejects_legacy_incident_record_without_mutating_store(monkeypatch, tmp_path):
     (status, payload), store = _post_incident(monkeypatch, tmp_path, {
         "message": "fixture operation failed",
@@ -71,6 +72,8 @@ def test_scoped_incident_list_uses_canonical_project_lookup(monkeypatch, tmp_pat
 
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 def test_resolve_rejects_reserved_placeholder(tmp_path):
     store = IncidentStore(AgentStateStore(tmp_path / "legacy.sqlite3"))
     root = str(tmp_path.resolve())
@@ -104,10 +107,14 @@ def test_http_rejects_retired_incident_record_action(monkeypatch, tmp_path):
     })
     assert status == 403
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert store.list_incidents() == []
 =======
     assert payload["error"] == "incident action requires a scoped mutation contract"
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    assert payload["error"] == "incident action requires a scoped mutation contract"
+>>>>>>> codex/pr9-v4-clean-publish
     assert payload["terminal"] is True and payload["retryable"] is False
     assert store.list_incidents(root=str(tmp_path.resolve())) == []
 

@@ -485,6 +485,7 @@ report = {
     },
     "state": {
 <<<<<<< HEAD
+<<<<<<< HEAD
         "directory": str(state_dir),
         "shared_cache": (state_dir / "cache.sqlite3").exists(),
         "rag": (state_dir / "rag.sqlite3").exists(),
@@ -501,6 +502,9 @@ report = {
 =======
         **_state_report(state_dir),
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        **_state_report(state_dir),
+>>>>>>> codex/pr9-v4-clean-publish
     },
     "skill_paths": {
         "agent_skills_standard": str(Path.home() / ".agents" / "skills" / "local-ai-orchestrator" / "SKILL.md"),

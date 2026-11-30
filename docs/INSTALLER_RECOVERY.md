@@ -82,6 +82,7 @@ Registered migrations are format-specific and fail closed on unknown layouts:
 - State 6 → 7 upgrades the exact agent relation, embedding, preprocessing, and FTS schemas.
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 - State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. The archive is update-time migration/recovery evidence only; runtime has no action to import or adopt it. The update cannot infer a repository for global board rows.
 =======
 - State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. Global board rows have no repository identity, so the updater preserves them in the verified archive; normal runtime exposes no importer. Recreate only still-needed work as canonical plan tasks, using the archive as update-time recovery evidence.
@@ -89,6 +90,9 @@ Registered migrations are format-specific and fail closed on unknown layouts:
 =======
 - State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` recovery archive, then removes the active SQLite database. Global rows have no repository identity, so the updater never imports them into a project automatically. No runtime API reads or imports this archive; use the documented recovery procedure only if manual recovery is required.
 >>>>>>> origin/feat/verified-execution-engine
+=======
+- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. The archive is update-time migration/recovery evidence only; runtime has no action to import or adopt it. The update cannot infer a repository for global board rows.
+>>>>>>> codex/pr9-v4-clean-publish
 - State 8 → 9 renames the exact old basename-only endpoint statistics table to `endpoint_stats_basename_archive`, verifies every row, and removes its runtime table/index path. Exact-root statistics remain active. Unknown or colliding tables stop the update with the original state and verified backup retained.
 - State 9 → 10 converts the exact pre-runtime Laya decision telemetry shape to the current shape while preserving existing values.
 - State 10 → 11 converts incident rows that used `verified_fix="resolved"` into unresolved rows with no verified fix. The exact incident table schema and database integrity are checked first; unknown layouts stop the update. Current runtime rejects new uses of that reserved placeholder.

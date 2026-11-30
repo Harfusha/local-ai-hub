@@ -136,6 +136,7 @@ def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
 
     root_a, root_b = str((tmp_path / "a").resolve()), str((tmp_path / "b").resolve())
 <<<<<<< HEAD
+<<<<<<< HEAD
     records = []
     for root, project_id, incident_id, error, fix in (
         (root_a, "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "inc-local", "local failure", "local repair"),
@@ -159,6 +160,8 @@ def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
         records.append(record)
     local = records[0]
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     bootstrap_shared_project(Path(root_a))
     bootstrap_shared_project(Path(root_b))
     store = IncidentStore(AgentStateStore(tmp_path / "review-scope.sqlite3"))
@@ -173,7 +176,10 @@ def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
     assert local and foreign
     store.resolve(local.incident_id, verified_fix="local repair", root=root_a)
     store.resolve(foreign.incident_id, verified_fix="foreign private repair", root=root_b)
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     service = SimpleNamespace(
         config={}, incident_store=None,
         repo_diff=lambda *_args, **_kwargs: {"success": True, "diff": "+change", "changed_files": ["src/common.py"]},

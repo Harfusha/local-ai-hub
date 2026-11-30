@@ -29,6 +29,7 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
         '{"schema_version":1,"project_id":"608c48ba-c68d-4551-8643-4a53b57b6510","mode":"shared"}',
         encoding="utf-8",
     )
+<<<<<<< HEAD
 =======
     repository_root = tmp_path / "repo"
     repository_root.mkdir()
@@ -36,10 +37,13 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     project_dir.mkdir()
     (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     (repository_root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n',
         encoding="utf-8",
     )
+<<<<<<< HEAD
 <<<<<<< HEAD
     (repository_root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
 =======
@@ -47,6 +51,9 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
         ".local-ai-hub/local/\n.pytest_cache/\n__pycache__/\n", encoding="utf-8"
     )
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    (repository_root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+>>>>>>> codex/pr9-v4-clean-publish
     (repository_root / "test_completion.py").write_text(
         "def test_completion_evidence():\n    assert True\n", encoding="utf-8"
     )
@@ -54,10 +61,14 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=repository_root, check=True)
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=repository_root, check=True)
 <<<<<<< HEAD
+<<<<<<< HEAD
     subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", "test_completion.py"], cwd=repository_root, check=True)
 =======
     subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", ".local-ai-hub/.gitignore", "test_completion.py"], cwd=repository_root, check=True)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", "test_completion.py"], cwd=repository_root, check=True)
+>>>>>>> codex/pr9-v4-clean-publish
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize receipt fixture"], cwd=repository_root, check=True)
     project_id = "608c48ba-c68d-4551-8643-4a53b57b6510"
     RepoKnowledgeStore(repository_root).bootstrap(

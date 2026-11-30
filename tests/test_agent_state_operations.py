@@ -142,12 +142,16 @@ def test_selective_export_and_import_valid_records(tmp_path: Path):
         rec = MemoryRecord.create(
             kind=MemoryKind.FACT,
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             scope=AgentScope.TASK,
             key="repo_fact",
             value={"architecture": "modular"},
             scope_id="task-repo1",
             status=MemoryStatus.CONFIRMED,
             provenance={"root": str(repository_root)},
+<<<<<<< HEAD
 =======
             scope=AgentScope.SESSION,
             key="repo_fact",
@@ -155,6 +159,8 @@ def test_selective_export_and_import_valid_records(tmp_path: Path):
             scope_id="session-repo1",
             status=MemoryStatus.CONFIRMED,
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         )
         saved = app1.agent_memory.record(rec, actor="user")
         bundle_bytes = app1.export_bundle(
@@ -453,16 +459,22 @@ def test_bundle_requires_exact_current_application_version(tmp_path: Path):
         rec = MemoryRecord.create(
             kind=MemoryKind.FACT,
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             scope=AgentScope.TASK,
             key="version_contract",
             value="current-only",
             scope_id="task-version",
+<<<<<<< HEAD
 =======
             scope=AgentScope.SESSION,
             key="version_contract",
             value="current-only",
             scope_id="session-version",
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             status=MemoryStatus.CONFIRMED,
             provenance={"root": str(tmp_path / "source" / "repo")},
         )
@@ -518,10 +530,13 @@ def test_t08_repository_sqlite_memory_write_is_rejected(tmp_path: Path):
         ), actor="user")
         with pytest.raises(BundleValidationError, match="Git-owned"):
             source.export_bundle(str(repository_root), agent_state_record_ids=[record.record_id])
+<<<<<<< HEAD
 =======
             provenance={"root": str(repository_root)},
             ), actor="user")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
 
 
 def test_t08_root_export_global_with_project_root(tmp_path: Path):

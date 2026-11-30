@@ -313,7 +313,10 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
 =======
                                         "review_scope_complete", "untracked_inventory_complete",
                                         "untracked_files_excluded",
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                                         "total_matches", "has_more", "offset", "limit",
                                         "task_context_artifact_id", "next_action",
                                         "plan_id", "file_revision", "rel_path", "task_id", "plan_task_id")
@@ -1893,6 +1896,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     arguments = dict(arguments)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     # Normalize free-form argument strings, but preserve exact file content.
     for k, v in list(arguments.items()):
         if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
@@ -1906,6 +1910,11 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     for k, v in list(arguments.items()):
         if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    # Normalize free-form argument strings, but preserve exact file content.
+    for k, v in list(arguments.items()):
+        if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
+>>>>>>> codex/pr9-v4-clean-publish
             arguments[k] = v.strip()
     # Resolve relative roots gracefully to avoid artificial 'must be absolute' rejections
     if "root" in arguments and isinstance(arguments["root"], str):

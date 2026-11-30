@@ -68,9 +68,12 @@ def _make_trusted_repository(parent: Path) -> tuple[Path, str]:
     )
     (local_hub / ".gitignore").write_text("local/\n", encoding="utf-8")
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     (root / ".gitignore").write_text(".pytest_cache/\n__pycache__/\n", encoding="utf-8")
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     (root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n'
         '[verification_rules]\ntests = ["test"]\n',
@@ -80,10 +83,14 @@ def _make_trusted_repository(parent: Path) -> tuple[Path, str]:
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
 <<<<<<< HEAD
+<<<<<<< HEAD
     subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
 =======
     subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
+>>>>>>> codex/pr9-v4-clean-publish
     subprocess.run(["git", "commit", "--quiet", "-m", "test project config"], cwd=root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True

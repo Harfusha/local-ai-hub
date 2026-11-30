@@ -361,9 +361,13 @@ def copy_install_tree(
 def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dict[str, Any]:
     """Run the one-time project cutover, ordered state migrations, and v8 vector reset."""
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     filename_migrated = prepare_canonical_agent_state_database(state_dir)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    filename_migrated = prepare_canonical_agent_state_database(state_dir)
+>>>>>>> codex/pr9-v4-clean-publish
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
@@ -372,6 +376,7 @@ def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dic
     ):
         from local_ai_hub.agent_state_migration import migrate_project_state_on_update
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
         project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT, allow_partial=True)
@@ -387,6 +392,8 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[st
     result = run_state_migrations(state_dir)
 >>>>>>> origin/feat/verified-execution-engine
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT)
     result = run_state_migrations(state_dir, create_backup=create_backup, filename_prepared=True)
     if filename_migrated:
@@ -399,7 +406,10 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[st
         result["project_projection_ownership_migration"] = (
             migrate_project_projection_ownership_on_update(state_dir)
         )
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
         reset = apply_embedding_reset(

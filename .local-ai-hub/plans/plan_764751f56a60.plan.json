@@ -10,6 +10,7 @@
       "acceptance_criteria": [
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "Inventory every local and remote branch, registered worktree, stash, and currently open GitHub PR.",
         "Commit tracked worktree changes on source branches; preserve runtime files pending the operator's classification.",
         "Integrate all selected branch and open PR changes into master, even if validation fails.",
@@ -17,6 +18,8 @@
 =======
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         "Same project identity and canonical records work across moved clones and linked worktrees without checkout path becoming durable identity.",
         "Repeated checkout and branch changes refresh the local projection and fence stale writers.",
         "Same-checkout concurrent writes use revision checks, atomic publication, and explicit conflicts; independent records remain isolated.",
@@ -25,13 +28,17 @@
         "After cutover, no legacy runtime readers/writers, fallbacks, dual writes, manual batch operations, or compatibility shims remain.",
         "Real Git tests cover moved checkouts, linked worktrees, independent clones, stale/disjoint concurrent writes, branch-switch fencing, migration resume/rollback, and rejection of legacy runtime paths."
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
       ],
       "blocker": "Agent OS task has no persisted session_id, so receipt-gated completion and plan_reconcile_steering remain unavailable. Continue implementation and validation; do not claim plan completion without authentic receipts.",
       "clarifications": [],
       "depends_on": [],
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope.",
@@ -47,6 +54,11 @@
       "kind": "code",
       "next_action": "Verify project identity bootstrap on the actual release updater; cover old checkout safety, actual clone/worktree portability, and stale/disjoint writes with real Git tests; then commit, push, and verify the complete acceptance.",
 >>>>>>> codex/pr9-v4-snapshot
+=======
+      "description": "Implement the user clarification for PR #9: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior.",
+      "kind": "code",
+      "next_action": "Verify project identity bootstrap on the actual release updater; cover old checkout safety, actual clone/worktree portability, and stale/disjoint writes with real Git tests; then commit, push, and verify the complete acceptance.",
+>>>>>>> codex/pr9-v4-clean-publish
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",
@@ -70,9 +82,12 @@
           "revision": {
             "content_sha256": "072e38551830a4ded95b251de1ddd91509deda6f916fc8b7619fb57f6350fc76",
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
             "kind": "working"
           }
         }

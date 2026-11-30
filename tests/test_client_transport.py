@@ -21,6 +21,7 @@ def _client(tmp_path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
@@ -31,6 +32,9 @@ def _client(tmp_path):
 =======
         "[local_ai_hub]\nconfig_schema_version = 1\n\n"
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        "[local_ai_hub]\nconfig_schema_version=1\n"
+>>>>>>> codex/pr9-v4-clean-publish
         "[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
@@ -1379,6 +1383,7 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
@@ -1389,6 +1394,9 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
 =======
         "[local_ai_hub]\nconfig_schema_version = 1\n\n"
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        "[local_ai_hub]\nconfig_schema_version=1\n"
+>>>>>>> codex/pr9-v4-clean-publish
         f"[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",

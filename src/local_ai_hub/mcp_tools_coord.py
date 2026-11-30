@@ -136,6 +136,7 @@ def local_ai_coord(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root), reports reservation state, and includes up to eight blocking capacity-lease identities without token digests; count and truncation fields bound the list, while a null list means lease metadata is unreadable. It reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
 =======
     """MCP public tool entrypoint. Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
@@ -146,6 +147,9 @@ def local_ai_coord(
 =======
     """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. Task-bound questions are published to the shared Git project and must omit session_id; retrieve them with question_id, root and task_id. Taskless session questions remain private to the local state database. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use memory_find/memory_record for task/session memory; read repository knowledge with local_ai_repo knowledge_query and publish it through operator-reviewed Git workflow. Workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
 >>>>>>> codex/pr9-v4-snapshot
+=======
+    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. Task-bound questions are published to the shared Git project and must omit session_id; retrieve them with question_id, root and task_id. Taskless session questions remain private to the local state database. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use memory_find/memory_record for task/session memory; read repository knowledge with local_ai_repo knowledge_query and publish it through operator-reviewed Git workflow. Workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
+>>>>>>> codex/pr9-v4-clean-publish
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -458,6 +462,7 @@ def local_ai_coord(
                 not isinstance(result.get("plan"), dict) or
                 not isinstance(result.get("file_revision"), str)):
 <<<<<<< HEAD
+<<<<<<< HEAD
                 plan = services_module.copy.deepcopy(result.get("plan"))
                 omitted_fields = []
                 if isinstance(plan.get("description"), str):
@@ -481,6 +486,8 @@ def local_ai_coord(
                                 task.pop("results")
                                 omitted_fields.append("task.results")
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 plan = result.get("plan")
 >>>>>>> codex/pr9-v4-snapshot
                 revision = result.get("file_revision")
@@ -493,6 +500,7 @@ def local_ai_coord(
                 if isinstance(revision, str) and revision:
                     incomplete["file_revision"] = revision
                 rel_path = result.get("rel_path")
+<<<<<<< HEAD
 <<<<<<< HEAD
                 resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
 <<<<<<< HEAD
@@ -626,12 +634,17 @@ def local_ai_coord(
                 )
 >>>>>>> origin/feat/native-desktop-hub
 =======
+=======
+>>>>>>> codex/pr9-v4-clean-publish
                 if isinstance(rel_path, str) and rel_path:
                     incomplete["rel_path"] = rel_path
                 return services_module._compact(
                     incomplete, "coord", ["plan_id", "file_revision", "rel_path", "partial", "complete"]
                 )
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         if action in {"plan_list", "plan_board_view"} and isinstance(result, dict) and result.get("success") is True:
             if action == "plan_list":
                 has_plans = "plans" in result
@@ -717,6 +730,7 @@ def local_ai_coord(
             "Use a canonical advertised coordination action.",
         )
 <<<<<<< HEAD
+<<<<<<< HEAD
     if action in {"memory_reap", "relation_record", "relation_find", "relation_traverse"}:
         return services_module._invalid_action(
             "local_ai_coord",
@@ -726,6 +740,8 @@ def local_ai_coord(
         )
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     if action in {"negative_knowledge_preview", "negative_knowledge_find", "incident_decision"}:
         try:
             if not isinstance(root, str) or not root.strip() or root != root.strip() or not services_module.is_rooted_path(root):
@@ -770,8 +786,11 @@ def local_ai_coord(
     incident_legacy_values: dict[str, dict[str, services_module.Any]] = {
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         "negative_knowledge_preview": {
             "key": key, "value": value, "query": query, "reason": reason, "status": status,
 =======
@@ -1233,10 +1252,14 @@ def local_ai_coord(
         )
         task_projection = services_module._compact(task_result, "task_memory")
 <<<<<<< HEAD
+<<<<<<< HEAD
         services_module._restore_checkpoint_projection_fields(task_result, task_projection)
 =======
         restore_checkpoint_projection_fields(task_result, task_projection)
 >>>>>>> codex/pr9-v4-snapshot
+=======
+        restore_checkpoint_projection_fields(task_result, task_projection)
+>>>>>>> codex/pr9-v4-clean-publish
         if (action == "task_list" and isinstance(task_result, dict)
                 and task_result.get("success") is True and task_result.get("tasks") == []
                 and isinstance(task_projection, dict) and task_projection.get("success") is True):
@@ -1361,8 +1384,11 @@ def local_ai_coord(
         }, timeout=services_module._timeout("quick")), "verify")
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
     if action == "negative_knowledge_preview":
         try:
             from .repo_knowledge import RepoKnowledgeStore
@@ -1378,6 +1404,7 @@ def local_ai_coord(
             "action": "preview_batch", "root": root,
             "records": [{"record": canonical, "expected_revision": ""}],
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     if action == "negative_knowledge_record":
         rec = dict(record) if isinstance(record, dict) else {}
@@ -1386,6 +1413,8 @@ def local_ai_coord(
 >>>>>>> origin/feat/verified-execution-engine
 =======
 >>>>>>> codex/pr9-v4-snapshot
+=======
+>>>>>>> codex/pr9-v4-clean-publish
         }, timeout=services_module._timeout("quick")), "task_memory")
     if action == "negative_knowledge_find":
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
