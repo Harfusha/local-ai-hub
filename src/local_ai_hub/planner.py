@@ -125,11 +125,10 @@ class AdaptivePlanner:
             # Quality is an output objective, not permission to run three LLM
             # stages. A complete exact answer stays exact; low-risk bounded
             # semantics need not pay for a worker and a same-model critic.
-            exact_complete = (
-                not semantic_required and confidence >= self.direct_confidence
-                and not heavy and risk_int < self.critic_risk_score
-                and task_type != "review"
-            )
+            # Evidence quantity/confidence cannot establish answer completeness.
+            # Only a caller that has checked the exact task's output/coverage
+            # contract may signal that further model work is unnecessary.
+            exact_complete = route.get("exact_complete") is True and not semantic_required
             needs_worker = heavy or risk_int >= self.critic_risk_score
             needs_critic = task_type == "review" and needs_worker
             return {
