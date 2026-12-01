@@ -148,7 +148,10 @@ def test_managed_mcp_pipe_supports_initialize_tools_list_status_and_fixed_root_r
     }, lambda args: calls.append(args) or status, session_state=session_state)
     repo_called = dispatch_managed_mcp_request({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": {"name": "local_ai_repo", "arguments": {"action": "git_status"}},
+        "params": {
+            "name": "local_ai_repo", "arguments": {"action": "git_status"},
+            "_meta": {"ai.opencode/sessionID": "ses_opencode_123", "ai.opencode/clientInstanceID": "a" * 32},
+        },
     }, lambda args: calls.append(args) or status, session_state=session_state,
         repo_status_handler=lambda root: repo_calls.append(root) or repo_status,
         repository_root=repository_root)

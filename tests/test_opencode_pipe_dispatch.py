@@ -1,3 +1,7 @@
+import json
+
+import pytest
+
 from local_ai_hub.opencode_pipe_broker import _call_local_ai_goal_task, dispatch_managed_mcp_request
 
 
@@ -42,7 +46,14 @@ def test_managed_mcp_dispatch_accepts_opencode_session_metadata_for_status():
     assert calls == [{"detail": "brief", "response_profile": "minimal"}]
 
 
-def test_managed_mcp_dispatch_rejects_malformed_opencode_session_metadata():
+@pytest.mark.parametrize("metadata", [
+    {"ai.opencode/sessionID": "  "},
+    {"ai.opencode/clientInstanceID": "a" * 32},
+    {"ai.opencode/sessionID": "ses_opencode_123", "ai.opencode/clientInstanceID": "A" * 32},
+    {"ai.opencode/sessionID": "ses_opencode_123", "ai.opencode/clientInstanceID": None},
+    {"ai.opencode/sessionID": "ses_opencode_123", "progressToken": 1},
+])
+def test_managed_mcp_dispatch_rejects_malformed_opencode_session_metadata(metadata):
     calls = []
     response = dispatch_managed_mcp_request(
         {
@@ -52,7 +63,7 @@ def test_managed_mcp_dispatch_rejects_malformed_opencode_session_metadata():
             "params": {
                 "name": "local_ai_status",
                 "arguments": {"detail": "brief"},
-                "_meta": {"ai.opencode/sessionID": "  "},
+                "_meta": metadata,
             },
         },
         lambda args: calls.append(args) or {"success": True},
@@ -160,7 +171,10 @@ def _bound_task(root, session_id, *, status="active", goal="goal", criteria=None
         "repo_root": root,
         "context": {"session_id": session_id},
         "contract": {"goal": goal, "acceptance_criteria": criteria or ["criterion"]},
-        "checkpoint": {"state_data": {"_agent_task_scope": {"version": 2, "repo_root": root}}},
+        "checkpoint": {"state_data": {"_agent_task_scope": {
+            "version": 4, "repo_root": root, "project_id": "fixture-project",
+            "worktree_id": "fixture-worktree", "snapshot_id": "fixture-snapshot",
+        }}},
     }
 
 
@@ -196,39 +210,72 @@ def test_goal_task_handler_uses_no_autostart_client_and_enforces_session_binding
     assert calls == [("task_get", {"root": root, "task_id": "task-123", "response_budget_tokens": 3072})]
 
 
-def test_goal_task_handler_create_binds_task_to_host_session_and_fixed_root(monkeypatch):
-    from local_ai_hub import client as client_module
+def test_goal_task_handler_create_binds_task_to_host_session_and_fixed_root(monkeypatch, tmp_path):
+    from local_ai_hub import client as client_module, opencode_pipe_broker
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_identity import ScopeContext
+    from local_ai_hub.agent_tasks import GoalContract, TaskStore
+    from tests.agent_fixture_support import bootstrap_project
 
-    root = r"C:\workspace"
+    repository = tmp_path / "repo"
+    project_id = bootstrap_project(repository)
+    root = str(repository.resolve())
     session_id = "ses_opencode_123"
     captured = []
-    task = _bound_task(root, session_id, status="planned", goal="Implement feature", criteria=["test passes"])
+    tasks = TaskStore(AgentStateStore(tmp_path / "state" / "agent_state.sqlite"))
 
     class FakeHubClient:
-        def __init__(self, **kwargs):
+        def __init__(self, *, auto_start):
+            assert auto_start is False
             self.agent = "generic"
             self.max_request_timeout = 1800.0
 
         def coord(self, action, **kwargs):
             captured.append((action, kwargs))
-            return {"success": True, "task": task}
+            task = tasks.create(
+                GoalContract.from_dict(kwargs["contract"]),
+                ScopeContext(repository_id=project_id, **kwargs["context"]),
+                task_id=kwargs["task_id"], actor=self.agent, repo_root=kwargs["repo_root"],
+                idempotency_key=kwargs["idempotency_key"],
+            )
+            return {"success": True, "task": task.to_dict()}
 
         def close(self):
             pass
 
     monkeypatch.setattr(client_module, "HubClient", FakeHubClient)
-    result = _call_local_ai_goal_task({
+    monkeypatch.setattr(opencode_pipe_broker, "_is_local_absolute_windows_path", lambda value: value == root)
+    execution = {"version": 1, "units": {
+        "test passes": {"evidence_type": "test"},
+        "inspect changes": {"evidence_type": "source_review"},
+    }}
+    arguments = {
         "action": "create", "task_id": "task-123", "goal": "Implement feature",
-        "acceptance_criteria": ["test passes"],
-    }, session_id, root)
+        "acceptance_criteria": list(execution["units"]),
+    }
+    assert _call_local_ai_goal_task(arguments, session_id, root)["terminal"] is True
+    assert captured == []
 
-    assert result["success"] is True
+    response = dispatch_managed_mcp_request(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "local_ai_goal_task", "arguments": {**arguments, "verified_execution": execution},
+            "_meta": {"ai.opencode/sessionID": session_id, "ai.opencode/clientInstanceID": "a" * 32},
+        }},
+        lambda _: {}, session_state=initialized_state(), repository_root=root,
+        goal_task_handler=_call_local_ai_goal_task,
+    )
+    result = json.loads(response["result"]["content"][0]["text"])
+
+    assert result["success"] is True, result
     assert captured[0][0] == "task_create"
     assert captured[0][1]["root"] == root
     assert captured[0][1]["repo_root"] == root
     assert captured[0][1]["task_id"] == "task-123"
     assert captured[0][1]["context"] == {"session_id": session_id}
-    assert captured[0][1]["contract"] == {"goal": "Implement feature", "acceptance_criteria": ["test passes"]}
+    saved = result["task"]["contract"]["slo_profile"]["verified_execution"]["units"]
+    assert {criterion: unit["evidence_type"] for criterion, unit in saved.items()} == {
+        "test passes": "test", "inspect changes": "source_review",
+    }
 
 
 def test_goal_task_handler_never_mutates_task_bound_to_another_session(monkeypatch):

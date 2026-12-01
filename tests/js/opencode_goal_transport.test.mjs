@@ -7,6 +7,7 @@ const state = {
   taskId: "task-opencode-transport",
   root: "C:\\repo",
   criteria: ["test"],
+  verified_execution: { version: 1, units: { test: { evidence_type: "test" } } },
   maxTurns: 4,
   turns: 0,
   status: "CONTINUE",
@@ -21,11 +22,26 @@ function task(status, sessionID) {
     task_id: state.taskId,
     status,
     owner: "opencode-local",
+    repo_root: state.root,
     context: { session_id: sessionID },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
-    checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
   }
 }
+
+function taskScope(repoRoot) {
+  return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
+}
+
+test("goal transport rejects missing criterion evidence types before contacting the Hub", async () => {
+  const { verified_execution, ...untyped } = state
+  let calls = 0
+  const options = { baseURL: "http://127.0.0.1:11435", fetchImpl: async () => { calls++ } }
+  for (const input of [untyped, { ...untyped, verified_execution: { ...verified_execution, units: {} } }]) {
+    await assert.rejects(createTask(input, "ses-opencode-no-evidence", options), /explicit evidence_type/)
+  }
+  assert.equal(calls, 0)
+})
 
 test("goal transport claims and sends one session fence for verification and completion", async () => {
   const sessionID = "ses-opencode-transport"
@@ -60,6 +76,7 @@ test("goal transport claims and sends one session fence for verification and com
 
   const created = await createTask(state, sessionID, options)
   assert.equal(created.success, true)
+  assert.deepEqual(calls[0].contract.slo_profile, { verified_execution: state.verified_execution })
   assert.equal(Object.hasOwn(created, "attempt_fence"), false)
   const claim = calls.find((payload) => payload.action === "claim")
   assert.equal(claim.owner, "opencode-local")
@@ -145,27 +162,26 @@ test("goal verification reacquires an expired task fence before command executio
 })
 
 test("goal checkpoint uses the bound task revision and attempt fence without storing prompts", async () => {
-  const { checkpointTask } = await import("../../tools/opencode_goal/transport.js?checkpoint-test")
-  assert.equal(typeof checkpointTask, "function")
+  const { saveGoalState } = await import("../../tools/opencode_goal/transport.js?checkpoint-test")
 
   const sessionID = "ses-opencode-checkpoint"
   const current = {
     ...task("active", sessionID),
-    checkpoint_revision: "e".repeat(64),
+    updated_at: 41,
     checkpoint: {
       phase: "implementation",
       next_action: "continue",
       affected_paths: ["src/main.py"],
       evidence_ids: ["evidence-current"],
       blockers: [],
-      state_data: { _agent_task_scope: { version: 2, repo_root: state.root }, operator_note: "preserve me" },
+      state_data: { _agent_task_scope: taskScope(state.root), operator_note: "preserve me" },
     },
   }
   const fence = {
     resource: "C:\\state\\agent_state.db",
     work_id: state.taskId,
     attempt_id: "f".repeat(32),
-    owner_id: "opencode-local:client-instance",
+    owner_id: `opencode-local:${"c".repeat(32)}`,
     fencing_token: 7,
     expires_at: 9999999999,
     scope_id: `project:${sessionID}`,
@@ -184,14 +200,14 @@ test("goal checkpoint uses the bound task revision and attempt fence without sto
     throw new Error(`unexpected action: ${payload.action}`)
   }
 
-  const result = await checkpointTask(state, sessionID, {
-    baseURL: "http://127.0.0.1:11435", fetchImpl,
-    checkpointState: { status: "CONTINUE", turns: 2, maxTurns: 4, epoch: "epoch-2", reason: "more work", eventIds: ["event-2"] },
+  const checkpointed = { ...state, turns: 2, epoch: "epoch-2", reason: "more work", eventIds: ["event-2"] }
+  const result = await saveGoalState(checkpointed, sessionID, {
+    baseURL: "http://127.0.0.1:11435", fetchImpl, clientInstanceID: "c".repeat(32),
   })
 
   assert.equal(result.success, true)
   const saved = calls.find((payload) => payload.action === "checkpoint")
-  assert.equal(saved.expected_revision, "e".repeat(64))
+  assert.equal(saved.expected_revision, current.updated_at)
   assert.equal(saved.session_id, sessionID)
   assert.deepEqual(saved.expected_binding, { goal: state.goal, session_id: sessionID })
   assert.equal(saved.expected_root, state.root)
@@ -200,27 +216,23 @@ test("goal checkpoint uses the bound task revision and attempt fence without sto
   assert.equal(saved.checkpoint.phase, "implementation")
   assert.deepEqual(saved.checkpoint.affected_paths, ["src/main.py"])
   assert.equal(saved.checkpoint.state_data.operator_note, "preserve me")
-  assert.deepEqual(saved.checkpoint.state_data._opencode_goal, {
-    version: 1, status: "CONTINUE", turns: 2, max_turns: 4, epoch: "epoch-2",
-    reason: "more work", event_ids: ["event-2"],
-  })
-  assert.equal(Object.hasOwn(saved.checkpoint.state_data._opencode_goal, "goal"), false)
-  assert.equal(Object.hasOwn(saved.checkpoint.state_data._opencode_goal, "prompt"), false)
+  assert.deepEqual(saved.checkpoint.state_data._opencode_goal, { version: 1, revision: 1, state: checkpointed })
+  assert.equal(Object.hasOwn(saved.checkpoint.state_data._opencode_goal.state, "prompt"), false)
 })
 
 test("goal transport adopts a renewed fence from an error response without exposing it", async () => {
-  const { checkpointTask } = await import("../../tools/opencode_goal/transport.js?renewal-test")
+  const { saveGoalState } = await import("../../tools/opencode_goal/transport.js?renewal-test")
   const sessionID = "ses-opencode-renewal"
   const originalNow = Date.now
   let now = 1_100
   Date.now = () => now * 1000
   let current = {
     ...task("active", sessionID),
-    checkpoint_revision: "a".repeat(64),
+    updated_at: 21,
     checkpoint: {
       phase: "implementation", next_action: "continue", affected_paths: [],
       evidence_ids: [], blockers: [],
-      state_data: { _agent_task_scope: { version: 2, repo_root: state.root } },
+      state_data: { _agent_task_scope: taskScope(state.root) },
     },
   }
   const calls = []
@@ -252,7 +264,7 @@ test("goal transport adopts a renewed fence from an error response without expos
           attempt_fence: { ...payload.attempt_fence, expires_at: now + 300 },
         }), { status: 409 })
       }
-      current = { ...current, checkpoint_revision: "b".repeat(64), checkpoint: payload.checkpoint }
+      current = { ...current, updated_at: 22, checkpoint: payload.checkpoint }
       return new Response(JSON.stringify({
         success: true, task: current,
         attempt_fence: { ...payload.attempt_fence, expires_at: now + 300 },
@@ -262,15 +274,15 @@ test("goal transport adopts a renewed fence from an error response without expos
   }
   const options = { baseURL: "http://127.0.0.1:11435", fetchImpl }
   const snapshot = turns => ({
-    status: "CONTINUE", turns, maxTurns: 4, epoch: "epoch-renewal", reason: "continue", eventIds: [],
+    ...state, turns, epoch: "epoch-renewal", reason: "continue",
   })
 
   try {
-    const first = await checkpointTask(state, sessionID, { ...options, checkpointState: snapshot(1) })
+    const first = await saveGoalState(snapshot(1), sessionID, options)
     assert.equal(first.success, false)
     assert.equal(Object.hasOwn(first, "attempt_fence"), false)
     now = 1_301
-    const second = await checkpointTask(state, sessionID, { ...options, checkpointState: snapshot(2) })
+    const second = await saveGoalState(snapshot(2), sessionID, options)
 
     assert.equal(second.success, true)
     assert.equal(Object.hasOwn(second, "attempt_fence"), false)

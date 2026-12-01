@@ -5,6 +5,10 @@ import { makeGoalController } from "./index.js"
 import { createGoal } from "./core.js"
 import { saveGoalState } from "./transport.js"
 
+function taskScope(repoRoot) {
+  return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
+}
+
 function fixture(
   cancelTaskImpl = async () => ({ success: true, task: { task_id: "task-1", status: "cancelled" } }),
   getCancelledTaskImpl = async () => ({ success: false }),
@@ -54,10 +58,10 @@ test("/goal cancel cancels the exact Agent OS task and stores a terminal state",
       repo_root: state.root,
       context: { session_id: sessionId },
       contract: { goal: state.goal, acceptance_criteria: state.criteria },
-      checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+      checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
     },
   }))
-  await controller.start("session-1", { goal: "stop this goal", criteria: ["done"] })
+  await controller.start("session-1", { goal: "stop this goal", criteria: ["done"], verified_execution: { version: 1, units: { done: { evidence_type: "test" } } } })
 
   const cancelled = await controller.cancel("session-1")
 
@@ -70,7 +74,7 @@ test("/goal cancel cancels the exact Agent OS task and stores a terminal state",
 
 test("unknown Hub cancellation stays blocked and cannot be resumed", async () => {
   const { controller } = fixture(async () => ({ success: false, outcome_unknown: true }))
-  await controller.start("session-2", { goal: "stop only after confirmation", criteria: ["done"] })
+  await controller.start("session-2", { goal: "stop only after confirmation", criteria: ["done"], verified_execution: { version: 1, units: { done: { evidence_type: "test" } } } })
 
   const blocked = await controller.cancel("session-2")
   const resumed = await controller.resume("session-2")
@@ -92,11 +96,11 @@ test("resume reconciles a cancellation committed before its response was lost", 
         repo_root: state.root,
         context: { session_id: sessionId },
         contract: { goal: state.goal, acceptance_criteria: state.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
       },
     }),
   )
-  await controller.start("session-3", { goal: "reconcile lost cancellation response", criteria: ["done"] })
+  await controller.start("session-3", { goal: "reconcile lost cancellation response", criteria: ["done"], verified_execution: { version: 1, units: { done: { evidence_type: "test" } } } })
 
   assert.equal((await controller.cancel("session-3")).status, "BLOCKED")
   assert.equal((await controller.resume("session-3")).status, "CANCELLED")
@@ -115,11 +119,11 @@ test("resume rejects cancellation verified for a different task binding", async 
         repo_root: state.root,
         context: { session_id: sessionId },
         contract: { goal: state.goal, acceptance_criteria: state.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
       },
     }),
   )
-  await controller.start("session-foreign-cancel", { goal: "keep this task bound", criteria: ["done"] })
+  await controller.start("session-foreign-cancel", { goal: "keep this task bound", criteria: ["done"], verified_execution: { version: 1, units: { done: { evidence_type: "test" } } } })
   assert.equal((await controller.cancel("session-foreign-cancel")).status, "BLOCKED")
 
   const resumed = await controller.resume("session-foreign-cancel")
@@ -142,7 +146,7 @@ test("a late unconfirmed pause cannot overwrite a confirmed cancellation", async
       repo_root: state.root,
       context: { session_id: sessionId },
       contract: { goal: state.goal, acceptance_criteria: state.criteria },
-      checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+      checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
     },
   })
   const { controller } = fixture(boundCancel, async () => ({ success: false }), async () => {
@@ -150,7 +154,7 @@ test("a late unconfirmed pause cannot overwrite a confirmed cancellation", async
     if (interruptCount === 1) { pauseStarted(); return pauseInterrupt }
     return { interrupted: true }
   })
-  await controller.start("session-4", { goal: "cancel wins over late pause", criteria: ["done"] })
+  await controller.start("session-4", { goal: "cancel wins over late pause", criteria: ["done"], verified_execution: { version: 1, units: { done: { evidence_type: "test" } } } })
 
   const paused = controller.pause("session-4")
   await started
@@ -170,7 +174,7 @@ test("resume rejects a different task after a lost task creation response", asyn
       repo_root: state.root,
       context: { session_id: sessionId },
       contract: { goal: state.goal, acceptance_criteria: state.criteria },
-      checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+      checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
     },
   })
   const { controller, values } = fixture(undefined, undefined, undefined, undefined, boundTask)
@@ -205,7 +209,7 @@ test("resume reconciles a lost completion response only with the exact completed
         repo_root: state.root,
         context: { session_id: sessionId },
         contract: { goal: state.goal, acceptance_criteria: state.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
       },
     }
   }
@@ -327,7 +331,7 @@ test("separate goal module instances use the same prompt ID for the same goal tu
       repo_root: state.root,
       context: { session_id: sessionId },
       contract: { goal: state.goal, acceptance_criteria: state.criteria },
-      checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+      checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
     },
   })
   const capturePrompt = async ({ sessionID, id, text }) => {
@@ -391,12 +395,23 @@ test("a separate controller recovers goal state from the Hub task checkpoint", a
           evidence_ids: [],
           blockers: [],
           state_data: {
-            _agent_task_scope: { version: 2, repo_root: payload.root },
+            _agent_task_scope: taskScope(payload.root),
             ...(payload.checkpoint?.state_data ?? {}),
           },
         },
       }
       return new Response(JSON.stringify({ success: true, task }), { status: 200 })
+    }
+    if (payload.action === "claim") {
+      return new Response(JSON.stringify({ success: true, attempt_fence: {
+        resource: "agent-state",
+        work_id: task.task_id,
+        attempt_id: "a".repeat(32),
+        owner_id: actor + ":" + payload.client_instance_id,
+        fencing_token: 1,
+        expires_at: 9_999_999_999,
+        scope_id: "project:" + payload.session_id,
+      } }))
     }
     if (payload.action === "checkpoint") {
       if (payload.expected_root !== task.repo_root || payload.expected_binding?.goal !== task.contract.goal ||
@@ -434,7 +449,8 @@ test("a separate controller recovers goal state from the Hub task checkpoint", a
   const second = makeController()
   const sessionId = "session-checkpoint-recovery"
 
-  await first.start(sessionId, { goal: "recover from Hub", criteria: ["state survives process restart"] })
+  await first.start(sessionId, { goal: "recover from Hub", criteria: ["state survives process restart"],
+    verified_execution: { version: 1, units: { "state survives process restart": { evidence_type: "test" } } } })
   const recovered = await second.status(sessionId)
 
   assert.equal(recovered.goal, "recover from Hub")
