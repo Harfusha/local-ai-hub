@@ -137,21 +137,25 @@ def test_lah_013_concurrent_barrier_and_byte_caps():
     errors = []
     num_threads = 8
     items_per_thread = 50
+    barrier = threading.Barrier(num_threads, timeout=10.0)
 
     def worker(tid: int):
         try:
+            barrier.wait()
             for i in range(items_per_thread):
                 pid = f"thread_{tid}_item_{i}"
-                text = f"synthetic search query for item {i} in partition {tid}"
+                payload = {"tid": tid, "i": i, "payload": "x" * 50}
                 dedup.index_prompt(
                     prompt_id=pid,
-                    prompt_text=text,
-                    payload={"tid": tid, "i": i, "payload": "x" * 50},
+                    prompt_text=pid,
+                    payload=payload,
                     repo_root="/workspace/test",
                 )
-                # Lookup previous or current item
-                res = dedup.find_match(text, repo_root="/workspace/test")
-                assert res is not None
+                # Another worker can evict this entry before lookup.
+                res = dedup.find_match(pid, repo_root="/workspace/test")
+                if res is not None:
+                    assert res.matched_id == pid
+                    assert res.cached_payload == payload
         except Exception as e:
             errors.append(e)
 
@@ -160,10 +164,16 @@ def test_lah_013_concurrent_barrier_and_byte_caps():
         t.start()
     for t in threads:
         t.join(timeout=10.0)
+        assert not t.is_alive()
 
     assert len(errors) == 0, f"Encountered concurrency errors: {errors}"
-    assert len(dedup._entries) <= 20
+    assert 0 < len(dedup._entries) <= 20
+    assert dedup._total_bytes == sum(entry.byte_size for entry in dedup._entries.values())
     assert dedup._total_bytes <= 4096
+    for pid in tuple(dedup._entries):
+        match = dedup.find_match(pid, repo_root="/workspace/test")
+        assert match is not None
+        assert match.matched_id == pid
 
 
 def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
