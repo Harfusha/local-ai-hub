@@ -238,13 +238,25 @@ class RepoPlanWorkspace:
             from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
             store = RepoKnowledgeStore(self.repo_root)
-            project_id = read_git_project_id(self.repo_root) or str(uuid4())
+            configured_project_id = read_git_project_id(self.repo_root)
+            project_id = configured_project_id or str(uuid4())
             try:
                 store.bootstrap(
                     project_id, mode="shared", owner="repo-plan-init",
                     idempotency_key=f"workspace-init-project-{project_id}",
                     authorize_write=lambda: True,
                 )
+            except RepoPlanValidationError as exc:
+                # Another initializer can publish its identity after we choose a default.
+                if (configured_project_id is not None
+                        or str(exc) != "Git project identity conflicts with requested project_id"):
+                    raise
+                winner_id = read_git_project_id(self.repo_root)
+                if winner_id in (None, project_id) or not manifest_path.is_file():
+                    raise
+                manifest, _ = store.manifest()
+                if manifest["project_id"] != winner_id:
+                    raise
             except (RepoPlanConflictError, ValueError):
                 manifest, _ = store.manifest()
                 persist_git_project_id(self.repo_root, manifest["project_id"])
