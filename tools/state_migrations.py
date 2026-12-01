@@ -1765,22 +1765,24 @@ def _state_schema_v20(state: Path) -> bool:
     return _state_schema_v19(state) and _preprocess_phase_state_v20(state)
 
 
-def _migrate_preprocess_phase_19_to_20(state: Path) -> None:
+def _preprocess_migration_database(state: Path) -> Path | None:
     database = state / "preprocess.sqlite3"
-    if _is_link(database):
+    sidecars = [state / f"{database.name}{suffix}" for suffix in ("-wal", "-shm", "-journal")]
+    if _is_link(database) or (database.exists() and not database.is_file()):
         raise RuntimeError("preprocessing database path is not a regular database file")
-    if not database.exists():
-        if any(
-            _is_link(state / f"{database.name}{suffix}")
-            or (state / f"{database.name}{suffix}").exists()
-            for suffix in ("-wal", "-shm")
-        ):
-            raise RuntimeError("preprocessing database sidecar exists without its database")
-        return
-    if not database.is_file():
-        raise RuntimeError("preprocessing database path is not a regular database file")
-    if any(_is_link(state / f"{database.name}{suffix}") for suffix in ("-wal", "-shm")):
+    if any(_is_link(path) for path in sidecars):
         raise RuntimeError("preprocessing database sidecar must not be a link")
+    if not database.exists():
+        if any(path.exists() for path in sidecars):
+            raise RuntimeError("preprocessing database sidecar exists without its database")
+        return None
+    return database
+
+
+def _migrate_preprocess_phase_19_to_20(state: Path) -> None:
+    database = _preprocess_migration_database(state)
+    if database is None:
+        return
     uri = database.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
         con.execute("PRAGMA busy_timeout=15000")
@@ -1811,6 +1813,38 @@ def _migrate_preprocess_phase_19_to_20_checked(state: Path) -> None:
     _migrate_preprocess_phase_19_to_20(state)
     if not _state_schema_v20(state):
         raise RuntimeError("preprocessing phase migration failed verification")
+
+
+def _has_external_index_state(con: sqlite3.Connection) -> bool:
+    return con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_index_state'"
+    ).fetchone() is not None
+
+
+def _migrate_preprocess_external_status_20_to_21(state: Path) -> None:
+    database = _preprocess_migration_database(state)
+    if database is None:
+        return
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con, con:
+        if _has_external_index_state(con):
+            con.execute("UPDATE external_index_state SET status='unavailable' WHERE status='skipped'")
+
+
+def _state_schema_v21(state: Path) -> bool:
+    try:
+        database = _preprocess_migration_database(state)
+        if not _state_schema_v20(state):
+            return False
+        if database is None:
+            return True
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=15.0)) as con:
+            return (
+                not _has_external_index_state(con)
+                or con.execute("SELECT 1 FROM external_index_state WHERE status='skipped' LIMIT 1").fetchone() is None
+            )
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
 
 
 def _migrate_preprocess_schema_13_to_14(state: Path) -> None:
@@ -2463,6 +2497,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(17, 18, _migrate_vee_contract_state_17_to_18, _state_schema_v18),
     StateMigration(18, 19, _migrate_blackboard_json_18_to_19, _state_schema_v19),
     StateMigration(19, 20, _migrate_preprocess_phase_19_to_20_checked, _state_schema_v20),
+    StateMigration(20, 21, _migrate_preprocess_external_status_20_to_21, _state_schema_v21),
 )
 
 

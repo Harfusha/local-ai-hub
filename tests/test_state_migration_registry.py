@@ -382,7 +382,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 20
+    assert CURRENT_STATE_VERSION == 21
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
@@ -615,7 +615,9 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 14}
+    assert plan == {
+        "status": "migratable", "version": 6, "backups": [], "migration_count": CURRENT_STATE_VERSION - 6,
+    }
     assert result["status"] == "migrated"
     assert read_state_version(state) == CURRENT_STATE_VERSION
     archive = state / state_migrations_module._AGENT_STATE_FILENAME_ARCHIVE
@@ -1054,7 +1056,7 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
         con.execute("DROP TRIGGER fail_vee_migration")
         con.commit()
     migration = run_state_migrations(state)
-    assert migration["status"] == "migrated" and migration["version"] == 20
+    assert migration["status"] == "migrated" and migration["version"] == CURRENT_STATE_VERSION
     assert migration["backups"]
     assert tasks.get("legacy-task").status.value == "active"
     assert tasks.get("legacy-task").verification_receipts == {}
@@ -1279,6 +1281,43 @@ def test_preprocess_retired_phase_migration_rejects_malformed_schema(tmp_path: P
     assert read_state_version(state) == 19
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute('PRAGMA table_info("projects")')] == ["root"]
+
+
+def test_update_normalizes_legacy_external_index_status_once(tmp_path: Path):
+    from local_ai_hub.preprocess_lexical import initialize_fts_rows
+
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state, target_version=20)
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        initialize_fts_rows(con, allow_create=True)
+        con.execute(
+            "CREATE TABLE external_index_state(root TEXT NOT NULL, backend TEXT NOT NULL, revision_hash TEXT NOT NULL, "
+            "status TEXT NOT NULL, updated_at REAL NOT NULL, error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(root, backend))"
+        )
+        con.executemany("INSERT INTO external_index_state VALUES(?, 'serena', 'revision', ?, 42, ?, 1)", [
+            ("old", "skipped", "index unavailable"),
+            ("current", "ready", ""),
+        ])
+        con.commit()
+    write_state_version(state, version=20)
+
+    result = run_state_migrations(state)
+    assert result["status"] == "migrated"
+    assert result["version"] == 21
+    assert run_state_migrations(state)["status"] == "current"
+    with closing(sqlite3.connect(database)) as con:
+        rows = con.execute(
+            "SELECT root, status, revision_hash, updated_at, error, retry_count FROM external_index_state ORDER BY root"
+        ).fetchall()
+    assert rows == [
+        ("current", "ready", "revision", 42, "", 1),
+        ("old", "unavailable", "revision", 42, "index unavailable", 1),
+    ]
+    with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
+        assert con.execute("SELECT status FROM external_index_state WHERE root='old'").fetchone() == ("skipped",)
 
 
 def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):

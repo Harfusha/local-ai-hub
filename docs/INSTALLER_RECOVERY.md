@@ -52,7 +52,7 @@ On Linux/macOS, stop/restart may wait for closed sockets to release the loopback
 
 Runtime startup requires its current configuration/state schema. It does not silently adopt unknown or retired layouts. Setup/update validates the migration chain, preserves verified recovery copies, migrates a staged state directory and publishes the result only after the required checks. Unsupported schemas or conflicting histories must remain visible failures.
 
-The current source declares state version **20** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The registered conversion functions and validators are in [`tools/state_migrations.py`](../tools/state_migrations.py):
+The current source declares state version **21** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The registered conversion functions and validators are in [`tools/state_migrations.py`](../tools/state_migrations.py):
 
 | Step | Conversion purpose |
 | --- | --- |
@@ -70,6 +70,7 @@ The current source declares state version **20** in [`state_lifecycle.py`](../sr
 | 17 → 18 | Explicit verified-execution contracts; ambiguous criteria require recontracting. |
 | 18 → 19 | Canonical blackboard JSON and validated vector clocks. |
 | 19 → 20 | Retired preprocessing `serena` checkpoint becomes `lexical`. |
+| 20 → 21 | External index records with the retired `skipped` status become `unavailable`. |
 
 The table summarizes registered intent; inspect the actual error and validator for a concrete source layout. It does not authorize skipping a step or stamping a version manually. Only recognized historical/unversioned signatures can enter the registered chain. Preserve verified migration backup paths from `backups` and `migration.backups` in reports; an empty list is not evidence of a backup.
 

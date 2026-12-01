@@ -15,7 +15,7 @@ class PreprocessIndexesMixin:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 rows = con.execute(
                     """SELECT root,backend FROM external_index_state
-                       WHERE status IN ('skipped','unavailable','degraded')"""
+                       WHERE status IN ('unavailable','degraded')"""
                 ).fetchall()
                 desired: dict[str, str] = {}
                 for row in rows:

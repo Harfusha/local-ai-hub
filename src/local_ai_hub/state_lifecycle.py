@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-CURRENT_STATE_VERSION = 20
+CURRENT_STATE_VERSION = 21
 STATE_VERSION_FILE = "state_version.json"
 AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
 AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"

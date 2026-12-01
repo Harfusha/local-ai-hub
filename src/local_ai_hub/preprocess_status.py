@@ -152,7 +152,7 @@ def fetch_file_and_external_counts(
         ).fetchall()
         for external_row in external_rows:
             external_by_root[str(external_row[0])][str(external_row[1])] = {
-                "status": "unavailable" if str(external_row[2]) == "skipped" else str(external_row[2]),
+                "status": str(external_row[2]),
                 "error": str(external_row[3] or ""),
                 "updated_at": float(external_row[4] or 0),
             }
@@ -280,7 +280,7 @@ def calculate_speed_and_eta(
             remaining = (
                 0
                 if external_indexes.get("serena", {}).get("status")
-                in {"ready", "unavailable", "skipped", "degraded"}
+                in {"ready", "unavailable", "degraded"}
                 else 1
             )
         else:
@@ -408,7 +408,7 @@ def format_status_details(
         s_st = ext.get("status", "running")
         reason = (
             f": {ext.get('error')}"
-            if s_st in {"unavailable", "skipped", "degraded"} and ext.get("error")
+            if s_st in {"unavailable", "degraded"} and ext.get("error")
             else ""
         )
         active_detail = f"Serena LSP project indexing ({s_st}{reason})"
@@ -646,7 +646,7 @@ def derive_preprocess_status(
                 )
             elif phase_str in {"serena", "serena_optional"}:
                 ext_state = external_indexes.get("serena", {}).get("status", "")
-                phase_pct = 100.0 if ext_state in {"ready", "unavailable", "skipped", "degraded"} else 25.0
+                phase_pct = 100.0 if ext_state in {"ready", "unavailable", "degraded"} else 25.0
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)
