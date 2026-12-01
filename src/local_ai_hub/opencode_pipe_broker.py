@@ -720,9 +720,10 @@ def dispatch_managed_mcp_request(
         if "_meta" in params:
             metadata = params["_meta"]
             session_id = metadata.get("ai.opencode/sessionID") if isinstance(metadata, dict) else None
-            if (not isinstance(metadata, dict) or set(metadata) != {"ai.opencode/sessionID"}
-                    or not isinstance(session_id, str) or not session_id
-                    or session_id != session_id.strip() or "\x00" in session_id or len(session_id) > 128):
+            client_id = metadata.get("ai.opencode/clientInstanceID") if isinstance(metadata, dict) else None
+            if (not isinstance(metadata, dict) or set(metadata) != {"ai.opencode/sessionID", "ai.opencode/clientInstanceID"}
+                    or not isinstance(session_id, str) or _OPENCODE_SESSION_ID.fullmatch(session_id) is None
+                    or not isinstance(client_id, str) or _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(client_id) is None):
                 return {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32602, "message": "Invalid OpenCode session metadata"}}
             opencode_session_id = session_id

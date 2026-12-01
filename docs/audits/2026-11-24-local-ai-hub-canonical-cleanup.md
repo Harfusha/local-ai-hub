@@ -406,3 +406,20 @@ ew_code, while atch_replace uses dits. ind_files uses pattern, structural sea
 - Rechecked the apparent `validate_config` default `config_schema_version = 1`. It does not let runtime startup accept an unversioned file: `load_config` explicitly checks every existing base/runtime TOML before merging defaults and before calling `validate_config`. The updater migrates v0 configs through `tools/config_migrations.py` and installs the current marker.
 - `validate_config` is also used by the dashboard for prospective settings and by focused callers/tests that intentionally pass partial config fragments (for example `[server]`, `[security]`, `[laya]`, or `[code_index]` only). Requiring the marker in this fragment validator would change that deliberate interface; the only accepted disk-config path already has the strict version gate. Classify this default as partial-config validation behavior, not proven runtime backward compatibility. No source change warranted by this finding.
 - Evidence: `src/local_ai_hub/config.py` call sites and load ordering; `tools/config_migrations.py` v0→v1 migration; direct fragment callers in `http_admin.py` and the focused tests listed above. No tests run for this read-only classification.
+
+## 2026-12-01 isolated cleanup candidate
+
+The candidate was built in the `codex/hub-canonical-cleanup` worktree. The
+dirty primary checkout contains separately owned edits. The unified plan still
+tracks `plan_e2840d6c5f47/task_canonical_cleanup`.
+
+| Area | Classification and evidence |
+|---|---|
+| Recovery journal and OpenCode authorization | Removed terminal-state inference from raw historical response bytes and the retired OpenCode HTTP token. Journal/replay, bridge tests, and an AppContainer named-pipe status read passed. An inconsistent request remains explicitly unknown. |
+| Boards and memory | Retired implicit board IDs, the global list action, and public memory identity aliases. HTTP GET and POST now share Git-authoritative, single-scope memory reads. The focused memory suite passed 96 tests, including transport over loopback. |
+| Previously persisted state | Archived board and historical Agent OS readers live in update tooling. Migration 20→21 converts retired external-index status `skipped` to `unavailable`. It retains backup, validates the result and leaves `ready` intact. The preprocessing/migration suite passed 106 tests. |
+| RAG | Search probes the selected workspace directly. HTTP and MCP expose one bounded inventory shape. API clients keep workspace IDs and desktop rows present registered roots. Search/retrieval passed 118 tests and inventory/bridge passed 48 tests. |
+| OpenCode workspace | Removed the private launcher's automatic copyback and its Windows replacement machinery. Patch export uses a host-owned Git baseline and waits for an empty Job. Windows tests cover export, preservation when the source changes, and checkout isolation. OpenCode 2.2.5 exercised a real MCP tool call through the managed relay against a fixture backend after the broker's metadata contract was aligned. The public launcher remains gated. |
+| Generated artifacts | Provider docs check passed for 59 files. The API inventory check matched 677 rows and the surface audit passed. |
+
+Final integration, package checks and live provider acceptance remain open.

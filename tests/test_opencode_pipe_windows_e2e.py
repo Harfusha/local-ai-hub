@@ -2160,16 +2160,35 @@ def test_managed_appcontainer_opencode_mcp_reads_live_hub_status_without_autosta
             client.close()
 
 
-def test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files(tmp_path):
+def _init_managed_workspace(project: Path) -> None:
+    project.mkdir()
+    (project / "existing.txt").write_text("baseline", encoding="utf-8")
+    for arguments in (
+        ("init", "--quiet"),
+        ("add", "existing.txt"),
+        ("-c", "user.name=Workspace fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "--quiet", "-m", "baseline"),
+    ):
+        subprocess.run(["git", "-C", str(project), *arguments], check=True, timeout=20)
+
+
+_MANAGED_WORKSPACE_TEST_BRIDGE = (
+    "require('node:fs').writeFileSync(process.env.LOCAL_AI_PIPE_PORT_FILE,'12345');"
+    "setInterval(()=>{},1000)"
+)
+
+
+def test_managed_workspace_export_waits_for_bridge_and_excludes_runtime_files(tmp_path):
     from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
 
     node = shutil.which("node")
     powershell = shutil.which("powershell")
     assert node and powershell
     project = tmp_path / "project"
-    project.mkdir()
-    session = ManagedAppContainerProcessSession.create(project)
+    _init_managed_workspace(project)
+    session = ManagedAppContainerProcessSession.create()
     try:
+        session.prepare_workspace(project)
         session.start_pipe_listener(hub_port=1, io_timeout=5)
         environment = {
             "SystemRoot": os.environ["SystemRoot"],
@@ -2181,7 +2200,7 @@ def test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files(
             "PATH": os.path.dirname(node),
         }
         os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
-        session.launch_bridge(node, ["-e", "setInterval(()=>{},1000)"], environment)
+        session.launch_bridge(node, ["-e", _MANAGED_WORKSPACE_TEST_BRIDGE], environment)
         (session.stage / "opencode.json").write_text(
             '{"LOCAL_AI_PIPE_SECRET":"test-secret"}', encoding="utf-8"
         )
@@ -2192,28 +2211,33 @@ def test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files(
 
         assert session.wait_child(pid, 10_000) == 0
 
-        assert (project / "created.txt").read_text(encoding="utf-8") == "from-opencode"
-        assert not (project / "opencode.json").exists()
-        assert session.workspace_transfer_result.applied == ("created.txt",)
-        assert session.workspace_transfer_result.conflicts == ()
         assert session.processes == []
+        patch = session.export_workspace_patch()
+        assert b"created.txt" in patch and b"from-opencode" in patch
+        assert b"opencode.json" not in patch
+        assert not (project / "created.txt").exists()
+        assert not (project / "opencode.json").exists()
     finally:
         session.close()
+        if session.state == "recovery_required":
+            assert session._remove_session_stage(remove=True)
+            session.profile.close()
 
 
 def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path):
     from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
+    from local_ai_hub.opencode_workspace import WorkspaceSnapshotError
 
     node = shutil.which("node")
     powershell = shutil.which("powershell")
     assert node and powershell
     project = tmp_path / "project"
-    project.mkdir()
+    _init_managed_workspace(project)
     source_file = project / "existing.txt"
-    source_file.write_text("baseline", encoding="utf-8")
-    session = ManagedAppContainerProcessSession.create(project)
+    session = ManagedAppContainerProcessSession.create()
     recovery_stage = session.stage
     try:
+        workspace = session.prepare_workspace(project)
         session.start_pipe_listener(hub_port=1, io_timeout=5)
         environment = {
             "SystemRoot": os.environ["SystemRoot"],
@@ -2225,8 +2249,7 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
             "PATH": os.path.dirname(node),
         }
         os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
-        session.launch_bridge(node, ["-e", "setInterval(()=>{},1000)"], environment)
-        workspace = session.workspace_snapshot.staging_root
+        session.launch_bridge(node, ["-e", _MANAGED_WORKSPACE_TEST_BRIDGE], environment)
         ready = workspace / "ready.txt"
         script = (
             "[IO.File]::WriteAllText('existing.txt','opencode'); "
@@ -2243,10 +2266,10 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
 
         assert session.wait_child(pid, 10_000) == 0
 
-        assert session.workspace_transfer_result.conflicts == ("existing.txt",)
+        with pytest.raises(WorkspaceSnapshotError, match="source project changed"):
+            session.export_workspace_patch()
         assert source_file.read_text(encoding="utf-8") == "user-edit"
         assert (workspace / "existing.txt").read_text(encoding="utf-8") == "opencode"
-        assert session.state == "workspace_conflict"
         session.close()
         assert session.state == "recovery_required"
         assert recovery_stage.is_dir()
@@ -2259,11 +2282,10 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
     finally:
         if session.state == "running":
             session.cancel()
+        session.close()
         if session.state == "recovery_required":
-            shutil.rmtree(recovery_stage, ignore_errors=False)
+            assert session._remove_session_stage(remove=True)
             session.profile.close()
-        else:
-            session.close()
 
 
 def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch):
@@ -2361,7 +2383,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
     try:
         with tempfile.TemporaryDirectory(prefix="lah-opencode-managed-roundtrip-") as temp_root:
             project_root = Path(temp_root) / "authorized-project"
-            project_root.mkdir()
+            _init_managed_workspace(project_root)
             opencode = shutil.which("opencode") or (
                 str(Path.home() / "AppData" / "Local" / "Programs" / "OpenCode-LocalAIHub"
                     / "2.2.5" / "opencode.exe")

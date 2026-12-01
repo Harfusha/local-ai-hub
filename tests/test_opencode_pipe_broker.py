@@ -148,7 +148,10 @@ def test_managed_mcp_pipe_supports_initialize_tools_list_status_and_fixed_root_r
     }, lambda args: calls.append(args) or status, session_state=session_state)
     repo_called = dispatch_managed_mcp_request({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": {"name": "local_ai_repo", "arguments": {"action": "git_status"}},
+        "params": {
+            "name": "local_ai_repo", "arguments": {"action": "git_status"},
+            "_meta": {"ai.opencode/sessionID": "ses_managed", "ai.opencode/clientInstanceID": "a" * 32},
+        },
     }, lambda args: calls.append(args) or status, session_state=session_state,
         repo_status_handler=lambda root: repo_calls.append(root) or repo_status,
         repository_root=repository_root)
@@ -162,6 +165,20 @@ def test_managed_mcp_pipe_supports_initialize_tools_list_status_and_fixed_root_r
     assert json.loads(repo_called["result"]["content"][0]["text"]) == repo_status
     assert calls == [{"detail": "brief", "response_profile": "minimal"}]
     assert repo_calls == [repository_root]
+
+
+@pytest.mark.parametrize("metadata", [
+    {"ai.opencode/sessionID": "ses_managed"},
+    {"ai.opencode/sessionID": "ses_managed", "ai.opencode/clientInstanceID": "invalid"},
+])
+def test_managed_mcp_pipe_rejects_noncanonical_plugin_metadata(metadata):
+    response = dispatch_managed_mcp_request({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "local_ai_status", "arguments": {}, "_meta": metadata},
+    }, lambda _args: pytest.fail("invalid plugin metadata reached the handler"),
+        session_state={"initialized": True})
+
+    assert response["error"]["code"] == -32602
 
 
 def test_managed_mcp_pipe_rejects_unapproved_dispatch_and_bad_status_arguments():
