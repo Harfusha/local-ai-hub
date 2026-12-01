@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import time
 
@@ -192,6 +193,36 @@ def test_cleanup_refuses_unrelated_hub(tmp_path, monkeypatch):
     with pytest.raises(AssertionError, match="not the supervisor's child"):
         _stop_recorded_children([{"pid": 101}], tmp_path)
     assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux pidfds")
+def test_owned_cleanup_with_libc_pidfd_when_python_wrappers_are_missing(tmp_path, monkeypatch):
+    import ctypes
+    import signal
+    from types import SimpleNamespace
+
+    from local_ai_hub.process_utils import process_owner_record
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not all(hasattr(libc, name) for name in ("pidfd_open", "pidfd_send_signal")):
+        pytest.skip("libc pidfd functions unavailable")
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    monkeypatch.delattr(signal, "pidfd_send_signal", raising=False)
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"]) as child:
+        try:
+            owner = process_owner_record(child.pid, tmp_path, "hub")
+            assert owner is not None
+            with monkeypatch.context() as patch:
+                open_only = SimpleNamespace(pidfd_open=libc.pidfd_open)
+                patch.setattr(ctypes, "CDLL", lambda *args, **kwargs: open_only)
+                assert not terminate_owned_process(owner, tmp_path, "hub", grace_seconds=1.0)
+                assert child.poll() is None
+            assert terminate_owned_process(owner, tmp_path, "hub", grace_seconds=1.0)
+            assert child.wait(timeout=2) == -signal.SIGTERM
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=2)
 
 
 async def _mcp_status(parameters: StdioServerParameters) -> dict[str, object]:

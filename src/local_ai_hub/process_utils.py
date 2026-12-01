@@ -508,12 +508,39 @@ def process_owner_state(
 
 def open_pidfd(pid: int) -> int | None:
     """Open Linux process handle; return None when kernel support is unavailable."""
-    if sys.platform != "linux" or not callable(getattr(os, "pidfd_open", None)):
+    if sys.platform != "linux":
         return None
     try:
-        return os.pidfd_open(int(pid), 0)
-    except (OSError, TypeError, ValueError):
+        pid = int(pid)
+        if not 0 < pid <= 0x7FFFFFFF:
+            return None
+        open_process = getattr(os, "pidfd_open", None)
+        if callable(open_process):
+            return open_process(pid, 0)
+        # Some standalone Python builds omit wrappers even on pidfd-capable hosts.
+        open_process = ctypes.CDLL(None, use_errno=True).pidfd_open
+        open_process.argtypes = [ctypes.c_int, ctypes.c_uint]
+        open_process.restype = ctypes.c_int
+        fd = open_process(pid, 0)
+        return fd if fd >= 0 else None
+    except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def _send_pidfd_signal(pidfd: int, signum: int) -> None:
+    send_signal = getattr(signal, "pidfd_send_signal", None)
+    if callable(send_signal):
+        send_signal(pidfd, signum)
+        return
+    try:
+        send_signal = ctypes.CDLL(None, use_errno=True).pidfd_send_signal
+    except (AttributeError, OSError) as exc:
+        raise OSError(errno.ENOSYS, "pidfd_send_signal unavailable") from exc
+    send_signal.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
+    send_signal.restype = ctypes.c_int
+    if send_signal(pidfd, signum, None, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 def close_pidfd(pidfd: int | None) -> None:
@@ -643,11 +670,9 @@ def terminate_process_handle(
                 return False
         except OSError:
             return process.poll() is not None
-    if sys.platform == "linux" and pidfd is not None and callable(
-        getattr(signal, "pidfd_send_signal", None)
-    ):
+    if sys.platform == "linux" and pidfd is not None:
         try:
-            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+            _send_pidfd_signal(pidfd, signal.SIGTERM)
         except ProcessLookupError:
             return True
         except OSError:
@@ -657,7 +682,7 @@ def terminate_process_handle(
             return True
         except subprocess.TimeoutExpired:
             try:
-                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                _send_pidfd_signal(pidfd, signal.SIGKILL)
                 process.wait(timeout=1.0)
                 return True
             except (OSError, subprocess.TimeoutExpired):
@@ -714,7 +739,7 @@ def terminate_owned_process(
         finally:
             kernel32.CloseHandle(handle)
 
-    if sys.platform != "linux" or not callable(getattr(signal, "pidfd_send_signal", None)):
+    if sys.platform != "linux":
         return False
     pidfd = open_pidfd(pid)
     if pidfd is None:
@@ -725,10 +750,10 @@ def terminate_owned_process(
         current = process_identity(pid)
         if not current or not _owner_identity_matches(owner, current):
             return False
-        signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        _send_pidfd_signal(pidfd, signal.SIGTERM)
         if _wait_pidfd(pidfd, grace_seconds):
             return True
-        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        _send_pidfd_signal(pidfd, signal.SIGKILL)
         return _wait_pidfd(pidfd, 1.0)
     except ProcessLookupError:
         return True
