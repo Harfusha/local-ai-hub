@@ -1412,19 +1412,22 @@ def test_language_import_impact_fails_closed_for_unsupported_typescript_config(
     }, "src/model.cjs", "src/use.cjs"),
 ])
 def test_language_import_impact_tracks_supported_local_dependency_families(
-    tmp_path: Path, files: dict[str, str], changed_path: str, dependent_path: str,
+    tmp_path: Path, files: dict[str, str], changed_path: str, dependent_path: str, monkeypatch: pytest.MonkeyPatch,
 ):
-    import time
+    from types import SimpleNamespace
 
-    from local_ai_hub.execution_imports import language_import_dependents
+    from local_ai_hub import execution_imports
+
+    # Dependency coverage is independent of the import scan's deadline checks.
+    monkeypatch.setattr(execution_imports, "time", SimpleNamespace(monotonic=lambda: 0.0))
 
     for path, source in files.items():
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source, encoding="utf-8")
 
-    reverse = language_import_dependents(
-        str(tmp_path), files, {changed_path}, deadline=time.monotonic() + 2,
+    reverse = execution_imports.language_import_dependents(
+        str(tmp_path), files, {changed_path}, deadline=2.0,
     )
 
     assert reverse[changed_path] == {dependent_path}
