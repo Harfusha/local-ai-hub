@@ -151,6 +151,12 @@ class HttpIdentityMixin:
     def _bind_memory_query(self, query: dict[str, list[str]]) -> bool:
         if not self._reject_identity_fields(query):
             return False
+        if "all" in query or "action" in query:
+            self._send(400, {
+                "success": False, "error": "memory reads accept named scope filters and record_id",
+                "terminal": True, "retryable": False,
+            })
+            return False
         scalar: dict[str, Any] = {"action": "find"}
         for name, values in query.items():
             if not isinstance(values, list) or not values or any(not isinstance(value, str) for value in values):
@@ -629,7 +635,6 @@ class HttpIdentityMixin:
 
     def _get_bound_memory_record(self, payload: dict[str, Any], record_id: str) -> Any | None:
         scope_val = services_module._parse_memory_scope(payload.get("scope"))
-        scope_id_val = payload.get("scope_id")
         requested_root = payload.get("root")
         project_identity = self._memory_project_identity(requested_root)
         if requested_root and project_identity is None:
@@ -642,7 +647,6 @@ class HttpIdentityMixin:
         branch_val = payload.get("branch")
         scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
             scope_val,
-            scope_id=scope_id_val,
             root=root_val,
             repository_id=repository_id_val,
             task_id=task_id_val,

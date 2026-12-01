@@ -54,6 +54,12 @@ def test_owner_global_memory_query_is_not_rewritten_to_session(bound_handler):
     assert query == {"scope": ["global"]}
 
 
+@pytest.mark.parametrize("name", ["all", "action"])
+def test_memory_read_rejects_retired_query_switches(bound_handler, name):
+    assert not bound_handler._bind_memory_query({name: [""]})
+    assert bound_handler.responses[-1][0] == 400
+
+
 def test_task_creation_preserves_actual_session(bound_handler, tmp_path):
     payload = {"root": str(tmp_path), "context": {"session_id": "chat-two"}}
     assert bound_handler._bind_task_payload(payload)

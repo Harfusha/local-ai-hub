@@ -252,20 +252,15 @@
     "GET /api/agent-state/memory": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
+      "reason": "Reads one memory scope through the shared Git-authoritative lookup and fixed get/find actions.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
-        "literal_response_fields": [
-          "error",
-          "record",
-          "records",
-          "retryable",
-          "success",
-          "terminal"
+        "literal_response_fields": [],
+        "response_producers": [
+          "handle_agent_state_memory"
         ],
-        "response_producers": [],
         "action_literals": []
       }
     },

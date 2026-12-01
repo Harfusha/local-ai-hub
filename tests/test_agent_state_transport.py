@@ -697,7 +697,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
         )
         assert [record.value for record in scoped_task_records] == ["task-one"]
         task_result = get(scope="task", task_id="task-one", key="shared", root=str(repo_one), )
-        assert [item["value"] for item in task_result["records"]] == ["task-one", "repo-one"]
+        assert [item["value"] for item in task_result["records"]] == ["task-one"]
         assert all(item["value"] != "other-task-private" for item in task_result["records"])
         task_direct = get(
             record_id="mem-task-one-policy", scope="task",
@@ -721,7 +721,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
         session_result = get(scope="session", session_id="session-one", key="shared", )
         assert [item["value"] for item in session_result["records"]] == ["session-one"]
         task_without_scope = get(task_id="task-one", key="shared", root=str(repo_one), )
-        assert [item["value"] for item in task_without_scope["records"]] == ["task-one", "repo-one"]
+        assert [item["value"] for item in task_without_scope["records"]] == ["task-one"]
         session_without_scope = get(session_id="session-one", key="shared", )
         assert [item["value"] for item in session_without_scope["records"]] == ["session-one"]
         repo_without_scope = get(root=str(repo_one), key="shared")

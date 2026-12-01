@@ -1057,53 +1057,35 @@ def _bound_agent_event_page(status: int, page: dict[str, Any], after_seq: Any) -
 
 
 def _resolve_memory_scope(
-    scope: AgentScope | None, *, scope_id: Any = None, root: Any = None,
+    scope: AgentScope | None, *, root: Any = None,
     repository_id: Any = None, task_id: Any = None, session_id: Any = None,
     clone_id: Any = None, worktree_id: Any = None, branch: Any = None,
 ) -> tuple[AgentScope | None, str | None, bool]:
-    """Resolve declared namespaces without deriving an owner/session identity."""
-    supplied = (scope_id, root, repository_id, task_id, session_id, clone_id, worktree_id, branch)
+    """Resolve a scope using its named identity field."""
+    supplied = (root, repository_id, task_id, session_id, clone_id, worktree_id, branch)
     if any(value is not None and (
         not isinstance(value, str) or value != value.strip() or "\x00" in value
     ) for value in supplied):
         return None, None, True
-    values = {
-        AgentScope.TASK: task_id or "", AgentScope.SESSION: session_id or "",
-        AgentScope.CLONE: clone_id or "", AgentScope.WORKTREE: worktree_id or "",
-        AgentScope.BRANCH: branch or "",
+    identities = {
+        AgentScope.TASK: task_id, AgentScope.SESSION: session_id,
+        AgentScope.CLONE: clone_id, AgentScope.WORKTREE: worktree_id,
+        AgentScope.BRANCH: branch,
     }
-    identity_scopes = [(name, value) for name, value in values.items() if value]
-    resolved_id = scope_id or ""
+    selected = [(name, value) for name, value in identities.items() if value]
     if scope is None:
-        if len(identity_scopes) > 1:
+        if len(selected) > 1:
             return None, None, True
-        if identity_scopes:
-            scope, expected = identity_scopes[0]
-            if resolved_id and resolved_id != expected:
-                return None, None, True
-            resolved_id = expected
-        elif root or repository_id:
-            scope = AgentScope.REPOSITORY
-        elif resolved_id:
-            return None, None, True
+        if selected:
+            scope, identity = selected[0]
+            return scope, identity, False
+        return (AgentScope.REPOSITORY if root or repository_id else None), None, False
     if scope is AgentScope.GLOBAL:
-        if identity_scopes or resolved_id:
-            return None, None, True
-    elif scope is AgentScope.REPOSITORY:
-        if not (root or repository_id):
-            return None, None, True
-    elif scope is not None:
-        expected = values.get(scope, "")
-        if expected:
-            if resolved_id and resolved_id != expected:
-                return None, None, True
-            resolved_id = expected
-        elif identity_scopes:
-            return None, None, True
-        if not resolved_id:
-            return None, None, True
-    return scope, resolved_id or None, False
-
+        return (None, None, True) if selected else (scope, None, False)
+    if scope is AgentScope.REPOSITORY:
+        return (scope, None, False) if root or repository_id else (None, None, True)
+    identity = identities.get(scope)
+    return (scope, identity, False) if identity else (None, None, True)
 
 
 def _parse_memory_scope(value: Any) -> AgentScope | None:
