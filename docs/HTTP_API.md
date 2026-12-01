@@ -80,6 +80,12 @@ root; supplying another project's workspace rejects before reading or writing
 its contents. Diagram files must remain inside that root without symlink or
 junction traversal. Owner-global docsets retain their separate namespace.
 
+`GET /api/rag/workspaces` returns the first 20 workspaces ordered by ID.
+Pass both `limit` (1–100) and `offset` (0–2147483647) to select a page.
+The response includes `workspaces`, `total`, `limit`, and `offset`;
+each row carries the workspace ID, counts, registration status and registered
+root when available.
+
 `POST /api/route` uses the canonical string fields `query` and `text`; `task` and `context` are rejected rather than treated as aliases. The MCP `local_ai_task(action="route")` adapter translates its canonical `task` and `context` fields to `query` and `text` at the HTTP boundary. `POST /api/reason` uses `problem` and optional `context`; `task` is rejected as an alias. `POST /api/review` uses `code` and optional `instructions`; `context` is rejected as an alias. The corresponding `local_ai_task` adapters translate `task` and `context` at the HTTP boundary.
 
 ## Debugging and operational status

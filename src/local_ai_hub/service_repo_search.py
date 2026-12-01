@@ -424,19 +424,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
         workspace = rag.workspace_id(str(base))
         rag.require_workspace_root(workspace=workspace, root=str(base))
         use_reranker = reranker_requested
-        has_chunks = getattr(rag, "has_workspace_chunks", None)
-        if callable(has_chunks):
-            workspace_indexed = has_chunks(workspace=workspace)
-        else:
-            workspaces = {
-                str(item.get("workspace")): item
-                for item in rag.list_workspaces() if isinstance(item, dict)
-            }
-            workspace_info = workspaces.get(workspace)
-            workspace_indexed = bool(
-                workspace_info and int(workspace_info.get("files", 0)) > 0
-            )
-        if not workspace_indexed:
+        if not rag.has_workspace_chunks(workspace=workspace):
             return [], {
                 "success": False, "reason": "rag_index_missing", "index_state": "missing",
                 "reranker": {"requested": use_reranker, "used": False,

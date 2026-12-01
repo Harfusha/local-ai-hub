@@ -1189,8 +1189,8 @@ def test_rag_candidates_are_checked_against_current_source_and_policy(tmp_path, 
             assert workspace == "repo:test"
             assert root == str(tmp_path)
 
-        def list_workspaces(self):
-            return [{"workspace": "repo:test", "files": 1}]
+        def has_workspace_chunks(self, *, workspace):
+            return workspace == "repo:test"
 
         def revision(self, *, workspace):
             return "rev-1"
@@ -1237,7 +1237,7 @@ def test_stale_rag_candidate_is_dropped_and_reported(tmp_path):
     class FakeRag:
         def workspace_id(self, root): return "repo:test"
         def require_workspace_root(self, *, workspace, root): pass
-        def list_workspaces(self): return [{"workspace": "repo:test", "files": 1}]
+        def has_workspace_chunks(self, *, workspace): return workspace == "repo:test"
         def revision(self, *, workspace): return "rev-1"
         def search(self, query, **kwargs):
             return {"success": True, "index_revision": "rev-1", "results": [
@@ -1285,7 +1285,7 @@ def test_ast_chunk_module_context_is_verified_against_current_source(tmp_path):
     class FakeRag:
         def workspace_id(self, root): return "repo:test"
         def require_workspace_root(self, *, workspace, root): pass
-        def list_workspaces(self): return [{"workspace": "repo:test", "files": 1}]
+        def has_workspace_chunks(self, *, workspace): return workspace == "repo:test"
         def revision(self, *, workspace): return "rev-1"
         def search(self, query, **kwargs):
             return {"success": True, "index_revision": "rev-1", "results": [
@@ -1316,9 +1316,6 @@ def test_empty_rag_workspace_skips_embedding_search(tmp_path):
         def require_workspace_root(self, *, workspace, root):
             assert workspace == "repo:empty"
             assert root == str(tmp_path)
-
-        def list_workspaces(self):
-            return []
 
         def has_workspace_chunks(self, *, workspace):
             assert workspace == "repo:empty"

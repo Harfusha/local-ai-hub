@@ -3412,7 +3412,7 @@
     "MCP local_ai_rag.list": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Authorized retrieval/index/ingestion of user documents and managed docsets; passages, scores and provenance are task evidence.",
+      "reason": "Pages the authorized RAG workspace inventory and exposes IDs used to select a workspace.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
@@ -3424,10 +3424,19 @@
           "degraded",
           "error",
           "evidence_ids",
+          "limit",
+          "offset",
           "retryable",
           "stale",
           "success",
-          "terminal"
+          "terminal",
+          "total",
+          "workspaces",
+          "workspaces.[].chunks",
+          "workspaces.[].files",
+          "workspaces.[].registration_status",
+          "workspaces.[].root",
+          "workspaces.[].workspace"
         ]
       }
     },

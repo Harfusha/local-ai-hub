@@ -90,6 +90,10 @@ evidence IDs and context revisions. Respect returned scope, stale/incomplete
 coverage and guarded override requirements. Configure project hints and
 exclusions through [project configuration](PROJECT_CONFIGURATION.md).
 
+`local_ai_rag(action="list")` returns a page of workspace IDs, counts, and
+registered roots when available. Specify `limit` and `offset` to navigate
+pages. The first page defaults to 20 workspaces.
+
 Register an unindexed stable root with one exposed `preprocess` call and continue
 independent work; do not poll, force-refresh or restart preprocessing as a retry.
 Local reasoning/review actions are used only when their actual action is exposed

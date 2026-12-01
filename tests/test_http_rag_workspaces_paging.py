@@ -72,17 +72,16 @@ def workspace_handler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Handle
     return handler
 
 
-def test_no_parameter_response_keeps_canonical_shape(workspace_handler: Handler) -> None:
+def test_default_page_has_the_same_shape_as_an_explicit_page(workspace_handler: Handler) -> None:
     workspace_handler._handle_get_rag_workspaces({})
+    workspace_handler._handle_get_rag_workspaces({"limit": ["20"], "offset": ["0"]})
 
-    assert workspace_handler.responses == [
-        (200, {"success": True, "workspaces": [
-            {"workspace": "a", "chunks": 2, "files": 1},
-            {"workspace": "b", "chunks": 1, "files": 1},
-            {"workspace": "c", "chunks": 1, "files": 1},
-            {"workspace": workspace_handler.registered_workspace, "chunks": 1, "files": 1},
-        ]})
-    ]
+    assert workspace_handler.responses[0] == workspace_handler.responses[1]
+    status, page = workspace_handler.responses[0]
+    assert status == 200
+    assert page["limit"] == 20
+    assert page["total"] == 4
+    assert [row["workspace"] for row in page["workspaces"]] == ["a", "b", "c", workspace_handler.registered_workspace]
 
 
 def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: Handler) -> None:
@@ -92,8 +91,9 @@ def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: H
         (200, {
             "success": True,
             "workspaces": [
-                {"chunks": 1, "files": 1, "registration_status": "unregistered"},
+                {"workspace": "c", "chunks": 1, "files": 1, "registration_status": "unregistered"},
                 {
+                    "workspace": workspace_handler.registered_workspace,
                     "chunks": 1,
                     "files": 1,
                     "root": str(workspace_handler.root),
@@ -107,33 +107,32 @@ def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: H
     ]
 
 
-def test_page_joins_registered_root_and_hides_workspace_ids(workspace_handler: Handler) -> None:
+def test_page_joins_registered_root_and_keeps_stable_workspace_ids(workspace_handler: Handler) -> None:
     workspace_handler._handle_get_rag_workspaces({"limit": ["100"], "offset": ["0"]})
 
     _, response = workspace_handler.responses[0]
-    assert all("workspace" not in item for item in response["workspaces"])
     registered = next(item for item in response["workspaces"] if item["registration_status"] == "registered")
     assert registered["root"].endswith("registered-project")
-    assert "workspace" not in registered
+    assert registered["workspace"] == workspace_handler.registered_workspace
     unregistered = next(item for item in response["workspaces"] if item["chunks"] == 1 and "root" not in item)
     assert unregistered["registration_status"] == "unregistered"
-    assert "workspace" not in unregistered
+    assert unregistered["workspace"] in {"b", "c"}
 
 
-def test_page_marks_registry_failure_unknown_without_workspace_id(
+def test_page_marks_registry_failure_unknown(
     workspace_handler: Handler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(http_api_get.services_module, "APP", SimpleNamespace(rag=workspace_handler))
     monkeypatch.setattr(
         workspace_handler,
-        "list_workspaces_page",
+        "list_workspaces",
         lambda *_: ([{"workspace": "a", "chunks": 2, "files": 1}], 1),
         raising=False,
     )
     # Simulate an unavailable registry without requiring a filesystem probe.
     workspace_handler._handle_get_rag_workspaces({"limit": ["2"], "offset": ["0"]})
     _, response = workspace_handler.responses[0]
-    assert response["workspaces"] == [{"chunks": 2, "files": 1, "registration_status": "unknown"}]
+    assert response["workspaces"] == [{"workspace": "a", "chunks": 2, "files": 1, "registration_status": "unknown"}]
 
 
 def test_empty_page_keeps_total(workspace_handler: Handler) -> None:
@@ -155,6 +154,7 @@ def test_empty_page_keeps_total(workspace_handler: Handler) -> None:
         {"limit": ["1"], "offset": ["2147483648"]},
         {"limit": ["x"], "offset": ["0"]},
         {"limit": ["1", "2"], "offset": ["0"]},
+        {"limit": ["1"], "offset": ["0"], "unexpected": ["x"]},
     ],
 )
 def test_invalid_page_params_return_400(workspace_handler: Handler, query: dict) -> None:

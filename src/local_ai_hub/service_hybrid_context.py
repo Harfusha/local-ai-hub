@@ -1067,15 +1067,7 @@ def _hybrid_context_uncached(
     if self.rag is not None and self.config.get("features", {}).get("rag", True) and not target_workspace:
         try:
             candidate = self.rag.workspace_id(root)
-            has_chunks = getattr(self.rag, "has_workspace_chunks", None)
-            if callable(has_chunks):
-                workspace_indexed = has_chunks(workspace=candidate)
-            else:
-                workspace_indexed = any(
-                    isinstance(item, dict) and str(item.get("workspace", "")) == candidate
-                    for item in self.rag.list_workspaces()
-                )
-            if workspace_indexed:
+            if self.rag.has_workspace_chunks(workspace=candidate):
                 target_workspace = candidate
         except Exception as exc:
             rag_setup_error = f"rag workspace unavailable: {type(exc).__name__}"

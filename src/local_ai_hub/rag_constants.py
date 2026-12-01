@@ -19,6 +19,9 @@ class _RAGSourceChangedBeforePublish(RuntimeError):
 
 _MAX_RERANK_CANDIDATES = 512
 _INDEX_EMBED_BATCH_SIZE = 64
+RAG_WORKSPACE_DEFAULT_LIMIT = 20
+RAG_WORKSPACE_MAX_LIMIT = 100
+RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
 
 # Stable compatibility identity for the current RAG index contract.
 RAG_INDEX_COMPAT_VERSION = "6.0.0"

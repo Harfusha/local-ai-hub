@@ -13,6 +13,7 @@ from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
 from .context_phases import CONTEXT_PHASES
+from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 
 REPO_PHASES = ("", *CONTEXT_PHASES)
 SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
@@ -419,6 +420,7 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
 }
 _ACTION_SCOPED_FIELDS = {
     "local_ai_status": {},
+    "local_ai_rag": {"limit": frozenset({"list"}), "offset": frozenset({"list"})},
     "local_ai_artifact": {
         "path": frozenset({"source"}),
         "root": frozenset({"source"}),
@@ -947,7 +949,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         required={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         non_empty={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
-        allowed={"docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k")},
+        allowed={
+            "docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k"),
+            "list": ("limit", "offset"),
+        },
         properties={
             "action": {"type": "string"},
             "query": {"type": "string", "default": ""},
@@ -959,6 +964,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "metadata": {"type": "object"},
             "image_path": {"type": "string", "default": ""},
             "caption": {"type": "string", "default": ""},
+            "limit": {"type": "integer", "minimum": 1, "maximum": RAG_WORKSPACE_MAX_LIMIT, "default": RAG_WORKSPACE_DEFAULT_LIMIT},
+            "offset": {"type": "integer", "minimum": 0, "maximum": RAG_WORKSPACE_MAX_OFFSET, "default": 0},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
         },
     ),
@@ -1858,6 +1865,17 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
         status_variants = _status_output_variants(action)
         if status_variants:
             schema["anyOf"] = status_variants
+    elif tool == "local_ai_rag" and action == "list":
+        properties.update({
+            "limit": {"type": "integer"}, "offset": {"type": "integer"}, "total": {"type": "integer"},
+            "workspaces": {
+                "type": "array", "items": {"type": "object", "properties": {
+                    "workspace": {"type": "string"}, "root": {"type": "string"},
+                    "chunks": {"type": "integer"}, "files": {"type": "integer"},
+                    "registration_status": {"type": "string", "enum": ["registered", "unregistered", "unknown"]},
+                }},
+            },
+        })
     elif tool == "local_ai_rag" and action == "search":
         properties.update({
             "workspace": {"type": "string"},

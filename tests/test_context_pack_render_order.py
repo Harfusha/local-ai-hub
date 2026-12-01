@@ -54,8 +54,8 @@ def test_fused_lexical_render_order_matches_provenance_before_rag_append(
             return "workspace-1"
 
         @staticmethod
-        def list_workspaces():
-            return [{"workspace": "workspace-1"}]
+        def has_workspace_chunks(*, workspace):
+            return workspace == "workspace-1"
 
         @staticmethod
         def search(*_args, **_kwargs):

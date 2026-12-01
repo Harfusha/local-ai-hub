@@ -19,15 +19,9 @@ RAGStore = None
 
 
 class RAGWorkspaceMixin:
-    def list_workspaces(self) -> list[dict[str, Any]]:
+    def list_workspaces(self, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         with closing(self._connect()) as con:
-            rows = con.execute(
-                "SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks GROUP BY workspace ORDER BY workspace",
-            ).fetchall()
-        return [{"workspace": r[0], "chunks": r[1], "files": r[2]} for r in rows]
-
-    def list_workspaces_page(self, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
-        with closing(self._connect()) as con:
+            con.execute("BEGIN")
             total = con.execute("SELECT COUNT(DISTINCT workspace) FROM chunks").fetchone()[0]
             rows = con.execute(
                 """SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks

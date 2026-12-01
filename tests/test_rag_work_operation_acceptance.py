@@ -114,13 +114,16 @@ def test_mcp_rag_search_clamps_top_k_and_uses_root_workspace_default(monkeypatch
 
 
 def test_mcp_rag_list_returns_available_workspace_records(monkeypatch: Any) -> None:
-    response = {"success": True, "workspaces": [{"name": "docs", "documents": 3}]}
+    response = {
+        "success": True, "workspaces": [{"workspace": "docs", "files": 3}],
+        "total": 17, "limit": 4, "offset": 8,
+    }
     backend = _Backend(response)
     _enable_rag(monkeypatch, backend)
 
-    result = mcp_server.local_ai_rag(action="list")
+    result = mcp_server.local_ai_rag(action="list", limit=4, offset=8)
 
-    assert backend.calls == [("GET", "/api/rag/workspaces", None, {})]
+    assert backend.calls == [("GET", "/api/rag/workspaces?limit=4&offset=8", None, {})]
     _assert_response_fields(result, response)
     assert result["success"] is True
 
