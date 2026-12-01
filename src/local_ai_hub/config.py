@@ -693,7 +693,8 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     data["_hardware"] = detected
     # Resolve bounded-assistance eligibility from installed identity, reviewed
     # task receipts and measured host results. Missing evidence stays grey.
-    from .model_capability_matrix import load_assist_manifest
+    from .model_capability_matrix import capability_evidence_path, load_assist_manifest
+    data["_assist_evidence_path"] = str(capability_evidence_path(data) or "")
     data["_assist_manifest"] = load_assist_manifest(data)
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
