@@ -498,3 +498,12 @@ partially migrated. A denied replacement keeps the verified original backup
 and removes the unused temporary file. The coordination transition was checked
 against 2,304 setting pairs and 2,354 interruption boundaries. The selected
 configuration, migration, generator and documentation checks passed 55 tests.
+
+## 2026-12-01 release candidate defaults
+
+The first clean-checkout gate found a source default of 2.5 seconds and a
+packaged default of 5 seconds for foreground Git status. The earlier timeout
+change had updated only the packaged file. Both now use the reviewed
+5-second budget. The focused parity suite now compares the actual checked-in
+TOML files as well as controlled fixtures. The version remains marked
+`release-candidate`, which the production-only gate rejects.

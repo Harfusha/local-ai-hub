@@ -481,7 +481,7 @@ fingerprint_ttl_seconds = 30.0
 fingerprint_l1_entries = 256
 # Foreground Git probes are deliberately bounded. Slow Git degrades to a short stale/metadata fingerprint instead of blocking requests.
 git_probe_timeout_seconds = 1.0
-git_status_timeout_seconds = 2.5
+git_status_timeout_seconds = 5.0
 # Same-root single-flight wait is bounded independently from Git subprocess deadlines.
 fingerprint_flight_timeout_seconds = 8.0
 slow_git_cooldown_seconds = 12.0
