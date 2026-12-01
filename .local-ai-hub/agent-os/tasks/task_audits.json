@@ -1,0 +1,36 @@
+{
+  "evidence": [],
+  "id": "task_audits",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [],
+      "blockers": [],
+      "next_action": "",
+      "phase": ""
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Current source-bound command receipt regressions and retained command contract tests pass.",
+        "An uncached integration suite and release/package checks correspond to the final checked-out candidate.",
+        "External runtime/platform requirements have authentic evidence or an explicit unresolved blocker."
+      ],
+      "constraints": [
+        "Keep unrelated desktop overlay in original master untouched.",
+        "No publishing, live daemon restart, or test data in an operator state directory in this phase."
+      ],
+      "description": "",
+      "goal": "Close still-valid HUB-001–140 audit findings and final release validation from the unified completion plan.",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "planned",
+    "task_id": "task_audits"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}
