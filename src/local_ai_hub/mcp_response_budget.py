@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .mcp_context_guard import get_mcp_server_module
@@ -232,6 +233,7 @@ def _code_index_page_with_prefix(
 def _code_index_prefix_fitting(
     base: dict[str, Any], raw: dict[str, Any], symbols: list[Any], requested: int,
     *, wire_budget: bool, identity: dict[str, Any] | None = None,
+    finalize_wire: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Fit a whole-symbol prefix, reducing optional symbol detail only as needed."""
     services_module = get_mcp_server_module()
@@ -291,6 +293,10 @@ def _code_index_prefix_fitting(
             if reduced or compact_metadata or count < len(symbols):
                 candidate["partial"] = True
             candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
+            if finalize_wire is not None:
+                if finalize_wire(candidate):
+                    return candidate
+                continue
             if services_module.json_tokens(candidate) > requested:
                 continue
             if wire_budget:
@@ -427,6 +433,7 @@ def _search_page_with_prefix(
 def _search_prefix_fitting(
     base: dict[str, Any], raw: dict[str, Any], results: list[Any], requested: int,
     *, wire_budget: bool = False, extra_fields: list[str] | None = None,
+    finalize_wire: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Fit a whole-result prefix, reducing optional result detail only as needed."""
     services_module = get_mcp_server_module()
@@ -491,6 +498,10 @@ def _search_prefix_fitting(
                         *omitted,
                     ]))
             candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
+            if finalize_wire is not None:
+                if finalize_wire(candidate):
+                    return candidate
+                continue
             if services_module.json_tokens(candidate) > requested:
                 continue
             if wire_budget:
