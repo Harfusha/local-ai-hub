@@ -332,6 +332,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     assert session.processes == []
     assert not stage.exists()
     assert session.listener_args["hub_port"] == 11435
+    assert "hub_api_token" not in session.listener_args
     assert session.listener_args["repository_root"] == str(tmp_path.resolve())
     bridge_application, bridge_arguments, bridge_environment = session.bridge
     assert bridge_application == str(node)

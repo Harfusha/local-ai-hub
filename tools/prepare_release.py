@@ -12,7 +12,6 @@ from pathlib import Path
 
 _COMPONENT = r"(0|[1-9][0-9]*)"
 _SEMVER = re.compile(rf"{_COMPONENT}\.{_COMPONENT}\.{_COMPONENT}")
-_LEGACY_TAG = re.compile(rf"v{_COMPONENT}\.{_COMPONENT}")
 _PACKAGE_VERSION = re.compile(r'^version\s*=\s*"([^"\r\n]+)"$', re.MULTILINE)
 _INIT_VERSION = re.compile(r'^__version__\s*=\s*"([^"\r\n]+)"$', re.MULTILINE)
 BUMP_LEVELS = ("major", "minor", "patch")
@@ -45,8 +44,6 @@ def prepare_release(root: Path, bump: str, tags: list[str], release_date: date) 
     for tag in tags:
         if tag.startswith("v") and _SEMVER.fullmatch(tag[1:]):
             versions.append(version_parts(tag[1:]))
-        elif _LEGACY_TAG.fullmatch(tag):
-            versions.append(version_parts(f"{tag[1:]}.0"))
     parts = list(max(versions))
     index = BUMP_LEVELS.index(bump)
     parts[index] += 1

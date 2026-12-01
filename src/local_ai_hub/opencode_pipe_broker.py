@@ -406,7 +406,7 @@ def _goal_mcp_arguments_valid(arguments: object, metadata: object, goal_root: ob
 
 
 def make_hub_goal_handler(
-    *, hub_port: int, goal_root: str, api_token: str | None = None,
+    *, hub_port: int, goal_root: str,
     actor: str = "opencode-local", timeout: float = 15.0,
 ):
     """Expose only task and verification routes required by the OpenCode goal plugin."""
@@ -414,11 +414,6 @@ def make_hub_goal_handler(
         raise ValueError("Hub port must be an integer from 1 to 65535")
     if not isinstance(goal_root, str) or not goal_root or not os.path.isabs(goal_root):
         raise ValueError("goal root must be an absolute path")
-    if api_token is not None and (
-        not isinstance(api_token, str) or not api_token or len(api_token) > 4096
-        or any(ord(char) < 0x21 or ord(char) > 0x7E for char in api_token)
-    ):
-        raise ValueError("Hub API token is invalid")
     if not isinstance(actor, str) or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", actor) is None:
         raise ValueError("Hub actor is invalid")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
@@ -453,8 +448,6 @@ def make_hub_goal_handler(
                    "X-LocalAI-Agent": actor, "Connection": "close"}
         if action == "project_command":
             headers["X-LocalAI-Request-ID"] = arguments["request_id"]
-        if api_token:
-            headers["Authorization"] = f"Bearer {api_token}"
         mutating = action not in {"get", "completion"}
         connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
         try:
@@ -1023,26 +1016,18 @@ def forward_hub_chat(
     body: bytes,
     *,
     hub_port: int,
-    api_token: str | None = None,
     repository_root: str | None = None,
     timeout: float = 120.0,
 ) -> tuple[int, str, bytes]:
     """Forward JSON to the fixed loopback Hub endpoint with bounded output.
 
-    The caller supplies the Hub's configured port and optional configured API
-    token. No client-provided authority, path, proxy, or headers are accepted.
+    The caller supplies the Hub's configured port. The bridge controls the
+    request authority, path and headers.
     """
     if isinstance(hub_port, bool) or not isinstance(hub_port, int) or not 1 <= hub_port <= 65535:
         raise ValueError("Hub port must be an integer from 1 to 65535")
     if not isinstance(body, bytes) or not 1 <= len(body) <= MAX_HTTP_BODY_BYTES:
         raise ValueError("Hub request body exceeds the permitted length")
-    if api_token is not None and (
-        not isinstance(api_token, str)
-        or not api_token
-        or len(api_token) > 4096
-        or any(ord(char) < 0x21 or ord(char) > 0x7E for char in api_token)
-    ):
-        raise ValueError("Hub API token is invalid")
     if repository_root is not None and (
         not isinstance(repository_root, str)
         or not repository_root
@@ -1073,8 +1058,6 @@ def forward_hub_chat(
         "Connection": "close",
         "Accept": "application/json, text/event-stream",
     }
-    if api_token is not None:
-        headers["Authorization"] = f"Bearer {api_token}"
 
     connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
     try:
@@ -1099,23 +1082,15 @@ def forward_hub_chat(
 def forward_hub_status(
     *,
     hub_port: int,
-    api_token: str | None = None,
     timeout: float = 5.0,
 ) -> tuple[int, str, bytes]:
-    """Forward only the fixed lightweight status GET with host-held credentials."""
+    """Forward only the fixed lightweight loopback status GET."""
     if isinstance(hub_port, bool) or not isinstance(hub_port, int) or not 1 <= hub_port <= 65535:
         raise ValueError("Hub port must be an integer from 1 to 65535")
-    if api_token is not None and (
-        not isinstance(api_token, str) or not api_token or len(api_token) > 4096
-        or any(ord(char) < 0x21 or ord(char) > 0x7E for char in api_token)
-    ):
-        raise ValueError("Hub API token is invalid")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 600:
         raise ValueError("Hub timeout must be greater than 0 and at most 600 seconds")
 
     headers = {"Connection": "close", "Accept": "application/json", "X-LocalAI-Agent": "opencode"}
-    if api_token is not None:
-        headers["Authorization"] = f"Bearer {api_token}"
     connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
     try:
         connection.request("GET", "/api/live/status?light=1", headers=headers)
@@ -1282,7 +1257,6 @@ class WindowsOpenCodePipeListener:
         windows_session_id: int,
         secret: bytes,
         hub_port: int,
-        hub_api_token: str | None = None,
         repository_root: str | None = None,
         io_timeout: float = 120.0,
         mcp_status_handler: Callable[[], Any] | None = None,
@@ -1306,11 +1280,6 @@ class WindowsOpenCodePipeListener:
         # Validate the remaining bounded Hub settings before creating a pipe.
         if isinstance(hub_port, bool) or not isinstance(hub_port, int) or not 1 <= hub_port <= 65535:
             raise ValueError("Hub port must be an integer from 1 to 65535")
-        if hub_api_token is not None and (
-            not isinstance(hub_api_token, str) or not hub_api_token or len(hub_api_token) > 4096
-            or any(ord(char) < 0x21 or ord(char) > 0x7E for char in hub_api_token)
-        ):
-            raise ValueError("Hub API token is invalid")
         if repository_root is not None and (
             not isinstance(repository_root, str)
             or not repository_root
@@ -1340,7 +1309,7 @@ class WindowsOpenCodePipeListener:
             raise ValueError("MCP goal root must be a local absolute Windows path")
         if mcp_goal_root is not None and mcp_goal_handler is None:
             mcp_goal_handler = make_hub_goal_handler(
-                hub_port=hub_port, goal_root=mcp_goal_root, api_token=hub_api_token,
+                hub_port=hub_port, goal_root=mcp_goal_root,
                 timeout=min(float(io_timeout), 120.0),
             )
         if mcp_goal_handler is not None and mcp_goal_root is None:
@@ -1348,7 +1317,6 @@ class WindowsOpenCodePipeListener:
         self.windows_session_id = windows_session_id
         self.secret = bytes(secret)
         self.hub_port = hub_port
-        self.hub_api_token = hub_api_token
         self.repository_root = repository_root
         self.io_timeout = float(io_timeout)
         self.mcp_status_handler = mcp_status_handler or _call_local_ai_status
@@ -1598,13 +1566,13 @@ class WindowsOpenCodePipeListener:
             elif request_line == b"GET /api/live/status?light=1 HTTP/1.1":
                 parse_hub_status_request(request)
                 status, content_type, response_body = forward_hub_status(
-                    hub_port=self.hub_port, api_token=self.hub_api_token,
+                    hub_port=self.hub_port,
                     timeout=min(self.io_timeout, 5.0),
                 )
             else:
                 body = parse_hub_chat_request(request)
                 status, content_type, response_body = forward_hub_chat(
-                    body, hub_port=self.hub_port, api_token=self.hub_api_token,
+                    body, hub_port=self.hub_port,
                     repository_root=self.repository_root, timeout=self.io_timeout
                 )
             for frame in frame_http_response(status, content_type, response_body):

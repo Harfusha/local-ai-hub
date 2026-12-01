@@ -379,7 +379,6 @@ try {{
 def _run_named_pipe_transport_behavior(client_kind: str, *, status_get: bool = False):
     request_target = "/api/live/status?light=1" if status_get else "/api/chat/completions"
     expected_body = '{"status":"ok"}' if status_get else '{"answer":"ok"}'
-    hub_api_token = "test-host-held-token" if status_get else None
     observed: dict[str, object] = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -455,7 +454,6 @@ def _run_named_pipe_transport_behavior(client_kind: str, *, status_get: bool = F
         windows_session_id=windows_session_id,
         secret=secret,
         hub_port=hub.server_port,
-        hub_api_token=hub_api_token,
         io_timeout=15,
     )
     if client_kind == "powershell-createfile":
@@ -585,7 +583,7 @@ def _run_named_pipe_transport_behavior(client_kind: str, *, status_get: bool = F
         if status_get:
             assert observed == {
                 "path": "/api/live/status?light=1", "body": b"",
-                "agent": "opencode", "authorization": "Bearer test-host-held-token",
+                "agent": "opencode", "authorization": None,
             }
         else:
             assert observed == {"path": "/api/chat/completions", "body": b"{}"}
@@ -1209,7 +1207,7 @@ def test_managed_session_bridge_and_opencode_profile_boundary(monkeypatch):
                     "success": True, "root": str(Path(__file__).resolve().parents[1]), "results": [],
                 }
             session.start_pipe_listener(
-                hub_port=hub.server_port, hub_api_token="test-host-held-token",
+                hub_port=hub.server_port,
                 mcp_status_handler=status_handler,
                 mcp_repo_search_handler=repo_search_handler,
                 mcp_goal_handler=goal_handler, mcp_goal_root=task_root,
@@ -1273,7 +1271,7 @@ req.on('error',()=>process.exit(95));
                 assert observed == {
                     "path": "/api/live/status?light=1",
                     "agent": "opencode",
-                    "authorization": "Bearer test-host-held-token",
+                    "authorization": None,
                 }
                 observed.clear()
             client_script = f"""
@@ -1829,7 +1827,7 @@ def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch
             session = ManagedAppContainerProcessSession.create()
             stage = session.stage
             session.start_pipe_listener(
-                hub_port=hub.server_port, hub_api_token="host-pipe-test-token", mcp_status_handler=status_handler,
+                hub_port=hub.server_port, mcp_status_handler=status_handler,
                 mcp_repo_search_handler=repo_search_handler,
                 mcp_goal_root=temp_root, io_timeout=10,
             )
@@ -1911,7 +1909,7 @@ def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch
             assert goal_requests[0][0]["session_id"] == "ses_pipe_e2e"
             assert goal_requests[1][0]["client_instance_id"] == result["clientInstanceID"]
             assert re.fullmatch(r"[a-f0-9]{32}", result["clientInstanceID"])
-            assert all(item[1]["authorization"] == "Bearer host-pipe-test-token" for item in goal_requests)
+            assert all("authorization" not in item[1] for item in goal_requests)
             assert observed == {
                 "path": "/api/live/status?light=1",
                 "search_path": "/api/search",
@@ -2101,7 +2099,6 @@ def test_managed_appcontainer_opencode_mcp_reads_live_hub_status_without_autosta
             assert (project_workspace / "README.md").read_text(encoding="utf-8") == "managed workspace fixture\n"
             session.start_pipe_listener(
                 hub_port=hub_port,
-                hub_api_token=uuid.uuid4().hex,
                 mcp_status_handler=status_handler,
                 mcp_repo_search_handler=repo_search_handler,
                 io_timeout=10,

@@ -273,7 +273,7 @@ def test_hub_status_forwarder_uses_only_fixed_loopback_route_and_host_credential
     try:
         forward = getattr(pipe_broker, "forward_hub_status", None)
         assert callable(forward)
-        result = forward(hub_port=server.server_port, api_token="host-held-token")
+        result = forward(hub_port=server.server_port)
     finally:
         server.shutdown()
         worker.join(timeout=2)
@@ -282,7 +282,7 @@ def test_hub_status_forwarder_uses_only_fixed_loopback_route_and_host_credential
     assert observed == {
         "path": "/api/live/status?light=1",
         "host": f"127.0.0.1:{server.server_port}",
-        "authorization": "Bearer host-held-token",
+        "authorization": None,
         "agent": "opencode",
     }
     assert result == (200, "application/json", b'{"status":"ok"}')
@@ -699,7 +699,7 @@ def test_mcp_pipe_goal_tool_is_advertised_only_for_bound_handler(tmp_path):
     assert set(schema["properties"]["action"]["enum"]) == set(pipe_broker._GOAL_ACTION_FIELDS)
 
 
-def test_hub_goal_handler_uses_fixed_routes_and_host_authentication(tmp_path):
+def test_hub_goal_handler_uses_fixed_tokenless_routes(tmp_path):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -725,7 +725,7 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication(tmp_path):
     }
     try:
         handler = pipe_broker.make_hub_goal_handler(
-            hub_port=server.server_port, goal_root=str(tmp_path / "repo"), api_token="host-secret-test",
+            hub_port=server.server_port, goal_root=str(tmp_path / "repo"),
         )
         fence = {"fencing_token": 1}
         actions = [
@@ -775,7 +775,7 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication(tmp_path):
     assert received[8][2]["session_id"] == "ses_123"
     assert "request_id" not in received[8][2]
     assert received[8][1]["x-localai-request-id"] == "b" * 32
-    assert all(item[1]["authorization"] == "Bearer host-secret-test" for item in received)
+    assert all("authorization" not in item[1] for item in received)
 
 
 def test_hub_goal_handler_preserves_known_postcommit_mutation_on_http_500(tmp_path):
@@ -896,7 +896,7 @@ def test_mcp_pipe_dispatch_never_calls_status_for_other_tools():
         )
 
 
-def test_hub_forwarder_uses_only_loopback_fixed_route_and_configured_token():
+def test_hub_forwarder_uses_fixed_tokenless_loopback_route():
     observed = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -923,7 +923,7 @@ def test_hub_forwarder_uses_only_loopback_fixed_route_and_configured_token():
     try:
         forward = getattr(pipe_broker, "forward_hub_chat", None)
         assert callable(forward)
-        result = forward(body, hub_port=server.server_port, api_token="session-hub-token")
+        result = forward(body, hub_port=server.server_port)
     finally:
         server.shutdown()
         worker.join(timeout=2)
@@ -932,7 +932,7 @@ def test_hub_forwarder_uses_only_loopback_fixed_route_and_configured_token():
     assert observed == {
         "path": "/api/chat/completions",
         "host": f"127.0.0.1:{server.server_port}",
-        "authorization": "Bearer session-hub-token",
+        "authorization": None,
         "body": body,
     }
     assert result == (200, "text/event-stream; charset=utf-8", b"data: [DONE]\n\n")

@@ -611,7 +611,7 @@ class ManagedAppContainerProcessSession:
         if self.pipe_error is not None:
             raise RuntimeError("pipe listener exited during startup") from self.pipe_error
 
-    def start_pipe_listener(self, *, hub_port: int, hub_api_token: str | None = None,
+    def start_pipe_listener(self, *, hub_port: int,
                             mcp_status_handler=None,
                             mcp_repo_search_handler=None,
                             mcp_goal_handler=None, mcp_goal_root: str | None = None,
@@ -628,7 +628,6 @@ class ManagedAppContainerProcessSession:
             windows_session_id=self.windows_session_id,
             secret=self.secret,
             hub_port=hub_port,
-            hub_api_token=hub_api_token,
             repository_root=repository_root,
             mcp_status_handler=mcp_status_handler,
             mcp_repo_search_handler=mcp_repo_search_handler,
@@ -650,7 +649,6 @@ class ManagedAppContainerProcessSession:
             self.state = "cleanup_failed"
             raise AppContainerCleanupError("pipe listener cleanup could not be confirmed")
         listener.secret = b""
-        listener.hub_api_token = None
         self.pipe_listener = None
         self.pipe_thread = None
 

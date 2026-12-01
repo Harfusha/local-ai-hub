@@ -127,7 +127,6 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
         stage = session.stage
         session.start_pipe_listener(
             hub_port=hub_port,
-            hub_api_token=os.environ.get("LOCAL_AI_HUB_API_TOKEN"),
             repository_root=str(project),
         )
         status_results = []
