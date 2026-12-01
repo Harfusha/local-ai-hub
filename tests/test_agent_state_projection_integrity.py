@@ -164,7 +164,9 @@ def test_failed_projection_never_becomes_a_cached_complete_result(canonical_proj
     root, state, _ = canonical_project
     assert rebuild_agent_state_projection(root, state)["success"]
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
-        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
+        # A same-project runtime attempt is intentionally retained. This fixture
+        # instead models an unowned row with no verifiable project identity.
+        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent', checkpoint='{}'")
         con.commit()
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         con.execute("DELETE FROM agent_project_projection_records WHERE record_kind='task'")

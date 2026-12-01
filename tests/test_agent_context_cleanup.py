@@ -62,7 +62,7 @@ def test_blackboard_lookup_failure_is_logged_without_exception_details(
     )
     caplog.set_level(logging.WARNING, logger=agent_context.__name__)
 
-    context = compiler.compile(agent_context.ContextRequest(task_id="task-1"))
+    context = compiler.compile(agent_context.ContextRequest(task_id="task-1", root=str(tmp_path)))
 
     assert all(item.source_kind != "blackboard" for item in context.elements)
     assert "blackboard lookup failed" in caplog.text.lower()

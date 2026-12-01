@@ -1159,6 +1159,8 @@ def test_shared_task_update_preserves_and_rejects_memory_context_changes(tmp_pat
 
 
 def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(tmp_path: Path):
+    from local_ai_hub.agent_blackboard import scoped_board_id
+
     tasks, memory, _ = build_task_store(tmp_path)
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
@@ -1186,6 +1188,11 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
     )
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler)
     task_id = "blackboard-memory-scope"
+    board.update(
+        scoped_board_id("task", root_a, task_id), "claims",
+        "Check the current repository API before using this collaboration note.",
+        author="scoped-agent", idempotency_key="scoped-blackboard-claim",
+    )
     context = ScopeContext(
         repository_id=context_a.repository_id, branch="main", task_id=task_id,
     )
@@ -1214,6 +1221,8 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
         trace_context.reset_context(token)
 
     blackboard_element = next(item for item in compiled.elements if item.source_kind == "blackboard")
+    assert all("Foreign repository fact" not in item.content for item in compiled.elements)
+    assert blackboard_element.provenance["board_id"] == f"task:{task_id}"
     compiled_memory_ids = {
         item.element_id
         for item in compiled.elements

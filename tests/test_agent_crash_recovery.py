@@ -664,7 +664,9 @@ def test_committed_swarm_step_and_blackboard_survive_restart_before_publish(
     assert status["state"] == SwarmState.TESTING.value
     assert status["version"] == 2
     assert len(status["history"]) == 2
-    section = restarted_board.get(f"swarm:{swarm_id}", "code")["section"]
+    from local_ai_hub.agent_blackboard import scoped_board_id
+
+    section = restarted_board.get(scoped_board_id("swarm", tmp_path, swarm_id), "code")["section"]
     assert section["content"] == {"patch": "durable"}
     assert [event.kind for event in restarted_store.events(f"swarm:{swarm_id}")].count(
         "swarm.step"

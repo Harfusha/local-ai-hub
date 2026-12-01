@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Coalesce concurrent cache requests without duplicate computation or lost cancellation/error outcomes, and evict only the excess rows from small persistent caches.
+- Report cache hits only for observed cache reads while retaining compute savings from shared work.
+- Close asynchronous jobs safely for both thread and future dispatchers while retaining unfinished-cleanup status.
+- Keep Requests and Telemetry pagination independent, avoid copying large desktop responses, and align desktop operation deadlines with their backend work.
+- Preserve an unknown operation outcome when a desktop bridge response is lost, malformed, oversized or explicitly incomplete, including archive imports.
+- Initialize clean installations before optional schema dependencies are installed; preserve browser bridge assets during transactional updates and allow the configured cold-start readiness window.
+- Quote Windows service launcher paths correctly and recognize an already-stopped detached service without hiding a registered service-manager failure.
+- Require a confirmed successful workspace-owner exit before exporting OpenCode changes; retain recovery data after cancellation or timeout.
+- Preserve exact Git checkout identity across ambiguous tags, unborn branches, detached HEAD and linked worktrees.
+- Return the intended MCP and task-contract validation errors without secondary exceptions, isolate feature-catalog tests, and preserve benchmark fixture bytes on Windows checkouts.
+- Refresh the API coverage artifact and reviewed preprocessing inventory disposition to match the current interfaces.
 - Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
 - Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
 - Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.

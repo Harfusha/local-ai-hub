@@ -56,8 +56,8 @@ of existing work.
 A static catalog, completed plan or older green CI run does not validate a later
 revision. See [the December 1 documentation baseline](history/2026-12-01-documentation-baseline.md)
 for the exact source revision and pre-existing validation blockers found during
-this refresh. Runtime repair work in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13)
-must be assessed on its own resulting revision.
+this refresh. Subsequent repairs must be assessed on their own resulting revision
+using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/workflows/ci.yml).
 
 ## History, proposals and evidence
 

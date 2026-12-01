@@ -1601,13 +1601,14 @@ def test_scoped_reaper_does_not_report_store_failure_as_empty_success(scoped_rea
     assert store.get("target") == before
 
 
-def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monkeypatch):
+def test_task_list_accepts_local_owner_and_explicit_root(tmp_path, monkeypatch):
     root = tmp_path / "allowed"
     root.mkdir()
     list_calls = []
     count_calls = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False):
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False, observed_scope):
+        assert observed_scope.root == str(root.resolve())
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
@@ -1640,7 +1641,7 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
         authenticate=True,
     )
 
-    assert responses[0][0] == 200
+    assert responses[0][0] == 200, responses
     assert responses[0][1]["tasks"] == []
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,

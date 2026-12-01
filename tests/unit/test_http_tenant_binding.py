@@ -96,7 +96,8 @@ def test_session_memory_binding_preserves_explicit_session_identity():
     payload = {"action": "get", "scope": "session", "session_id": "session-a"}
 
     assert handler._bind_memory_payload(payload)
-    assert payload["session_id"] == payload["scope_id"] == "session-a"
+    assert payload["session_id"] == "session-a"
+    assert "scope_id" not in payload
     assert not responses
 
 

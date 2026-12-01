@@ -1020,6 +1020,21 @@
         "action_literals": []
       }
     },
+    "GET /api/preprocess/projects": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "The desktop reads the registered project inventory and existing preprocessing progress independently of its selected repository.",
+      "response_policy": "Preserve project roots, availability, progress, failure and incomplete metadata from the preprocessor status producer; this read does not start preprocessing or infer state for missing projects.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_admin_get",
+        "literal_response_fields": [],
+        "response_producers": [
+          "app.preprocessor.status"
+        ],
+        "action_literals": []
+      }
+    },
     "GET /api/preprocess/status": {
       "decision": "retain",
       "role": "readiness_or_control",

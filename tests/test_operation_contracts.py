@@ -1382,7 +1382,9 @@ def test_rag_tool_schema_exposes_only_canonical_input_names():
 
     properties = operation_tool_input_schema("local_ai_rag")["properties"]
     assert {"query", "top_k", "workspace", "content", "image_path"} <= set(properties)
-    assert {"limit", "task", "name", "text", "path", "file"}.isdisjoint(properties)
+    assert {"task", "name", "text", "path", "file"}.isdisjoint(properties)
+    assert {"limit", "offset"} <= set(operation_input_schema("local_ai_rag", "list")["properties"])
+    assert "limit" not in operation_input_schema("local_ai_rag", "search")["properties"]
 
 
 def test_work_tool_schema_exposes_only_canonical_input_names():
