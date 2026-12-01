@@ -86,3 +86,36 @@ def test_disabled_local_models_remain_red():
     m = resolve_assist_manifest({"features": {"tasks": False}}, installed=[model()],
                                 qualifications=[receipt()], host_results=[perf()])
     assert m["tasks"]["classify"]["state"] == "red"
+
+
+def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
+    import json
+    from local_ai_hub.model_capability_matrix import load_assist_manifest
+
+    cfg = {"server": {"state_dir": str(tmp_path)}, "_hardware": {"profile": "cpu"}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text(json.dumps({
+        "schema_version": 1, "installed": [model()],
+        "qualifications": [receipt()], "host_results": [perf()],
+        "tasks": {"reason": {"state": "green"}},
+    }))
+    good = load_assist_manifest(cfg)
+    assert good["available_kinds"] == ["classify"]
+    assert "reason" not in good["tasks"]
+    path.write_text(json.dumps({"schema_version": 1, "installed": [],
+                                "qualifications": [], "host_results": [],
+                                "tasks": {"classify": {"state": "green"}}}))
+    invalidated = load_assist_manifest(cfg)
+    assert invalidated["available_kinds"] == []
+    assert invalidated["tasks"]["classify"]["state"] == "grey"
+
+
+def test_invalid_or_oversized_snapshot_does_not_promote_models(tmp_path):
+    from local_ai_hub.model_capability_matrix import load_assist_manifest
+
+    cfg = {"server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text("{bad")
+    assert load_assist_manifest(cfg)["available_kinds"] == []
+    path.write_text("x" * (1024 * 1024 + 1))
+    assert load_assist_manifest(cfg)["available_kinds"] == []

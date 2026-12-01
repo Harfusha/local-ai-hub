@@ -691,6 +691,10 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     data = _expand(deep_merge(deep_merge(defaults, user), runtime))
     validate_config(data)
     data["_hardware"] = detected
+    # Resolve bounded-assistance eligibility from installed identity, reviewed
+    # task receipts and measured host results. Missing evidence stays grey.
+    from .model_capability_matrix import load_assist_manifest
+    data["_assist_manifest"] = load_assist_manifest(data)
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)

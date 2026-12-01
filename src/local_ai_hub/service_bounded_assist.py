@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .budget import estimate_tokens
-from .model_capability_matrix import ASSIST_KINDS, select_assist_route
+from .model_capability_matrix import ASSIST_KINDS, load_assist_manifest, select_assist_route
 
 _ALLOWED_FIELDS = frozenset({
     "task_kind", "purpose", "text", "labels", "fields", "language",
@@ -147,7 +147,13 @@ class ServiceBoundedAssistMixin:
         prompt = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
         input_tokens = estimate_tokens(system) + estimate_tokens(prompt) + 32
         config = getattr(self, "config", {})
-        manifest = config.get("_assist_manifest", {}) if isinstance(config, dict) else {}
+        # A live call rereads the small qualification snapshot. Stale MCP
+        # instructions never authorize a removed or revoked task route.
+        manifest = (
+            load_assist_manifest(config)
+            if isinstance(config, dict) and config.get("_assist_manifest") is not None
+            else config.get("_assist_manifest", {}) if isinstance(config, dict) else {}
+        )
         route = select_assist_route(
             manifest, kind, purpose=purpose, language=language, input_tokens=input_tokens,
             output_tokens=max_tokens, variant=model, label_count=len(labels),
