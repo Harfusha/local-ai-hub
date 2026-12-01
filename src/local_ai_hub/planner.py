@@ -97,17 +97,18 @@ class AdaptivePlanner:
         task_type = str(route_dict.get("task_type") or "general").strip().lower()
         semantic_required = bool(route_dict.get("semantic_required", False))
 
-        # Explicit semantic requests must not be short-circuited by strong exact
-        # evidence. One bounded explorer pass is enough in fast/adaptive mode;
-        # quality mode retains its normal multi-stage plan below.
+        # A request for semantic analysis cannot be completed by collecting
+        # exact evidence alone. Equally, a difficult semantic request must not
+        # be downgraded to a small explorer by fast/adaptive mode.
         if semantic_required and mode_str != "quality":
+            advanced = heavy or risk_int >= self.critic_risk_score
             return {
                 "confidence": round(confidence, 4),
                 "confidence_components": components,
-                "explorer": True,
-                "worker": False,
-                "critic": False,
-                "reason": "semantic-request",
+                "explorer": not advanced,
+                "worker": advanced,
+                "critic": bool(task_type == "review" and advanced),
+                "reason": "semantic-qualified-heavy" if advanced else "semantic-request",
             }
 
         if not self.enabled:
@@ -121,13 +122,23 @@ class AdaptivePlanner:
             }
 
         if mode_str == "quality":
+            # Quality is an output objective, not permission to run three LLM
+            # stages. A complete exact answer stays exact; low-risk bounded
+            # semantics need not pay for a worker and a same-model critic.
+            exact_complete = (
+                not semantic_required and confidence >= self.direct_confidence
+                and not heavy and risk_int < self.critic_risk_score
+                and task_type != "review"
+            )
+            needs_worker = heavy or risk_int >= self.critic_risk_score
+            needs_critic = task_type == "review" and needs_worker
             return {
                 "confidence": round(confidence, 4),
                 "confidence_components": components,
-                "explorer": True,
-                "worker": True,
-                "critic": True,
-                "reason": "quality-mode",
+                "explorer": not exact_complete and not needs_worker,
+                "worker": not exact_complete and needs_worker,
+                "critic": not exact_complete and needs_critic,
+                "reason": "quality-exact" if exact_complete else "quality-qualified-heavy" if needs_worker else "quality-bounded",
             }
 
         explorer = confidence < self.direct_confidence

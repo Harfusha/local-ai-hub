@@ -49,8 +49,10 @@ def review_diff_complexity(
     diff_dict = diff if isinstance(diff, dict) else {}
 
     complexity = str(args_dict.get("complexity", "auto"))
-    if complexity != "auto":
-        return complexity
+    if complexity == "heavy":
+        return "heavy"
+    # An explicit fast preference is not a quality or risk downgrade.
+    # Inspect the actual change before deciding that a short review is easy.
 
     risk = det_dict.get("risk", {})
     risk = risk if isinstance(risk, dict) else {}
@@ -66,7 +68,7 @@ def review_diff_complexity(
         or estimated_tokens >= 3000
     ):
         return "heavy"
-    return "auto"
+    return "fast" if complexity == "fast" else "auto"
 
 
 class ModelRouter:
@@ -146,9 +148,9 @@ class ModelRouter:
         heavy_threshold = _safe_int(self.routing.get(heavy_key, self.routing.get("heavy_min_score", 5)), 5)
         if c_type == "heavy":
             score = max(score, heavy_threshold)
-        elif c_type == "fast":
-            score = 0
-
+        # fast is a latency preference, never an exemption from detected
+        # reasoning depth, connected evidence or risk. The score remains
+        # authoritative for the choice of a qualified model role.
         heavy = score >= heavy_threshold
         if t_type in {"code", "review"}:
             model = self.models.get("heavy_code") if heavy else self.models.get("fast_code")
@@ -164,6 +166,7 @@ class ModelRouter:
             "complexity": "heavy" if heavy else "fast",
             "model": model,
             "semantic_required": semantic_request,
+            "requested_complexity": c_type,
         }
 
     def apply_model_override(self, route: dict[str, Any] | None, requested_model: str = "") -> dict[str, Any]:
