@@ -189,7 +189,9 @@ def test_projection_reads_reject_an_unfinished_publication(canonical_project, ca
     assert rebuild_agent_state_projection(root, state)["success"]
     previous = _projection_rows(state)
     store = RepoKnowledgeStore(root)
-    store.storage._begin_knowledge_batch("unfinished-publication")
+    store.storage._ensure_intents_dir()
+    with store.storage._lock_storage():
+        store.storage._begin_knowledge_batch("unfinished-publication")
     refresh = ensure_agent_state_projection_current if cached else rebuild_agent_state_projection
     result = refresh(root, state)
     assert result["success"] is False, result
