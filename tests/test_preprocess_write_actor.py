@@ -327,7 +327,9 @@ def test_preprocess_write_actor_prioritizes_project_state_writes(tmp_path: Path)
         actor.stop()
 
 
-def test_timeout_of_running_write_reports_unknown_outcome(tmp_path: Path) -> None:
+def test_timeout_of_running_write_reports_unknown_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     db_path = tmp_path / "timeout.sqlite3"
     with closing(sqlite3.connect(db_path)) as con, con:
         con.execute("CREATE TABLE writes (value TEXT NOT NULL)")
@@ -337,20 +339,23 @@ def test_timeout_of_running_write_reports_unknown_outcome(tmp_path: Path) -> Non
     started = threading.Event()
     release = threading.Event()
 
+    class TimeoutAfterStart(concurrent.futures.Future):
+        def result(self, timeout=None):
+            assert started.wait(timeout=2)
+            return super().result(timeout=timeout)
+
     def write(con: sqlite3.Connection) -> int:
         started.set()
         assert release.wait(timeout=2)
         return con.execute("INSERT INTO writes VALUES ('committed')").rowcount
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            result = executor.submit(actor.submit, write, timeout=0.01)
-            assert started.wait(timeout=2)
-            with pytest.raises(TimeoutError) as exc_info:
-                result.result(timeout=1)
-            assert type(exc_info.value).__name__ == "WriteOutcomeUnknown"
-            release.set()
-            assert actor.submit(lambda con: con.execute("SELECT COUNT(*) FROM writes").fetchone()[0]) == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(concurrent.futures, "Future", TimeoutAfterStart)
+            with pytest.raises(preprocess_write_actor.WriteOutcomeUnknown):
+                actor.submit(write, timeout=0)
+        release.set()
+        assert actor.submit(lambda con: con.execute("SELECT COUNT(*) FROM writes").fetchone()[0]) == 1
     finally:
         release.set()
         actor.stop()

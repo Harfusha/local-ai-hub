@@ -531,7 +531,11 @@ def advance_snapshot_dependency_graph(
 
     if type(max_records) is not int or not 1 <= max_records <= MAX_REVALIDATION_PAGE_PATHS:
         raise ValueError("Git snapshot graph batch limit is invalid")
-    if not verify_runtime_schema(database):
+    # Annotation pages validate the schema on the connection they use for reads.
+    annotation_page = (
+        isinstance(finalization_state, dict) and finalization_state.get("phase") == "graph_annotations"
+    )
+    if not annotation_page and not verify_runtime_schema(database):
         raise RuntimeError("Git snapshot dependency database is unavailable or corrupt")
     if finalization_state is None:
         phase_state = {"phase": "graph_index", "cursor": "", "state": {"paths": 0, "input_scope": input_scope}}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier, Event
 
 import pytest
@@ -243,6 +244,7 @@ def test_session_store_refuses_missing_or_corrupt_schema(tmp_path):
     assert not verify_schema(missing)
     with pytest.raises(RuntimeError, match="unavailable or corrupt"):
         read_session(missing, cursor="x" * 40, canonical_root="C:/repo")
+    assert not missing.exists()
 
     database = _store(tmp_path)
     with closing(sqlite3.connect(database)) as con:
@@ -251,17 +253,50 @@ def test_session_store_refuses_missing_or_corrupt_schema(tmp_path):
 
 
 def test_runtime_schema_rejects_missing_accounting_trigger(tmp_path):
+    from local_ai_hub.change_dependencies import advance_snapshot_dependency_graph
+
     database = _store(tmp_path)
     with closing(sqlite3.connect(database)) as con:
         con.execute("DROP TRIGGER change_snapshot_graph_update")
         con.commit()
 
+    original = database.read_bytes()
     assert verify_runtime_schema(database) is False
     with pytest.raises(RuntimeError, match="unavailable or corrupt"):
         create_session(
             database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="f" * 64,
             payload={},
         )
+    assert database.read_bytes() == original
+    assert not database.with_name(f"{database.name}-wal").exists()
+    assert not database.with_name(f"{database.name}-shm").exists()
+    with pytest.raises(RuntimeError, match="unavailable or corrupt"):
+        advance_snapshot_dependency_graph(database, "unused")
+    with pytest.raises(RuntimeError, match="unavailable or corrupt"):
+        advance_snapshot_dependency_graph(database, "unused", finalization_state={
+            "phase": "graph_scc", "cursor": "", "state": {"scc_subphase": "reverse"},
+        })
+
+
+def test_runtime_snapshot_verification_during_wal_sidecar_creation(tmp_path, monkeypatch):
+    database = _store(tmp_path)
+    root = str(tmp_path.resolve())
+    _, cursor = _seed_capture(database, root)
+    wal_path = database.with_name(f"{database.name}-wal")
+    shm_path = database.with_name(f"{database.name}-shm")
+    exists = Path.exists
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert exists(wal_path) and exists(shm_path)
+
+        def exists_during_wal_open(path):
+            # A separate filesystem stat can observe the WAL before SQLite creates it.
+            return path != wal_path and exists(path)
+
+        monkeypatch.setattr(Path, "exists", exists_during_wal_open)
+        assert verify_runtime_schema(database)
+        assert read_session(database, cursor=cursor, canonical_root=root)["sequence"] == 0
 
 
 def test_runtime_rejects_pre_update_session_schema_without_migrating(tmp_path):
@@ -1020,7 +1055,6 @@ def test_snapshot_dependency_scc_restarts_and_persists_cycle_membership(tmp_path
 
 def test_snapshot_dependency_annotations_finalize_persisted_plan_and_group_details(tmp_path, monkeypatch):
     import local_ai_hub.change_dependencies as dependencies
-    import local_ai_hub.change_snapshot_sessions as sessions
     from local_ai_hub.change_snapshot_sessions import read_path_record
 
     database = _store(tmp_path)
@@ -1052,18 +1086,18 @@ def test_snapshot_dependency_annotations_finalize_persisted_plan_and_group_detai
     )
 
     connections = 0
-    original_connect = sessions._connect
+    original_connect = sqlite3.connect
 
     def count_connections(*args, **kwargs):
         nonlocal connections
         connections += 1
         return original_connect(*args, **kwargs)
 
-    monkeypatch.setattr(sessions, "_connect", count_connections)
-
-    step = dependencies.advance_snapshot_dependency_graph(
-        database, session_id=session["session_id"], finalization_state=state, max_records=1,
-    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", count_connections)
+        step = dependencies.advance_snapshot_dependency_graph(
+            database, session_id=session["session_id"], finalization_state=state, max_records=1,
+        )
     assert connections <= 2  # One bounded read page and one persisted write page.
     result = dependencies.advance_snapshot_dependency_graph(
         database, session_id=session["session_id"], finalization_state=step["finalization_state"], max_records=1,
@@ -1079,6 +1113,18 @@ def test_snapshot_dependency_annotations_finalize_persisted_plan_and_group_detai
     assert "workspace_package_dependency" in result["dependency_plan"]["coverage"]["unmodeled_edge_classes"]
     assert stored["cluster"]["dependency_component_keys"] == [group]
     assert stored["cluster"]["dependency_group_candidates"] == []
+
+    with pytest.raises(ValueError, match="graph state is invalid"):
+        dependencies.advance_snapshot_dependency_graph(
+            database, session["session_id"], finalization_state={"phase": "graph_annotations", "cursor": ""},
+        )
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("DROP TRIGGER change_snapshot_graph_update")
+        con.commit()
+    with pytest.raises(RuntimeError, match="unavailable or corrupt"):
+        dependencies.advance_snapshot_dependency_graph(
+            database, session["session_id"], finalization_state=state,
+        )
 
 
 class _PageEngine:

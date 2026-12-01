@@ -271,7 +271,11 @@ def verify_schema(database: Path | str) -> bool:
 
 def verify_runtime_schema(database: Path | str) -> bool:
     """Check canonical tables and triggers without rescanning persisted rows."""
-    return _verify_schema(database, SCHEMA_VERSION, verify_integrity=False)
+    try:
+        with closing(_connect(database)):
+            return True
+    except RuntimeError:
+        return False
 
 
 def verify_schema_v3(database: Path | str) -> bool:
@@ -279,7 +283,7 @@ def verify_schema_v3(database: Path | str) -> bool:
     return _verify_schema(database, _UPDATE_SCHEMA_VERSION)
 
 
-def _verify_schema(database: Path | str, version_number: int, *, verify_integrity: bool = True) -> bool:
+def _verify_schema(database: Path | str, version_number: int) -> bool:
     path = Path(database)
     if not path.is_file() or path.is_symlink():
         return False
@@ -287,46 +291,50 @@ def _verify_schema(database: Path | str, version_number: int, *, verify_integrit
         # A complete integrity check must cover the whole bounded session store,
         # rather than stop at the lightweight probe's default VM-step budget.
         with readonly_sqlite_connection(path, timeout_seconds=2.0, max_vm_steps=None) as con:
-            version = con.execute("SELECT schema_version FROM change_snapshot_schema").fetchall()
-            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-            columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_sessions)"))
-            path_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_paths)"))
-            finalization_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_finalization)"))
-            graph_record_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_graph_records)"))
-            expected_tables = {
-                "change_snapshot_schema", "change_snapshot_sessions", "change_snapshot_paths",
-                "change_snapshot_finalization", "change_snapshot_graph_records",
-            }
-            if version_number == SCHEMA_VERSION:
-                expected_tables.update({"change_snapshot_cursor_replays", "change_snapshot_graph_usage", "change_snapshot_graph_total"})
-            replay_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_cursor_replays)")) \
-                if version_number == SCHEMA_VERSION else ()
-            usage_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_graph_usage)")) \
-                if version_number == SCHEMA_VERSION else ()
-            total_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_graph_total)")) \
-                if version_number == SCHEMA_VERSION else ()
-            triggers = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='trigger'")} \
-                if version_number == SCHEMA_VERSION else set()
-            return version == [(version_number,)] and tables == expected_tables and columns == (
-                "session_id", "canonical_root", "worktree_id", "snapshot_fingerprint", "observation_id", "state",
-                "sequence", "cursor_digest", "payload_json", "payload_bytes", "created_at",
-                "updated_at", "expires_at",
-            ) and path_columns == (
-                "session_id", "path", "record_json", "record_bytes", "capture_pending",
-                "revalidation_pending", "capture_attempts", "revalidation_attempts",
-            ) and finalization_columns == (
-                "session_id", "phase", "cursor", "state_json", "updated_at",
-            ) and graph_record_columns == (
-                "session_id", "record_type", "record_key", "record_json",
-            ) and (version_number != SCHEMA_VERSION or replay_columns == (
-                "session_id", "consumed_cursor_digest", "recovery_cursor",
-            )) and (version_number != SCHEMA_VERSION or usage_columns == ("session_id", "graph_bytes")) \
-                and (version_number != SCHEMA_VERSION or total_columns == ("singleton", "graph_bytes")) \
-                and (version_number != SCHEMA_VERSION or triggers == {
-                    "change_snapshot_graph_insert", "change_snapshot_graph_update", "change_snapshot_graph_delete",
-                }) and (not verify_integrity or con.execute("PRAGMA quick_check").fetchone() == ("ok",))
+            return _schema_matches(con, version_number) and con.execute("PRAGMA quick_check").fetchone() == ("ok",)
     except (OSError, sqlite3.Error):
         return False
+
+
+def _schema_matches(con: sqlite3.Connection, version_number: int) -> bool:
+    version = con.execute("SELECT schema_version FROM change_snapshot_schema").fetchall()
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_sessions)"))
+    path_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_paths)"))
+    finalization_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_finalization)"))
+    graph_record_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_graph_records)"))
+    expected_tables = {
+        "change_snapshot_schema", "change_snapshot_sessions", "change_snapshot_paths",
+        "change_snapshot_finalization", "change_snapshot_graph_records",
+    }
+    if version_number == SCHEMA_VERSION:
+        expected_tables.update({"change_snapshot_cursor_replays", "change_snapshot_graph_usage", "change_snapshot_graph_total"})
+    replay_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_cursor_replays)")) \
+        if version_number == SCHEMA_VERSION else ()
+    usage_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_graph_usage)")) \
+        if version_number == SCHEMA_VERSION else ()
+    total_columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_graph_total)")) \
+        if version_number == SCHEMA_VERSION else ()
+    triggers = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='trigger'")} \
+        if version_number == SCHEMA_VERSION else set()
+    return version == [(version_number,)] and tables == expected_tables and columns == (
+        "session_id", "canonical_root", "worktree_id", "snapshot_fingerprint", "observation_id", "state",
+        "sequence", "cursor_digest", "payload_json", "payload_bytes", "created_at",
+        "updated_at", "expires_at",
+    ) and path_columns == (
+        "session_id", "path", "record_json", "record_bytes", "capture_pending",
+        "revalidation_pending", "capture_attempts", "revalidation_attempts",
+    ) and finalization_columns == (
+        "session_id", "phase", "cursor", "state_json", "updated_at",
+    ) and graph_record_columns == (
+        "session_id", "record_type", "record_key", "record_json",
+    ) and (version_number != SCHEMA_VERSION or replay_columns == (
+        "session_id", "consumed_cursor_digest", "recovery_cursor",
+    )) and (version_number != SCHEMA_VERSION or usage_columns == ("session_id", "graph_bytes")) \
+        and (version_number != SCHEMA_VERSION or total_columns == ("singleton", "graph_bytes")) \
+        and (version_number != SCHEMA_VERSION or triggers == {
+            "change_snapshot_graph_insert", "change_snapshot_graph_update", "change_snapshot_graph_delete",
+        })
 
 
 def migrate_v3_sessions_for_update(database: Path | str) -> None:
@@ -419,11 +427,23 @@ def migrate_v1_sessions_for_update(database: Path | str) -> None:
 
 def _connect(database: Path | str) -> sqlite3.Connection:
     path = Path(database)
-    if not _verify_schema(path, SCHEMA_VERSION, verify_integrity=False):
-        raise RuntimeError("Git snapshot session database is unavailable or corrupt")
-    con = sqlite3.connect(path, timeout=5.0, isolation_level=None)
-    con.execute("PRAGMA busy_timeout=5000")
-    con.execute("PRAGMA foreign_keys=ON")
+    error = "Git snapshot session database is unavailable or corrupt"
+    try:
+        if not path.is_file() or path.is_symlink():
+            raise RuntimeError(error)
+        # Use the runtime connection for validation so SQLite coordinates WAL access.
+        con = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=rw", uri=True, timeout=5.0, isolation_level=None,
+        )
+        try:
+            if not _schema_matches(con, SCHEMA_VERSION):
+                raise RuntimeError(error)
+            con.execute("PRAGMA foreign_keys=ON")
+        except BaseException:
+            con.close()
+            raise
+    except (OSError, sqlite3.Error) as exc:
+        raise RuntimeError(error) from exc
     return con
 
 
