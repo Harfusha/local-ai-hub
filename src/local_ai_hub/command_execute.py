@@ -43,9 +43,6 @@ from .command_daemon_process import (
 )
 from .command_git import classify_git_command
 from .command_jobs import (
-    assign_process_to_job,
-    close_job_object,
-    create_job_object_kill_on_close,
     terminate_and_confirm_windows_job_empty as _terminate_and_confirm_windows_job_empty,
 )
 from .command_policy import (
@@ -62,6 +59,9 @@ from .command_policy import (
 from .command_streams import _BoundedStreamBuffer
 from .process_utils import (
     _resume_suspended_process,
+    assign_process_to_job,
+    close_job_object,
+    create_job_object_kill_on_close,
     hidden_run_kwargs,
     process_identity,
     terminate_tree,

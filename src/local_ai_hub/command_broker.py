@@ -104,6 +104,7 @@ from .leases import ScopeLeaseStore
 from .work_fencing import WorkAttemptFence as WorkAttemptFence
 from .features import rollout_feature_enabled as rollout_feature_enabled
 from .process_utils import (
+    GIT_METADATA_TIMEOUT_SECONDS,
     _resume_suspended_process as _resume_suspended_process,
     canonical_root as canonical_root,
     create_job_object_kill_on_close,
@@ -150,9 +151,6 @@ from . import command_jobs as _command_jobs
 from . import command_rollback as _command_rollback
 from . import command_rollback_windows as _command_rollback_windows
 from .command_jobs import (
-    assign_process_to_job as assign_process_to_job,
-    close_job_object as close_job_object,
-    create_job_object_kill_on_close as create_job_object_kill_on_close,
     create_named_daemon_job as create_named_daemon_job,
     daemon_job_name as daemon_job_name,
     duplicate_job_handle_into_process as duplicate_job_handle_into_process,
@@ -161,7 +159,6 @@ from .command_jobs import (
     set_windows_job_kill_on_close as set_windows_job_kill_on_close,
     stop_windows_job_process as stop_windows_job_process,
     terminate_and_confirm_windows_job_empty as terminate_and_confirm_windows_job_empty,
-    terminate_job_object as terminate_job_object,
     wait_windows_job_empty as wait_windows_job_empty,
     windows_job_contains_process as windows_job_contains_process,
     windows_job_has_processes as windows_job_has_processes,
@@ -235,17 +232,6 @@ from .command_singleflight import _CommandSingleflightEvent as _CommandSinglefli
 
 
 
-from .command_daemon_process import (
-    _RecoveredDaemonProcess as _RecoveredDaemonProcess,  # noqa: F401
-    _daemon_process_group_alive as _daemon_process_group_alive,  # noqa: F401
-    _daemon_process_group_owned as _daemon_process_group_owned,  # noqa: F401
-    _linux_group_member_owns_token as _linux_group_member_owns_token,  # noqa: F401
-    _process_exited_without_reaping as _process_exited_without_reaping,  # noqa: F401
-    _process_group_liveness as _process_group_liveness,  # noqa: F401
-    _process_leader_exited as _process_leader_exited,  # noqa: F401
-    _stop_daemon_tree as _stop_daemon_tree,  # noqa: F401
-    _terminate_owned_linux_daemon_group as _terminate_owned_linux_daemon_group,  # noqa: F401
-)
 from .command_daemon_registry import CommandDaemonRegistryMixin
 from .command_daemon_lifecycle import CommandDaemonLifecycleMixin
 from .command_run import CommandRunMixin
@@ -289,7 +275,9 @@ class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, Comma
         self.terminate_grace_seconds = max(0.1, float(cfg.get("terminate_grace_seconds", 2.0)))
         self.post_kill_drain_seconds = max(0.1, float(cfg.get("post_kill_drain_seconds", 2.0)))
         workspace_cache = config.get("workspace_cache", {})
-        self.git_snapshot_timeout = max(0.5, float(workspace_cache.get("git_status_timeout_seconds", 2.5)))
+        self.git_snapshot_timeout = max(0.5, float(
+            workspace_cache.get("git_status_timeout_seconds", GIT_METADATA_TIMEOUT_SECONDS)
+        ))
         state_dir = configured_state_dir(config)
         self._transaction_state_dir = state_dir / "command-transactions"
         self._transaction_leases = ScopeLeaseStore(state_dir)
@@ -551,7 +539,6 @@ __all__ = [
     '_MAX_ROLLBACK_TOTAL_BYTES',
     '_PROJECT_COMMAND_ALIAS_RE',
     '_PROJECT_COMMAND_ENV_KEY_RE',
-    '_RecoveredDaemonProcess',
     '_ResolvedProjectCommand',
     '_RollbackPostimageChanged',
     '_SECRET_PATTERNS',
@@ -564,8 +551,6 @@ __all__ = [
     '_command_rollback',
     '_command_rollback_windows',
     '_command_streams',
-    '_daemon_process_group_alive',
-    '_daemon_process_group_owned',
     '_delete_windows_handle',
     '_get_windows_dacl',
     '_hash_patch_target',
@@ -573,7 +558,6 @@ __all__ = [
     '_invocation_error',
     '_is_interactive_prompt',
     '_is_valid_project_command_env_key',
-    '_linux_group_member_owns_token',
     '_open_rollback_parent_handle',
     '_open_rollback_relative_handle',
     '_open_rollback_snapshot_file',
@@ -582,9 +566,6 @@ __all__ = [
     '_patch_relative_parts',
     '_patch_target_path',
     '_patch_write_paths',
-    '_process_exited_without_reaping',
-    '_process_group_liveness',
-    '_process_leader_exited',
     '_project_config_cache_key',
     '_redact_secrets',
     '_rename_exchange_at',
@@ -606,13 +587,10 @@ __all__ = [
     '_snapshot_patch_targets',
     '_snapshot_rollback_scope',
     '_stable_rollback_status',
-    '_stop_daemon_tree',
-    '_terminate_owned_linux_daemon_group',
     '_windows_dacl_bytes',
     '_windows_handle_attributes',
     '_windows_handle_identity',
     'annotations',
-    'assign_process_to_job',
     'base64',
     'build_invocation',
     'canonical_root',
@@ -629,14 +607,12 @@ __all__ = [
     'classify_raw_shell_subshell',
     'classify_read_only_command',
     'classify_validation_tool',
-    'close_job_object',
     'cluster_stack_traces',
     'codecs',
     'command_executable_identity',
     'configured_state_dir',
     'contains_user_whitelisted_tool',
     'contextmanager',
-    'create_job_object_kill_on_close',
     'create_named_daemon_job',
     'create_private_transaction_snapshot_with_manifest',
     'daemon_job_name',
@@ -682,7 +658,6 @@ __all__ = [
     'subprocess',
     'tempfile',
     'terminate_and_confirm_windows_job_empty',
-    'terminate_job_object',
     'terminate_tree',
     'threading',
     'time',

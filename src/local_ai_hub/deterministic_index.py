@@ -18,7 +18,7 @@ from .config_flattening import flatten_config_values
 from .deterministic_constants import TEST_MARKERS
 from .infra_facts import extract_infra_facts
 from .json_utils import dumps as json_dumps
-from .process_utils import canonical_root
+from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, canonical_root
 from .source_facts import extract_source_facts as _extract_source_facts
 from .sqlite_counts import initialize_row_counts
 from .sqlite_support import (
@@ -52,7 +52,9 @@ class DeterministicIndexMixin:
         self.max_evidence = int(cfg.get("max_evidence", 12))
         self.max_manifest_bytes = int(cfg.get("max_manifest_bytes", 1_500_000))
         workspace_cache = config.get("workspace_cache", {})
-        self.git_status_timeout = max(0.5, float(workspace_cache.get("git_status_timeout_seconds", 2.5)))
+        self.git_status_timeout = max(0.5, float(
+            workspace_cache.get("git_status_timeout_seconds", GIT_METADATA_TIMEOUT_SECONDS)
+        ))
         self.db_path = configured_state_dir(config) / "deterministic.sqlite3"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()

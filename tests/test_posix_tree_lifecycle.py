@@ -4,7 +4,6 @@ from threading import Lock
 import pytest
 
 from local_ai_hub import process_utils
-from local_ai_hub import command_broker as commands
 from local_ai_hub import command_daemon_process
 
 
@@ -26,7 +25,7 @@ def test_wait_observation_preserves_unreaped_leader(monkeypatch, exited):
 
     monkeypatch.setattr(command_daemon_process, "os", SimpleNamespace(name="posix", waitid=waitid,
         P_PID=1, WEXITED=2, WNOHANG=4, WNOWAIT=8))
-    assert commands._process_exited_without_reaping(handle) is exited
+    assert command_daemon_process._process_exited_without_reaping(handle) is exited
 
 
 @pytest.mark.parametrize("descendants, expected", [(False, True), (True, False)])

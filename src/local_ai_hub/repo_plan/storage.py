@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..file_locks import exclusive_file_update, replace_with_windows_retry
-from ..process_utils import clean_git_env, hidden_run_kwargs
+from ..process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
 
 from .schema_validation import (
     MAX_PLAN_FILE_BYTES,
@@ -250,7 +250,10 @@ def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
             return None, None
 
         git = ["git", "-C", str(repo_root)]
-        options = dict(capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True))
+        options = dict(
+            capture_output=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
+            env=clean_git_env(), **hidden_run_kwargs(text=True),
+        )
         combined = subprocess.run(
             [*git, "rev-parse", "--revs-only", "HEAD^{commit}", "--abbrev-ref", "HEAD"], **options,
         )

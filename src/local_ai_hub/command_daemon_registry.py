@@ -24,13 +24,12 @@ from .command_daemon_process import (
     _stop_daemon_tree,
 )
 from .command_jobs import (
-    close_job_object,
     daemon_job_name as _daemon_job_name,
     open_named_daemon_job as _open_named_daemon_job,
     windows_job_contains_process as _windows_job_contains_process,
     windows_job_has_processes as _windows_job_has_processes,
 )
-from .process_utils import process_identity
+from .process_utils import close_job_object, process_identity
 
 class CommandDaemonRegistryMixin:
     @classmethod

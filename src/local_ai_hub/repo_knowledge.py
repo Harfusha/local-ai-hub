@@ -20,7 +20,7 @@ from uuid import UUID
 
 from .evidence import EvidenceStore, _evidence_path_under_root, _valid_portable_locator
 from .project_config import resolve_project_config
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
 from .repo_plan.schema_validation import (
     MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError, parse_plan_json,
 )
@@ -50,7 +50,10 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
     if not (root / ".git").exists():
         return None
     base = ["git", "-C", str(root)]
-    options = dict(capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs())
+    options = dict(
+        capture_output=True, text=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
+        env=clean_git_env(), **hidden_run_kwargs(),
+    )
     error = "Cannot verify repository checkout generation"
     try:
         branch = subprocess.run(
@@ -355,12 +358,12 @@ class RepoKnowledgeStore:
             base = ["git", "-C", str(self.root)]
             ignored = subprocess.run(
                 [*base, "check-ignore", "-q", "--", ".local-ai-hub/local/"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_METADATA_TIMEOUT_SECONDS,
                 env=clean_git_env(), **hidden_run_kwargs(),
             ).returncode
             tracked = subprocess.run(
                 [*base, "ls-files", "--error-unmatch", "--", ".local-ai-hub/local"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_METADATA_TIMEOUT_SECONDS,
                 env=clean_git_env(), **hidden_run_kwargs(),
             ).returncode
         except (OSError, subprocess.SubprocessError) as exc:

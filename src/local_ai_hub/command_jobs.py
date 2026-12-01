@@ -7,17 +7,10 @@ import subprocess
 import sys
 from typing import Any
 
-from .process_utils import (
-    assign_process_to_job,
-    close_job_object,
-    create_job_object_kill_on_close,
-    terminate_job_object,
-)
+from .process_utils import close_job_object as _close_job_object
+from .process_utils import terminate_job_object as _terminate_job_object
 
 __all__ = [
-    "assign_process_to_job",
-    "close_job_object",
-    "create_job_object_kill_on_close",
     "create_named_daemon_job",
     "daemon_job_name",
     "duplicate_job_handle_into_process",
@@ -26,7 +19,6 @@ __all__ = [
     "set_windows_job_kill_on_close",
     "stop_windows_job_process",
     "terminate_and_confirm_windows_job_empty",
-    "terminate_job_object",
     "wait_windows_job_empty",
     "windows_job_contains_process",
     "windows_job_has_processes",
@@ -137,11 +129,11 @@ def create_named_daemon_job(daemon_id: str) -> int:
     if not handle:
         raise OSError(ctypes.get_last_error(), "unable to create named daemon Job Object")
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-        close_job_object(int(handle))
+        _close_job_object(int(handle))
         raise OSError("named daemon Job Object already exists")
     if not set_windows_job_kill_on_close(int(handle)):
         error = ctypes.get_last_error()
-        close_job_object(int(handle))
+        _close_job_object(int(handle))
         raise OSError(error, "unable to enable kill-on-close for named daemon Job Object")
     return int(handle)
 
@@ -269,7 +261,7 @@ def terminate_and_confirm_windows_job_empty(job_handle: Any, timeout_ms: int = 2
     if not job_handle:
         return False
     try:
-        terminate_job_object(job_handle)
+        _terminate_job_object(job_handle)
     except Exception:
         pass
     try:
@@ -285,11 +277,11 @@ def stop_windows_job_process(process: Any, job_handle: Any = None, timeout_ms: i
     if os.name != "nt" or not job_handle or isinstance(job_handle, bool):
         return False
     try:
-        if not terminate_job_object(job_handle):
+        if not _terminate_job_object(job_handle):
             return False
         if not wait_windows_job_empty(job_handle, timeout_ms=timeout_ms):
             return False
-        if not close_job_object(job_handle):
+        if not _close_job_object(job_handle):
             return False
         if hasattr(process, "_local_ai_job_handle"):
             process._local_ai_job_handle = None

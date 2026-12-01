@@ -8,9 +8,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
+from local_ai_hub.project_identity import project_scope_id, read_git_project_id, worktree_scope_id
 from local_ai_hub.process_utils import clean_git_env
-from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore, _git_checkout_generation
+from local_ai_hub.repo_plan.storage import get_git_context
 from local_ai_hub.repo_project_memory import build_project_memory_record, load_project_memory
 
 
@@ -19,6 +20,30 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         text=True, timeout=15, env=clean_git_env(),
     )
+
+
+def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    project_id = str(uuid4())
+    revision = "f" * 40
+    root = str(tmp_path)
+
+    def fake_git(command, *, timeout, **_kwargs):
+        if timeout < 3.0:
+            raise subprocess.TimeoutExpired(command, timeout)
+        if "--revs-only" in command:
+            output = f"{revision}\nmain"
+        else:
+            output = {
+                "config": project_id, "symbolic-ref": "main", "rev-parse": f"{root}\n.git\n{revision}",
+            }[command[3]]
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", fake_git)
+
+    assert read_git_project_id(tmp_path) == project_id
+    assert _git_checkout_generation(tmp_path) == (root, ".git", revision, "main")
+    assert get_git_context(tmp_path) == ("main", revision)
 
 
 def test_project_identity_survives_checkout_relocation(tmp_path: Path):

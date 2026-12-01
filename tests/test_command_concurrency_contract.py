@@ -18,7 +18,7 @@ import pytest
 from command_module_patch import patch_split_command_module
 
 import local_ai_hub.command_broker as commands_module
-from local_ai_hub import command_execute, command_jobs
+from local_ai_hub import command_daemon_process, command_execute, command_jobs
 import local_ai_hub.process_utils as process_utils_module
 from local_ai_hub.command_broker import CommandBroker, CommandInvocation
 from local_ai_hub.process_utils import pid_alive
@@ -2036,7 +2036,7 @@ def test_recovered_daemon_requests_leaderless_group_cleanup_without_claiming_suc
         lambda *args, **kwargs: terminated.append((args, kwargs)) or False,
     )
 
-    process = commands_module._RecoveredDaemonProcess(
+    process = command_daemon_process._RecoveredDaemonProcess(
         pid, identity, process_group_id=pid, ownership_token_digest=digest
     )
 
@@ -2059,7 +2059,7 @@ def test_recovered_daemon_rejects_reused_leader_even_when_group_is_alive(monkeyp
         lambda current_pid, **_kwargs: terminated.append(current_pid) or True,
     )
 
-    process = commands_module._RecoveredDaemonProcess(
+    process = command_daemon_process._RecoveredDaemonProcess(
         pid, identity, process_group_id=pid, ownership_token_digest="a" * 64
     )
 
@@ -2082,7 +2082,7 @@ def test_recovered_daemon_rejects_leaderless_group_without_ownership_proof(monke
         lambda current_pid, **_kwargs: terminated.append(current_pid) or True,
     )
 
-    process = commands_module._RecoveredDaemonProcess(pid, identity, process_group_id=pid)
+    process = command_daemon_process._RecoveredDaemonProcess(pid, identity, process_group_id=pid)
 
     assert process.poll() == 0
     process.kill()
@@ -2169,11 +2169,11 @@ def test_linux_daemon_group_marker_requires_matching_group_and_digest(tmp_path) 
         b"PATH=/usr/bin\0LOCAL_AI_HUB_DAEMON_OWNERSHIP_TOKEN=" + token + b"\0"
     )
 
-    assert commands_module._linux_group_member_owns_token(pid, digest, tmp_path) is True
-    assert commands_module._linux_group_member_owns_token(
+    assert command_daemon_process._linux_group_member_owns_token(pid, digest, tmp_path) is True
+    assert command_daemon_process._linux_group_member_owns_token(
         pid, "0" * 64, tmp_path
     ) is False
-    assert commands_module._linux_group_member_owns_token(
+    assert command_daemon_process._linux_group_member_owns_token(
         pid + 1, digest, tmp_path
     ) is False
 
@@ -2207,7 +2207,7 @@ def test_linux_group_marker_rejects_pgid_reuse_during_scan(tmp_path, monkeypatch
 
     monkeypatch.setattr(Path, "open", open_with_group_reuse)
 
-    assert commands_module._linux_group_member_owns_token(pid, digest, tmp_path) is False
+    assert command_daemon_process._linux_group_member_owns_token(pid, digest, tmp_path) is False
     assert stat_reads == 2
 
 
