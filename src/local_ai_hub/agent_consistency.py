@@ -1518,11 +1518,6 @@ class AgentConsistencyGuard:
         return None
 
     @staticmethod
-    def _is_backend(item: Mapping[str, Any]) -> bool:
-        path = str(item.get("path", "")).lower()
-        return not any(token in path for token in ("frontend", "client", ".ts", ".tsx", "component"))
-
-    @staticmethod
     def _is_frontend(item: Mapping[str, Any]) -> bool:
         path = str(item.get("path", "")).replace("\\", "/").lower()
         parts = {part for part in path.split("/") if part}

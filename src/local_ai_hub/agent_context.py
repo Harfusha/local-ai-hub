@@ -593,17 +593,6 @@ def _canonical_project_business_observations(
     return observations
 
 
-def _rollback_after_failure(connection: Any, *, operation: str) -> None:
-    try:
-        connection.execute("ROLLBACK")
-    except Exception as cleanup_error:
-        logging.getLogger(__name__).warning(
-            "agent_context transaction rollback failed operation=%s error_type=%s",
-            operation,
-            type(cleanup_error).__name__,
-        )
-
-
 def _log_rollback_failure(operation: str, cleanup_error: Exception) -> None:
     logging.getLogger(__name__).warning(
         "agent_context transaction rollback failed operation=%s error_type=%s",

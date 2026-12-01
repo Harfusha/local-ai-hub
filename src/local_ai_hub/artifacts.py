@@ -924,16 +924,6 @@ class ArtifactStore:
             sections[active_name] = (active_start, len(text))
         return sections, truncated
 
-    @classmethod
-    def _section_names(cls, text: str) -> list[str]:
-        sections, _truncated = cls._section_data(text)
-        return list(sections)
-
-    @classmethod
-    def _section_map(cls, text: str) -> dict[str, tuple[int, int]]:
-        sections, _truncated = cls._section_data(text)
-        return sections
-
     def compact(self, result: dict[str, Any], *, kind: str, field: str = "text") -> dict[str, Any]:
         if field not in result or not isinstance(result.get(field), str):
             return result

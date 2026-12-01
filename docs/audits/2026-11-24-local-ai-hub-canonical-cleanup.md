@@ -686,3 +686,8 @@ only by its own implementation and two isolated tests. It was not exported,
 registered as a command, or called by runtime/tool code. Removed the unused
 AST rewriting utility and its tests; the live read-only reachability report is
 separate and remains available. No persisted data or current API is affected.
+
+The NVIDIA probe also had a third `nvidia-smi` query that omitted
+`compute_cap` specifically for legacy drivers. Removed that compatibility
+query; discovery now stops when both canonical queries fail. A focused test
+asserts that no third query runs.

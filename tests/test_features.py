@@ -468,3 +468,24 @@ def test_nvidia_hardware_metrics_keep_total_when_free_vram_query_fails(monkeypat
     assert calls[0][1] == "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap"
     assert calls[1][1] == "--query-gpu=name,memory.total,driver_version,compute_cap"
 
+
+def test_nvidia_hardware_rejects_drivers_without_compute_cap_query(monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub import hardware
+
+    monkeypatch.setattr(hardware.shutil, "which", lambda _: "nvidia-smi")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr(hardware, "_run", run)
+
+    assert hardware._nvidia() == []
+    assert [call[1] for call in calls] == [
+        "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap",
+        "--query-gpu=name,memory.total,driver_version,compute_cap",
+    ]
+

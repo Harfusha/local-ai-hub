@@ -105,9 +105,6 @@ class PreprocessControlsMixin:
     def _configured_preprocessing_draft_model(self) -> str:
         return self._role_graph().draft_model or ""
 
-    def _configured_preprocessing_refiner_model(self) -> str:
-        return self._role_graph().refiner_model or ""
-
     def _file_card_enrichment_enabled(self) -> bool:
         if bool(self.cfg.get("disable_llm_card_synthesis", False)):
             return False

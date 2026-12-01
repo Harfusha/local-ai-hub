@@ -94,21 +94,6 @@ def _retain_detached_child(process: subprocess.Popen[Any]) -> None:
         _DETACHED_CHILDREN.append(process)
 
 
-def _stop_owned_child(process: subprocess.Popen[Any]) -> None:
-    """Stop and reap only the child created by this startup attempt."""
-    try:
-        if process.poll() is not None:
-            return
-        process.terminate()
-        try:
-            process.wait(timeout=0.25)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=0.25)
-    except Exception:
-        pass
-
-
 def _write_start_lock_owner(handle: Any) -> None:
     handle.seek(0)
     handle.truncate()

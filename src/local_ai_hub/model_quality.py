@@ -68,10 +68,6 @@ def _normalise_path(path: str) -> str:
     return value.casefold()
 
 
-def _looks_like_path(value: str) -> bool:
-    return bool(_PATH_TOKEN.search(value)) or "." in value.rsplit("/", 1)[-1]
-
-
 def _extract_paths(value: Any, key_hint: str | None = None) -> list[str]:
     found: list[str] = []
     if isinstance(value, Mapping):

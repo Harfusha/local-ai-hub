@@ -170,10 +170,6 @@ def _export_label_provenance(candidate: Mapping[str, Any], targets: Mapping[str,
     }
 
 
-def _event_payload(status: str, *, details: Mapping[str, Any] | None = None) -> str:
-    return _canonical_json({"status": status, "details": dict(details or {})})
-
-
 def _state_text(candidate: Mapping[str, Any]) -> str:
     state = candidate.get("state")
     if isinstance(state, Mapping):
