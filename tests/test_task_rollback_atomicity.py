@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+import struct
 import subprocess
 
 import pytest
@@ -10,8 +11,9 @@ import pytest
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskPlanCheckpointSyncError, TaskScopeSnapshot
-from local_ai_hub.agent_task_rollback import TaskRollbackRecoveryError, _intent_path
+from local_ai_hub.agent_task_rollback import TaskRollbackRecoveryError, _decode_file, _encode_file, _intent_path, _same_file
 from local_ai_hub.agent_tasks import TaskStore
+from local_ai_hub.command_transactions import RollbackFileSnapshot
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from tests.agent_fixture_support import bootstrap_project, task_contract
 
@@ -47,6 +49,37 @@ def _canonical(root, task_id):
 
 def _rollback(store, **kwargs):
     return store.rollback("rollback-source", actor="owner", idempotency_key="rollback-request", **kwargs)
+
+
+def test_rollback_compares_windows_dacl_contents_and_protection():
+    sid = struct.pack("<BB6sI", 1, 1, b"\x00\x00\x00\x00\x00\x01", 0)
+    ace = struct.pack("<BBHI", 0, 0, 8 + len(sid), 1) + sid
+    acl = struct.pack("<BBHHH", 2, 0, 8 + len(ace), 1, 0) + ace
+    descriptor = struct.pack("<BBHIIII", 1, 0, 0x8004, 0, 0, 0, 20) + acl
+    with_owner = struct.pack("<BBHIIII", 1, 0, 0x8004, 20, 0, 0, 20 + len(sid)) + sid + acl
+    baseline = RollbackFileSnapshot(b"file", 0o666, {}, descriptor, 10, 20)
+
+    assert _same_file(baseline, replace(baseline, windows_dacl=with_owner))
+
+    protected = replace(baseline, windows_dacl=descriptor[:2] + b"\x04\x90" + descriptor[4:])
+    assert not _same_file(baseline, protected, postimage=True)
+    with_inheritance_history = replace(baseline, windows_dacl=descriptor[:2] + b"\x04\x94" + descriptor[4:])
+    assert not _same_file(protected, with_inheritance_history)
+    assert _same_file(protected, with_inheritance_history, postimage=True)
+
+    different_permissions = acl[:12] + b"\x02" + acl[13:]
+    assert not _same_file(baseline, replace(baseline, windows_dacl=descriptor[:20] + different_permissions), postimage=True)
+    null_acl = replace(baseline, windows_dacl=struct.pack("<BBHIIII", 1, 0, 0x8004, 0, 0, 0, 0))
+    absent_acl = replace(baseline, windows_dacl=struct.pack("<BBHIIII", 1, 0, 0x8000, 0, 0, 0, 0))
+    assert not _same_file(null_acl, absent_acl, postimage=True)
+
+
+@pytest.mark.parametrize("dacl_offset, acl", [(40, b""), (20, b"\x02\x00\xff\xff\x00\x00\x00\x00")])
+def test_rollback_rejects_out_of_bounds_windows_dacl(dacl_offset, acl):
+    descriptor = struct.pack("<BBHIIII", 1, 0, 0x8004, 0, 0, 0, dacl_offset) + acl
+    snapshot = RollbackFileSnapshot(b"file", 0o666, {}, descriptor, 10, 20)
+    with pytest.raises(ValueError, match="invalid rollback file DACL"):
+        _decode_file(_encode_file(snapshot))
 
 
 def test_real_git_rollback_restores_exact_bytes_and_current_scope(rollback_case):

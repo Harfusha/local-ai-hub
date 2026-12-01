@@ -35,6 +35,9 @@ from .sqlite_support import connect_sqlite
 
 _MAX_SOURCE_BYTES = 4 * 1024 * 1024
 _MAX_INTENT_BYTES = 24 * 1024 * 1024
+_SE_DACL_PRESENT = 0x0004
+_SE_DACL_AUTO_INHERITED = 0x0400
+_SE_SELF_RELATIVE = 0x8000
 
 
 class TaskRollbackRecoveryError(RuntimeError):
@@ -125,20 +128,57 @@ def _decode_file(record: dict[str, Any]) -> RollbackFileSnapshot:
     for name in ("content", "windows_dacl"):
         if fields[name] is not None:
             fields[name] = base64.b64decode(fields[name], validate=True)
+    if fields["windows_dacl"] is not None:
+        _windows_dacl_image(fields["windows_dacl"])
     fields["xattrs"] = {name: base64.b64decode(value, validate=True) for name, value in fields["xattrs"].items()}
     if any(fields[key] is not None and type(fields[key]) is not int for key in ("mode", "atime_ns", "mtime_ns")):
         raise ValueError("invalid rollback file metadata")
     return RollbackFileSnapshot(**fields)
 
 
-def _same_file(left: RollbackFileSnapshot, right: RollbackFileSnapshot) -> bool:
+def _windows_dacl_image(descriptor: bytes) -> tuple[int, bytes | None]:
+    """Read the DACL and control bits from a bounded self-relative descriptor."""
+    header_size, acl_header_size = 20, 8
+    error = "invalid rollback file DACL"
+    if len(descriptor) < header_size or descriptor[0] != 1:
+        raise ValueError(error)
+    control = int.from_bytes(descriptor[2:4], "little")
+    offset = int.from_bytes(descriptor[16:20], "little")
+    if not control & _SE_SELF_RELATIVE or (offset and not control & _SE_DACL_PRESENT):
+        raise ValueError(error)
+    if not offset:
+        return control, None
+    if offset % 4 or not header_size <= offset <= len(descriptor) - acl_header_size:
+        raise ValueError(error)
+    acl_size = int.from_bytes(descriptor[offset + 2:offset + 4], "little")
+    if not acl_header_size <= acl_size <= len(descriptor) - offset:
+        raise ValueError(error)
+    return control, descriptor[offset:offset + acl_size]
+
+
+def _same_windows_dacl(current: bytes | None, expected: bytes | None, *, postimage: bool) -> bool:
+    if current == expected:
+        return True
+    if current is None or expected is None:
+        return False
+    actual_control, actual_acl = _windows_dacl_image(current)
+    expected_control, expected_acl = _windows_dacl_image(expected)
+    # Windows can clear its inheritance-history bit when applying an explicit
+    # ACL. Preserve protection, all other control bits, and the complete ACL.
+    return actual_acl == expected_acl and (
+        actual_control == expected_control
+        or (postimage and actual_control == expected_control & ~_SE_DACL_AUTO_INHERITED)
+    )
+
+
+def _same_file(left: RollbackFileSnapshot, right: RollbackFileSnapshot, *, postimage: bool = False) -> bool:
     # Access time may change on a read. Every meaningful byte and metadata field
     # must still match a before-image or this operation's intended after-image.
     if left.content is None or right.content is None:
         return left.content is right.content
     return (left.content == right.content and left.mode == (right.mode if right.mode is not None else 0o600)
-            and left.xattrs == right.xattrs and left.windows_dacl == right.windows_dacl
-            and (right.mtime_ns is None or left.mtime_ns == right.mtime_ns))
+            and left.xattrs == right.xattrs and (right.mtime_ns is None or left.mtime_ns == right.mtime_ns)
+            and _same_windows_dacl(left.windows_dacl, right.windows_dacl, postimage=postimage))
 
 
 def _capture_guarded_postimages(snapshot: RollbackSnapshot) -> None:
@@ -283,7 +323,8 @@ def _recover_locked(store: Any, current: TaskState, path: Path, record: dict[str
             before_files = {}
             for name, images in record["files"].items():
                 before, after = _decode_file(images["before"]), _decode_file(images["after"])
-                if not (_same_file(snapshot.files[name], before) or _same_file(snapshot.files[name], after)):
+                observed = snapshot.files[name]
+                if not (_same_file(observed, before) or _same_file(observed, after, postimage=True)):
                     raise TaskRollbackRecoveryError(current.task_id)
                 before_files[name] = before
             _capture_guarded_postimages(snapshot)
