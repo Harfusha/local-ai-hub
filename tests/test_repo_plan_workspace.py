@@ -84,8 +84,9 @@ def test_independent_processes_initialize_one_project_identity(tmp_path, monkeyp
         # The parent has picked its default ID but hasn't entered bootstrap yet.
         winner = subprocess.run(
             [sys.executable, "-c", script, str(root), source],
-            check=True, capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=30,
         )
+        assert winner.returncode == 0, winner.stderr
         assert winner.stdout.strip() == read_git_project_id(root)
         assert winner.stdout.strip() != project_id
         return bootstrap(store, project_id, **kwargs)

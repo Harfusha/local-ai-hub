@@ -34,6 +34,7 @@ def test_absent_connect_is_bounded_before_any_write(tmp_path, monkeypatch, budge
         raise TimeoutError("connect timed out")
 
     connection.connect = refuse
+    monkeypatch.setattr(client_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
     monkeypatch.setattr(client, "_connection", lambda _timeout: connection)
     with pytest.raises(_TransportFailure) as caught:
         client._pooled_open("POST", "/api/command", b"{}", {}, budget)
