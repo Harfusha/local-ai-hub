@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 from local_ai_hub.http_route_registry import (
     GET_ROUTE_HANDLER_BOUNDARIES,
@@ -254,6 +255,38 @@ def test_telemetry_report_marks_cached_metrics_unavailable_after_read_failure(tm
         assert result["summary"]["stale"] is True
         assert cached["summary"]["data_available"] is True
         assert store.realtime_summary()["data_available"] is False
+    finally:
+        store.close()
+
+
+def test_slow_summary_remains_cached_after_refresh_completes(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path, enabled=True)
+    clock = 100.0
+    computations = 0
+    decision_grade = store._decision_grade
+
+    def slow_aggregate(connection, cutoff):
+        nonlocal clock, computations
+        clock += 4.0
+        computations += 1
+        return decision_grade(connection, cutoff)
+
+    monkeypatch.setattr(
+        "local_ai_hub.telemetry_aggregates.time",
+        SimpleNamespace(monotonic=lambda: clock, time=time.time),
+    )
+    monkeypatch.setattr(store, "_decision_grade", slow_aggregate)
+    try:
+        first = store.summary(scope="process", _flush=False, session_limit=5)
+        second = store.summary(scope="process", _flush=False, session_limit=5)
+
+        assert computations == 1
+        assert second["events"] == first["events"]
+        assert second["summary_cache_stale"] is False
+
+        clock += 3.1
+        store.summary(scope="process", _flush=False, session_limit=5)
+        assert computations == 2
     finally:
         store.close()
 

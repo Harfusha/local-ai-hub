@@ -10,24 +10,18 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from local_ai_hub.generator import (
-    GLOBAL_POLICY_BEGIN,
-    GLOBAL_POLICY_END,
-    TOKEN_ECONOMY_POLICY_BEGIN,
-    TOKEN_ECONOMY_POLICY_END,
     TOKEN_ECONOMIZER_SKILL_MD,
-    generate_global_policy,
     generate_skill_markdown,
     generate_skill_references,
-    generate_token_economy_policy,
 )
+from tools.sync_prompt_policies import CANONICAL_PROMPT_PATHS, check_prompt_policies
 
 
 PROVIDER_MANIFESTS = {
@@ -85,17 +79,12 @@ def violations(root: Path = ROOT) -> list[str]:
     token_skill = root / "skills" / "token-economizer" / "SKILL.md"
     if token_skill.read_text(encoding="utf-8") != TOKEN_ECONOMIZER_SKILL_MD:
         problems.append(f"Stale canonical skill: {token_skill.relative_to(root)}")
-    policies = (
-        (GLOBAL_POLICY_BEGIN, GLOBAL_POLICY_END, generate_global_policy({})),
-        (TOKEN_ECONOMY_POLICY_BEGIN, TOKEN_ECONOMY_POLICY_END, generate_token_economy_policy({})),
+    prompt_paths = tuple(root / path.relative_to(ROOT) for path in CANONICAL_PROMPT_PATHS)
+    _, stale_prompts = check_prompt_policies(prompt_paths)
+    problems.extend(
+        f"Stale or ambiguous generated operator references: {path.relative_to(root)}"
+        for path in stale_prompts
     )
-    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
-        path = root / "docs" / name
-        text = path.read_text(encoding="utf-8")
-        for begin, end, policy in policies:
-            matches = re.findall(re.escape(begin) + r".*?" + re.escape(end), text, flags=re.DOTALL)
-            if matches != [policy]:
-                problems.append(f"Stale or ambiguous generated policy: {path.relative_to(root)} ({begin})")
     return sorted(problems)
 
 

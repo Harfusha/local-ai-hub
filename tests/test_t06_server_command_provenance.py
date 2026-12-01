@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
+import shlex
+import subprocess
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -140,6 +144,34 @@ def test_command_verification_records_server_run_by_command_id(tmp_path: Path) -
     assert "tenant_identity" not in persisted
 
 
+@pytest.mark.parametrize("matches_target", [True, False])
+def test_scoped_test_command_resolves_quoted_inventory_path(
+    tmp_path: Path, matches_target: bool,
+) -> None:
+    resource = "tests/test receipt.py"
+    test_file = tmp_path / resource
+    test_file.parent.mkdir()
+    test_file.write_text("def test_receipt():\n    assert True\n", encoding="utf-8")
+    criterion = f"test: {resource}"
+    profile = {"verified_execution": {"inventory": {
+        "scope": "repository",
+        "resources": [resource],
+        "checks": [{"name": "test"}],
+        "include_python_imports": True,
+    }}}
+    task = SimpleNamespace(contract=SimpleNamespace(slo_profile=profile))
+    broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}})
+    broker.set_task_store(SimpleNamespace(get=lambda task_id: task))
+    selected = resource if matches_target else "tests/test receipt other.py"
+    argv = ["python", "-m", "pytest", f"{selected}::test_receipt"]
+    command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+    inputs = broker._command_criterion_input_sha256("task-scoped", criterion, command, str(tmp_path))
+
+    expected = {resource: hashlib.sha256(test_file.read_bytes()).hexdigest()} if matches_target else None
+    assert inputs == expected
+
+
 def test_scoped_test_receipt_binds_exact_inventory_inputs(tmp_path: Path) -> None:
     artifacts = _Artifacts()
     verification = _VerificationStore()
@@ -152,7 +184,6 @@ def test_scoped_test_receipt_binds_exact_inventory_inputs(tmp_path: Path) -> Non
     tests_dir.mkdir()
     test_file = tests_dir / "test_a.py"
     test_file.write_text("def test_a():\n    assert True\n", encoding="utf-8")
-    import subprocess
     for args in (
         ("init",), ("config", "user.email", "fixture@example.invalid"),
         ("config", "user.name", "Fixture"), ("add", "."),

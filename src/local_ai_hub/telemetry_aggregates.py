@@ -991,7 +991,7 @@ class TelemetryAggregateMixin:
                 "realistic_input_savings_usd": realistic_input_savings_usd,
             }
         with self._summary_cache_lock:
-            self._summary_cache[key] = {"time": now, "data": res, "writer_snapshot": dict(writer)}
+            self._summary_cache[key] = {"time": time.monotonic(), "data": res, "writer_snapshot": dict(writer)}
             while len(self._summary_cache) > _SUMMARY_CACHE_LIMIT:
                 oldest_key = min(self._summary_cache, key=lambda item: self._summary_cache[item]["time"])
                 self._summary_cache.pop(oldest_key, None)

@@ -10,6 +10,9 @@ import sqlite3
 import time
 from typing import Any
 
+from .command_shell import tokenize_command
+
+
 class CommandVerificationMixin:
     def _command_criterion_input_sha256(
         self, task_id: str, criterion: str, command: str, root: str,
@@ -31,8 +34,7 @@ class CommandVerificationMixin:
                 return None
             root_path = Path(root)
             selected_target = (root_path / target_resource).resolve(strict=False)
-            raw_tokens = shlex.split(command, posix=(os.name != "nt"))
-            for token in raw_tokens:
+            for token in tokenize_command(command):
                 candidate = Path(token.split("::", 1)[0])
                 if not candidate.is_absolute():
                     candidate = root_path / candidate

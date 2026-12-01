@@ -18,6 +18,7 @@ from local_ai_hub.generator import (
 )
 from local_ai_hub.operation_contracts import operation_actions, validate_operation_call
 from local_ai_hub.verified_execution import contract_evidence_types
+from tools.check_provider_assets import violations
 from tools.sync_provider_docs import expected_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,10 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     stale = [str(path.relative_to(ROOT)) for path, content in expected_files().items()
              if not path.is_file() or path.read_bytes() != content]
     assert stale == []
+
+
+def test_release_provider_asset_check_matches_current_operator_prompts():
+    assert violations(ROOT) == []
 
 
 def test_generated_task_creation_example_has_current_typed_obligations():
