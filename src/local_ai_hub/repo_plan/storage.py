@@ -10,6 +10,7 @@ import functools
 import json
 import logging
 import os
+import re
 import stat
 import subprocess
 import threading
@@ -248,32 +249,35 @@ def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
         if not git_dir.exists():
             return None, None
 
-        cmd_branch = ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"]
-        proc_b = subprocess.run(cmd_branch, capture_output=True, timeout=2.0,
-                                env=clean_git_env(), **hidden_run_kwargs(text=True))
-        branch = proc_b.stdout.strip() if proc_b.returncode == 0 else None
+        git = ["git", "-C", str(repo_root)]
+        options = dict(capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True))
+        combined = subprocess.run(
+            [*git, "rev-parse", "--revs-only", "HEAD^{commit}", "--abbrev-ref", "HEAD"], **options,
+        )
+        fields = combined.stdout.splitlines()
+        head = None
+        if combined.returncode == 0 and fields and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fields[0]):
+            head = fields[0]
+            if len(fields) == 2:
+                return fields[1].strip(), head
 
-        cmd_head = ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
-        proc_h = subprocess.run(cmd_head, capture_output=True, timeout=2.0,
-                                env=clean_git_env(), **hidden_run_kwargs(text=True))
-        head = proc_h.stdout.strip() if proc_h.returncode == 0 else None
+        # With --revs-only, an unresolved first revision gives a successful empty result.
+        if head is None and (combined.returncode != 0 or fields):
+            proc_h = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], **options)
+            head = proc_h.stdout.strip() if proc_h.returncode == 0 else None
 
         if head is None:
             # A valid symbolic HEAD with no branch ref is an ordinary new
             # checkout. Do not confuse a broken existing ref with that state.
-            symbolic = subprocess.run(
-                ["git", "-C", str(repo_root), "symbolic-ref", "--quiet", "HEAD"],
-                capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True),
-            )
+            symbolic = subprocess.run([*git, "symbolic-ref", "--quiet", "HEAD"], **options)
             ref = symbolic.stdout.strip()
             if symbolic.returncode == 0 and ref.startswith("refs/heads/"):
-                existing = subprocess.run(
-                    ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", ref],
-                    capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True),
-                )
+                existing = subprocess.run([*git, "show-ref", "--verify", "--quiet", ref], **options)
                 if existing.returncode == 1:
-                    branch, head = ref.removeprefix("refs/heads/"), "unborn"
+                    return ref.removeprefix("refs/heads/"), "unborn"
 
+        proc_b = subprocess.run([*git, "rev-parse", "--abbrev-ref", "HEAD"], **options)
+        branch = proc_b.stdout.strip() if proc_b.returncode == 0 else None
         return branch, head
     except Exception as exc:
         logger.debug("Failed to read git context: %s", exc)

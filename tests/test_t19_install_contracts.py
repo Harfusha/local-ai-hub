@@ -11,6 +11,7 @@ from local_ai_hub.config import deep_merge
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.generator import generate_global_policy, generate_mcp_tool_schemas
 from local_ai_hub.hardware import profile_overrides
+from tools.sync_prompt_policies import check_prompt_policies
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +132,7 @@ def _assert_portable_keys_are_supported(config: dict, defaults: dict, prefix: st
 
 def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(tmp_path):
     install_dir = tmp_path / "install-fixture"
-    setup.copy_install_tree(install_dir, ROOT / "config.toml.example")
+    assert setup.copy_install_tree(install_dir, ROOT / "config.toml.example")
 
     config_text = (install_dir / "config.toml").read_text(encoding="utf-8")
     assert config_text == (ROOT / "config.toml.example").read_text(encoding="utf-8")
@@ -163,10 +164,8 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         ROOT / "src" / "local_ai_hub" / "automation_browser.js"
     ).read_bytes()
 
-    prompts = (
-        (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8"),
-        (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8"),
-    )
+    prompts_current, stale_prompts = check_prompt_policies()
+    assert prompts_current, stale_prompts
     rollout_features = (
         "enriched_search",
         "batch_replacement",
@@ -177,16 +176,10 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         expected_default = feature != "local_diagnostic_dispatch"
         assert defaults["features"][feature] is expected_default
         assert config["features"][feature] is defaults["features"][feature]
-        assert all(f"`features.{feature}`" in prompt for prompt in prompts)
-    for gate in (
-        "features.code_intelligence",
-        "code_intelligence.enabled",
-        "code_intelligence.serena_enabled",
-    ):
-        assert all(f"`{gate}`" in prompt for prompt in prompts)
-    assert defaults["features"]["code_intelligence"] is True
-    assert defaults["code_intelligence"]["enabled"] is True
-    assert defaults["code_intelligence"]["serena_enabled"] is True
+    for copied in (defaults, config):
+        assert copied["features"]["code_intelligence"] is True
+        assert copied["code_intelligence"]["enabled"] is True
+        assert copied["code_intelligence"]["serena_enabled"] is True
 
     model_docs = (ROOT / "docs" / "MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
     for profile in ("integrated", "balanced", "high", "max"):
@@ -222,26 +215,39 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
 
 
 def test_install_update_security_prompts_match_current_http_contract() -> None:
-    prompts = (
-        (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8"),
-        (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8"),
+    docs = ROOT / "docs"
+    prompts = tuple(
+        (docs / name).read_text(encoding="utf-8")
+        for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md")
     )
-    for prompt in prompts:
-        normalized = prompt.lower().replace("`", "")
-        assert "loopback-only" in normalized
-        assert "no remote-access or remote-control mode" in normalized
-        assert "server.client_host" in normalized and "security.allow_remote" in normalized
-        assert "overrides are removed and rejected" in normalized
-        assert "there is no remote-access switch" in normalized
-        assert "at least 16 characters" not in normalized
-        assert "loopback http/mcp requests are tokenless" in normalized
-        assert "agents, chats, projects and worktrees are not tenants" in normalized
-        assert "retired fields/headers reject explicitly" in normalized
+    mcp = (docs / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
+    http = (docs / "HTTP_API.md").read_text(encoding="utf-8")
+    security = (docs / "SECURITY_MODEL.md").read_text(encoding="utf-8")
+    config = (docs / "CONFIGURATION.md").read_text(encoding="utf-8")
+
+    assert all("(MCP_AND_AGENTS.md)" in prompt for prompt in prompts)
+    assert "(HTTP_API.md)" in mcp
+    assert "(SECURITY_MODEL.md)" in http
+
+    assert "loopback-only and single-owner" in mcp
+    assert "non-loopback bind settings reject at startup" in http
+    assert "GET /health" in http and "GET /ready" in http
+    assert "remote binding or remote Hub access is unsupported" in config
+    assert "loopback HTTP/MCP calls need no Hub token" in config
+    assert "keys reject by presence, including empty values" in config
+    for field in ("api_token", "supervisor_token", "action_tokens", "api_token_permissions"):
+        assert f"`security.{field}`" in config
+    assert "There is no Hub bearer token, user-account database or tenant namespace" in security
+    assert "X-LocalAI-Tenant" in security and "headers are rejected" in security
+
+    for document in (*prompts, mcp, http, security, config):
+        normalized = document.lower().replace("`", "")
         for unsupported_claim in (
+            "at least 16 characters",
             "api_token_permissions grants",
             "principal namespace uses",
             "maximum 32",
             "hmac-sha256",
-            "effective tenant as `root-`",
+            "effective tenant as root-",
         ):
             assert unsupported_claim not in normalized
