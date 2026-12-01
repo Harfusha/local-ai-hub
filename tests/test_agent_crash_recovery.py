@@ -23,6 +23,7 @@ from local_ai_hub.agent_memory import (
     MemoryStatus,
     MemoryStore,
     _memory_event_stream_id,
+    _relation_event_stream_id,
 )
 from local_ai_hub.agent_tasks import (
     GoalContract,
@@ -535,32 +536,25 @@ def test_project_memory_reads_from_git_without_sqlite_projection(tmp_path):
         provenance={"root": str(repo_root), "repository_id": project_id},
     )
     record = memory.record(record)
-    loaded = memory.get(
-        record.record_id, task_id="task-git-only-memory", root=str(repo_root),
-        repository_id=project_id,
-    )
+    scope = {"task_id": "task-git-only-memory", "root": str(repo_root), "repository_id": project_id}
+    loaded = memory.get(record.record_id, **scope)
     assert loaded is not None and loaded.value == {"answer": 42}
 
     db_path.unlink()
     read_store = AgentStateStore(db_path)
     read_memory = MemoryStore(read_store)
     db_path.unlink(missing_ok=True)
-    assert read_memory.find(
-        task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
-        status=MemoryStatus.ACTIVE,
-    ) == []
-    records = read_memory.get(
-        record.record_id, task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
-    )
-    assert records is not None and records.value == {"answer": 42}
-    read_memory.quarantine(
-        records.record_id, "review required", actor="test",
-        task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
-    )
+    found = read_memory.find(**scope, status=MemoryStatus.ACTIVE)
+    assert [(item.record_id, item.value) for item in found] == [(record.record_id, {"answer": 42})]
+    assert read_memory.find(**dict(scope, task_id="other-task")) == []
+    assert read_memory.find(**dict(scope, root=str(tmp_path))) == []
+    assert not db_path.exists()
+
+    loaded = read_memory.get(record.record_id, **scope)
+    assert loaded is not None and loaded.value == {"answer": 42}
+    read_memory.quarantine(record.record_id, "review required", actor="test", **scope)
     db_path.unlink(missing_ok=True)
-    quarantined = read_memory.get(
-        record.record_id, task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
-    )
+    quarantined = read_memory.get(record.record_id, **scope)
     assert quarantined is not None and quarantined.quarantine_reason == "review required"
 
 
@@ -1064,24 +1058,24 @@ def test_committed_memory_relation_survives_restart_before_publish(tmp_path, mon
     db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
+    root = tmp_path / "MixedCaseRepository"
+    root.mkdir()
 
     monkeypatch.setattr(state_store, "_publish", _interrupt_before_publish)
     with pytest.raises(SystemExit, match="after commit"):
-        memory.record_relation("entity-a", "depends_on", "entity-b", root=str(tmp_path), repository_id="repo-crash")
+        memory.record_relation("entity-a", "depends_on", "entity-b", root=str(root), repository_id="repo-crash")
 
     restarted_store = AgentStateStore(db_path)
     restarted_memory = MemoryStore(restarted_store)
-    relations = restarted_memory.find_relations(source_entity="entity-a", root=str(tmp_path), repository_id="repo-crash")
+    relations = restarted_memory.find_relations(source_entity="entity-a", root=str(root), repository_id="repo-crash")
     assert len(relations) == 1
     assert relations[0]["relation"] == "depends_on"
     assert relations[0]["target_entity"] == "entity-b"
-    assert [
-        event.kind
-        for event in restarted_store.events(
-            f"relation:10:repo-crash{len(str(tmp_path).replace(chr(92), '/').casefold())}:"
-            f"{str(tmp_path).replace(chr(92), '/').casefold()}8:entity-a8:entity-b"
-        )
-    ] == ["relation.recorded"]
+    canonical_root = os.path.normcase(str(root)).replace(os.sep, "/")
+    stream_id = _relation_event_stream_id("repo-crash", canonical_root, "entity-a", "entity-b")
+    events = restarted_store.events(stream_id)
+    assert [event.kind for event in events] == ["relation.recorded"]
+    assert events[0].payload["relation_id"] == relations[0]["relation_id"]
 
 
 def test_committed_memory_expiration_survives_restart_before_publish(tmp_path, monkeypatch):

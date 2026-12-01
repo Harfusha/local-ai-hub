@@ -391,10 +391,6 @@ def test_http_and_mcp_coordination_endpoints(tmp_path: Path) -> None:
             "action": "delete",
             "board_id": "b1",
             "section": "s1",
-            "content": None,
-            "author": "agent",
-            "remote_sections": {},
-            "clock": None,
         },
     )
 

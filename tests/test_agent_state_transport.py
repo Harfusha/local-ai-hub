@@ -314,11 +314,8 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
         action="memory_get",
         record_id="mem-task-1",
         scope="task",
-        scope_id="task-1",
         task_id="task-1",
-        root=str(tmp_path), clone_id="clone-1",
-        worktree_id="worktree-1",
-        branch="branch-1",
+        root=str(tmp_path),
     )
     assert c_res2_get["success"] is True
     memory_get_payload = next(
@@ -326,16 +323,12 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
         if call[0] == "COORD" and call[1] == "memory_get"
     )
     assert {key: memory_get_payload[key] for key in (
-        "record_id", "scope", "scope_id", "task_id",
-        "clone_id", "worktree_id", "branch",
+        "record_id", "scope", "task_id", "root",
     )} == {
         "record_id": "mem-task-1",
         "scope": "task",
-        "scope_id": "task-1",
         "task_id": "task-1",
-        "clone_id": "clone-1",
-        "worktree_id": "worktree-1",
-        "branch": "branch-1",
+        "root": str(tmp_path),
     }
     assert "repository_id" not in memory_get_payload
 
@@ -864,16 +857,21 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
                 action="memory_get",
                 record_id=rich_record.record_id,
                 scope="task",
-                scope_id="task-rich",
                 task_id="task-rich",
                 root=str(repo_one),
-                repository_id=repo_one_id,
-                clone_id="clone-rich",
-                worktree_id="worktree-rich",
-                branch="branch-rich",
             )
-            assert mcp_result["success"] is True
+            assert mcp_result["success"] is True, mcp_result
             assert mcp_result["record"]["value"] == "rich-task"
+            mcp_other_root = mcp_server.local_ai_coord(
+                action="memory_get",
+                record_id=rich_record.record_id,
+                scope="task",
+                task_id="task-rich",
+                root=str(repo_two),
+            )
+            assert mcp_other_root["success"] is False
+            assert mcp_other_root["status_code"] == 404
+            assert "record" not in mcp_other_root
             mcp_ambiguous = mcp_server.local_ai_coord(
                 action="memory_get",
                 record_id=rich_record.record_id,
@@ -881,8 +879,8 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
                 session_id="session-one",
             )
             assert mcp_ambiguous["success"] is False
-            # Mixed identities without a root reject before record lookup.
-            assert "root" in mcp_ambiguous["error"].lower()
+            assert mcp_ambiguous["status_code"] == 400
+            assert "scope is required with memory identity fields" in mcp_ambiguous["error"]
         finally:
             mcp_server.CLIENT = previous_mcp_client
             mcp_client.close()
