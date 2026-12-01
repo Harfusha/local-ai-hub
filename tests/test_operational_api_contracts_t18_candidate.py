@@ -36,8 +36,8 @@ def isolated_event_repository(request, tmp_path, monkeypatch):
         monkeypatch.setattr(sys.modules[__name__], "_EVENT_TEST_ROOT", str(root))
 
 
-def _event_task_scope():
-    scope = TaskScopeSnapshot.capture(_EVENT_TEST_ROOT)
+def _event_task_scope(root=None):
+    scope = TaskScopeSnapshot.capture(root or _EVENT_TEST_ROOT)
     return {
         "version": 4,
         "project_id": scope.project_id,
@@ -1061,15 +1061,18 @@ def test_agent_state_detail_reports_degraded_status_on_dependency_timeout(monkey
     assert responses[0][1]["status"] == "degraded"
 
 
-def test_agent_state_detail_includes_contract_counts(monkeypatch):
+def test_agent_state_detail_includes_contract_counts(monkeypatch, tmp_path):
+    root = str(tmp_path)
     candidate_calls = []
     incident_roots = []
+    task_scope = _event_task_scope(root)
+    incident_key = http_server._incident_scope_key("repository", root)
 
     def list_incidents(*, root):
         incident_roots.append(root)
         return [
-            SimpleNamespace(repository_key=http_server._incident_scope_key("repository", root)),
-            SimpleNamespace(repository_key=http_server._incident_scope_key("repository", root)),
+            SimpleNamespace(repository_key=incident_key),
+            SimpleNamespace(repository_key=incident_key),
         ]
 
     monkeypatch.setattr(
@@ -1084,10 +1087,10 @@ def test_agent_state_detail_includes_contract_counts(monkeypatch):
                 list_tasks=lambda: [SimpleNamespace(
                     task_id="t1",
                     status=http_server.TaskStatus.ACTIVE,
-                    context=SimpleNamespace(repository_id=_EVENT_TEST_ROOT, session_id="owner"),
+                    context=SimpleNamespace(repository_id=root, session_id="owner"),
                     checkpoint=SimpleNamespace(
                         state_data={
-                            "_agent_task_scope": _event_task_scope()
+                            "_agent_task_scope": task_scope
                         }
                     ),
                 )]
@@ -1099,7 +1102,7 @@ def test_agent_state_detail_includes_contract_counts(monkeypatch):
     handler = object.__new__(http_server.Handler)
     handler.path = "/api/status?detail=agent_state"
     handler.command = "GET"
-    handler._authorization_root = _EVENT_TEST_ROOT
+    handler._authorization_root = root
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
     responses = []
@@ -1110,13 +1113,13 @@ def test_agent_state_detail_includes_contract_counts(monkeypatch):
     assert len(responses) == 1
     status, payload = responses[0]
     assert status == 200
-    assert payload["success"] is True
+    assert payload["success"] is True, payload
     assert payload["enabled"] is True
     assert payload["active_tasks"] == ["t1"]
     assert payload["tasks_count"] == 1
     assert payload["incidents_count"] == 2
     assert payload["candidates_count"] == 0
-    assert incident_roots == [_EVENT_TEST_ROOT]
+    assert incident_roots == [root]
     assert candidate_calls == []
 
 
