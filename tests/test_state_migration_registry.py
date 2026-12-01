@@ -301,15 +301,17 @@ def _laya_pre_runtime_metadata() -> dict[str, object]:
 
 
 def _create_telemetry_database(state: Path, *, legacy: bool = True, bad_schema: bool = False) -> Path:
+    from local_ai_hub.telemetry import TelemetryStore
+
     database = state / "telemetry.sqlite3"
-    with closing(sqlite3.connect(database)) as con:
-        if bad_schema:
+    if bad_schema:
+        with closing(sqlite3.connect(database)) as con:
             con.execute("CREATE TABLE snapshots (id INTEGER PRIMARY KEY, metrics_json TEXT NOT NULL)")
-            return database
-        con.execute(
-            "CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, "
-            "name TEXT NOT NULL, metrics_json TEXT NOT NULL)"
-        )
+        return database
+    TelemetryStore(state).close()
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("ALTER TABLE events DROP COLUMN queue_wait_measured")
+        con.execute("ALTER TABLE events DROP COLUMN service_measured")
         metadata = _laya_pre_runtime_metadata()
         if not legacy:
             metadata.update({
@@ -382,7 +384,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 21
+    assert CURRENT_STATE_VERSION == 22
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
@@ -1304,10 +1306,10 @@ def test_update_normalizes_legacy_external_index_status_once(tmp_path: Path):
         con.commit()
     write_state_version(state, version=20)
 
-    result = run_state_migrations(state)
+    result = run_state_migrations(state, target_version=21)
     assert result["status"] == "migrated"
     assert result["version"] == 21
-    assert run_state_migrations(state)["status"] == "current"
+    assert run_state_migrations(state, target_version=21)["status"] == "current"
     with closing(sqlite3.connect(database)) as con:
         rows = con.execute(
             "SELECT root, status, revision_hash, updated_at, error, retry_count FROM external_index_state ORDER BY root"
@@ -1318,6 +1320,42 @@ def test_update_normalizes_legacy_external_index_status_once(tmp_path: Path):
     ]
     with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
         assert con.execute("SELECT status FROM external_index_state WHERE root='old'").fetchone() == ("skipped",)
+
+
+def test_update_preserves_telemetry_timing_measurement_coverage(tmp_path: Path):
+    from local_ai_hub.telemetry import TelemetryStore
+
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state, target_version=21)
+    store = TelemetryStore(state)
+    store.record_http(action="/api/search", queue_wait_ms=0, service_ms=9)
+    store.record_http(action="/api/rag/search", queue_wait_ms=4, service_ms=0)
+    assert store.flush(5)
+    store.close()
+
+    database = state / "telemetry.sqlite3"
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("ALTER TABLE events DROP COLUMN queue_wait_measured")
+        con.execute("ALTER TABLE events DROP COLUMN service_measured")
+    with pytest.raises(RuntimeError, match="telemetry schema is unsupported"):
+        TelemetryStore(state)
+
+    result = run_state_migrations(state, target_version=22)
+    assert read_state_version(state) == 22
+    assert run_state_migrations(state, target_version=22)["status"] == "current"
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute(
+            "SELECT queue_wait_ms, service_ms, queue_wait_measured, service_measured "
+            "FROM events WHERE event_type='http' ORDER BY id"
+        ).fetchall() == [(0.0, 9.0, 0, 1), (4.0, 0.0, 1, 0)]
+    with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
+        assert con.execute(
+            "SELECT queue_wait_ms, service_ms FROM events WHERE event_type='http' ORDER BY id"
+        ).fetchall() == [(0.0, 9.0), (4.0, 0.0)]
+        assert {row[1] for row in con.execute("PRAGMA table_info(events)")}.isdisjoint({
+            "queue_wait_measured", "service_measured",
+        })
 
 
 def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):

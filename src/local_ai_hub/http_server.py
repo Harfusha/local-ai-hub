@@ -1248,18 +1248,13 @@ def _response_phase_latency(data: Any) -> dict[str, float]:
         try:
             measured = float(raw)
             return measured if math.isfinite(measured) and measured >= 0 else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
-    result = {
-        name: value(name) or 0.0
-        for name in ("queue_wait_ms", "service_ms")
-    }
-    result.update({
+    return {
         name: measured
-        for name in ("db_wait_ms", "exec_ms", "serialization_ms")
+        for name in ("queue_wait_ms", "service_ms", "db_wait_ms", "exec_ms", "serialization_ms")
         if (measured := value(name)) is not None
-    })
-    return result
+    }
 
 
 def _log_http_failure(

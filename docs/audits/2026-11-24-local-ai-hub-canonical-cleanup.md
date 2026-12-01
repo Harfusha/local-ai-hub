@@ -422,4 +422,15 @@ tracks `plan_e2840d6c5f47/task_canonical_cleanup`.
 | OpenCode workspace | Removed the private launcher's automatic copyback and its Windows replacement machinery. Patch export uses a host-owned Git baseline and waits for an empty Job. Windows tests cover export, preservation when the source changes, and checkout isolation. OpenCode 2.2.5 exercised a real MCP tool call through the managed relay against a fixture backend after the broker's metadata contract was aligned. The public launcher remains gated. |
 | Generated artifacts | Provider docs check passed for 59 files. The API inventory check matched 677 rows and the surface audit passed. |
 
-Final integration, package checks and live provider acceptance remain open.
+Integrated revision `9f6096cb` includes the then-current master
+`3c7958b8`. A focused integration run passed 259 tests with one Windows
+directory-symlink skip. It covered migrations, provider surfaces, RAG, memory
+binding and the real OpenCode fixture. Sdist and wheel contents were checked.
+The sdist carries the offline migration tools and the wheel carries the
+canonical runtime. Full release and live provider acceptance remain open.
+
+The HTTP latency path previously stored both a missing phase and a measured
+zero as zero. The update migration 21→22 preserves the raw durations, marks
+positive historical samples as measured and keeps ambiguous historical zeros
+unknown. Current HTTP events record phase measurement coverage explicitly,
+including measured zero.

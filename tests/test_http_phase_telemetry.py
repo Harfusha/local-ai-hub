@@ -5,17 +5,11 @@ from local_ai_hub.token_accounting import finalize_tool_accounting
 
 
 def test_response_phase_latency_reads_only_nonnegative_latency_metadata():
-    assert _response_phase_latency({"latency": {"queue_wait_ms": 12.5, "service_ms": -1}}) == {
-        "queue_wait_ms": 12.5,
-        "service_ms": 0.0,
-    }
+    assert _response_phase_latency({"latency": {"queue_wait_ms": 0, "service_ms": -1}}) == {"queue_wait_ms": 0.0}
 
 
 def test_response_phase_latency_ignores_malformed_metadata():
-    assert _response_phase_latency({"latency": "not-an-object"}) == {
-        "queue_wait_ms": 0.0,
-        "service_ms": 0.0,
-    }
+    assert _response_phase_latency({"latency": "not-an-object"}) == {}
 
 
 def test_terminal_client_result_is_not_stored_as_recovery_failure():

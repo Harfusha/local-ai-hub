@@ -1847,6 +1847,67 @@ def _state_schema_v21(state: Path) -> bool:
         return False
 
 
+_TELEMETRY_TIMING_COLUMNS = (
+    ("queue_wait_ms", "queue_wait_measured"),
+    ("service_ms", "service_measured"),
+)
+
+
+def _telemetry_timing_database(state: Path) -> Path | None:
+    database = state / "telemetry.sqlite3"
+    if _is_link(database) or (database.exists() and not database.is_file()):
+        raise RuntimeError("telemetry path is not a regular database file")
+    if database.exists():
+        return database
+    if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm")):
+        raise RuntimeError("telemetry sidecar exists without its database")
+    return None
+
+
+def _telemetry_timing_columns(con: sqlite3.Connection) -> dict[str, tuple[str, int, str | None]]:
+    return {str(row[1]): (str(row[2]), int(row[3]), row[4]) for row in con.execute("PRAGMA table_info(events)")}
+
+
+def _migrate_telemetry_timing_21_to_22(state: Path) -> None:
+    database = _telemetry_timing_database(state)
+    if database is None:
+        return
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        columns = _telemetry_timing_columns(con)
+        if any(columns.get(value) != ("REAL", 1, "0") for value, _ in _TELEMETRY_TIMING_COLUMNS):
+            raise RuntimeError("unsupported telemetry timing schema for state 21->22 migration")
+        if any(flag in columns for _, flag in _TELEMETRY_TIMING_COLUMNS):
+            if all(columns.get(flag) == ("INTEGER", 1, "0") for _, flag in _TELEMETRY_TIMING_COLUMNS):
+                return
+            raise RuntimeError("incomplete telemetry timing coverage columns")
+        for value, flag in _TELEMETRY_TIMING_COLUMNS:
+            con.execute(f"ALTER TABLE events ADD COLUMN {flag} INTEGER NOT NULL DEFAULT 0 CHECK({flag} IN (0,1))")
+            # A positive old value establishes a measurement. A zero is ambiguous.
+            con.execute(
+                f"UPDATE events SET {flag}=1 "
+                f"WHERE typeof({value}) IN ('integer','real') AND {value}>0 AND {value}<1e999"
+            )
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("telemetry timing migration failed database integrity check")
+
+
+def _state_schema_v22(state: Path) -> bool:
+    try:
+        if not _state_schema_v21(state):
+            return False
+        database = _telemetry_timing_database(state)
+        if database is None:
+            return True
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=15.0)) as con:
+            columns = _telemetry_timing_columns(con)
+            return all(columns.get(value) == ("REAL", 1, "0") and columns.get(flag) == ("INTEGER", 1, "0")
+                       for value, flag in _TELEMETRY_TIMING_COLUMNS)
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
+
+
 def _migrate_preprocess_schema_13_to_14(state: Path) -> None:
     database = state / "preprocess.sqlite3"
     if not database.exists():
@@ -2498,6 +2559,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(18, 19, _migrate_blackboard_json_18_to_19, _state_schema_v19),
     StateMigration(19, 20, _migrate_preprocess_phase_19_to_20_checked, _state_schema_v20),
     StateMigration(20, 21, _migrate_preprocess_external_status_20_to_21, _state_schema_v21),
+    StateMigration(21, 22, _migrate_telemetry_timing_21_to_22, _state_schema_v22),
 )
 
 
