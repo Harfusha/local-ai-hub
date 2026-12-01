@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import site
 import sys
 import sysconfig
@@ -309,33 +310,57 @@ def run_smoke() -> dict[str, Any]:
     })
     provenance["planner_schema"] = "passed"
 
-    with tempfile.TemporaryDirectory(prefix="local-ai-hub-wheel-smoke-") as raw_temp:
-        temp_dir = Path(raw_temp).resolve()
-        app: LocalAIApp | None = None
-        server = None
-        server_thread: threading.Thread | None = None
+    temp_dir = Path(tempfile.mkdtemp(prefix="local-ai-hub-wheel-smoke-")).resolve()
+    app: LocalAIApp | None = None
+    app_construction_started = False
+    server = None
+    server_thread: threading.Thread | None = None
+    run_error: BaseException | None = None
+    try:
+        server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+        config_path = _write_smoke_config(temp_dir, port=int(server.server_address[1]))
+        app_construction_started = True
+        app = LocalAIApp(str(config_path))
+        http_server.APP = app
+        server_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        server_thread.start()
+        roundtrip = asyncio.run(_stdio_roundtrip(config_path, cwd=temp_dir, timeout=24.0))
+        provenance.update({"smoke": "passed", "mcp": roundtrip})
+        return provenance
+    except BaseException as exc:
+        run_error = exc
+        raise
+    finally:
+        cleanup_errors: list[Exception] = []
         try:
-            server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
-            config_path = _write_smoke_config(temp_dir, port=int(server.server_address[1]))
-            app = LocalAIApp(str(config_path))
-            http_server.APP = app
-            server_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
-            server_thread.start()
-            roundtrip = asyncio.run(_stdio_roundtrip(config_path, cwd=temp_dir, timeout=24.0))
-            provenance.update({"smoke": "passed", "mcp": roundtrip})
-            return provenance
-        finally:
             if server is not None:
-                try:
-                    _shutdown_http_server(server, server_thread)
-                except Exception:
-                    http_server.APP = None
-                    if app is not None:
-                        app.close()
-                    raise
+                _shutdown_http_server(server, server_thread)
+        except Exception as exc:
+            cleanup_errors.append(exc)
+        finally:
             http_server.APP = None
             if app is not None:
-                app.close()
+                try:
+                    if not app.close(timeout=20.0):
+                        report = app.close_report
+                        raise SmokeError(
+                            f"Hub shutdown unconfirmed (pending={report['pending']}, failed={report['failed']})"
+                        )
+                except Exception as exc:
+                    cleanup_errors.append(exc)
+            elif app_construction_started:
+                # The constructor can open state files before returning an app.
+                cleanup_errors.append(SmokeError("Hub construction did not finish"))
+
+        if not cleanup_errors:
+            try:
+                shutil.rmtree(temp_dir)
+            except OSError as exc:
+                cleanup_errors.append(exc)
+        if cleanup_errors:
+            errors = ([run_error] if run_error is not None else []) + cleanup_errors
+            details = ". ".join(f"{type(error).__name__}: {error}" for error in errors)
+            raise SmokeError(f"isolated smoke state retained at {temp_dir}. {details}") from errors[0]
 
 
 def main() -> int:

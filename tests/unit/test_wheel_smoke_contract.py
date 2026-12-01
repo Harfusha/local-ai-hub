@@ -4,6 +4,7 @@ import asyncio
 import builtins
 from contextlib import asynccontextmanager
 import json
+import logging
 from pathlib import Path
 import sys
 import threading
@@ -251,6 +252,73 @@ def test_http_shutdown_timeout_is_bounded_reported_and_socket_closed() -> None:
     assert shutdown_started.is_set()
     assert server.closed is True
     assert not serving_thread.is_alive()
+
+
+@pytest.mark.parametrize("failure", [None, "app", "constructor", "roundtrip-and-server"])
+def test_smoke_removes_state_only_after_confirmed_shutdown(monkeypatch, tmp_path, failure):
+    from local_ai_hub import app as app_module, http_server
+
+    owned_dirs = []
+    handlers = []
+
+    class SmokeApp:
+        close_report = {"pending": ["logging"], "failed": []}
+
+        def __init__(self, config_path):
+            owned_dir = Path(config_path).parent
+            owned_dirs.append(owned_dir)
+            log_path = owned_dir / "state" / "logs" / "hub.log"
+            log_path.parent.mkdir(parents=True)
+            handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
+            if failure == "constructor":
+                raise RuntimeError("app construction failed after opening logs")
+
+        def close(self, timeout=5.0):
+            assert owned_dirs[0].is_dir()
+            if failure == "app":
+                return False
+            handlers[0].close()
+            return True
+
+    async def roundtrip(*_args, **_kwargs):
+        if failure == "roundtrip-and-server":
+            raise RuntimeError("MCP roundtrip failed")
+        return {"status_success": True}
+
+    monkeypatch.setattr(wheel_smoke, "_verify_installed_package", lambda: {})
+    monkeypatch.setattr(wheel_smoke, "_stdio_roundtrip", roundtrip)
+    monkeypatch.setattr(wheel_smoke.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(app_module, "LocalAIApp", SmokeApp)
+    monkeypatch.setattr(http_server, "APP", None)
+    if failure == "roundtrip-and-server":
+        shutdown = wheel_smoke._shutdown_http_server
+
+        def shutdown_then_fail(*args, **kwargs):
+            shutdown(*args, **kwargs)
+            raise RuntimeError("HTTP cleanup failed")
+
+        monkeypatch.setattr(wheel_smoke, "_shutdown_http_server", shutdown_then_fail)
+
+    try:
+        if failure is None:
+            assert wheel_smoke.run_smoke()["smoke"] == "passed"
+            assert not owned_dirs[0].exists()
+        else:
+            with pytest.raises(wheel_smoke.SmokeError) as error:
+                wheel_smoke.run_smoke()
+            message = str(error.value)
+            assert "state retained at" in message and str(owned_dirs[0]) in message
+            assert owned_dirs[0].is_dir()
+            if failure == "app":
+                assert "shutdown unconfirmed" in message and "logging" in message
+            elif failure == "constructor":
+                assert "app construction failed after opening logs" in message
+            else:
+                assert "MCP roundtrip failed" in message and "HTTP cleanup failed" in message
+        assert http_server.APP is None
+    finally:
+        for handler in handlers:
+            handler.close()
 
 
 def test_cli_reports_actual_smoke_failure_as_machine_readable_nonzero(monkeypatch, capsys) -> None:
