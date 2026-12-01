@@ -25,6 +25,7 @@ from local_ai_hub.process_utils import (
     terminate_owned_process,
 )
 from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.startup_timing import startup_wait_seconds
 
 ROOT_CONFIG = ROOT / "config.toml"
 CFG = load_config(os.environ.get("LOCAL_AI_CONFIG") or (str(ROOT_CONFIG) if ROOT_CONFIG.is_file() else None))
@@ -332,15 +333,17 @@ def native_stop() -> dict[str, object]:
     elif sys.platform == "darwin":
         dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
         if not dest.is_file():
-            manager.update(backend="launchctl", supported=False, reason="managed_launch_agent_not_installed")
+            manager.update(backend="launchctl", supported=False, success=True, reason="managed_launch_agent_not_installed")
         else:
             result = run(["launchctl", "bootout", f"gui/{os.getuid()}", str(dest)])
             manager.update(_service_manager_stop_result("launchctl", result.returncode))
     else:
         systemctl = shutil.which("systemctl")
         dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
-        if not systemctl or not dest.is_file():
-            manager.update(backend="systemctl", supported=False, reason="managed_user_unit_not_installed")
+        if not dest.is_file():
+            manager.update(backend="systemctl", supported=False, success=True, reason="managed_user_unit_not_installed")
+        elif not systemctl:
+            manager.update(_service_manager_stop_result("systemctl", 127))
         else:
             result = run([systemctl, "--user", "stop", "local-ai-hub.service"])
             manager.update(_service_manager_stop_result("systemctl", result.returncode))
@@ -414,12 +417,7 @@ def native_start() -> None:
 
 
 def _startup_wait_seconds() -> float:
-    """Allow the supervisor's cold-start grace plus time for readiness checks."""
-    try:
-        grace = float(CFG.get("headless", {}).get("startup_grace_seconds", 120.0))
-    except (TypeError, ValueError, OverflowError):
-        grace = 120.0
-    return min(330.0, max(12.0, grace + 30.0))
+    return startup_wait_seconds(CFG)
 
 
 def wait_for_hub(timeout: float | None = None) -> bool:
@@ -465,7 +463,7 @@ def install_windows() -> str:
         def psq(value: object) -> str:
             return "'" + str(value).replace("'", "''") + "'"
         script = "; ".join([
-            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(str(script_path))} -WorkingDirectory {psq(str(ROOT))}",
+            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(subprocess.list2cmdline([str(script_path)]))} -WorkingDirectory {psq(str(ROOT))}",
             "$t=New-ScheduledTaskTrigger -AtLogOn",
             "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable",
             f"Register-ScheduledTask -TaskName {psq(task)} -Action $a -Trigger $t -Settings $s -Force | Out-Null",

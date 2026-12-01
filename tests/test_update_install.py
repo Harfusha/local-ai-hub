@@ -427,6 +427,55 @@ def test_update_lock_blocks_other_operations(tmp_path):
     assert attempted == [True]
 
 
+@pytest.mark.parametrize("payload_directory", ["desktop", "browser_bridge"])
+def test_update_rejects_state_inside_optional_payload_before_stopping(tmp_path, monkeypatch, payload_directory):
+    install, source = tmp_path / "install", tmp_path / "source"
+    layout(install, "8.2.0")
+    state = install / payload_directory / "state"
+    state.mkdir(parents=True)
+    record = state / "user-record.json"
+    record.write_bytes(b'{"preserve":true}')
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *args: pytest.fail("overlap must be rejected first"))
+    monkeypatch.setattr(update_install, "_activate", lambda *args: pytest.fail("state must not be swapped or deleted"))
+
+    with pytest.raises(ValueError, match="state overlaps the install payload"):
+        update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.1", "8.2.0")
+    assert record.read_bytes() == b'{"preserve":true}'
+
+
+@pytest.mark.parametrize("grace,expected_timeout", [(120, 160.0), (180, 220.0), (999, 340.0)])
+@pytest.mark.parametrize("ready", [True, False])
+def test_activation_allows_configured_cold_start_and_closes_client(tmp_path, monkeypatch, grace, expected_timeout, ready):
+    config = {"headless": {"startup_grace_seconds": grace}, "server": {"port": 29876}}
+    calls, closed = [], []
+    monkeypatch.setattr(update_install, "load_config", lambda *args, **kwargs: config)
+    monkeypatch.setattr(update_install, "_wait_for_rebind", lambda *args, **kwargs: None)
+    monkeypatch.setattr(update_install, "run", lambda cmd, **kwargs: calls.append((cmd, kwargs)))
+
+    class Client:
+        def __init__(self, *, config_path, auto_start):
+            assert config_path == str(tmp_path / "config.toml")
+            assert auto_start is False
+
+        def get(self, path, **kwargs):
+            assert path == "/ready"
+            return {"ready": ready, "version": "8.2.1"}
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(update_install, "HubClient", Client)
+    if ready:
+        update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
+    else:
+        with pytest.raises(RuntimeError, match="did not report readiness"):
+            update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
+    assert calls[0][1]["timeout"] == expected_timeout
+    assert calls[0][1]["env"]["LOCAL_AI_CONFIG"] == str(tmp_path / "config.toml")
+    assert closed == [True]
+
+
 @pytest.mark.parametrize(
     ("service_success", "headless", "desktop_error"),
     [(True, False, None), (True, True, None), (False, False, None), (True, False, "release unavailable")],

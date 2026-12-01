@@ -22,6 +22,7 @@ from local_ai_hub.client import HubClient  # noqa: E402
 from local_ai_hub.config import load_config  # noqa: E402
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from local_ai_hub.state_lifecycle import read_state_version  # noqa: E402
+from local_ai_hub.startup_timing import startup_wait_seconds  # noqa: E402
 from tools.auto_update import installed_version, managed_target  # noqa: E402
 from tools.prepare_release import version_parts  # noqa: E402
 from tools.setup import run, venv_python, verify_source_revision  # noqa: E402
@@ -90,15 +91,19 @@ def _wait_for_rebind(port: int, *, reuse_address: bool, timeout: float = 65.0) -
 
 def start_service(install: Path, python: Path, version: str, *, restoring: bool = False) -> None:
     config = install / "config.toml"
+    active_config = load_config(config, probe_hardware=False)
     if os.name == "posix":
         # An older listener may leave TIME_WAIT sockets that disallow rebinding.
         # When restoring, assume the previous runtime also needs an exclusive bind.
-        port = int(load_config(config, probe_hardware=False)["server"]["port"])
+        port = int(active_config["server"]["port"])
         _wait_for_rebind(port, reuse_address=not restoring)
-    run([str(python), str(install / "tools/service.py"), "start"], timeout=75,
+    run([str(python), str(install / "tools/service.py"), "start"], timeout=startup_wait_seconds(active_config) + 10.0,
         env={**os.environ, "LOCAL_AI_CONFIG": str(config)})
     client = HubClient(config_path=str(config), auto_start=False)
-    ready = client.get("/ready", timeout=5, requires_heavy_work=False)
+    try:
+        ready = client.get("/ready", timeout=5, requires_heavy_work=False)
+    finally:
+        client.close()
     if ready.get("ready") is not True or ready.get("version") != version:
         raise RuntimeError(f"service did not report readiness at version {version}: {ready}")
 
@@ -109,7 +114,9 @@ def install_candidate(source: Path, install: Path, state: Path, wheel: Path, ver
             raise ValueError("installation changed while preparing the update or candidate is not newer")
         if configured_state(install) != state:
             raise ValueError("configured state target changed while preparing the update")
-        payload = [install / name for name in (*PAYLOAD_FILES, "src", "skills", "tools", "plugins", ".venv", "config.toml")]
+        payload = [install / name for name in (
+            *PAYLOAD_FILES, "src", "skills", "tools", "plugins", "desktop", "browser_bridge", ".venv", "config.toml",
+        )]
         recovery = update_recovery_path(install)
         if install.is_relative_to(state) or any(
             state.is_relative_to(path) or path.is_relative_to(state) for path in (*payload, recovery)

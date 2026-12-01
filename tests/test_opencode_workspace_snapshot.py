@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -128,6 +130,7 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
     session.state = "created"
     session.processes = []
     session.process_exit_codes = {}
+    session.workspace_owner_pid = 11
     session.job_handle = 11
     session.workspace_snapshot = None
     session.workspace_finalized = False
@@ -144,6 +147,7 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
         session.export_workspace_patch()
     session.processes = []
     session.state = "exited"
+    session.process_exit_codes = {11: 0}
 
     def failed_save(_patch):
         raise OSError("disk unavailable")
@@ -156,3 +160,31 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
     assert b"value = 2" in session.export_workspace_patch(saved.append)
     assert len(saved) == 1 and b"value = 2" in saved[0]
     assert session.workspace_finalized
+
+
+@pytest.mark.parametrize("release", [True, False])
+def test_conflict_child_fixture_waits_for_host_release_with_bounded_exit(tmp_path, release):
+    from tests.test_opencode_pipe_windows_e2e import _WORKSPACE_CONFLICT_SCRIPT
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the AppContainer child fixture")
+    child = subprocess.Popen(
+        [node, "-e", _WORKSPACE_CONFLICT_SCRIPT, "10000" if release else "100"],
+        cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        ready = tmp_path / "ready.txt"
+        deadline = time.monotonic() + 5
+        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.read_text(encoding="utf-8") == "ready"
+        assert (tmp_path / "existing.txt").read_text(encoding="utf-8") == "opencode"
+        if release:
+            assert child.poll() is None, "child must remain alive until the host completes its edit"
+            (tmp_path / "release.txt").write_text("source edit complete", encoding="utf-8")
+        assert child.wait(timeout=5) == (0 if release else 124)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)

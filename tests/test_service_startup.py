@@ -35,6 +35,80 @@ def test_denied_scheduler_keeps_user_logon_startup(tmp_path, monkeypatch):
     registry.DeleteValue.assert_called_once()
 
 
+def test_windows_registration_quotes_entrypoint_in_install_path_with_spaces(tmp_path, monkeypatch):
+    from local_ai_hub import config
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location("service_quoted_registration", Path(__file__).parents[1] / "tools/service.py")
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    install = tmp_path / "Local AI Hub"
+    monkeypatch.setattr(service, "ROOT", install)
+    monkeypatch.setattr(service, "PYWIN", install / ".venv/Scripts/pythonw.exe")
+    monkeypatch.setattr(service.shutil, "which", lambda _name: "powershell")
+    monkeypatch.setattr(service, "set_windows_user_startup", lambda _enabled: True)
+    commands = []
+    monkeypatch.setattr(service, "run", lambda cmd, **kwargs: commands.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+
+    assert service.install_windows() == "windows-logon-task"
+    # PowerShell preserves single-quoted string bytes as the native argument
+    # string; it must include the double quotes needed by Python on Windows.
+    entrypoint = str(install / "tools/service_entry.py").replace("'", "''")
+    assert f"-Argument '\"{entrypoint}\"'" in commands[0][-1]
+    assert commands[1] == ["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"]
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("runtime_stopped", [True, False])
+def test_detached_posix_stop_depends_on_verified_process_shutdown(tmp_path, monkeypatch, platform, runtime_stopped):
+    from local_ai_hub import config
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location("service_detached_stop", Path(__file__).parents[1] / "tools/service.py")
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(service.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(service, "run", lambda *args, **kwargs: pytest.fail("no registered service to control"))
+    monkeypatch.setattr(service, "kill_supervisor", lambda: runtime_stopped)
+    monkeypatch.setattr(service, "kill_hub", lambda: True)
+    monkeypatch.setattr(service, "stop_managed_ollama", lambda: True)
+    monkeypatch.setattr(service, "find_listening_pid", lambda _port: None)
+
+    result = service.native_stop()
+
+    assert result["success"] is runtime_stopped
+    assert result["stopped"] is runtime_stopped
+    assert result["service_manager"]["supported"] is False
+    assert result["errors"] == ([] if runtime_stopped else ["supervisor_stop_unverified"])
+    assert service.DISABLED.is_file()
+
+
+def test_registered_linux_service_without_systemctl_does_not_confirm_stop(tmp_path, monkeypatch):
+    from local_ai_hub import config
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location("service_missing_manager", Path(__file__).parents[1] / "tools/service.py")
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    unit = tmp_path / ".config/systemd/user/local-ai-hub.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nRestart=always\n", encoding="utf-8")
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(service.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(service, "kill_supervisor", lambda: True)
+    monkeypatch.setattr(service, "kill_hub", lambda: True)
+    monkeypatch.setattr(service, "stop_managed_ollama", lambda: True)
+    monkeypatch.setattr(service, "find_listening_pid", lambda _port: None)
+
+    result = service.native_stop()
+
+    assert result["success"] is False
+    assert result["service_manager"]["supported"] is True
+    assert result["errors"] == ["systemctl_stop_failed"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows service launcher only")
 def test_wmi_spawn_detached_passes_active_config(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location('test_hub_service_wmi', Path(__file__).parents[1] / 'tools' / 'service.py')

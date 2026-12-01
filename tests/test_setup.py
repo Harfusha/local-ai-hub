@@ -2718,6 +2718,51 @@ def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Pa
         assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
 
 
+def test_setup_state_bootstrap_does_not_require_system_site_packages(tmp_path: Path):
+    source = tmp_path / "clean-source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text('[project]\nversion = "8.2.1"\n', encoding="utf-8")
+    (source / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(source)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(source), "remote", "add", "origin", "https://example.invalid/org/hub.git"],
+        check=True, capture_output=True,
+    )
+    state = tmp_path / "fresh-state"
+    script = """
+import json
+import sys
+from pathlib import Path
+
+sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]) / "src")]
+from tools import setup
+from local_ai_hub.repo_plan.schema_validation import validate_plan_dict
+
+try:
+    validate_plan_dict({})
+except ModuleNotFoundError as exc:
+    assert exc.name == "jsonschema", exc
+else:
+    raise AssertionError("schema validation must require its real dependency")
+
+setup.SOURCE_ROOT = Path(sys.argv[2])
+result = setup.migrate_release_state(Path(sys.argv[3]), config={})
+assert result["project_state_migration"]["status"] == "no_legacy_state", result
+assert result["project_projection_ownership_migration"]["status"] == "no_legacy_state", result
+assert "jsonschema" not in sys.modules
+print(json.dumps(result))
+"""
+    # -I -S models the clean interpreter used by the Windows bootstrap, even
+    # when pytest itself has the full development dependencies installed.
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(ROOT), str(source), str(state)],
+        check=False, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "state_version.json").is_file()
+    assert (source / ".local-ai-hub" / "project.json").is_file()
+
+
 
 def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_path: Path, monkeypatch):
     source = tmp_path / "source"
