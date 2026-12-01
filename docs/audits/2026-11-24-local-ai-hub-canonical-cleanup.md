@@ -538,3 +538,15 @@ and a reproducible high hardware inventory, daemon generation exposes review
 while stdio registers low and omits it. The native hardware probe took 6.95
 seconds on this Windows host. The fix must keep stdio independent of daemon
 startup while using a consistent effective profile.
+
+## 2026-12-01 OpenCode integration rebase boundary
+
+Merged the upstream verified binding and attempt-fence fixes. The local pipe
+continues to require canonical session IDs. Read-only calls can use session
+metadata without a client instance ID. Task mutation requires both IDs.
+Updated the Windows bridge fixtures to use the bridge's real MCP request
+function. The fixture observes that the workspace owner and bridge share the
+managed session and that both exit when the workspace owner finishes.
+The focused suite passed 200 Python cases and skipped one Windows symlink
+case. The OpenCode JavaScript suite passed 41 cases. Two Windows AppContainer
+checks passed, including a real OpenCode launcher test with a fixture backend.

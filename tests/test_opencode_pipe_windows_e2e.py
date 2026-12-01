@@ -1731,6 +1731,38 @@ function exitOf(child){return new Promise((resolve,reject)=>{
         hub.server_close()
 
 
+_BRIDGE_MCP_REQUEST = """
+const Module = require('node:module');
+const bridgeMcp = new Module(bridgeFile);
+bridgeMcp.filename = bridgeFile;
+bridgeMcp.paths = module.paths;
+bridgeMcp._compile(fs.readFileSync(bridgeFile, 'utf8'), bridgeFile);
+let messageId = 0;
+async function mcpRequest(method, params) {
+    const reply = await bridgeMcp.exports.forwardMcpMessage(process.env.LOCAL_AI_PIPE_PORT, {
+        jsonrpc: '2.0', id: ++messageId, method, params,
+    });
+    if (reply.error) throw new Error(reply.error.message);
+    return reply.result;
+}
+"""
+
+
+def _stage_mcp_bridge(session, repo_root, node, environment):
+    tools_stage = session.stage / "tools"
+    tools_stage.mkdir(parents=True)
+    bridge = session.stage / "opencode_pipe_client.cjs"
+    bridge_mcp = tools_stage / "opencode_pipe_mcp.cjs"
+    shutil.copy2(repo_root / "tools" / bridge.name, bridge)
+    shutil.copy2(repo_root / "tools" / bridge_mcp.name, bridge_mcp)
+    loader = (
+        "const fs=require('node:fs'),Module=require('node:module');"
+        "const file=process.argv[1],bridge=new Module(file);bridge.filename=file;bridge.paths=module.paths;"
+        "bridge._compile(fs.readFileSync(file,'utf8'),file);bridge.exports.runCli();"
+    )
+    return bridge_mcp, session.launch_bridge(node, ["-e", loader, str(bridge)], environment)
+
+
 def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -1834,11 +1866,6 @@ def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch
             node = shutil.which("node")
             assert node
             repo_root = Path(__file__).resolve().parents[1]
-            bridge_copy = stage / "opencode_pipe_client.cjs"
-            tools_stage = stage / "tools"
-            tools_stage.mkdir(parents=True)
-            shutil.copy2(repo_root / "tools" / "opencode_pipe_client.cjs", bridge_copy)
-            shutil.copy2(repo_root / "tools" / "opencode_pipe_mcp.cjs", tools_stage / "opencode_pipe_mcp.cjs")
             plugin_copy = stage / "opencode-hub-plugin.mjs"
             shutil.copy2(repo_root / "plugins" / "opencode" / "local-ai-hub" / "index.js", plugin_copy)
             environment = {
@@ -1848,29 +1875,20 @@ def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch
                 "HOME": str(stage), "USERPROFILE": str(stage), "PATH": os.path.dirname(node),
             }
             os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
-            bridge_loader = (
-                "const fs=require('node:fs'),Module=require('node:module');"
-                "const file=process.argv[1],bridge=new Module(file);bridge.filename=file;bridge.paths=module.paths;"
-                "bridge._compile(fs.readFileSync(file,'utf8'),file);bridge.exports.runCli();"
-            )
-            bridge_pid = session.launch_bridge(node, ["-e", bridge_loader, str(bridge_copy)], environment)
-
+            bridge_mcp, bridge_pid = _stage_mcp_bridge(session, repo_root, node, environment)
             result_path = stage / "mcp-result.json"
             runner = (
                 "const fs=require('node:fs'),{pathToFileURL}=require('node:url');"
-                "const [hubPluginFile,resultFile,stage]=process.argv.slice(1);"
+                "const [hubPluginFile,resultFile,bridgeFile]=process.argv.slice(1);"
                 "const progressFile=resultFile+'.progress';"
                 "const progress=value=>fs.appendFileSync(progressFile,value+'\\n');"
                 "progress('started');"
-                "let mcp; (async()=>{try{"
+                + _BRIDGE_MCP_REQUEST +
+                "(async()=>{try{"
                 "const plugin=await import(pathToFileURL(hubPluginFile));"
-                "const port=process.env.LOCAL_AI_PIPE_PORT;if(!/^[1-9][0-9]{0,4}$/.test(port??'')||Number(port)>65535)throw new Error('managed pipe port was not injected');"
-                "const server={command:[process.execPath,stage+'/tools/opencode_pipe_mcp.cjs',port],cwd:stage,environment:{}};"
-                "mcp=plugin.openMcp(server);"
-                "const call=(name,args)=>mcp.request('tools/call',plugin.opencodeMcpCallParams(name,args,{sessionID:'ses_pipe_e2e'}));"
-                "progress('initialize');const init=await mcp.request('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'pipe-e2e',version:'1'}});"
-                "mcp.notify('notifications/initialized');"
-                "progress('list');const list=await mcp.request('tools/list',{});"
+                "const call=(name,args)=>mcpRequest('tools/call',plugin.opencodeMcpCallParams(name,args,{sessionID:'ses_pipe_e2e'}));"
+                "progress('initialize');const init=await mcpRequest('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'pipe-e2e',version:'1'}});"
+                "progress('list');const list=await mcpRequest('tools/list',{});"
                 "if(!list.tools?.some(t=>t.name==='local_ai_status'))throw new Error('status tool missing');"
                 "if(!list.tools?.some(t=>t.name==='local_ai_repo'))throw new Error('repo tool missing');"
                 "if(!list.tools?.some(t=>t.name==='local_ai_goal'))throw new Error('goal tool missing');"
@@ -1883,12 +1901,13 @@ def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch
                 f"const claim=await call('local_ai_goal',{{action:'claim',root:{json.dumps(temp_root)},task_id:'task_pipe_e2e'}});"
                 "if(claim.structuredContent?.attempt_fence?.fencing_token!==7)throw new Error('task fence not verified');"
                 "fs.writeFileSync(resultFile,JSON.stringify({success:true,protocol:init.protocolVersion,status:status.structuredContent,repo:repo.structuredContent,goal:goal.structuredContent,claim:claim.structuredContent,clientInstanceID:plugin.opencodeClientInstanceID}));"
-                "}catch(error){fs.writeFileSync(resultFile,JSON.stringify({success:false,error:error?.stack??String(error)}));process.exitCode=96;}finally{if(mcp)await mcp.stop();}})();"
+                "}catch(error){fs.writeFileSync(resultFile,JSON.stringify({success:false,error:error?.stack??String(error)}));process.exitCode=96;}})();"
             )
             runner_pid = session.launch(
                 # Node's AppContainer ESM realpath checks cannot query C:\\; preserve symlink identity in this harness.
-                node, ["--preserve-symlinks", "-e", runner, str(plugin_copy), str(result_path), str(stage)], environment,
+                node, ["--preserve-symlinks", "-e", runner, str(plugin_copy), str(result_path), str(bridge_mcp)], environment,
             )
+            assert {bridge_pid, runner_pid} == {child.pid for child in session.processes}
             try:
                 runner_exit = session.wait_child(runner_pid, 11_000)
             except TimeoutError as exc:
@@ -1919,7 +1938,8 @@ def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch
                     "search_mode": "lexical",
                 },
             }
-            assert bridge_pid in [child.pid for child in session.processes]
+            assert session.state == "exited"
+            assert session.processes == []
     finally:
         if session is not None:
             session.close()
@@ -2103,10 +2123,6 @@ def test_managed_appcontainer_opencode_mcp_reads_live_hub_status_without_autosta
                 mcp_repo_search_handler=repo_search_handler,
                 io_timeout=10,
             )
-            tools_stage = stage / "tools"
-            tools_stage.mkdir(parents=True)
-            shutil.copy2(repo_root / "tools" / "opencode_pipe_client.cjs", stage / "opencode_pipe_client.cjs")
-            shutil.copy2(repo_root / "tools" / "opencode_pipe_mcp.cjs", tools_stage / "opencode_pipe_mcp.cjs")
             plugin_copy = stage / "opencode-hub-plugin.mjs"
             shutil.copy2(repo_root / "plugins" / "opencode" / "local-ai-hub" / "index.js", plugin_copy)
             environment = {
@@ -2116,33 +2132,24 @@ def test_managed_appcontainer_opencode_mcp_reads_live_hub_status_without_autosta
                 "HOME": str(stage), "USERPROFILE": str(stage), "PATH": os.path.dirname(node),
             }
             os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
-            bridge_loader = (
-                "const fs=require('node:fs'),Module=require('node:module');"
-                "const file=process.argv[1],bridge=new Module(file);bridge.filename=file;bridge.paths=module.paths;"
-                "bridge._compile(fs.readFileSync(file,'utf8'),file);bridge.exports.runCli();"
-            )
-            session.launch_bridge(node, ["-e", bridge_loader, str(stage / "opencode_pipe_client.cjs")], environment)
-
+            bridge_mcp, _ = _stage_mcp_bridge(session, repo_root, node, environment)
             result_path = stage / "live-status-result.json"
             runner = (
                 "const fs=require('node:fs'),{pathToFileURL}=require('node:url');"
-                "const [pluginFile,resultFile,stage]=process.argv.slice(1);let mcp;"
+                "const [pluginFile,resultFile,bridgeFile]=process.argv.slice(1);"
+                + _BRIDGE_MCP_REQUEST +
                 "(async()=>{try{const plugin=await import(pathToFileURL(pluginFile));"
-                "const port=process.env.LOCAL_AI_PIPE_PORT;"
-                "const server={command:[process.execPath,stage+'/tools/opencode_pipe_mcp.cjs',port],cwd:stage,environment:{}};"
-                "mcp=plugin.openMcp(server);"
-                "const init=await mcp.request('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-status-e2e',version:'1'}});"
-                "mcp.notify('notifications/initialized');const list=await mcp.request('tools/list',{});"
+                "const init=await mcpRequest('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-status-e2e',version:'1'}});"
+                "const list=await mcpRequest('tools/list',{});"
                 "if(!list.tools?.some(t=>t.name==='local_ai_status'))throw new Error('status tool missing');"
                 "if(!list.tools?.some(t=>t.name==='local_ai_repo'))throw new Error('repo tool missing');"
-                "const status=await mcp.request('tools/call',plugin.opencodeMcpCallParams('local_ai_status',{detail:'brief'},{sessionID:'ses_live_status'}));"
-                "const repo=await mcp.request('tools/call',plugin.opencodeMcpCallParams('local_ai_repo',{action:'search',query:'handle_hub_mcp_request',limit:3},{sessionID:'ses_live_status'}));"
+                "const status=await mcpRequest('tools/call',plugin.opencodeMcpCallParams('local_ai_status',{detail:'brief'},{sessionID:'ses_live_status'}));"
+                "const repo=await mcpRequest('tools/call',plugin.opencodeMcpCallParams('local_ai_repo',{action:'search',query:'handle_hub_mcp_request',limit:3},{sessionID:'ses_live_status'}));"
                 "fs.writeFileSync(resultFile,JSON.stringify({protocol:init.protocolVersion,status:status.structuredContent,repo:repo.structuredContent,cwd:process.cwd()}));"
-                "}catch(error){fs.writeFileSync(resultFile,JSON.stringify({error:error?.stack??String(error)}));process.exitCode=96;}"
-                "finally{if(mcp)await mcp.stop();}})();"
+                "}catch(error){fs.writeFileSync(resultFile,JSON.stringify({error:error?.stack??String(error)}));process.exitCode=96;}})();"
             )
             runner_pid = session.launch(
-                node, ["--preserve-symlinks", "-e", runner, str(plugin_copy), str(result_path), str(stage)], environment,
+                node, ["--preserve-symlinks", "-e", runner, str(plugin_copy), str(result_path), str(bridge_mcp)], environment,
             )
             assert session.wait_child(runner_pid, 15_000) == 0
             result = json.loads(result_path.read_text(encoding="utf-8"))

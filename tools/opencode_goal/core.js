@@ -13,6 +13,23 @@ export function validateBinding({ taskId, root, criteria }) {
   }
 }
 
+export function requireVerifiedExecution(criteria, execution) {
+  const units = execution?.units
+  const types = ["source_review", "test", "benchmark"]
+  if (execution?.version !== 1 || !units || typeof units !== "object" || Array.isArray(units) ||
+      Object.keys(units).length !== criteria.length || criteria.some(criterion =>
+        !Object.hasOwn(units, criterion) || !types.includes(units[criterion]?.evidence_type))) {
+    throw new Error("automatic goal creation requires verified_execution.version 1 and an explicit evidence_type for each criterion")
+  }
+  return execution
+}
+
+export function hasCurrentTaskScope(task, root) {
+  const scope = task?.checkpoint?.state_data?._agent_task_scope
+  return scope?.version === 4 && scope.repo_root === root &&
+    [scope.project_id, scope.worktree_id, scope.snapshot_id].every(canonical)
+}
+
 export function createGoal({ goal, taskId, root, criteria, maxTurns = 20 }) {
   if (!canonical(goal)) throw new Error("goal is required")
   validateBinding({ taskId, root, criteria })

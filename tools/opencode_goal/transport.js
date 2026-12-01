@@ -1,4 +1,4 @@
-import { validateBinding } from "./core.js"
+import { hasCurrentTaskScope, requireVerifiedExecution, validateBinding } from "./core.js"
 import { createHash, randomUUID } from "node:crypto"
 
 const GOAL_STATE_KEY = "_opencode_goal"
@@ -97,14 +97,18 @@ function transport(options, sessionId = options?.sessionId) {
   const headers = { "Content-Type": "application/json", "X-LocalAI-Agent": actor }
   async function request(path, payload, mutating, requestId) {
     let reader
+    let httpError
     try {
       const response = await fetchImpl(`${endpoint.origin}${path}`, {
         method: "POST", headers: requestId ? { ...headers, "X-LocalAI-Request-ID": requestId } : headers, redirect: "error",
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         body: JSON.stringify(payload),
       })
-      if (!response.ok) return { success: false, status_code: response.status,
-        outcome_unknown: mutating && response.status >= 500, error: "HTTP error" }
+      if (!response.ok) {
+        httpError = { success: false, status_code: response.status,
+          outcome_unknown: mutating && response.status >= 500, error: "HTTP error" }
+        if (response.status !== 409 || !payload.attempt_fence) return httpError
+      }
       reader = response.body?.getReader()
       if (!reader) throw new Error("missing body")
       const chunks = []
@@ -121,9 +125,14 @@ function transport(options, sessionId = options?.sessionId) {
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
       const result = JSON.parse(new TextDecoder().decode(bytes))
       if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("invalid result")
-      return adoptRenewedAttemptFence({ actor, origin: endpoint.origin, clientInstanceID }, payload, result)
+      const fenceContext = { actor, origin: endpoint.origin, clientInstanceID }
+      if (httpError) {
+        if (result.success === false) adoptRenewedAttemptFence(fenceContext, payload, result)
+        return httpError
+      }
+      return adoptRenewedAttemptFence(fenceContext, payload, result)
     } catch {
-      return { success: false, outcome_unknown: mutating, error: "Agent OS request was not confirmed" }
+      return httpError ?? { success: false, outcome_unknown: mutating, error: "Agent OS request was not confirmed" }
     } finally {
       reader?.releaseLock()
     }
@@ -161,8 +170,7 @@ async function readBoundTask(state, sessionId, options, statuses) {
   const actual = task?.contract?.acceptance_criteria
   if (result?.success !== true || task?.task_id !== state.taskId || !statuses.includes(task?.status) ||
       task?.owner !== actor || task?.context?.session_id !== sessionId || task?.contract?.goal !== state.goal ||
-      task?.checkpoint?.state_data?._agent_task_scope?.version !== 2 ||
-      task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
+      !hasCurrentTaskScope(task, state.root) ||
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return {success: false, error: "existing task binding could not be verified"}
   }
@@ -207,8 +215,7 @@ function storedGoalState(state) {
 
 function hasGoalTaskBinding(task, taskId, root, sessionId, actor) {
   return task?.task_id === taskId && task?.owner === actor && task?.repo_root === root &&
-    task?.context?.session_id === sessionId && task?.checkpoint?.state_data?._agent_task_scope?.version === 2 &&
-    task?.checkpoint?.state_data?._agent_task_scope?.repo_root === root &&
+    task?.context?.session_id === sessionId && hasCurrentTaskScope(task, root) &&
     typeof task?.contract?.goal === "string" && Array.isArray(task?.contract?.acceptance_criteria)
 }
 
@@ -314,20 +321,20 @@ export async function saveGoalState(state, sessionId, options) {
 /** Create a task only after the caller has durably recorded its intent. */
 export async function createTask(state, sessionId, options) {
   validateBinding(state)
+  const execution = requireVerifiedExecution(state.criteria, state.verified_execution)
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
   const client = transport(options, sessionId)
   const { request, actor } = client
   const result = await request("/api/agent-state/tasks", {
     action: "create", root: state.root, task_id: state.taskId, session_id: sessionId,
     idempotency_key: `create-${state.taskId}`, context: { session_id: sessionId },
-    contract: { goal: state.goal, acceptance_criteria: state.criteria },
+    contract: { goal: state.goal, acceptance_criteria: state.criteria, slo_profile: { verified_execution: execution } },
   }, true)
   const task = result?.task
   const actual = task?.contract?.acceptance_criteria
   if (result?.success !== true || task?.task_id !== state.taskId || task?.status !== "planned" || task?.owner !== actor ||
       task?.context?.session_id !== sessionId || task?.contract?.goal !== state.goal ||
-      task?.checkpoint?.state_data?._agent_task_scope?.version !== 2 ||
-      task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
+      !hasCurrentTaskScope(task, state.root) ||
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return { success: false, outcome_unknown: true, error: "Agent OS creation outcome is not confirmed" }
   }
@@ -359,8 +366,7 @@ export async function cancelTask(state, sessionId, options) {
   const actual = task?.contract?.acceptance_criteria
   if (result?.success !== true || task?.task_id !== state.taskId || task?.status !== "cancelled" ||
       task?.owner !== actor || task?.context?.session_id !== sessionId || task?.contract?.goal !== state.goal ||
-      task?.repo_root !== state.root || task?.checkpoint?.state_data?._agent_task_scope?.version !== 2 ||
-      task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
+      task?.repo_root !== state.root || !hasCurrentTaskScope(task, state.root) ||
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return { success: false, outcome_unknown: result?.outcome_unknown === true, error: "Agent OS cancellation outcome is not confirmed" }
   }
@@ -403,7 +409,7 @@ export async function completeTask(state, options) {
   const actual = task?.contract?.acceptance_criteria
   if (completed?.success !== true || task?.task_id !== state.taskId || task?.status !== "completed" || task?.owner !== actor ||
       task?.contract?.goal !== state.goal || task?.context?.session_id !== sessionId ||
-      task?.checkpoint?.state_data?._agent_task_scope?.version !== 2 || task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
+      !hasCurrentTaskScope(task, state.root) ||
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return { success: false, outcome_unknown: true, error: "Agent OS completion outcome is not confirmed" }
   }

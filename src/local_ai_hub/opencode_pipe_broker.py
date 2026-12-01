@@ -14,6 +14,8 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from .verified_execution import EXECUTION_KEY, normalize_execution
+
 
 MAX_PIPE_FRAME_BYTES = 65_536
 SESSION_SECRET_BYTES = 32
@@ -63,6 +65,7 @@ MCP_GOAL_TASK_TOOL_SCHEMA = {
                 "type": "array", "minItems": 1, "maxItems": 32,
                 "items": {"type": "string", "minLength": 1, "maxLength": 512},
             },
+            EXECUTION_KEY: {"type": "object", "description": "Explicit version 1 evidence type for each criterion on create."},
             "checkpoint": {"type": "object"},
             "alias": {"type": "string", "minLength": 1, "maxLength": 128},
         },
@@ -83,15 +86,17 @@ def _valid_goal_task_arguments(arguments: Any) -> bool:
         return False
     if action == "create":
         criteria = arguments.get("acceptance_criteria")
-        return (
-            set(arguments) == {"action", "task_id", "goal", "acceptance_criteria"}
-            and isinstance(arguments.get("goal"), str)
-            and bool(arguments["goal"].strip())
-            and len(arguments["goal"]) <= 2048
-            and isinstance(criteria, list)
-            and 1 <= len(criteria) <= 32
-            and all(isinstance(item, str) and item.strip() and len(item) <= 512 for item in criteria)
-        )
+        if (set(arguments) != {"action", "task_id", "goal", "acceptance_criteria", EXECUTION_KEY}
+                or not isinstance(arguments.get("goal"), str)
+                or not arguments["goal"].strip() or len(arguments["goal"]) > 2048
+                or not isinstance(criteria, list) or not 1 <= len(criteria) <= 32
+                or not all(isinstance(item, str) for item in criteria)):
+            return False
+        try:
+            normalize_execution(criteria, arguments[EXECUTION_KEY])
+        except ValueError:
+            return False
+        return True
     if action == "checkpoint":
         checkpoint = arguments.get("checkpoint")
         required = {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}
@@ -134,7 +139,8 @@ def _task_is_bound_to_opencode_session(
         and isinstance(context, dict) and context.get("session_id") == session_id
         and isinstance(contract, dict) and isinstance(contract.get("goal"), str) and bool(contract["goal"])
         and isinstance(criteria, list) and all(isinstance(item, str) for item in criteria)
-        and isinstance(scope, dict) and scope.get("version") == 2 and scope.get("repo_root") == repository_root
+        and isinstance(scope, dict) and scope.get("version") == 4 and scope.get("repo_root") == repository_root
+        and all(isinstance(scope.get(key), str) and scope[key] for key in ("project_id", "worktree_id", "snapshot_id"))
     )
 
 
@@ -164,7 +170,11 @@ def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, reposit
         client.agent = "opencode-local"
         client.max_request_timeout = min(client.max_request_timeout, 30.0)
         if action == "create":
-            contract = {"goal": arguments["goal"], "acceptance_criteria": arguments["acceptance_criteria"]}
+            contract = {
+                "goal": arguments["goal"],
+                "acceptance_criteria": arguments["acceptance_criteria"],
+                "slo_profile": {EXECUTION_KEY: arguments[EXECUTION_KEY]},
+            }
             result = client.coord(
                 action="task_create", root=repository_root, repo_root=repository_root,
                 task_id=task_id, contract=contract,
@@ -717,13 +727,16 @@ def dispatch_managed_mcp_request(
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": "Invalid tool parameters"}}
         opencode_session_id = None
+        client_instance_id = None
         if "_meta" in params:
             metadata = params["_meta"]
             session_id = metadata.get("ai.opencode/sessionID") if isinstance(metadata, dict) else None
-            client_id = metadata.get("ai.opencode/clientInstanceID") if isinstance(metadata, dict) else None
-            if (not isinstance(metadata, dict) or set(metadata) != {"ai.opencode/sessionID", "ai.opencode/clientInstanceID"}
+            client_instance_id = metadata.get("ai.opencode/clientInstanceID") if isinstance(metadata, dict) else None
+            if (not isinstance(metadata, dict) or set(metadata) - {"ai.opencode/sessionID", "ai.opencode/clientInstanceID"}
                     or not isinstance(session_id, str) or _OPENCODE_SESSION_ID.fullmatch(session_id) is None
-                    or not isinstance(client_id, str) or _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(client_id) is None):
+                    or ("ai.opencode/clientInstanceID" in metadata and (
+                        not isinstance(client_instance_id, str)
+                         or _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(client_instance_id) is None))):
                 return {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32602, "message": "Invalid OpenCode session metadata"}}
             opencode_session_id = session_id
@@ -756,7 +769,8 @@ def dispatch_managed_mcp_request(
             if (goal_task_handler is None or not isinstance(repository_root, str)
                     or not _is_local_absolute_windows_path(repository_root)
                     or not isinstance(opencode_session_id, str)
-                    or not _valid_goal_task_arguments(arguments)):
+                    or not _valid_goal_task_arguments(arguments)
+                    or (arguments.get("action") != "get" and client_instance_id is None)):
                 return {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32602, "message": "Invalid or unavailable session-bound task request"}}
             handler = lambda safe: goal_task_handler(safe, opencode_session_id, repository_root)

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { createGoal, pauseGoal, resumeGoal, settleGoal } from "./core.js"
+import { createGoal, hasCurrentTaskScope, pauseGoal, requireVerifiedExecution, resumeGoal, settleGoal } from "./core.js"
 import { cancelTask, completeTask, createTask, getBoundTask, getCancelledTask, getCompletedTask, getGoalStateForSession, runProjectCommand, saveGoalState, validateTransportOptions } from "./transport.js"
 import { openMcp, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
 
@@ -74,6 +74,8 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     if (typeof transport.baseURL !== "string") return local
     const result = await getGoalStateImpl(id, local?.root ?? await sessionRoot(id), transport)
     if (result?.success === true) {
+      if (local?.pendingOperation === "task_checkpoint" && local.outcomeUnknown === true &&
+          (result.state.epoch !== local.epoch || result.state.status !== "PAUSED")) return local
       const recovered = result.checkpoint_missing && local?.status === "BLOCKED" &&
         local.pendingOperation === "task_create" && local.outcomeUnknown === true &&
         local.taskId === result.state.taskId && local.root === result.state.root &&
@@ -94,7 +96,9 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       return writeLocal(id, state)
     }
     if (result?.not_found === true) return writeLocal(id, state)
-    throw new Error(result?.error ?? "Agent OS goal checkpoint was not confirmed")
+    throw Object.assign(new Error(result?.error ?? "Agent OS goal checkpoint was not confirmed"), {
+      outcomeUnknown: result?.outcome_unknown === true,
+    })
   }
   const promptText = (state) => `Continue the goal: ${state.goal}\nTask ID: ${state.taskId}\nAcceptance criteria:\n${state.criteria.map((c) => `- ${c}`).join("\n")}\nUse goal_verify with a configured verification alias to obtain authentic Agent OS receipts; do not claim completion without evidence.`
   const isExactTaskBinding = (state, id, result, status) => {
@@ -103,8 +107,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     return result?.success === true && task?.task_id === state.taskId && task?.status === status &&
       task?.owner === (transport.actor ?? "opencode-local") && task?.repo_root === state.root &&
       task?.context?.session_id === id && task?.contract?.goal === state.goal &&
-      task?.checkpoint?.state_data?._agent_task_scope?.version === 2 &&
-      task?.checkpoint?.state_data?._agent_task_scope?.repo_root === state.root &&
+      hasCurrentTaskScope(task, state.root) &&
       Array.isArray(criteria) && criteria.length === state.criteria.length &&
       criteria.every((item, index) => item === state.criteria[index])
   }
@@ -161,6 +164,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       const root = await sessionRoot(id)
       const needsTask = spec?.taskId === undefined
       state = { ...createGoal({ ...spec, taskId: needsTask ? taskIdForSession(id) : spec.taskId, root }), epoch: randomUUID() }
+      if (needsTask) state.verified_execution = requireVerifiedExecution(state.criteria, spec?.verified_execution)
       if (flight.controller.signal.aborted) return await read(id)
       if (needsTask) {
         state = { ...state, status: "BLOCKED", outcomeUnknown: true, pendingOperation: "task_create", reason: "task creation pending; inspect Agent OS before retrying" }
@@ -213,7 +217,8 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
   async function pause(id, { sessionInterrupted = false } = {}) {
     const initial = await read(id)
     if (!initial) throw new Error("no goal for this session")
-    if (["DONE", "FAILED", "PAUSED", "CANCELLED"].includes(initial.status)) return initial
+    if (["DONE", "FAILED", "PAUSED", "CANCELLED"].includes(initial.status) ||
+        (initial.pendingOperation === "task_checkpoint" && initial.outcomeUnknown === true)) return initial
     const flight = inFlight.get(id)
     const uncertain = flight?.mutating === true || flight?.prompting === true
     let interrupted = sessionInterrupted
@@ -240,8 +245,16 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       if (!state) throw new Error("no goal for this session")
       if (["DONE", "FAILED", "PAUSED", "CANCELLED"].includes(state.status)) return state
       const paused = { ...pauseGoal(state), epoch: randomUUID(), ...(uncertain ? { outcomeUnknown: true, reason: "request outcome is unknown; inspect the session and Agent OS before retrying" } : {}) }
-      await write(id, paused)
-      return paused
+      try {
+        await write(id, paused)
+        return paused
+      } catch (error) {
+        if (error?.outcomeUnknown !== true) throw error
+        const blocked = { ...paused, status: "BLOCKED", outcomeUnknown: true, pendingOperation: "task_checkpoint",
+          reason: "pause checkpoint outcome is unknown; inspect Agent OS before resuming" }
+        await writeLocal(id, blocked)
+        return blocked
+      }
     })
   }
   async function cancel(id) {
@@ -326,8 +339,8 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     try {
       let state = await read(id)
       if (!state) throw new Error("no goal for this session")
-      if (state.status === "CANCELLED") return state
-      if (state.status === "CONTINUE") return state
+      if (state.status === "CANCELLED" || state.status === "CONTINUE" ||
+          (state.pendingOperation === "task_checkpoint" && state.outcomeUnknown === true)) return state
       if (await sessionRoot(id) !== state.root) throw new Error("session directory no longer matches the goal")
       const pendingVerification = state.verification
       if (["BLOCKED", "PAUSED"].includes(state.status) && state.outcomeUnknown === true && !state.pendingOperation &&
@@ -692,7 +705,7 @@ export default {
     }
     await ctx.command.transform((editor) => editor.add({
       name: "goal",
-      description: "Receipt-gated goal: /goal {\"goal\":\"...\",\"criteria\":[\"...\"],\"taskId\":\"optional\"}; status, pause, cancel, resume",
+      description: 'Receipt-gated goal. For a new task use /goal {"goal":"...","criteria":["criterion"],"verified_execution":{"version":1,"units":{"criterion":{"evidence_type":"test"}}}}. To bind an existing task, supply its taskId. Commands: status, pause, cancel, resume.',
       execute: executeGoalCommand,
     }))
     await ctx.command.transform((editor) => editor.add({

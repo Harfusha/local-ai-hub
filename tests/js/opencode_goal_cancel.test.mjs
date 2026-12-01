@@ -2,6 +2,10 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { makeGoalController } from "../../tools/opencode_goal/index.js"
 
+function taskScope(repoRoot) {
+  return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
+}
+
 function fixture(interruptSession, controllerOptions = {}) {
   const state = {
     goal: "check cancellation",
@@ -34,9 +38,11 @@ function fixture(interruptSession, controllerOptions = {}) {
   }
   return { state, values, checkpointCalls, promptCalls, controller: makeGoalController(ctx, {
     resolveRoot: async (root) => root,
-    checkpointTaskImpl: async (_goal, sessionID, { checkpointState }) => {
+    transport: { baseURL: "http://127.0.0.1:28894", fetchImpl: async () => { throw new Error("unexpected goal transport") } },
+    getGoalStateImpl: async () => ({ success: false, not_found: true }),
+    saveGoalStateImpl: async (checkpointState, sessionID) => {
       checkpointCalls.push({ sessionID, checkpointState })
-      return { success: true }
+      return { success: true, revision: checkpointCalls.length }
     },
     interruptSession,
     ...controllerOptions,
@@ -60,7 +66,7 @@ test("goal cancel interrupts OpenCode, then records exact Agent OS task cancella
           repo_root: current.root,
           context: { session_id: sessionID },
           contract: { goal: current.goal, acceptance_criteria: current.criteria },
-          checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: current.root } } },
+          checkpoint: { state_data: { _agent_task_scope: taskScope(current.root) } },
         },
       }
     },
@@ -77,17 +83,23 @@ test("goal start checkpoints its bound task before admitting the first prompt", 
   const order = []
   const { values, controller, promptCalls } = fixture(undefined, {
     createTaskImpl: async () => { order.push("task-create"); return { success: true } },
-    checkpointTaskImpl: async (_state, sessionID, { checkpointState }) => {
-      order.push(`checkpoint:${sessionID}:${checkpointState.status}`)
-      assert.equal(promptCalls.length, 0)
-      return { success: true }
+    saveGoalStateImpl: async (checkpointState, sessionID) => {
+      if (checkpointState.pendingOperation === "task_create") return { success: false, not_found: true }
+      order.push({ sessionID, status: checkpointState.status, pending: checkpointState.pendingOperation, prompts: promptCalls.length })
+      return { success: true, revision: order.length }
     },
   })
   values.delete("goal:session-1")
 
-  const result = await controller.start("session-1", { goal: "Run validation", criteria: ["tests pass"] })
+  const result = await controller.start("session-1", { goal: "Run validation", criteria: ["tests pass"],
+    verified_execution: { version: 1, units: { "tests pass": { evidence_type: "test" } } } })
 
-  assert.deepEqual(order, ["task-create", "checkpoint:session-1:CONTINUE"])
+  assert.deepEqual(order, [
+    "task-create",
+    { sessionID: "session-1", status: "CONTINUE", pending: undefined, prompts: 0 },
+    { sessionID: "session-1", status: "BLOCKED", pending: "prompt_admission", prompts: 0 },
+    { sessionID: "session-1", status: "CONTINUE", pending: undefined, prompts: 1 },
+  ])
   assert.equal(promptCalls.length, 1)
   assert.equal(result.status, "CONTINUE")
 })
@@ -117,15 +129,31 @@ test("goal pause interrupts an active OpenCode session before pausing", async ()
 })
 
 test("goal pause blocks when its Hub checkpoint outcome is unknown", async () => {
-  const { controller } = fixture(async () => ({ data: { interrupted: true } }), {
-    checkpointTaskImpl: async () => ({ success: false, outcome_unknown: true }),
-  })
+  let authoritative
+  let proposed
+  let saves = 0
+  const getGoalStateImpl = async () => ({ success: true, state: authoritative })
+  const saveGoalStateImpl = async (state) => {
+    proposed = state
+    saves++
+    return { success: false, outcome_unknown: true }
+  }
+  const fixtureOptions = { getGoalStateImpl, saveGoalStateImpl }
+  const { controller, state, values } = fixture(async () => ({ data: { interrupted: true } }), fixtureOptions)
+  authoritative = { ...state, _hubRevision: 7 }
 
   const result = await controller.pause("session-1")
-
   assert.equal(result.status, "BLOCKED")
   assert.equal(result.outcomeUnknown, true)
   assert.equal(result.pendingOperation, "task_checkpoint")
+  assert.equal(result._hubRevision, 7)
+  const restarted = fixture(undefined, fixtureOptions)
+  restarted.values.set("goal:session-1", values.get("goal:session-1"))
+  assert.equal((await restarted.controller.status("session-1")).status, "BLOCKED")
+  assert.equal((await restarted.controller.resume("session-1")).status, "BLOCKED")
+  assert.equal(saves, 1)
+  authoritative = { ...proposed, _hubRevision: 8 }
+  assert.equal((await restarted.controller.status("session-1")).status, "PAUSED")
 })
 
 test("goal pause blocks when OpenCode cannot confirm interruption", async () => {
@@ -171,7 +199,7 @@ test("goal verification retries an unknown request with the same idempotency key
   assert.equal(calls.length, 2)
   assert.equal(calls[0].requestId, calls[1].requestId)
   assert.deepEqual(calls[1], { ...calls[0], alias: "pytest" })
-  assert.equal(values.get("goal-verify:session-1").status, "settled")
+  assert.equal(values.get("goal:session-1").verification.status, "settled")
 })
 
 test("goal resume reconciles a pending verification without repeating its command", async () => {
@@ -187,10 +215,10 @@ test("goal resume reconciles a pending verification without repeating its comman
   state.outcomeUnknown = true
   state.reason = "verification outcome is unknown"
   state.epoch = "epoch-after-interruption"
-  values.set("goal-verify:session-1", {
+  state.verification = {
     status: "pending", requestId: "a".repeat(32), alias: "pytest", root: state.root,
     taskId: state.taskId, sessionId: "session-1", epoch: "epoch-before-interruption",
-  })
+  }
 
   const result = await controller.resume("session-1")
 
@@ -198,7 +226,7 @@ test("goal resume reconciles a pending verification without repeating its comman
   assert.equal(calls[0].requestId, "a".repeat(32))
   assert.equal(result.status, "PAUSED")
   assert.equal(result.outcomeUnknown, undefined)
-  assert.equal(values.get("goal-verify:session-1").status, "settled")
+  assert.equal(values.get("goal:session-1").verification.status, "settled")
 })
 
 test("goal resume does not reconcile completion from a different session binding", async () => {
@@ -212,7 +240,7 @@ test("goal resume does not reconcile completion from a different session binding
         repo_root: state.root,
         context: { session_id: "another-session" },
         contract: { goal: state.goal, acceptance_criteria: state.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
       },
     }),
   })
@@ -242,7 +270,7 @@ test("goal resume reconciles completion only from the exact completed task bindi
         repo_root: state.root,
         context: { session_id: "session-1" },
         contract: { goal: state.goal, acceptance_criteria: state.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
       },
     }),
   })
@@ -273,7 +301,7 @@ test("goal completion reaches DONE only after exact Agent OS confirmation", asyn
         repo_root: current.root,
         context: { session_id: sessionID },
         contract: { goal: current.goal, acceptance_criteria: current.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: current.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(current.root) } },
       },
     }),
     completeTaskImpl: async (current, options) => ({
@@ -285,7 +313,7 @@ test("goal completion reaches DONE only after exact Agent OS confirmation", asyn
         repo_root: current.root,
         context: { session_id: options.sessionId },
         contract: { goal: current.goal, acceptance_criteria: current.criteria },
-        checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: current.root } } },
+        checkpoint: { state_data: { _agent_task_scope: taskScope(current.root) } },
       },
     }),
   })

@@ -4,14 +4,18 @@ import test from "node:test"
 import { createGoal } from "./core.js"
 import { cancelTask, completeTask, createTask, getCompletedTask } from "./transport.js"
 
-test("task creation rejects a response without the v2 task-scope binding", async () => {
+function taskScope(repoRoot) {
+  return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
+}
+
+test("task creation rejects a response without the v4 task-scope binding", async () => {
   const root = "C:\\workspace"
-  const state = createGoal({
+  const state = { ...createGoal({
     goal: "verify task binding",
     taskId: "task-opencode-1",
     root,
     criteria: ["verified"],
-  })
+  }), verified_execution: { version: 1, units: { verified: { evidence_type: "test" } } } }
   const task = {
     task_id: state.taskId,
     status: "planned",
@@ -31,21 +35,21 @@ test("task creation rejects a response without the v2 task-scope binding", async
   assert.equal(result.error, "Agent OS creation outcome is not confirmed")
 })
 
-test("task creation accepts the confirmed v2 task-scope binding", async () => {
+test("task creation accepts the confirmed v4 task-scope binding", async () => {
   const root = "C:\\workspace"
-  const state = createGoal({
+  const state = { ...createGoal({
     goal: "verify task binding",
     taskId: "task-opencode-2",
     root,
     criteria: ["verified"],
-  })
+  }), verified_execution: { version: 1, units: { verified: { evidence_type: "test" } } } }
   const task = {
     task_id: state.taskId,
     status: "planned",
     owner: "opencode-local",
     context: { session_id: "session-2" },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
-    checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: root } } },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(root) } },
   }
 
   const result = await createTask(state, "session-2", {
@@ -74,7 +78,7 @@ test("task cancellation sends the exact binding and accepts only its confirmed t
     repo_root: root,
     context: { session_id: sessionId },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
-    checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: root } } },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(root) } },
   }
 
   const result = await cancelTask(state, sessionId, {
@@ -114,7 +118,7 @@ test("completed-task recovery requires fresh receipts for the exact task binding
     repo_root: root,
     context: { session_id: sessionId },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
-    checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: root } } },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(root) } },
   }
   const requests = []
   const responses = [
@@ -142,7 +146,7 @@ test("completed-task recovery requires fresh receipts for the exact task binding
   assert.equal(result.success, true)
   assert.equal(requests.length, 2)
   assert.equal(requests[0].payload.action, "get")
-  assert.deepEqual(requests[0].payload, { action: "get", root, task_id: state.taskId })
+  assert.deepEqual(requests[0].payload, { action: "get", root, task_id: state.taskId, session_id: sessionId })
   assert.deepEqual(requests[1].payload, { action: "completion", root, task_id: state.taskId })
 })
 
@@ -162,7 +166,7 @@ test("completed-task recovery rejects another session before checking receipts",
     repo_root: root,
     context: { session_id: "different-session" },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
-    checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: root } } },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(root) } },
   }
 
   const result = await getCompletedTask(state, "requested-session", {
@@ -231,7 +235,7 @@ test("task completion sends the session binding only after fresh receipt validat
     owner: "opencode-local",
     context: { session_id: sessionId },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
-    checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: root } } },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(root) } },
   }
   const requests = []
   const responses = [
@@ -248,26 +252,38 @@ test("task completion sends the session binding only after fresh receipt validat
     { success: true, task },
   ]
 
+  const clientInstanceID = "c".repeat(32)
+  const fence = {
+    resource: "agent-state", work_id: state.taskId, attempt_id: "a".repeat(32),
+    owner_id: "opencode-local:" + clientInstanceID, fencing_token: 1,
+    expires_at: 9_999_999_999, scope_id: "project:" + sessionId,
+  }
   const result = await completeTask(state, {
-    sessionId,
+    sessionId, clientInstanceID,
     baseURL: "http://127.0.0.1:28894",
     fetchImpl: async (url, init) => {
-      requests.push({ url, payload: JSON.parse(init.body) })
-      return new Response(JSON.stringify(responses.shift()), { status: 200 })
+      const payload = JSON.parse(init.body)
+      requests.push({ url, payload })
+      const response = payload.action === "claim" ? { success: true, attempt_fence: fence } : responses.shift()
+      return new Response(JSON.stringify(response), { status: 200 })
     },
   })
 
   assert.equal(result.success, true)
-  assert.equal(requests.length, 2)
-  assert.deepEqual(requests[0].payload, { action: "completion", root, task_id: state.taskId })
-  assert.match(requests[1].payload.idempotency_key, /^opencode-goal-complete-[a-f0-9]{32}$/)
+  assert.equal(requests.length, 3)
+  assert.deepEqual(requests[0].payload, { action: "completion", root, task_id: state.taskId, session_id: sessionId })
   assert.deepEqual(requests[1].payload, {
+    action: "claim", root, task_id: state.taskId, owner: "opencode-local", session_id: sessionId, client_instance_id: clientInstanceID,
+  })
+  assert.match(requests[2].payload.idempotency_key, /^opencode-goal-complete-[a-f0-9]{32}$/)
+  assert.deepEqual(requests[2].payload, {
     action: "complete",
     root,
     task_id: state.taskId,
     expected_criteria: state.criteria,
     expected_binding: { goal: state.goal, session_id: sessionId },
     expected_root: root,
-    idempotency_key: requests[1].payload.idempotency_key,
+    attempt_fence: fence,
+    idempotency_key: requests[2].payload.idempotency_key,
   })
 })

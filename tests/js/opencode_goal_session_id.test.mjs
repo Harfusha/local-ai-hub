@@ -28,7 +28,8 @@ function controllerWithRejectedTaskCreation(capturedTaskIds) {
 test("auto-created task id is stable per authenticated OpenCode session", async () => {
   const sessionId = "ses_0123456789abcdef"
   const capturedTaskIds = []
-  const spec = { goal: "Inspect session", criteria: ["report evidence"] }
+  const spec = { goal: "Inspect session", criteria: ["report evidence"],
+    verified_execution: { version: 1, units: { "report evidence": { evidence_type: "source_review" } } } }
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = controllerWithRejectedTaskCreation(capturedTaskIds)
