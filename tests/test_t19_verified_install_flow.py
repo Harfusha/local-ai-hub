@@ -82,9 +82,17 @@ def test_install_wrappers_require_revision_pin_before_setup() -> None:
     assert "--expected-revision" in shell and "status --porcelain=v1 --untracked-files=all" in shell
 
 
-def test_install_update_prompts_require_t20_verified_revision() -> None:
-    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
-        prompt = (ROOT / "docs" / name).read_text(encoding="utf-8").casefold()
-        assert "verified commit" in prompt
-        assert "expected-revision" in prompt
-        assert "dirty" in prompt
+def test_install_update_prompts_require_clean_exact_source_revision() -> None:
+    docs = ROOT / "docs"
+    install = " ".join((docs / "INSTALL_PROMPT.md").read_text(encoding="utf-8").casefold().split())
+    update = " ".join((docs / "UPDATE_PROMPT.md").read_text(encoding="utf-8").casefold().split())
+    assert "from that clean checkout with the exact expected revision" in install
+    assert "preserve local changes and prepare a clean isolated checkout" in install
+    assert "never turn a dirty source checkout into an update target" in update
+    assert "with the exact expected source revision" in update
+    assert "(installation.md#choose-the-source-revision)" in update
+
+    guide = (docs / "INSTALLATION.md").read_text(encoding="utf-8").casefold()
+    assert "full 40-character sha" in guide
+    assert "`--expected-revision` / `-expectedrevision` checks the current checkout" in guide
+    assert "does not switch branches or fetch a commit" in guide

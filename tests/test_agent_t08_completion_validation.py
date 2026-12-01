@@ -114,7 +114,7 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
             "_RepoState",
             (),
             {
-                "fingerprint": lambda _self, cwd: {
+                "fingerprint": lambda _self, cwd, *, force=False: {
                     "fingerprint": subprocess.run(
                         ["git", "rev-parse", "HEAD"],
                         cwd=cwd,

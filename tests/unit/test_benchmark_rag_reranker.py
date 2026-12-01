@@ -75,7 +75,7 @@ def test_source_anchored_dataset_covers_bilingual_polyglot_plan() -> None:
 
     assert len(dataset["cases"]) == 50
     assert len(cases) == 45
-    assert dataset["case_set"] == "agent-search-manual-2026-11-13-v3"
+    assert dataset["case_set"] == "agent-search-manual-2026-12-01-v4"
     assert sum(case["language"] == "cs" for case in cases) == 20
     assert sum(case["language"] == "en" for case in cases) == 19
     assert sum(case["language"] == "symbol" for case in cases) == 6

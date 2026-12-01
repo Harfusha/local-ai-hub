@@ -52,6 +52,7 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
             acceptance_criteria=("task context", "compose both contexts"),
             slo_profile={"verified_execution": {"version": 1, "units": {
                 "task context": {"evidence_type": "test"},
+                "compose both contexts": {"evidence_type": "test"},
             }}},
         ),
         ScopeContext(repository_id=coordination_id, task_id="task-1", session_id="session-1"),

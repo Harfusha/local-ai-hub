@@ -111,36 +111,37 @@ def test_repository_memory_foreign_id_requires_matching_repository(tmp_path):
 
 def test_global_memory_store_requires_approval_marker_and_then_is_shared(tmp_path):
     store = MemoryStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
     repository_record = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.CONVENTION,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             scope_id="repo-a",
-            key="shared-convention",
-            value="format with tool X",
+            key="formatter-finding",
+            value="This repository uses formatter X.",
             status=MemoryStatus.CONFIRMED,
             source="user",
-            provenance={"root": str(tmp_path / "repo-a"), "repository_id": "repo-a"},
+            provenance={"root": str(repo_a), "repository_id": "repo-a"},
         ),
         actor="user",
-        idempotency_key="repository-convention",
+        idempotency_key="repository-finding",
     )
 
-    with pytest.raises(PermissionError):
-        store.promote(repository_record.record_id, AgentScope.GLOBAL, approver="agent")
+    source_scope = {
+        "scope": AgentScope.REPOSITORY, "scope_id": "repo-a",
+        "root": str(repo_a), "repository_id": "repo-a",
+    }
+    with pytest.raises(PermissionError, match="global promotion requires user approval"):
+        store.promote(repository_record.record_id, AgentScope.GLOBAL, approver="agent", **source_scope)
+    assert store.find_for_context(root=str(repo_b), coordination_id="repo-b") == []
 
     # This direct store test checks its approval marker only; it cannot authenticate a human actor.
-    shared = store.promote(
-        repository_record.record_id,
-        AgentScope.GLOBAL,
-        approver="user",
-        scope=AgentScope.REPOSITORY,
-        scope_id="repo-a",
-        root=str(tmp_path / "repo-a"),
-        repository_id="repo-a",
-    )
-    records = store.find_for_context(root=str(tmp_path / "repo-b"))
-    assert any(record.record_id == shared.record_id for record in records)
+    shared = store.promote(repository_record.record_id, AgentScope.GLOBAL, approver="user", **source_scope)
+    records = store.find_for_context(root=str(repo_b), coordination_id="repo-b")
+    assert [(record.record_id, record.scope) for record in records] == [(shared.record_id, AgentScope.GLOBAL)]
 
 
 def test_loopback_api_access_does_not_require_a_hub_token(monkeypatch):

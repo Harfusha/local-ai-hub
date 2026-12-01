@@ -309,6 +309,14 @@ def task_context() -> ScopeContext:
     return ScopeContext(repository_id="repo-1", branch="main", task_id="task-1")
 
 
+@pytest.fixture
+def task_repository(tmp_path: Path) -> tuple[Path, str]:
+    from tests.agent_fixture_support import bootstrap_project
+
+    root = tmp_path / "repo"
+    return root, bootstrap_project(root)
+
+
 def contract_with_criteria(*criteria: str) -> GoalContract:
     criteria = criteria or ("test obligation",)
     return GoalContract(
@@ -472,20 +480,23 @@ def test_completion_gate_observer_failure_does_not_change_authoritative_result(s
     assert store._verify_completion(task) is None
 
 
-def test_capture_enrichment_rechecks_selective_wire_budget_before_checkpoint_commit(store, tmp_path, monkeypatch):
-    task = store.create(contract_with_criteria(), task_context(), task_id="preflight-capture")
-    before_seq = store.state_store.event_page(f"task:{task.task_id}")["last_seq"]
+def test_capture_enrichment_rechecks_selective_wire_budget_before_checkpoint_commit(store, task_repository, monkeypatch):
+    root, project_id = task_repository
+    task_id = "preflight-capture"
+    captured = root / "large-source.txt"
+    captured.write_text("source detail " * 5000, encoding="utf-8")
     memory = {
-        "schema_version": 2, "context": {"root": "C:\\repo", "coordination_id": "repo-1", "task_id": "task-1", "session_id": None, "clone_id": None, "worktree_id": None, "branch": "main"}, "instruction": "Use memory carefully",
+        "schema_version": 2, "context": {"root": str(root), "coordination_id": project_id, "task_id": task_id, "session_id": None, "clone_id": None, "worktree_id": None, "branch": ""}, "instruction": "Use memory carefully",
         "items": [{"id": "mem-1", "content": "fact", "origin": "memory_store"}],
         "warnings": [], "estimated_tokens": 10,
     }
-    current = replace(task, checkpoint=TaskCheckpoint(state_data={"memory_context": memory}))
-    monkeypatch.setattr(store, "get", lambda task_id: current)
+    monkeypatch.setattr(store, "_task_memory_context", lambda *_args, **_kwargs: memory)
     monkeypatch.setattr(store, "_validate_memory_audit", lambda _task, **_kwargs: None)
+    task = store.create(
+        contract_with_criteria(), ScopeContext(repository_id=project_id), task_id=task_id, repo_root=str(root),
+    )
+    before_seq = store.state_store.event_page(f"task:{task.task_id}")["last_seq"]
 
-    captured = tmp_path / "large-source.txt"
-    captured.write_text("source detail " * 5000, encoding="utf-8")
     measured_values = []
 
     def measure(value, requested):
@@ -812,29 +823,29 @@ def test_transition_idempotency_reuse_by_different_actor_is_rejected(store: Task
 
 
 def test_checkpoint_file_capture_propagates_unexpected_path_errors(
-    store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store: TaskStore, task_repository: tuple[Path, str], monkeypatch: pytest.MonkeyPatch,
 ):
-    task = store.create(contract_with_criteria(), task_context())
+    root, project_id = task_repository
+    task = store.create(contract_with_criteria(), ScopeContext(repository_id=project_id), repo_root=str(root))
+    before_seq = store.state_store.event_page(f"task:{task.task_id}")["last_seq"]
+    target_path = root / "changed.py"
+    real_exists = type(target_path).exists
 
-    class BrokenPath:
-        def exists(self) -> bool:
+    def exists(path):
+        if path == target_path:
             raise RuntimeError("unexpected path inspection failure")
+        return real_exists(path)
 
-    target_path = str(tmp_path / "changed.py")
-    real_path = agent_tasks_module.Path
-
-    def path_factory(value):
-        return BrokenPath() if str(value) == target_path else real_path(value)
-
-    monkeypatch.setattr(agent_tasks_module, "Path", path_factory)
+    monkeypatch.setattr(type(target_path), "exists", exists)
     checkpoint = TaskCheckpoint(
         phase="verification",
         next_action="run checks",
-        affected_paths=(target_path,),
+        affected_paths=(target_path.name,),
     )
 
     with pytest.raises(RuntimeError, match="unexpected path inspection failure"):
         store.checkpoint(task.task_id, checkpoint, capture_files=True)
+    assert store.state_store.event_page(f"task:{task.task_id}")["last_seq"] == before_seq
 
 
 def test_same_status_transition_rejects_idempotency_key_owned_by_another_actor(store: TaskStore):

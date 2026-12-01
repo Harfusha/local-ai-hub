@@ -229,5 +229,5 @@ def test_doctor_does_not_discover_or_report_standalone_codegraph() -> None:
     doctor = (ROOT / "tools" / "doctor.py").read_text(encoding="utf-8")
     assert "codegraph" not in doctor.casefold()
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8").casefold()
-    assert "codegraphcontext is not a hub dependency or analysis backend" in installation
-    assert "hub does not install, configure, preprocess, invoke, or report it" in installation
+    assert "codegraphcontext is a separate tool with no hub backend or installer integration" in installation
+    assert "not part of the hub's `local-ai` mcp entry" in installation

@@ -6,8 +6,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_readme_feature_defaults_match_defaults_toml():
-    defaults_path = REPO_ROOT / "defaults.toml"
+def test_readme_links_to_canonical_feature_defaults():
+    defaults_path = REPO_ROOT / "src" / "local_ai_hub" / "defaults.toml"
     readme_path = REPO_ROOT / "README.md"
 
     with open(defaults_path, "rb") as f:
@@ -21,9 +21,5 @@ def test_readme_feature_defaults_match_defaults_toml():
 
     readme_text = readme_path.read_text(encoding="utf-8")
 
-    # README must not claim cost-bearing capabilities like enriched_search or batch_replacement are disabled by default
-    assert "Cost-bearing adoption capabilities are disabled by default: `features.enriched_search`" not in readme_text
-
-    # README must accurately document that enriched_search, batch_replacement, and diagnostic_artifacts are enabled by default
-    assert "`features.enriched_search`, `features.batch_replacement`, and `features.diagnostic_artifacts` are enabled" in readme_text
-    assert "`features.local_diagnostic_dispatch` is disabled by default" in readme_text
+    assert "[`src/local_ai_hub/defaults.toml`](src/local_ai_hub/defaults.toml)" in readme_text
+    assert "Cost-bearing adoption capabilities are disabled by default" not in readme_text

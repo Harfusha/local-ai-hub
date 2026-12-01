@@ -512,27 +512,33 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
 
     repo_b = tmp_path / "developer-b"
     subprocess.run(["git", "clone", "--quiet", str(repo_a), str(repo_b)], check=True, timeout=15)
-    state_b = AgentStateStore(tmp_path / "developer-b-state" / "agent_state.sqlite")
-    projection = rebuild_agent_state_projection(repo_b, state_b.db_path.parent)
-    assert projection["success"] is True
-    projected_memory = MemoryStore(state_b)
-    assert projected_memory.find(
-        root=str(repo_b), task_id=task_id, key="billing.payment_state", semantic=False,
-    ) == []
+    state_b_path = tmp_path / "developer-b-state" / "agent_state.sqlite"
     canonical_records = list_project_memory(repo_b)
     canonical_payment = next(
         item for item in canonical_records
         if item["payload"]["key"] == "billing.payment_state"
     )
-    disabled_projection = MemoryStore(AgentStateStore(tmp_path / "disabled-state" / "agent_state.sqlite"))
-    disabled_projection.state_store.enabled = False
+    disabled_projection = MemoryStore(AgentStateStore(state_b_path, enabled=False))
+    payment_query = {"root": str(repo_b), "repository_id": project_id, "task_id": task_id}
+    assert not state_b_path.exists()
+    payment_records = disabled_projection.find(key="billing.payment_state", semantic=False, **payment_query)
+    assert [(record.record_id, record.value) for record in payment_records] == [
+        (canonical_payment["id"], approved.value),
+    ]
     assert disabled_projection.get(
-        canonical_payment["id"], root=str(repo_b), repository_id=project_id, task_id=task_id,
+        canonical_payment["id"], **payment_query,
     ) is not None
     assert disabled_projection.get(
-        canonical_payment["id"], root=str(repo_b), repository_id=project_id,
-        task_id=task_id, branch="main",
+        canonical_payment["id"], branch="main", **payment_query,
     ) is None
+    assert not state_b_path.exists()
+
+    projection = rebuild_agent_state_projection(repo_b, state_b_path.parent)
+    assert projection["success"] is True
+    assert projection["rebuilt"]["memory"] == 2
+    state_b = AgentStateStore(state_b_path)
+    projected_memory = MemoryStore(state_b)
+    assert projected_memory.find(key="billing.payment_state", semantic=False, **payment_query) == payment_records
     assert projected_memory.delete(
         canonical_payment["id"], scope=AgentScope.TASK, scope_id=task_id,
         root=str(repo_b), repository_id=project_id, task_id=task_id,

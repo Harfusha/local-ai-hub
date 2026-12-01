@@ -48,12 +48,16 @@ def test_mcp_repository_descriptions_have_no_mandatory_context_gate() -> None:
 def test_orchestration_skill_reuses_fresh_evidence_before_context() -> None:
     skills_root = Path(__file__).resolve().parents[2] / "skills"
     tool_orchestration = (skills_root / "tool-orchestration" / "SKILL.md").read_text(encoding="utf-8")
-    orchestrator_agent = (skills_root / "local-ai-orchestrator" / "agents" / "openai.yaml").read_text(encoding="utf-8")
+    orchestrator_root = skills_root / "local-ai-orchestrator"
+    orchestrator_agent = (orchestrator_root / "agents" / "openai.yaml").read_text(encoding="utf-8")
+    orchestrator = (orchestrator_root / "SKILL.md").read_text(encoding="utf-8")
 
     assert "Reuse fresh repository evidence" in tool_orchestration
     assert "mandatory first repository step" not in tool_orchestration
     assert "`.local-ai.toml`" in tool_orchestration
     assert "evidence-backed exclusions" in tool_orchestration
-    assert "Reuse fresh repository evidence" in orchestrator_agent
-    assert "inspect project config" in orchestrator_agent
-    assert "preprocess once" in orchestrator_agent
+    assert 'default_prompt: "Use $local-ai-orchestrator' in orchestrator_agent
+    assert "with the tools exposed by the connected Hub" in orchestrator_agent
+    assert "Reuse fresh sufficient repository evidence" in orchestrator
+    assert "bounded indexed/source lookup directly" in orchestrator
+    assert "inspect project config and register with one idempotent preprocess call" in orchestrator

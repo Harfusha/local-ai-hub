@@ -1132,32 +1132,32 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "integrated": "qwen2.5-coder:3b",
             "low": "qwen2.5-coder:3b",
             "balanced": "qwen2.5-coder:3b",
-            "high": "qwen2.5-coder:3b",
-            "max": "qwen2.5-coder:7b",
+            "high": "qwen2.5-coder:3b-instruct-q4_K_M",
+            "max": "qwen2.5-coder:7b-instruct-q4_K_M",
         }
         expected_fast = {
             "cpu": "qwen2.5-coder:3b",
             "integrated": "qwen2.5-coder:3b",
             "low": "qwen2.5-coder:3b",
             "balanced": "qwen2.5-coder:3b",
-            "high": "qwen2.5-coder:7b",
-            "max": "qwen2.5-coder:7b",
+            "high": "qwen2.5-coder:7b-instruct-q4_K_M",
+            "max": "qwen2.5-coder:7b-instruct-q4_K_M",
         }
         expected_reasoning = {
             "cpu": "qwen3.5:9b",
             "integrated": "qwen3.5:9b",
             "low": "qwen3.5:9b",
             "balanced": "qwen3.5:9b",
-            "high": "qwen3.5:9b",
-            "max": "qwen3.5:9b",
+            "high": "qwen3.5:9b-q4_K_M",
+            "max": "qwen2.5-coder:14b-instruct-q4_K_M",
         }
         expected_heavy = {
             "cpu": "qwen2.5-coder:7b",
             "integrated": "qwen2.5-coder:7b",
             "low": "qwen2.5-coder:7b",
             "balanced": "qwen2.5-coder:7b",
-            "high": "qwen2.5-coder:14b",
-            "max": "qwen2.5-coder:32b",
+            "high": "qwen2.5-coder:14b-instruct-q4_K_M",
+            "max": "qwen2.5-coder:14b-instruct-q4_K_M",
         }
         expected_vision = {
             "cpu": "qwen3-vl:4b",
@@ -1172,8 +1172,8 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "integrated": "qwen2.5-coder:7b",
             "low": "qwen2.5-coder:7b",
             "balanced": "qwen2.5-coder:7b",
-            "high": "qwen3.5:9b",
-            "max": "qwen3.5:9b",
+            "high": "qwen3.5:9b-q4_K_M",
+            "max": "qwen3.5:9b-q4_K_M",
         }
         for name in ("cpu", "integrated", "low", "balanced", "high", "max"):
             with self.subTest(profile=name):

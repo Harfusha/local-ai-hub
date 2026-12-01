@@ -1,11 +1,8 @@
 from pathlib import Path
 
-from local_ai_hub.generator import _semantic_handoff_contract
+from local_ai_hub.generator import _semantic_handoff_contract, generate_skill_references
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.routing import targeted_semantic_handoff
-
-
-GUIDANCE = "For non-trivial edits, request evidence-grounded local test suggestions and review the diff"
 
 
 def test_generated_guidance_has_actionable_local_workflow():
@@ -29,18 +26,31 @@ def test_generated_guidance_has_actionable_local_workflow():
     assert 'local_ai_task(action="delegate",' in text
 
 
-def test_install_and_update_prompts_match_local_workflow():
-    root = Path(__file__).resolve().parents[1]
+def test_install_and_update_prompts_link_local_workflow():
+    docs = Path(__file__).resolve().parents[1] / "docs"
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
-        text = (root / "docs" / name).read_text(encoding="utf-8")
-        assert GUIDANCE in text
-        assert "Only when the user explicitly requests closed delegation" in text
+        text = (docs / name).read_text(encoding="utf-8")
+        assert "(MCP_AND_AGENTS.md)" in text
+        assert "Load the installed `local-ai-orchestrator` skill when available" in text
+
+    guidance = generate_skill_references({
+        "ollama": {"enabled": True},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    })["workflows.md"]
+    assert "Only when the user explicitly requests closed delegation" in guidance
+    assert "the primary agent checks the diff, actual test results and integration" in guidance
 
 
-def test_prompts_describe_tool_capability_fallback():
-    root = Path(__file__).resolve().parents[1]
-    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md", "MODEL_CAPABILITIES.md"):
-        assert "Unknown tool capability uses an advisory response without tools" in (root / "docs" / name).read_text(encoding="utf-8")
+def test_prompts_link_advisory_capability_and_fallback_guidance():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
+        text = (docs / name).read_text(encoding="utf-8")
+        assert "(MODEL_CAPABILITIES.md)" in text
+        assert "use its authorized native tools" in text
+    capabilities = (docs / "MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
+    assert "Model suggestions remain advisory, and operation errors remain errors" in capabilities
+    assert "A candidate outside the map does not acquire capability" in capabilities
 
 
 def test_test_suggestion_hint_needs_actual_relevant_evidence_and_enabled_backend():

@@ -9,82 +9,71 @@ from local_ai_hub import http_server
 
 
 def test_async_delivery_docs_match_supported_actions_and_cold_start_rules():
-    docs_path = Path(__file__).resolve().parents[1] / "docs" / "MCP_AND_AGENTS.md"
-    docs = docs_path.read_text(encoding="utf-8")
-    http_api_docs = (docs_path.parent / "HTTP_API.md").read_text(encoding="utf-8")
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    http = (docs / "HTTP_API.md").read_text(encoding="utf-8")
+    contract = task_delivery_contract()
 
-    action_line = re.search(r"^Durable async actions: (.+)$", docs, re.MULTILINE)
-    assert action_line is not None
-    actions = re.findall(r"`([^`]+)`", action_line.group(1))
+    action_list = re.search(r"Direct `submit` job_action accepts (.+?);", contract)
+    assert action_list is not None
+    actions = re.findall(r"`([^`]+)`", action_list.group(1))
     assert actions == sorted(AsyncJobManager.ACTIONS)
-    assert len(actions) == len(set(actions))
-    assert "at least ten observations" in docs
-    assert "sparse history stays inline" in docs
-    assert "fewer than 5 telemetry samples" in docs
-    assert "`cold_start_review_diff`" in docs
-    assert "`cold_start_rag_index`" in docs
-    assert "`POST /api/review/diff` defaults to `delivery=auto` with a 20-second latency budget" in http_api_docs
-    assert "explicit `delivery=sync` remains synchronous" in http_api_docs
+
+    assert "at least ten observations" in http
+    assert "sparse history stays inline" in contract
+    assert "fewer than five samples" in contract
+    assert "`cold_start_review_diff`" in http and "`cold_start_rag_index`" in contract
+    assert "`POST /api/review/diff` defaults to `delivery=auto` with a 20-second latency budget" in http
+    assert "`POST /api/rag/index` defaults to `delivery=auto` with a 30-second latency budget" in http
+    assert "explicit `delivery=sync` remains synchronous" in http
 
 
-def test_install_and_update_prompts_cover_async_and_conversation_contracts():
-    root = Path(__file__).resolve().parents[1]
-    prompt_docs = [
-        (root / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8"),
-        (root / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8"),
-    ]
+def test_install_and_update_prompts_link_async_and_conversation_contracts():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
+        assert "(MCP_AND_AGENTS.md)" in (docs / name).read_text(encoding="utf-8")
 
-    for docs in prompt_docs:
-        for action in AsyncJobManager.ACTIONS:
-            assert f"`{action}`" in docs
-        for path in (
-            "/api/delegate",
-            "/api/reason",
-            "/api/review",
-            "/api/review/diff",
-            "/api/second-opinion",
-            "/api/compress",
-            "/api/route",
-            "/api/delegate/batch",
-            "/api/rag/index",
-        ):
-            assert f"`{path}`" in docs
-        for phrase in (
-            "`POST /api/async-jobs`",
-            '`action="submit"`',
-            '`action="status"|"wait"|"result"|"cancel"`',
-            "`job_action`",
-            "`request_id`",
-            "`job_id`",
-            "`timeout_seconds`",
-            "`HubClient.submit_async_job`",
-            "`cold_start_review_diff`",
-            "`cold_start_rag_index`",
-            "fewer than five telemetry samples",
-            "at least ten",
-            "sparse history stays inline",
-            "`review.max_queue_age_ms`",
-            "`/api/conversations/continue`",
-            "local_ai_task(action=\"continue\"",
-            "conversation_id=..., task=..., context=...",
-            "HubClient.continue_conversation",
-            "HubClient has no dedicated start helper",
-            "`POST /api/delegate`",
-            "`POST /api/reason`",
-            "12 user turns",
-            "56,000",
-            "900 seconds",
-            "1,800 seconds",
-            "artifact_id",
-            "expires_at",
-            "259,200 seconds",
-            "wait_timeout_seconds",
-            "cancel_requested=true",
-            "restart",
-            "replay-safe actions",
-            "terminal `outcome_unknown`",
-        ):
-            assert phrase in docs
+    mcp = (docs / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
+    assert "(HTTP_API.md)" in mcp and "(PYTHON_SDK.md)" in mcp
+    assert "`status`, bounded `wait`, `result` or `cancel`" in mcp
+
+    contract = task_delivery_contract()
+    for path in (
+        "/api/delegate",
+        "/api/reason",
+        "/api/review",
+        "/api/review/diff",
+        "/api/second-opinion",
+        "/api/compress",
+        "/api/route",
+        "/api/delegate/batch",
+        "/api/rag/index",
+    ):
+        assert f"`{path}`" in contract
+
+    http = (docs / "HTTP_API.md").read_text(encoding="utf-8")
+    for phrase in (
+        "`review.max_queue_age_ms`",
+        "`POST /api/delegate` and `POST /api/reason`",
+        "`POST /api/conversations/continue`",
+        "12 user turns",
+        "56,000 tokens",
+        "900 seconds idle TTL, 1,800 seconds active TTL",
+        "not recovered after restart",
+    ):
+        assert phrase in http
+
+    sdk = (docs / "PYTHON_SDK.md").read_text(encoding="utf-8")
+    for phrase in (
+        "`POST /api/async-jobs`",
+        "`submit_async_job`",
+        "`job_action`",
+        "`request_id`",
+        "`job_id`",
+        "`timeout_seconds`",
+        "`continue_conversation`",
+        "`POST /api/conversations/continue`",
+    ):
+        assert phrase in sdk
 
 
 def test_mcp_task_description_exposes_async_and_conversation_contracts():

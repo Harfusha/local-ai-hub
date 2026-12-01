@@ -2875,9 +2875,21 @@ def test_native_stop_reports_managed_ollama_failure(tmp_path, monkeypatch):
     assert "managed_ollama_stop_unverified" in result["errors"]
 
 
-@pytest.mark.parametrize("fallback_probe_exit, expected_success", [(0, True), (1, False), (124, False)])
-def test_native_stop_windows_fallback_requires_verified_registration(tmp_path, monkeypatch, fallback_probe_exit, expected_success):
+@pytest.mark.parametrize(
+    ("probe_returncode", "backend", "reason"),
+    [
+        (2, "windows-user-startup", ""),
+        (1, "schtasks", "schtasks_stop_failed"),
+        (124, "schtasks", "schtasks_stop_timeout"),
+    ],
+)
+def test_native_stop_windows_fallback_requires_verified_registration(
+    tmp_path, monkeypatch, probe_returncode, backend, reason,
+):
+    config_path = tmp_path / "config.toml"
+    config_path.touch()
     service = _load_service_for_test(monkeypatch, tmp_path)
+    monkeypatch.setattr(service, "ROOT_CONFIG", config_path)
     monkeypatch.setattr(service, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(service.shutil, "which", lambda _name: "powershell.exe")
     disabled = []
@@ -2886,19 +2898,33 @@ def test_native_stop_windows_fallback_requires_verified_registration(tmp_path, m
     monkeypatch.setattr(service, "kill_hub", lambda: True)
     monkeypatch.setattr(service, "find_listening_pid", lambda _port: None)
     monkeypatch.setattr(service, "stop_managed_ollama", lambda: True)
+    probes = []
 
     def manager_run(argv, **_kwargs):
-        return subprocess.CompletedProcess(argv, fallback_probe_exit if argv[0] == "powershell.exe" else 1)
+        assert argv[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+        probes.append(argv)
+        return subprocess.CompletedProcess(argv, probe_returncode)
 
     monkeypatch.setattr(service, "run", manager_run)
     result = service.native_stop()
 
+    assert len(probes) == 1
     assert disabled == [True]
     assert result["stopped"] is True
-    assert result["success"] is expected_success
-    assert result["errors"] == ([] if expected_success else ["schtasks_stop_failed"])
-    if expected_success:
-        assert result["service_manager"]["backend"] == "windows-user-startup"
+    assert result["supervisor_stopped"] is True
+    assert result["hub_stopped"] is True
+    assert result["managed_ollama_stopped"] is True
+    assert result["port_listener_pid"] is None
+    assert result["success"] is (not reason)
+    assert result["errors"] == ([reason] if reason else [])
+    assert result["service_manager"] == {
+        "backend": backend,
+        "returncode": probe_returncode if reason else 0,
+        "success": not reason,
+        "supported": True,
+        "timed_out": reason == "schtasks_stop_timeout",
+        "reason": reason,
+    }
 
 
 def test_service_manager_timeout_is_bounded_and_structured(tmp_path, monkeypatch):
@@ -2911,7 +2937,7 @@ def test_service_manager_timeout_is_bounded_and_structured(tmp_path, monkeypatch
 
     monkeypatch.setattr(service.subprocess, "run", timeout_run)
     result = service.run(["systemctl", "--user", "stop", "local-ai-hub.service"], timeout=0.25)
-    manager = service._service_manager_stop_result("systemctl", result)
+    manager = service._service_manager_stop_result("systemctl", result.returncode)
 
     assert seen["timeout"] == 1.0
     assert manager == {

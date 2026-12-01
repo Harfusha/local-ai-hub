@@ -56,7 +56,9 @@ def test_shipping_agent_policy_advertises_compact_workflow():
     assert "local-ai-orchestrator" in policy
     assert "docs/WORKTREE_INTEGRATION.md" in policy
     assert "local_ai_coord" in policy
-    assert "qwen2.5-coder:3b" in policy
+    assert "active hardware profile and user overrides" in policy
+    assert "`docs/MODEL_CAPABILITIES.md`" in policy
+    assert "check the effective backend and installed models before inference" in policy
 
 
 def test_version_and_disconnect_regressions(tmp_path: Path):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -86,7 +87,15 @@ def test_release_uses_only_current_local_ai_hub_contracts():
 
     old_major_pattern = "|".join(re.escape(major) for major in historical_majors)
     historical_name = re.compile(rf"(?:^|[_-])v(?:{old_major_pattern})(?:[_.-]|$)|phase[0-9]+", re.IGNORECASE)
-    for path in ROOT.rglob("*"):
+    if (ROOT / ".git").exists():
+        candidate_names = subprocess.check_output(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=ROOT,
+        ).split(b"\0")
+        candidates = (ROOT / os.fsdecode(name) for name in candidate_names if name)
+    else:
+        candidates = ROOT.rglob("*")
+    for path in candidates:
         if re.match(r"t\d{2}[-_].*(?:-|_)v\d+", path.name, re.IGNORECASE):
             continue  # task/test artifact version, not a Local AI Hub product release
         relative = path.relative_to(ROOT)
@@ -122,8 +131,8 @@ def test_release_has_compact_mcp_surface_and_tool_first_policy(tmp_path: Path):
     assert "CodeGraphContext" in skill and "optional standalone CLI/MCP" in skill
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
     assert "## Optional standalone tool: CodeGraphContext" in installation
-    assert "CodeGraphContext is not a Hub dependency or analysis backend" in installation
-    assert "Configure it directly with the agent that should use it" in installation
+    assert "CodeGraphContext is a separate tool with no Hub backend or installer integration" in installation
+    assert "configure it directly with the agent that should use it" in installation
     assert "not part of the Hub's `local-ai` MCP entry" in installation
 
 
@@ -135,15 +144,15 @@ def test_canonical_prompts_share_profile_and_installation_docs_own_standalone_se
         assert "INSTALLATION.md" in prompt
         assert "Local model routing starts" not in prompt
     installation = (ROOT / "docs/INSTALLATION.md").read_text(encoding="utf-8")
-    assert "CodeGraphContext" in installation
-    assert "not a Hub dependency or analysis backend" in installation
+    assert "## Optional standalone tool: CodeGraphContext" in installation
+    assert "CodeGraphContext is a separate tool with no Hub backend or installer integration" in installation
 
 
 def test_optional_codegraph_boundary_lives_in_installation_guide():
     installation = (ROOT / "docs/INSTALLATION.md").read_text(encoding="utf-8")
     assert not (ROOT / "docs" / "DASHBOARD.md").exists()
     assert "## Optional standalone tool: CodeGraphContext" in installation
-    assert "CodeGraphContext is not a Hub dependency or analysis backend" in installation
+    assert "CodeGraphContext is a separate tool with no Hub backend or installer integration" in installation
 
 
 def test_python_sdk_documents_seven_common_workflows():
@@ -162,23 +171,18 @@ def test_python_sdk_documents_seven_common_workflows():
 
 def test_installation_docs_match_declared_python_extras():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    expected = {
-        extra: {
-            re.split(r"[<>=!~]", requirement, maxsplit=1)[0]
-            for requirement in requirements
-        }
-        for extra, requirements in project["project"]["optional-dependencies"].items()
-    }
+    extras = project["project"]["optional-dependencies"]
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
-    extras_section = installation.split("### Optional Python extras\n", 1)[1].split("\n### ", 1)[0]
-    rows = re.findall(r"^\| `([^`]+)` \| (.+?) \|$", extras_section, re.MULTILINE)
-    documented = {
-        extra: set(re.findall(r"`([^`]+)`", dependencies))
-        for extra, dependencies in rows
-    }
+    extras_list = re.search(
+        r"Optional extras are declared in \[`pyproject\.toml`\]\(\.\./pyproject\.toml\): ([^.]+)\.",
+        installation,
+    )
+    assert extras_list is not None
+    documented = re.findall(r"`([^`]+)`", extras_list.group(1))
 
-    assert len(rows) == len(expected)
-    assert documented == expected
+    assert "install `.[dev]`" in installation
+    assert "install the `ml-tests` extra" in installation
+    assert sorted([*documented, "dev", "ml-tests"]) == sorted(extras)
 
 
 def test_guarded_context_release_contract_documents_default_flow_and_fallbacks():
@@ -255,13 +259,16 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
     assert "### Shared-memory iGPU and Intel NPU" in configuration
 
     testing = (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8")
-    for step in ("release_check.py", "release_check.py --post-test", "separate clean release checkout", "desktop cutover gate"):
+    for step in ("release_check.py", "release_check.py --post-test", "separate clean release checkout", "python tools/check_desktop_cutover.py"):
         assert step in testing
-    assert "Do not use `git clean` to prepare a developer checkout" in testing
+    cleanup_warning = "Do not use `git clean -fdX` to turn a live developer installation into one."
+    testing_prose = " ".join(testing.split())
+    assert cleanup_warning in testing_prose
+    assert "git clean -fdX" not in testing_prose.replace(cleanup_warning, "", 1)
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "ci_provider_assets.py capture" in workflow
     assert "ci_provider_assets.py cleanup" in workflow
-    assert "git clean -fdX" not in testing
+    assert "run: python tools/check_desktop_cutover.py" in workflow
 
 
 def test_no_personal_paths_or_runtime_payloads_in_tracked_release_sources():

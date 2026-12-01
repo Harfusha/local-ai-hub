@@ -90,7 +90,6 @@ state_dir = fixture_root / "state"
 config_path = fixture_root / "hub.toml"
 config_path.write_text(
     "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\n"
-    "[server]\n"
     'bind = "127.0.0.1"\n'
     f'port = {port}\nstate_dir = {json.dumps(state_dir.as_posix())}\n'
     "[ollama]\nenabled = false\n"

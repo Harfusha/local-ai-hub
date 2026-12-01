@@ -223,13 +223,14 @@ def test_setup_supports_explicit_generic_mcp_config_paths(tmp_path: Path, monkey
         "agents": {
             "agent_skills_standard": False, "codex": False, "claude": False, "gemini": False,
             "cursor": False, "windsurf": False, "copilot": False,
+            "antigravity": False, "opencode": False, "devin": False,
             "extra_mcp_json_paths": [str(generic)], "extra_vscode_mcp_paths": [str(vscode)],
         },
     }
     install = tmp_path / "install"
     install.mkdir()
     monkeypatch.setattr(setup, "sync_packaged_defaults", lambda *_args, **_kwargs: False)
-    setup.configure_agents(install, tmp_path / "python", None, cfg)
+    setup.configure_agents(install, tmp_path / "python", None, cfg, include_companion=False)
     assert json.loads(generic.read_text(encoding="utf-8"))["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "generic"
     assert json.loads(vscode.read_text(encoding="utf-8"))["servers"]["local-ai"]["type"] == "stdio"
     assert (install / "generated" / "agent-policy.md").read_text(encoding="utf-8") == setup.GLOBAL_POLICY + "\n"
@@ -753,7 +754,7 @@ def test_agent_policy_is_consistent_and_has_stop_reuse_protocol(tmp_path: Path):
     for text in (agents, policy):
         assert "local-ai-orchestrator" in text
         assert "Single-owner and repository scope contract" in text
-    for phrase in ("Stop escalating", "in_progress=true", "Do not fan out", "one bounded terminal failure"):
+    for phrase in ("Stop escalating", "in_progress=true", "Do not fan out", "`terminal=true` and `retryable=false`"):
         assert phrase in skill
 
 
@@ -831,16 +832,19 @@ def test_agent_policy_has_default_delegation_triggers():
     expected = (
         "Direct ownership is the default.",
         "Required semantic second pass: after deterministic/indexed evidence",
-        "Use native Codex subagents only for independent bounded implementation or an explicit user request.",
+        "Use native subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )
     policy = generate_global_policy(cfg)
     skill = generate_skill_markdown(cfg)
-    assert "Load the always-loaded `local-ai-orchestrator` skill" in policy
+    assert "Load the installed `local-ai-orchestrator` skill when available" in policy
     assert "Single-owner and repository scope contract" in policy
     for phrase in expected:
         assert phrase in skill
-    assert "Codex controls subagent permissions per task, including `allow_write`, workspace/worktree, timeout, cancellation, sandbox, and integration." in skill
+    assert "The host controls native subagent permissions per task." in skill
+    assert "write work stays in the assigned workspace/worktree" in skill
+    assert "Apply the workspace/worktree, timeout, cancellation and sandbox controls" in skill
+    assert "The primary agent remains integrator." in skill
 
 
 def test_hub_policy_excludes_removed_external_agent_route():

@@ -86,13 +86,13 @@ def test_graph_is_not_a_local_ai_repo_action() -> None:
 
 
 
-def test_optional_codegraph_docs_use_current_gcf_extra_without_hub_integration() -> None:
+def test_optional_codegraph_docs_point_to_upstream_setup_without_hub_integration() -> None:
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
     standalone = installation.split("## Optional standalone tool: CodeGraphContext", 1)[1]
 
     assert "official installation guide" in standalone
-    assert "Configure it directly with the agent that should use it" in standalone
-    assert "does not install, configure, invoke, monitor or fall back to it" in standalone
+    assert "configure it directly with the agent that should use it" in standalone
+    assert "no Hub backend or installer integration" in standalone
     assert "it is not part of the Hub's `local-ai` MCP entry" in standalone
 
 
