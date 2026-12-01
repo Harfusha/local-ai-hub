@@ -125,6 +125,8 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 
 `coord()` action routes and body keys:
 
+Project task creation requires a bootstrapped stable project identity and an explicit absolute `root`. The canonical contract includes concrete `acceptance_criteria` and `slo_profile.verified_execution` with `version=1` and a `units` entry declaring `evidence_type` for each criterion. Creation does not infer missing obligations or create verification evidence. Read the live schema before constructing a contract and use only returned task/evidence IDs.
+
 | Action | Request target and body |
 | --- | --- |
 | `task_*` | `POST /api/agent-state/tasks`; body: `action` plus action arguments. |
@@ -155,12 +157,15 @@ Each convenience method maps one client call to one endpoint. Calls through `pos
 | Conversation | `client.continue_conversation(conversation_id, prompt)` | `POST /api/conversations/continue` |
 | Cancel job | `client.cancel_job(job_id)` | `POST /api/async-jobs` |
 | Poll messages | `client.coord("pubsub_poll", root=root, topic=..., after_seq=0, limit=50)` | `POST /api/coord/pubsub_poll` |
-| Resume task | `client.coord("task_resume", root=root, task_id=...)` | `POST /api/agent-state/tasks` |
+| Resume task | `client.coord("task_resume", root=root, task_id=task_id, **task_binding)` | `POST /api/agent-state/tasks` |
 | Evidence | `client.get_evidence(evidence_id, verify=True)` | `POST /api/evidence/get` |
 
 Task resume: Sets task status to `ACTIVE` and preserves checkpoint metadata; does not restore workspace files. A session-bound task also requires its current ownership/fence context; add those fields through `coord()` as required by the active action contract.
 
 `verify_receipt` submits evidence for validation; it does not run a command or make `passed=True` authoritative. Use actual command/evidence identifiers, the required evidence type and current repository scope, and inspect whether the server accepted the receipt. `verify_completion` evaluates the task gate; it does not manufacture missing evidence.
+For a sessionless task, `task_binding` is empty. For a session-bound task, claim it with the stored `session_id` and a stable `client_instance_id`. Use the returned `attempt_fence` and read `task_get` for `binding_revision` and `checkpoint_revision`. Supply the stored session, latest fence, `expected_binding_revision` and a stable `idempotency_key` for a mutation that needs them. For checkpoints, pass `checkpoint_revision` as `expected_revision`. See the [ownership protocol](MCP_AND_AGENTS.md#session-bound-task-ownership) for action-specific requirements.
+
+The older T19 receipt stated **8/8 successful workflows on first direct call; 8 HTTP requests total**. That is historical evidence, not acceptance for this merged revision. Polling now uses the integer `after_seq` cursor; the former `since_timestamp` example and assertions require updating. Do not infer that a count of returned messages proves cursor semantics or current runtime behavior.
 
 Polling uses the integer `after_seq` cursor. Retain the returned cursor for the same topic and repository rather than deriving it from a timestamp or message count. A successful call does not establish full replay coverage or current release acceptance.
 
@@ -183,7 +188,7 @@ Each row shows the SDK call for the first operation; follow-up calls appear wher
 | Verify a change | `client.verify_receipt(task_id, criterion, root=root, evidence_type=evidence_type, passed=passed, command_id=command_id, evidence_id=evidence_id, details=details)`; then `client.verify_completion(task_id, root=root)` only when checking task-level completion |
 | Continue a conversation | `client.continue_conversation(conversation_id, prompt)` |
 | Cancel an asynchronous job | `client.post("/api/async-jobs", {"action": "cancel", "job_id": job_id})` |
-| Resume a task | `client.coord("task_resume", root=root, task_id=task_id)` |
+| Resume a task | `client.coord("task_resume", root=root, task_id=task_id, **task_binding)` |
 | Retrieve evidence | `client.post("/api/evidence/get", {"evidence_id": evidence_id, "verify": True})` |
 
 These calls return the Hub response dictionary directly. Check `success` before using a result; on failure, retain its `error`, `terminal`, `retryable`, and `retry_after_seconds` fields. A transport error may include `outcome_unknown` and `request_id`, so inspect operation state before replaying a mutation.

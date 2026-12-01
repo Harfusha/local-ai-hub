@@ -16,18 +16,61 @@ from typing import Any
 
 from .agent_incidents import _incident_scope_key
 from .agent_task_models import GoalContract, TaskCheckpoint
-from .repo_project_tasks import competing_project_task_attempts, list_project_tasks
-from .repo_project_memory import list_project_memory
-from .repo_project_incidents import list_project_incidents
-from .repo_project_questions import list_project_questions
-from .repo_knowledge import _git_checkout_generation
-from .repo_plan.schema_validation import RepoPlanValidationError
+from .repo_project_tasks import competing_project_task_attempts
+from .repo_knowledge import RepoKnowledgeStore, _git_checkout_generation
+from .repo_plan.schema_validation import RepoPlanError, RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from .json_utils import dumps as json_dumps
 
 AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
 _MAX_PROJECT_RECORD_FILES = 10000
-_PROJECTION_GENERATION_VERSION = 3
+_PROJECTION_GENERATION_VERSION = 5
+
+
+def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str, Any]) -> bool:
+    """Compare the fields Git owns without treating local evidence as portable."""
+    if any(existing.get(field, "") != canonical.get(field, "") for field in ("phase", "next_action")):
+        return False
+    if existing.get("blockers", []) != canonical.get("blockers", []):
+        return False
+    paths = existing.get("affected_paths", [])
+    return (
+        isinstance(paths, list)
+        and all(isinstance(path, str) for path in paths)
+        and sorted(set(paths)) == canonical.get("affected_paths", [])
+    )
+
+
+def _read_projection_records(store: RepoKnowledgeStore, project_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Require a complete canonical inventory before replacing derived rows.
+
+    The user-facing listing helpers intentionally return valid records only.
+    Their omissions must never become deletions in the SQLite projection.
+    Read through the knowledge store for path, byte and schema validation, and
+    bind every record to the manifest instead of trusting an embedded project ID.
+    """
+    records: dict[str, list[dict[str, Any]]] = {}
+    count = 0
+    for directory in ("tasks", "memory", "incidents", "questions"):
+        records[directory] = []
+        parent = store.root / ".local-ai-hub" / "agent-os" / directory
+        if not parent.exists():
+            continue
+        for path in sorted(parent.iterdir()):
+            if path.suffix != ".json":
+                continue
+            count += 1
+            if count > _MAX_PROJECT_RECORD_FILES:
+                raise RepoPlanValidationError("Agent OS canonical record inventory exceeds the projection limit")
+            relative = path.relative_to(store.root).as_posix()
+            try:
+                record, _ = store._read(relative)
+            except (OSError, ValueError, RepoPlanError) as exc:
+                raise RepoPlanValidationError(f"Canonical inventory record is invalid or unavailable: {relative}") from exc
+            if record["project_id"] != project_id:
+                raise RepoPlanValidationError(f"Canonical record belongs to another project: {relative}")
+            records[directory].append(record)
+    return records
 
 
 def _projection_generation(root: Path) -> tuple[Any, ...]:
@@ -90,23 +133,26 @@ def rebuild_agent_state_projection(
     root = Path(repo_root).resolve(strict=True)
     try:
         checkout_generation = _projection_generation(root)
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
     try:
+        store = RepoKnowledgeStore(root)
+        publication_epoch = store.read_epoch()
+        manifest, _ = store.manifest()
         project_id = project_scope_id(root)
         worktree_id = worktree_scope_id(root)
-    except (OSError, ValueError) as exc:
-        return {"success": False, "error": f"Canonical project manifest is invalid: {exc}"}
+        if manifest["project_id"] != project_id:
+            raise RepoPlanValidationError("Project identity changed during projection rebuild")
+        records = _read_projection_records(store, project_id)
+        store.require_read_epoch(publication_epoch)
+    except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
+        return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}
     repository_key = _incident_scope_key("repository", project_id)
     if not repository_key:
         return {"success": False, "error": "Repository incident scope could not be derived"}
-    try:
-        tasks = list_project_tasks(root)
-        memory_records = list_project_memory(root)
-        incidents = list_project_incidents(root)
-        list_project_questions(root)
-    except (OSError, ValueError, RepoPlanValidationError) as exc:
-        return {"success": False, "error": f"Canonical Agent OS inventory is incomplete: {exc}"}
+    tasks = records["tasks"]
+    memory_records = records["memory"]
+    incidents = records["incidents"]
     db_path = Path(state_dir).resolve() / "agent_state.sqlite"
     competing_attempts = competing_project_task_attempts(tasks)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +171,10 @@ def rebuild_agent_state_projection(
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
         _ensure_projection_schema(con)
+        # An attempted rebuild must not leave a previous success cached when
+        # validation of the replacement rows fails or a runtime collision occurs.
+        con.execute("DELETE FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),))
+        con.commit()
         con.execute("BEGIN IMMEDIATE")
 
         # 1. Rebuild tasks projection
@@ -133,6 +183,9 @@ def rebuild_agent_state_projection(
             task_id = payload.get("task_id")
             if not task_id:
                 continue
+            from .agent_task_rollback import assert_no_pending_rollback
+
+            assert_no_pending_rollback(task_id, str(root))
             contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
             checkpoint_data = dict(payload.get("checkpoint", {}))
             checkpoint_data["state_data"] = {
@@ -218,6 +271,30 @@ def rebuild_agent_state_projection(
                     if isinstance(local_state_data, dict):
                         refreshed_state_data = dict(local_state_data)
                         current_scope = checkpoint_data["state_data"]["_agent_task_scope"]
+                        # Source IDs belong to this physical checkout's evidence
+                        # store. Retain them across a projection refresh of the
+                        # same task meaning, never import them into another
+                        # checkout or attach them to a changed Git checkpoint.
+                        # A retained reference can be stale: proof consumers must
+                        # still validate its current source hash independently.
+                        local_evidence = existing_checkpoint.get("evidence_ids")
+                        if (
+                            existing_root == str(root)
+                            and type(existing_scope.get("version")) is int
+                            and existing_scope["version"] == 4
+                            and existing_scope.get("worktree_id") == worktree_id
+                            and isinstance(existing_scope.get("snapshot_id"), str)
+                            and existing_scope["snapshot_id"]
+                            and _same_portable_task_checkpoint(existing_checkpoint, checkpoint_data)
+                            and isinstance(local_evidence, list)
+                            and all(isinstance(item, str) for item in local_evidence)
+                        ):
+                            try:
+                                same_contract = json.loads(existing[2] or "{}") == json.loads(contract_json)
+                            except (TypeError, ValueError):
+                                same_contract = False
+                            if same_contract:
+                                checkpoint_data["evidence_ids"] = list(local_evidence)
                         if (
                             existing_root == str(root)
                             and status in {"active", "waiting", "verifying"}
@@ -240,6 +317,8 @@ def rebuild_agent_state_projection(
                     status=excluded.status,
                     contract=excluded.contract,
                     checkpoint=excluded.checkpoint,
+                    context=CASE WHEN agent_tasks_projection.owner='canonical-git'
+                                 THEN excluded.context ELSE agent_tasks_projection.context END,
                     updated_at=excluded.updated_at
                 """,
                 (task_id, status, contract_json, checkpoint_json, context_json, now, now),
@@ -252,7 +331,6 @@ def rebuild_agent_state_projection(
             record_id = payload.get("record_id")
             if not record_id:
                 continue
-            project_id = str(mem_rec.get("project_id", ""))
             canonical_scope = payload.get("scope", "project")
             if canonical_scope in {"task", "branch"}:
                 scope = canonical_scope
@@ -337,6 +415,7 @@ def rebuild_agent_state_projection(
                     contradicts_record_id=excluded.contradicts_record_id,
                     supersedes_record_id=excluded.supersedes_record_id,
                     expires_at=excluded.expires_at,
+                    created_at=COALESCE(?, agent_memory_records.created_at),
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -355,9 +434,10 @@ def rebuild_agent_state_projection(
                     payload.get("supersedes_record_id", ""),
                     payload.get("quarantine_reason", ""),
                     provenance,
-                    payload.get("created_at", now),
-                    payload.get("updated_at", now),
-                    payload.get("expires_at"),
+                    float(payload.get("created_at", now)),
+                    float(payload.get("updated_at", now)),
+                    float(payload["expires_at"]) if payload.get("expires_at") is not None else None,
+                    float(payload["created_at"]) if "created_at" in payload else None,
                 ),
             )
             counts["memory"] += 1
@@ -487,11 +567,17 @@ def rebuild_agent_state_projection(
                     (str(root), record_kind, record_id),
                 )
 
+        # Keep the canonical task text and its search index in one transaction.
         from .agent_tasks import TaskStore
 
         TaskStore._backfill_task_search_index(con)
-
-        if _projection_generation(root) != checkout_generation:
+        try:
+            current_generation = _projection_generation(root)
+            store.require_read_epoch(publication_epoch)
+        except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
+            con.rollback()
+            return {"success": False, "error": f"Canonical records changed during projection rebuild: {exc}"}
+        if current_generation != checkout_generation:
             con.rollback()
             return {"success": False, "error": "Git checkout changed during projection rebuild"}
         con.execute(
@@ -512,25 +598,44 @@ def rebuild_agent_state_projection(
 def ensure_agent_state_projection_current(
     repo_root: Path | str, state_dir: Path | str,
 ) -> dict[str, Any]:
-    """Refresh a checkout projection when its branch or HEAD changed."""
+    """Refresh canonical projections, including lost derived rows or databases."""
     root = Path(repo_root).resolve(strict=True)
     try:
+        store = RepoKnowledgeStore(root)
+        publication_epoch = store.read_epoch()
         generation = _projection_generation(root)
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    metadata_db = Path(state_dir).resolve() / "agent_state.sqlite"
+    projection_db = Path(state_dir).resolve() / "agent_state.sqlite"
+    if not projection_db.is_file():
+        return rebuild_agent_state_projection(root, state_dir)
     try:
-        with closing(sqlite3.connect(str(metadata_db), timeout=2.0)) as con:
-            exists = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_snapshots'"
-            ).fetchone()
-            if exists:
+        with closing(sqlite3.connect(str(projection_db), timeout=2.0)) as con:
+            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            required = {
+                "agent_project_projection_snapshots", "agent_project_projection_records",
+                "agent_tasks_projection", "agent_memory_records", "agent_incidents",
+            }
+            if required <= tables:
                 row = con.execute(
                     "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
                 ).fetchone()
                 if row and row[0] == json.dumps(generation, separators=(",", ":")):
-                    return {"success": True, "rebuilt": False, "repo_root": str(root)}
-    except sqlite3.Error as exc:
+                    missing = con.execute(
+                        """SELECT 1 FROM agent_project_projection_records AS r WHERE repo_root=? AND (
+                            (record_kind='task' AND NOT EXISTS (
+                                SELECT 1 FROM agent_tasks_projection WHERE task_id=r.record_id)) OR
+                            (record_kind='memory' AND NOT EXISTS (
+                                SELECT 1 FROM agent_memory_records WHERE record_id=r.record_id)) OR
+                            (record_kind='incident' AND NOT EXISTS (
+                                SELECT 1 FROM agent_incidents WHERE incident_id=r.record_id))
+                        ) LIMIT 1""",
+                        (str(root),),
+                    ).fetchone()
+                    if missing is None:
+                        store.require_read_epoch(publication_epoch)
+                        return {"success": True, "rebuilt": False, "repo_root": str(root)}
+    except (sqlite3.Error, OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
     return rebuild_agent_state_projection(root, state_dir)
 

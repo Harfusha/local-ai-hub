@@ -177,7 +177,7 @@ def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
             capture_output=True, text=True, timeout=15,
         )
         assert result.returncode == 2
-        assert "knowledge requires catalog" in result.stderr
+        assert "knowledge requires a supported" in result.stderr
 
 
 def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
@@ -401,7 +401,7 @@ def test_handoff_inventory_includes_only_valid_project_records(tmp_path):
     assert not (root / ".local-ai-hub/local").exists()
 
 
-def test_handoff_preflight_rejects_vee_tasks_without_publishing(tmp_path):
+def test_handoff_preflight_rejects_unknown_slo_without_publishing(tmp_path):
     import pytest
 
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
@@ -421,6 +421,7 @@ def test_handoff_preflight_rejects_vee_tasks_without_publishing(tmp_path):
         "contract": _canonical_task_contract("Private task details", "review safe changes"),
         "checkpoint": {},
     }
+    task["contract"]["slo_profile"]["unknown_policy"] = {"threshold": 1}
     with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
         build_task_handoff(store, task)
     result = preflight_task_handoffs(store, [task], inventory_complete=False)
@@ -469,7 +470,7 @@ def test_handoff_preflight_blocks_changed_corrupt_and_read_only_targets(tmp_path
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     store = RepoKnowledgeStore(root)
     task = {"task_id": "task-review", "status": "planned", "repo_root": str(root),
-            "contract": {"goal": "Current private intent"}, "checkpoint": {}}
+            "contract": _canonical_task_contract("Current private intent", "Review current intent"), "checkpoint": {}}
     record = build_task_handoff(store, task)
     target = directory / (record["id"] + ".json")
     published = {**record, "payload": {**record["payload"], "contract": {
@@ -512,10 +513,8 @@ def test_handoff_preflight_rejects_a_changed_publication_epoch(tmp_path, monkeyp
     assert not (root / ".local-ai-hub/local").exists()
 
 
-def test_vee_portable_handoff_rejects_before_receipt_projection(tmp_path):
+def test_vee_portable_handoff_preserves_graph_without_fabricating_receipts(tmp_path):
     from local_ai_hub.repo_task_handoff import build_task_handoff
-    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
-    import pytest
 
     root = tmp_path / "repo"
     (root / ".local-ai-hub").mkdir(parents=True)
@@ -528,8 +527,11 @@ def test_vee_portable_handoff_rejects_before_receipt_projection(tmp_path):
         "contract": _canonical_task_contract("Review the order", "Run order tests", "test"),
         "checkpoint": {},
     }
-    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
-        build_task_handoff(store, task)
+    record = build_task_handoff(store, task)
+    assert record["payload"]["contract"]["slo_profile"] == task["contract"]["slo_profile"]
+    assert record["payload"]["historical_status"] == "completed"
+    assert "historical_verification" not in record["payload"]
+    assert not (root / ".local-ai-hub/agent-os/handoffs").exists()
 
 
 def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
@@ -542,7 +544,7 @@ def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
     from local_ai_hub import http_server
     from local_ai_hub.http_post_tasks import handle_agent_state_tasks
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
-    from local_ai_hub.repo_task_handoff import attach_source_dependencies, inspect_handoff_dependencies
+    from local_ai_hub.repo_task_handoff import attach_source_dependencies, build_task_handoff, inspect_handoff_dependencies
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
@@ -572,7 +574,7 @@ def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
     store = RepoKnowledgeStore(root)
     task = {
         "task_id": "task-1", "repo_root": str(root), "status": "blocked",
-        "contract": {"goal": "Fix order", "acceptance_criteria": ["Correct order state"]},
+        "contract": _canonical_task_contract("Fix order", "Correct order state"),
         "checkpoint": {"affected_paths": ["order.py"]},
     }
     legacy = build_task_handoff(store, task)
@@ -614,6 +616,8 @@ def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
     }
     created = []
     responses = []
+    # Invalidate the reviewed source snapshot before crossing the create API.
+    (clone / "order.py").write_bytes(b"paid = False\n")
     monkeypatch = pytest.MonkeyPatch()
     try:
         monkeypatch.setattr(http_server, "APP", SimpleNamespace(
@@ -663,13 +667,12 @@ def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
         inspect_handoff_dependencies(store, bad)
 
 
-def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
+def test_vee_handoff_build_preserves_uncommitted_source(tmp_path):
     import shutil
     import subprocess
 
     import pytest
 
-    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
     from local_ai_hub.repo_task_handoff import build_task_handoff
 
     if shutil.which("git") is None:
@@ -701,20 +704,21 @@ def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
         "checkpoint": {"affected_paths": ["order.py"]},
     }
 
-    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
-        build_task_handoff(RepoKnowledgeStore(root), task)
+    record = build_task_handoff(RepoKnowledgeStore(root), task)
+    assert record["payload"]["contract"]["slo_profile"] == task["contract"]["slo_profile"]
     assert git("status", "--porcelain") == before
     assert source.read_bytes() == b"paid = True\n"
     assert not (root / ".local-ai-hub/agent-os/handoffs").exists()
 
 
-def test_vee_handoff_rejects_before_private_source_export(tmp_path):
+def test_vee_handoff_marks_private_and_untracked_sources_unavailable(tmp_path):
     import shutil
     import subprocess
     import pytest
 
-    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
-    from local_ai_hub.repo_task_handoff import build_task_handoff
+    from local_ai_hub.repo_task_handoff import (
+        attach_source_dependencies, build_task_handoff, inspect_handoff_dependencies,
+    )
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
@@ -734,8 +738,10 @@ def test_vee_handoff_rejects_before_private_source_export(tmp_path):
         "checkpoint": {"affected_paths": ["untracked.py", ".env"]},
     }
 
-    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
-        build_task_handoff(RepoKnowledgeStore(root), task)
+    store = RepoKnowledgeStore(root)
+    record = attach_source_dependencies(store, build_task_handoff(store, task))
+    assert all(not item["content_digest"] for item in record["payload"]["source_dependencies"])
+    assert inspect_handoff_dependencies(store, record)["resume_allowed"] is False
     assert (root / ".env").read_bytes() == b"example"
     assert (root / "untracked.py").read_bytes() == b"data"
     assert not (root / ".local-ai-hub/agent-os/handoffs").exists()

@@ -61,7 +61,7 @@ def test_derived_sqlite_recovery_preserves_agent_state_and_leases(tmp_path, deri
 
     memories = MemoryStore(state)
     memory = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="durable-marker",
@@ -129,7 +129,7 @@ def test_scoped_memory_delete_preserves_all_relations_until_authorized(tmp_path)
     root = tmp_path / "repository"
     root.mkdir()
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.WORKTREE,
         scope_id="t05-worktree",
         key="identity-marker",
@@ -139,7 +139,7 @@ def test_scoped_memory_delete_preserves_all_relations_until_authorized(tmp_path)
     )
     memories._save_record(record)
     related = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.WORKTREE,
         scope_id="t05-worktree",
         key="related-marker",
@@ -303,7 +303,7 @@ def test_process_crash_after_cache_rebuild_preserves_durable_agent_state(tmp_pat
     events_before = state.events(task.task_id)
     memories = MemoryStore(state)
     memory = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="crash-marker",
@@ -372,7 +372,7 @@ def test_concurrent_derived_recovery_preserves_durable_agent_state(tmp_path, der
     )
     memories = MemoryStore(state)
     memory = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="concurrent-recovery-marker",

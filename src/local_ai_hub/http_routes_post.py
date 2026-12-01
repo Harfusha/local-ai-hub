@@ -126,6 +126,7 @@ class HTTPPostRoutesMixin:
             return
         if path == "/api/updates":
             self._handle_desktop_updates(mutate=True)
+            return
         if path == "/api/managed-updates":
             self._handle_managed_updates(mutate=True)
             return
@@ -202,7 +203,6 @@ class HTTPPostRoutesMixin:
                     "terminal": True,
                     "retryable": False,
                 }); return
-        self._admin_payload = payload if isinstance(payload, dict) else {}
         mode_rejection = services_module._http_mode_gate_error("POST", path, payload)
         if mode_rejection is not None:
             status = (
@@ -276,9 +276,9 @@ class HTTPPostRoutesMixin:
         root_scoped_repo_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
             "/api/repo/state", "/api/repo/hotspots",
-            "/api/hotspots", "/api/repo/generate_tests_for_diff",
+            "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
-            "/api/repo/topology", "/api/git/synthesize_commit", "/api/test_matrix",
+            "/api/repo/topology", "/api/test_matrix",
             "/api/security_audit", "/api/code-intelligence/query",
             "/api/code-intelligence/reset", "/api/repo/dead_code",
             "/api/symbol_callgraph",
@@ -539,15 +539,6 @@ class HTTPPostRoutesMixin:
                 f_root = str(payload.get("frontend_root", "."))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.cross_repo_contract(b_root, f_root))
-                else:
-                    self._send(200, {"success": False, "error": "deterministic engine disabled"})
-                return
-            if 'post_git_synthesize_commit_1' in post_route_ids:
-                root = str(payload.get("root", "."))
-                hint = str(payload.get("hint", ""))
-                task_id = str(payload.get("task_id", ""))
-                if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.services.synthesize_commit(root, hint, task_id=task_id))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
@@ -1085,10 +1076,10 @@ class HTTPPostRoutesMixin:
                     stream_id = str(payload.get("stream_id", ""))
                     after_seq = int(payload.get("after_seq", 0))
                     limit = int(payload.get("limit", 1000))
-                    self._send(200, services_module.APP.agent_state_store.export_delta(stream_id, after_seq, limit)); return
+                    self._send(200, services_module.APP.agent_state.export_delta(stream_id, after_seq, limit)); return
                 else:
                     events = list(payload.get("events", []))
-                    self._send(200, services_module.APP.agent_state_store.import_delta(events)); return
+                    self._send(200, services_module.APP.agent_state.import_delta(events)); return
             if 'post_task_vision_1' in post_route_ids:
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 if connection is not None:
@@ -1101,10 +1092,6 @@ class HTTPPostRoutesMixin:
                 self._send(200, result); return
             if 'post_task_automation_1' in post_route_ids:
                 self._handle_task_automation(payload); return
-            if 'post_repo_split_changes_1' in post_route_ids:
-                root = str(payload.get("root", "."))
-                paths = payload.get("changed_files")
-                self._send(200, services_module.APP.services.split_changes(root, paths)); return
             if 'post_repo_synthesize_rules_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 10))

@@ -38,7 +38,7 @@ def _compact(
             if profile == "delta" and previous is not None and not repeated:
                 current = memory_projection
                 memory_projection = services_module.delta_response(previous, current, result_id=services_module.result_id(current))
-                for key in ("task", "task_id", "context_id", "request_id"):
+                for key in ("task", "task_id", "context_id", "request_id", "attempt_fence"):
                     if key in current:
                         memory_projection[key] = current[key]
                 # Carry the authoritative task once, also when memory did not

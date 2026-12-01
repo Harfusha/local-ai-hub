@@ -119,16 +119,24 @@ def test_task_repository_ownership_does_not_depend_on_session(bound_handler, tmp
     assert bound_handler.responses[-1][0] == 404
 
 
-def test_task_projection_failure_returns_bounded_terminal_error(bound_handler, monkeypatch, tmp_path):
+@pytest.mark.parametrize("fail_on_call", [1, 2])
+def test_task_projection_failure_returns_bounded_terminal_error(bound_handler, monkeypatch, tmp_path, fail_on_call):
+    original_get = http_server.APP.agent_tasks.get
+    calls = 0
+
     def fail_projection(_task_id, **_kwargs):
-        raise RuntimeError("canonical project task identity conflict")
+        nonlocal calls
+        calls += 1
+        if calls == fail_on_call:
+            raise RuntimeError("canonical project task identity conflict with private source")
+        return original_get(_task_id, **_kwargs)
 
     monkeypatch.setattr(http_server.APP.agent_tasks, "get", fail_projection)
 
     assert bound_handler._request_task("task-one", str(tmp_path)) is None
     assert bound_handler.responses[-1] == (503, {
         "success": False,
-        "error": "Agent OS task projection is unavailable: canonical project task identity conflict",
+        "error": "Agent OS task projection is unavailable",
         "error_code": "agent_state_projection_unavailable",
         "terminal": True,
         "retryable": False,

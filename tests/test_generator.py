@@ -31,6 +31,28 @@ from local_ai_hub.features import FeatureSet
 
 
 class TestSkillGeneration:
+    def test_task_create_example_declares_a_valid_typed_execution_graph(self):
+        from local_ai_hub.agent_task_models import GoalContract
+        from local_ai_hub.verified_execution import normalize_execution
+
+        skill = generate_skill_markdown({})
+        line = next(line for line in skill.splitlines() if 'action="task_create", root=' in line)
+        call = ast.parse(line.strip().strip("`"), mode="eval").body
+        payload = ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "contract"))
+        contract = GoalContract.from_dict(payload)
+        execution = normalize_execution(
+            contract.acceptance_criteria, contract.slo_profile["verified_execution"],
+        )
+        assert set(execution["units"]) == set(contract.acceptance_criteria)
+
+    def test_git_change_guidance_tracks_the_enabled_read_surface(self):
+        skill = generate_skill_markdown({})
+        assert 'action="split_changes"' in skill
+        assert "candidate-bound receipts" in skill
+        assert "one-time update migration is the only compatibility path" in skill
+        disabled = generate_skill_markdown({"features": {"repo": False}})
+        assert "## Git Change Intelligence" not in disabled
+
     def test_repo_guidance_uses_canonical_actions_and_fields(self):
         from types import SimpleNamespace
 
@@ -198,6 +220,7 @@ class TestSkillReferences:
             normalized = generated.lower()
             assert "required semantic second pass" in normalized
             assert "semantic output is advisory" in normalized
+            assert "state the concrete gate" in normalized
             assert "local_ai_status" not in generated
         assert "local_ai_status" not in policy
 
@@ -215,12 +238,13 @@ class TestSkillReferences:
             normalized = generated.lower()
             assert "deterministic/indexed evidence only" in normalized
             assert "required semantic second pass" not in normalized
+            assert "local_ai_task" not in generated
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
         assert "required semantic second pass" in refs["tools.md"].lower()
-        assert "semantic output is advisory" in refs["tools.md"].lower()
+        assert "state the concrete gate" in refs["tools.md"].lower()
 
     def test_references_required_semantic_second_pass(self):
         cfg = {"ollama": {"enabled": True}}
@@ -285,7 +309,7 @@ class TestGlobalPolicyGeneration:
         assert 'local_ai_task(action="compress")' in low
         assert 'local_ai_task(action="reason")' not in low
         assert 'summarize_results=true' not in low
-        assert 'local_ai_task(action="reason", problem=' in balanced
+        assert 'local_ai_task(action="reason", problem="...")' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
         assert 'local_ai_work(action="submit"' in high
@@ -318,6 +342,14 @@ class TestGlobalPolicyGeneration:
         assert "exact-match once" in policy
         assert "rolls back write failures" in policy
         assert "no auto-commit" in policy
+
+    def test_policy_requires_semantic_second_pass_with_explicit_gates(self):
+        policy = generate_skill_markdown({"ollama": {"enabled": True}})
+        normalized = policy.lower()
+
+        assert "required semantic second pass" in normalized
+        assert "state the concrete gate" in normalized
+        assert "local_ai_task" in policy
 
     def test_disabled_local_tasks_do_not_claim_mandatory_local_execution(self):
         policy = generate_global_policy({"features": {"tasks": False}})
@@ -495,6 +527,7 @@ class TestMcpSchemasGeneration:
             normalized = schemas[name]["description"].lower()
             assert "required semantic second pass" in normalized
             assert "semantic output is advisory" in normalized
+            assert "state the concrete gate" in normalized
 
     def test_schema_handoff_contract_respects_status_gate(self):
         schemas = generate_mcp_tool_schemas({"features": {"status": False}, "ollama": {"enabled": True}})

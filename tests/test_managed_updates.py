@@ -8,9 +8,6 @@ import pytest
 from local_ai_hub import release_updates as updates
 from local_ai_hub import http_server
 
-from local_ai_hub import desktop_updates as updates
-
-
 VERSION = "6.1.2"
 REVISION = "a" * 40
 
@@ -127,6 +124,7 @@ def test_managed_update_boundary(monkeypatch, peer, origin, confirmed, expected)
     assert launched == ([(VERSION, REVISION)] if expected == 202 else [])
 
 
+@pytest.mark.parametrize("peer", ["127.0.0.1", "192.0.2.1"])
 def test_retired_browser_marker_cannot_control_updates(monkeypatch, peer):
     launched = []
     controller = SimpleNamespace(install=lambda version, revision: launched.append((version, revision)) or {"success": True})

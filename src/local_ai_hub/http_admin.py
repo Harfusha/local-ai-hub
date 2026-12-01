@@ -5,6 +5,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+def _admin_audit_disabled(telemetry: Any) -> bool:
+    """An explicit operator opt-out differs from a failed active audit sink."""
+    return getattr(telemetry, "enabled", None) is False and getattr(telemetry, "mode", None) == "off"
+
+
 @lru_cache(maxsize=1)
 def _installed_hub_version() -> str | None:
     try:
@@ -258,6 +263,8 @@ class HTTPAdminMixin:
         if services_module.APP is None:
             return False
         telemetry = getattr(services_module.APP, "telemetry", None)
+        if _admin_audit_disabled(telemetry):
+            return True
         recorder = getattr(telemetry, "record_system", None)
         if not callable(recorder):
             return False
@@ -281,10 +288,15 @@ class HTTPAdminMixin:
         if not action:
             return True
         if getattr(self, "_admin_result_audited", False):
-            return bool(getattr(self, "_admin_result_audit_accepted", False))
+            return bool(getattr(self, "_admin_result_audit_accepted", False)
+                        or getattr(self, "_admin_result_audit_skipped", False))
         self._admin_result_audited = True
         self._admin_result_audit_accepted = False
+        self._admin_result_audit_skipped = False
         telemetry = getattr(services_module.APP, "telemetry", None) if services_module.APP is not None else None
+        if _admin_audit_disabled(telemetry):
+            self._admin_result_audit_skipped = True
+            return True
         recorder = getattr(telemetry, "record_system", None)
         if not callable(recorder):
             return False
@@ -304,67 +316,6 @@ class HTTPAdminMixin:
             # Audit transport failure is reported, never silently accepted.
             self._admin_result_audit_accepted = False
         return self._admin_result_audit_accepted
-
-    def _authorize_admin_action(self, operation: str) -> bool:
-        """Require a globally authenticated request and an exact action/method route."""
-        from . import http_server as services_module
-        rule = self._ADMIN_ACTIONS.get(str(operation))
-        if rule is None or not getattr(self, "_authorization_succeeded", False):
-            self._send(403 if rule is not None else 400, {"success": False, "error": "admin action not authorized"})
-            return False
-        methods, expected_path, expected_action = rule
-        actual_path = services_module.urlparse(str(getattr(self, "path", ""))).path
-        path_matches = actual_path == expected_path
-        if expected_path.endswith("/"):
-            path_matches = actual_path.startswith(expected_path) and actual_path.count("/") == expected_path.count("/")
-        if str(getattr(self, "command", "")) not in methods:
-            self._send(
-                405,
-                {"success": False, "status_code": 405, "error": "method not allowed for admin action"},
-                headers={"Allow": ", ".join(sorted(methods))},
-            )
-            return False
-        if not path_matches:
-            self._send(403, {"success": False, "error": "admin action does not match route"})
-            return False
-        if expected_action is not None and str(getattr(self, "command", "")) == "POST":
-            payload = getattr(self, "_admin_payload", {})
-            default_action = "update" if operation == "config.update" else "list" if operation == "models.list" else ""
-            action = str(payload.get("action", default_action)).strip().lower().replace("-", "_") if isinstance(payload, dict) else ""
-            if action != expected_action:
-                self._send(403, {"success": False, "error": "admin action does not match request"})
-                return False
-        self._admin_operation = str(operation)
-        self._admin_audited = False
-        return True
-
-    def _audit_admin_action(self, status: int, data: Any = None) -> bool:
-        """Record only fixed operation and outcome metadata; never request content."""
-        from . import http_server as services_module
-        if getattr(self, "_admin_audited", False):
-            return True
-        operation = str(getattr(self, "_admin_operation", ""))
-        if not operation:
-            return True
-        if services_module.APP is None:
-            return False
-        try:
-            elapsed_ms = max(0.0, (services_module.time.perf_counter() - float(getattr(self, "_request_started", services_module.time.perf_counter()))) * 1000)
-            accepted = services_module.APP.telemetry.record_system(
-                f"admin.{operation}",
-                success=200 <= int(status) < 300,
-                duration_ms=elapsed_ms,
-                status_code=int(status),
-            )
-        except Exception:
-            accepted = False
-        if accepted is True:
-            self._admin_audited = True
-            return True
-        logger = getattr(services_module.APP, "logger", None)
-        if logger is not None:
-            logger.error("admin audit event not accepted operation=%s", operation)
-        return False
 
     def _handle_get_live(self, query: Mapping[str, list[str]]) -> None:
         from . import http_server as services_module

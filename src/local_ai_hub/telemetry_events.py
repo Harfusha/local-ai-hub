@@ -231,7 +231,7 @@ class TelemetryEventMixin:
         if retired:
             raise ValueError(retired)
         if not self.enabled:
-            return event.get("event_type") == "system"
+            return False
         if getattr(self, "mode", "full") == "minimal":
             in_tok = max(0, int(event.get("input_tokens", 0) or 0))
             out_tok = max(0, int(event.get("output_tokens", 0) or 0))
@@ -312,8 +312,6 @@ class TelemetryEventMixin:
 
     def record_system(self, action: str, *, success: bool = True, duration_ms: float = 0.0, **event: Any) -> bool:
         event.update({"event_type": "system", "action": action, "success": success, "duration_ms": duration_ms})
-        if not self.enabled:
-            return True
         return self.record(**event)
 
     def record_error(

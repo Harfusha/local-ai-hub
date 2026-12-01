@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.agent_fixture_support import task_contract
+
 from local_ai_hub.agent_blackboard import BlackboardStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.command_broker import CommandBroker
@@ -88,7 +90,7 @@ def _create_project_task(parent: Path, state_store: AgentStateStore, task_id: st
     root, _ = _make_trusted_repository(parent)
     project_id = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))["project_id"]
     TaskStore(state_store).create(
-        GoalContract(goal=f"memory task {task_id}", acceptance_criteria=("persist scoped memory",)),
+        task_contract(goal=f"memory task {task_id}", acceptance_criteria=("persist scoped memory",)),
         ScopeContext(repository_id=project_id, task_id=task_id),
         task_id=task_id,
         repo_root=str(root),
@@ -97,7 +99,7 @@ def _create_project_task(parent: Path, state_store: AgentStateStore, task_id: st
 
 
 def test_committed_event_append_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     event = AgentEvent.create(
         "task:restart-event",
@@ -118,7 +120,7 @@ def test_committed_event_append_survives_restart_before_publish(tmp_path, monkey
 
 
 def test_committed_task_creation_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     contract = GoalContract(
@@ -149,7 +151,7 @@ def test_committed_task_creation_survives_restart_before_publish(tmp_path, monke
 
 
 def test_committed_task_transition_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task_id = "task-restart-transition"
@@ -187,7 +189,7 @@ def test_committed_task_transition_survives_restart_before_publish(tmp_path, mon
 def test_crash_after_task_event_append_before_commit_rolls_back_projection_and_event(
     tmp_path, monkeypatch
 ):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task_id = "task-crash-before-commit"
@@ -225,7 +227,7 @@ def test_crash_after_task_event_append_before_commit_rolls_back_projection_and_e
 
 
 def test_os_exit_after_task_event_insert_rolls_back_projection_and_event(tmp_path):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     task_id = "task-os-exit-before-commit"
     state_store = AgentStateStore(db_path)
     TaskStore(state_store).create(
@@ -278,7 +280,7 @@ TaskStore(store).transition(
 
 
 def test_committed_task_checkpoint_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task_id = "task-restart-checkpoint"
@@ -314,7 +316,7 @@ def test_committed_task_checkpoint_survives_restart_before_publish(tmp_path, mon
 
 
 def test_committed_task_completion_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task_id = "task-restart-completion"
@@ -358,7 +360,7 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
     verifications = VerificationStore(state_store, task_store=tasks)
     verifications.artifact_store = artifacts
     class _RepoState:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             return {"fingerprint": revision, "root": str(cwd)}
 
     broker = CommandBroker(
@@ -414,7 +416,7 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
         result = {"success": True, "exit_code": 0, flag: True}
         execution_id = f"{index:032x}"
         broker._record_command_verification(
-            result, task_id=task_id, criterion="pytest suite passes", command="python -m pytest -q test_receipt.py",
+            result, task_id=task_id, criterion="pytest suite passes", command=subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_receipt.py"]),
             command_id=execution_id, command_digest="a" * 64, repository_revision=revision,
             duration_ms=1, repository_root=str(repo_root),
         )
@@ -463,7 +465,7 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
 
 
 def test_committed_task_failure_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task_id = "task-restart-failure"
@@ -487,7 +489,7 @@ def test_committed_task_failure_survives_restart_before_publish(tmp_path, monkey
 
 
 def test_committed_memory_record_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
     repo_root, project_id = _create_project_task(tmp_path, state_store, "task-restart-memory")
@@ -523,7 +525,7 @@ def test_committed_memory_record_survives_restart_before_publish(tmp_path, monke
 
 
 def test_project_memory_reads_from_git_without_sqlite_projection(tmp_path):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
     repo_root, project_id = _create_project_task(tmp_path, state_store, "task-git-only-memory")
@@ -565,7 +567,7 @@ def test_project_memory_reads_from_git_without_sqlite_projection(tmp_path):
 def test_committed_receipt_and_task_projection_survive_restart_before_publish(
     tmp_path, monkeypatch
 ):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     repo_root, revision = _make_trusted_repository(tmp_path)
@@ -597,7 +599,7 @@ def test_committed_receipt_and_task_projection_survive_restart_before_publish(
     artifacts = ArtifactStore(tmp_path / "receipt-artifacts")
     verifications = VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
     class _RepoState:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             return {"fingerprint": revision, "root": str(cwd)}
 
     broker = CommandBroker(
@@ -615,7 +617,7 @@ def test_committed_receipt_and_task_projection_survive_restart_before_publish(
     monkeypatch.setattr(state_store, "_publish", _interrupt_before_publish)
     with pytest.raises(SystemExit, match="after commit"):
         broker.run(
-            "python -m pytest -q test_receipt.py",
+            subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_receipt.py"]),
             str(repo_root),
             task_id="task-restart-receipt",
             criterion="pytest suite passes",
@@ -643,7 +645,7 @@ def test_committed_receipt_and_task_projection_survive_restart_before_publish(
 def test_committed_swarm_step_and_blackboard_survive_restart_before_publish(
     tmp_path, monkeypatch
 ):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     blackboard = BlackboardStore(db_path, state_store=state_store)
     coordinator = SwarmCoordinator(db_path, blackboard=blackboard, state_store=state_store)
@@ -684,7 +686,7 @@ def test_committed_swarm_step_and_blackboard_survive_restart_before_publish(
 
 
 def test_committed_blackboard_update_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     board = BlackboardStore(db_path, state_store=state_store)
 
@@ -709,7 +711,7 @@ def test_committed_blackboard_update_survives_restart_before_publish(tmp_path, m
 
 
 def test_committed_blackboard_delete_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     board = BlackboardStore(db_path, state_store=state_store)
     board.update("restart-board", "section", {"value": "before delete"}, author="agent")
@@ -728,7 +730,7 @@ def test_committed_blackboard_delete_survives_restart_before_publish(tmp_path, m
 
 
 def test_committed_blackboard_merge_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     board = BlackboardStore(db_path, state_store=state_store)
     remote_sections = {
@@ -760,7 +762,7 @@ def test_committed_blackboard_merge_survives_restart_before_publish(tmp_path, mo
 
 
 def test_committed_swarm_cancel_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     coordinator = SwarmCoordinator(db_path, state_store=state_store)
     dispatched = coordinator.dispatch("restart cancelled swarm", root=str(tmp_path))
@@ -792,7 +794,7 @@ def test_committed_swarm_cancel_survives_restart_before_publish(tmp_path, monkey
 def test_committed_swarm_dispatch_phases_recover_lease_after_restart(
     tmp_path, monkeypatch, crash_point
 ):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     lease_dir = tmp_path / "leases"
     root = tmp_path / "repo"
     root.mkdir()
@@ -883,7 +885,7 @@ def test_committed_swarm_dispatch_phases_recover_lease_after_restart(
 
 
 def test_committed_compaction_group_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
     repo_root, project_id = _create_project_task(tmp_path, state_store, "task-restart-compact")
@@ -928,19 +930,19 @@ def test_committed_compaction_group_survives_restart_before_publish(tmp_path, mo
     with closing(sqlite3.connect(db_path)) as con:
         assert con.execute(
             "SELECT COUNT(*) FROM agent_entity_relations WHERE relation = 'compacted_into'"
-        ).fetchone()[0] == 0
+        ).fetchone()[0] == 2
     compact_events = restarted_store.events(
-        _memory_event_stream_id(AgentScope.TASK, "task-restart-compact", active[0]["key"])
+        _memory_event_stream_id(AgentScope.SESSION, "session-restart-compact", active[0].key)
     )
     assert any(event.kind == "memory.compacted" for event in compact_events)
     assert restarted_memory.compact(min_records=2)["compacted_groups"] == 0
 
 
 def test_compaction_preserves_scope_identity_and_never_merges_tasks(tmp_path):
-    memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
+    memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     repo_root, project_id = _create_project_task(tmp_path, memory.state_store, "task-a")
     TaskStore(memory.state_store).create(
-        GoalContract(goal="memory task task-b", acceptance_criteria=("persist scoped memory",)),
+        task_contract(goal="memory task task-b", acceptance_criteria=("persist scoped memory",)),
         ScopeContext(repository_id=project_id, task_id="task-b"),
         task_id="task-b",
         repo_root=str(repo_root),
@@ -949,8 +951,8 @@ def test_compaction_preserves_scope_identity_and_never_merges_tasks(tmp_path):
         for index in range(2):
             memory.record(
                 MemoryRecord.create(
-                    kind=MemoryKind.FACT,
-                    scope=AgentScope.SESSION,
+                    kind=MemoryKind.FINDING,
+                    scope=AgentScope.TASK,
                     scope_id=task_id,
                     key=f"{task_id}-fact-{index}",
                     value={"index": index},
@@ -965,18 +967,18 @@ def test_compaction_preserves_scope_identity_and_never_merges_tasks(tmp_path):
     assert {record["scope_id"] for record in digests} == {"task-a", "task-b"}
     for task_id in ("task-a", "task-b"):
         scoped = memory.find(
-            scope=AgentScope.SESSION,
+            scope=AgentScope.TASK,
             scope_id=task_id,
-            session_id=task_id,
+            task_id=task_id,
             root=str(repo_root), repository_id=project_id,
             status=MemoryStatus.ACTIVE,
         )
         assert len(scoped) == 1
-        assert scoped[0]["key"].startswith("compacted_fact_")
+        assert scoped[0].key.startswith("compacted_finding_")
 
 
 def test_compaction_digest_keys_are_unique_across_provenance_groups(tmp_path):
-    memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
+    memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     roots = []
     for name, task_id in (("one", "task-one"), ("two", "task-two")):
         parent = tmp_path / name
@@ -991,7 +993,7 @@ def test_compaction_digest_keys_are_unique_across_provenance_groups(tmp_path):
             for index in range(2):
                 memory.record(
                     MemoryRecord.create(
-                        kind=MemoryKind.FACT,
+                        kind=MemoryKind.FINDING,
                         scope=scope,
                         scope_id=scope_id,
                         key=f"{root}-{key_prefix}-fact-{index}",
@@ -1018,7 +1020,7 @@ def test_compaction_digest_keys_are_unique_across_provenance_groups(tmp_path):
 
 
 def test_compaction_leaves_git_owned_memory_untouched(tmp_path):
-    memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
+    memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     records = [
         MemoryRecord.create(
             kind=MemoryKind.FACT,
@@ -1059,7 +1061,7 @@ def test_compaction_leaves_git_owned_memory_untouched(tmp_path):
 
 
 def test_committed_memory_relation_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
 
@@ -1083,7 +1085,7 @@ def test_committed_memory_relation_survives_restart_before_publish(tmp_path, mon
 
 
 def test_committed_memory_expiration_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
     record = memory.record(
@@ -1115,7 +1117,7 @@ def test_committed_memory_expiration_survives_restart_before_publish(tmp_path, m
 def test_committed_memory_revision_staleness_survives_restart_before_publish(
     tmp_path, monkeypatch
 ):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
     record = memory.record(
@@ -1154,7 +1156,7 @@ def test_committed_memory_revision_staleness_survives_restart_before_publish(
 
 
 def test_committed_memory_quarantine_survives_restart_before_publish(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
     repo_root, project_id = _create_project_task(tmp_path, state_store, "task-restart-quarantine")

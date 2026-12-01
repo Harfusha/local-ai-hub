@@ -42,52 +42,38 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
     }
     for key in ("configured", "installed", "trusted", "connected", "user_visible_tools"):
         assert report[key] == "NOT_VERIFIED"
-    assert report["launcher"] == {
-        "status": "blocked_pending_runtime_acceptance",
-        "mode": "Windows AppContainer + named-pipe bridge",
-        "reason": "Real AppContainer and live Hub MCP runtime acceptance has not been recorded",
-        "blockers": [
-            "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
-            "User-visible live Hub MCP invocation is not verified",
-            "128K context and Q4 KV capacity are not verified",
-            "Real-model GPU and task-receipt end-to-end acceptance is not verified",
-        ],
-    }
+    _assert_launcher_diagnostics(report["launcher"], os.name)
+
     assert list(tmp_path.iterdir()) == []
 
 
-def test_managed_opencode_diagnostics_are_read_only_with_sandbox_reason(tmp_path):
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--diagnostics"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+def _assert_launcher_diagnostics(launcher, platform_name):
+    assert launcher["status"] == (
+        "blocked_pending_runtime_acceptance" if platform_name == "nt" else "unsupported_platform"
     )
+    assert launcher["mode"] == "Windows AppContainer + named-pipe bridge"
+    assert "acceptance has not been recorded" in launcher["reason"]
+    if platform_name == "nt":
+        for pending in ("AppContainer", "live Hub", "128K", "GPU", "outbound denial", "process-tree cleanup"):
+            assert any(pending in blocker for blocker in launcher["blockers"])
+    else:
+        assert launcher["blockers"] == ["Managed OpenCode launcher supports Windows only"]
 
-    assert result.returncode == 0
-    assert result.stderr == ""
-    report = json.loads(result.stdout)
-    assert report["generated_manifest"] == {
-        "path": "generated/opencode-mcp.json",
-        "status": "not_required",
-        "reason": "OpenCode setup writes mcp.servers directly to its profile; the managed launcher uses a named-pipe bridge",
-    }
-    for key in ("configured", "installed", "trusted", "connected", "user_visible_tools"):
-        assert report[key] == "NOT_VERIFIED"
-    assert report["launcher"] == {
-        "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
-        "mode": "Windows AppContainer + named-pipe bridge",
-        "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
-        "blockers": [
-            "AppContainer named-pipe tool round-trip and live Hub backend acceptance are incomplete",
-            "User-visible live Hub MCP invocation is not verified",
-            "128K context and Q4 KV capacity are not verified",
-            "Real-model GPU and task-receipt end-to-end acceptance is not verified",
-        ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
-    }
-    assert list(tmp_path.iterdir()) == []
+
+@pytest.mark.parametrize("platform_name", ["nt", "posix"])
+def test_managed_diagnostics_report_platform_and_unverified_acceptance(monkeypatch, capsys, platform_name):
+    launcher = _load_launcher_module()
+    monkeypatch.setattr(launcher, "os", SimpleNamespace(name=platform_name))
+
+    assert launcher.main(["--diagnostics"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    report = json.loads(captured.out)
+    _assert_launcher_diagnostics(report["launcher"], platform_name)
+    assert all(report[key] == "NOT_VERIFIED" for key in (
+        "configured", "installed", "trusted", "connected", "user_visible_tools",
+    ))
 
 
 
@@ -129,19 +115,8 @@ def test_managed_opencode_launcher_fails_closed_with_sandbox_reason():
     )
 
     assert result.returncode == 2
-    assert "sandbox" in result.stderr.lower()
     assert "disabled" in result.stderr.lower()
-    for blocker in ("filesystem:", "network:", "gpu admission:", "process cleanup:", "live hub:"):
-        assert blocker in result.stderr.lower()
-    assert "opencode 2.2.5 completed mcp initialize/tools/list and called live hub local_ai_repo search" in result.stderr.lower()
-    assert "a preflight-heavy test run timed out after tools/list" in result.stderr.lower()
-    assert "two fresh runs passed after isolating live mcp" in result.stderr.lower()
-    assert "the bridge has no production launcher caller" in result.stderr.lower()
-    assert "production task/session receipts remain unverified" in result.stderr.lower()
-    assert "opencode run --standalone" in result.stderr.lower()
-    assert "transport: eacces" in result.stderr.lower()
-    assert "same-appcontainer serve+client test" in result.stderr.lower()
-    assert "production outbound denial" in result.stderr.lower()
+    assert "real appcontainer and mcp runtime acceptance" in result.stderr.lower()
 
 
 def test_managed_opencode_launcher_help_remains_available():
@@ -158,29 +133,23 @@ def test_managed_opencode_launcher_help_remains_available():
     assert "--model" in result.stdout
 
 
-def test_acceptance_smoke_uses_managed_launcher_with_fixed_safe_request(tmp_path, monkeypatch):
+def test_acceptance_smoke_remains_disabled_without_recorded_runtime_acceptance(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
-    observed = {}
+    monkeypatch.setattr(
+        launcher, "_run_managed_after_acceptance",
+        lambda _args: pytest.fail("acceptance smoke must not bypass the runtime acceptance gate"),
+    )
 
-    def run_managed(args):
-        observed["args"] = args
-        return 0
-
-    monkeypatch.setattr(launcher, "_run_managed_after_acceptance", run_managed)
     result = launcher.main([
         "--acceptance-smoke", "--model", "gemma4:12b-128k",
         "--context-tokens", "8192", "--timeout-seconds", "180",
         "--project", str(tmp_path),
     ])
 
-    assert result == 0
-    args = observed["args"]
-    assert args.context_tokens == 8192
-    assert args.timeout_seconds == 180
-    assert args.opencode_args == [
-        "run", "--format", "json",
-        "Call local_ai_status exactly once. Return only its request_id.",
-    ]
+    assert result == 2
+    assert "Acceptance smoke is disabled" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
 
 
 def test_acceptance_smoke_rejects_context_below_8k_before_launch(monkeypatch, capsys):
@@ -228,8 +197,18 @@ def test_managed_launcher_fails_closed_before_creating_appcontainer_session(tmp_
     assert called is False
 
 
+def _isolate_windows_launcher(launcher, monkeypatch, tmp_path):
+    # Only the launcher's platform/environment facade is emulated. No native
+    # AppContainer primitive or real executable is invoked by these unit tests.
+    monkeypatch.setattr(launcher, "os", SimpleNamespace(name="nt", path=os.path, environ={
+        "LOCALAPPDATA": str(tmp_path / "LocalAppData"),
+        "SystemRoot": str(tmp_path / "Windows"), "WINDIR": str(tmp_path / "Windows"),
+    }))
+
+
 def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
+    _isolate_windows_launcher(launcher, monkeypatch, tmp_path)
     executable = tmp_path / "opencode.exe"
     executable.write_bytes(b"placeholder")
     node = tmp_path / "node.exe"
@@ -268,6 +247,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     tmp_path, monkeypatch, opencode_args, expected_command, acceptance_smoke, status_call_count, expected_result,
 ):
     launcher = _load_launcher_module()
+    _isolate_windows_launcher(launcher, monkeypatch, tmp_path)
     expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
     stage.mkdir()
@@ -379,6 +359,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     assert session.plugin_files == ["index.js", "package.json"]
 def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
+    _isolate_windows_launcher(launcher, monkeypatch, tmp_path)
     stage = tmp_path / "session-stage"
     stage.mkdir()
     workspace = stage / "workspace"

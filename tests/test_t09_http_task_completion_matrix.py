@@ -472,6 +472,18 @@ def test_task_completion_http_receipt_and_memory_matrix(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        claim_request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
+            data=json.dumps({
+                "action": "claim", "root": str(project_root), "task_id": task_id,
+                "session_id": session_id, "client_instance_id": f"completion-matrix-{case}",
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-LocalAI-Agent": task_owner},
+            method="POST",
+        )
+        with urllib.request.urlopen(claim_request, timeout=15) as response:
+            claimed = json.loads(response.read().decode("utf-8"))
+        assert claimed["success"] is True, claimed
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
             data=json.dumps(
@@ -479,6 +491,8 @@ def test_task_completion_http_receipt_and_memory_matrix(
                     "action": "complete",
                     "task_id": task_id,
                     "root": str(project_root),
+                    "session_id": session_id,
+                    "attempt_fence": claimed["attempt_fence"],
                     "expected_binding": {
                         "goal": "exercise project completion receipt gates over HTTP",
                         "session_id": session_id,
@@ -534,7 +548,7 @@ def test_task_completion_http_receipt_and_memory_matrix(
         assert stored.checkpoint.state_data["repo_root"] == str(project_root.resolve())
         assert stored.checkpoint.state_data["repository_revision"] == revision
     else:
-        assert status == (403 if case == "owner-mismatch" else 400)
+        assert status == (409 if case == "owner-mismatch" else 400), payload
         stored = app.agent_tasks.get(task_id)
         assert stored is not None
         assert stored.status.value != "completed"

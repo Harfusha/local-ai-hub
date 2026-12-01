@@ -16,6 +16,7 @@ from local_ai_hub.work_fencing import FencingLeaseStore, LeaseLostError
 from local_ai_hub.agent_semaphores import SemaphoreStore
 import local_ai_hub.agent_semaphores as semaphore_module
 from local_ai_hub.resilience import RecoveryJournal
+from tests.agent_fixture_support import bootstrap_project
 
 
 def _contract() -> GoalContract:
@@ -35,7 +36,8 @@ def test_failure_point_1_pre_fence_failure(tmp_path: Path):
     """
     repo = tmp_path / "repo"
     repo.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(repo)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(
         _contract(),
         ScopeContext(task_id="t-1"),
@@ -76,7 +78,8 @@ def test_failure_point_2_in_guard_write_failure_and_rollback(tmp_path: Path):
     """
     repo = tmp_path / "repo"
     repo.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(repo)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(
         _contract(),
         ScopeContext(task_id="t-2"),
@@ -130,7 +133,8 @@ def test_failure_point_3_unfinalized_barrier_crash_recovery(tmp_path: Path):
     """
     repo = tmp_path / "repo"
     repo.mkdir()
-    db_path = tmp_path / "agent.sqlite3"
+    bootstrap_project(repo)
+    db_path = tmp_path / "agent_state.sqlite"
     tasks1 = TaskStore(AgentStateStore(db_path))
     task = tasks1.create(
         _contract(),
@@ -177,7 +181,8 @@ def test_failure_point_4_stale_fence_token_injection(tmp_path: Path):
     """
     repo = tmp_path / "repo"
     repo.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(repo)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(
         _contract(),
         ScopeContext(task_id="t-4"),
@@ -236,7 +241,8 @@ def test_failure_point_5_finalization_callback_failure(tmp_path: Path):
     """
     repo = tmp_path / "repo"
     repo.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(repo)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(
         _contract(),
         ScopeContext(task_id="t-5"),

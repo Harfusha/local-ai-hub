@@ -299,7 +299,8 @@ def test_create_retry_keeps_original_result_and_preserves_later_edits(tmp_path):
         workspace.create_plan(plan_id="plan_replay", title="Different", idempotency_key="create")
 
 
-def test_create_reports_mutation_with_small_mcp_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("budget", [256, 512])
+def test_create_budget_preflight_distinguishes_rejected_and_applied_mutation(tmp_path, monkeypatch, budget):
     import asyncio
     from local_ai_hub import mcp_server
 
@@ -314,7 +315,12 @@ def test_create_reports_mutation_with_small_mcp_budget(tmp_path, monkeypatch):
     _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_create", "root": str(tmp_path), "plan_id": "plan_budget",
         "title": "Budget", "description": "long description " * 500,
-        "idempotency_key": "budget", "max_response_tokens": 256,
+        "idempotency_key": "budget", "max_response_tokens": budget,
     }))
+    if budget < 512:
+        assert result.get("mutation_applied") is False
+        assert result.get("operation_not_started") is True
+        assert not (tmp_path / ".local-ai-hub" / "plans" / "plan_budget.json").exists()
+        return
     assert result.get("mutation_applied") is True
     assert workspace.get_plan("plan_budget")["plan"]["title"] == "Budget"

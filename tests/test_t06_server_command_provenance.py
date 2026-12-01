@@ -6,11 +6,11 @@ from typing import Any
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
-from local_ai_hub.project_config import resolve_project_context
 
 
 class _Artifacts:
@@ -62,8 +62,10 @@ def test_command_verification_records_server_run_by_command_id(tmp_path: Path) -
     verification = _VerificationStore()
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    repository_root = str(tmp_path.resolve())
-    coordination_id = resolve_project_context(tmp_path, state_dir).coordination_id
+    repo_root = tmp_path / "repository"
+    repo_root.mkdir()
+    repository_root = str(repo_root.resolve())
+    coordination_id = bootstrap_project(repo_root)
     task_store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
     task_store.create(
         GoalContract(
@@ -110,15 +112,15 @@ def test_command_verification_records_server_run_by_command_id(tmp_path: Path) -
     assert len(artifacts.records) == 1
     assert len(verification.receipts) == 1
     scoped_record = broker.get_command_execution_record(
-        command_id,  task_id="task-a", repository_root=str(tmp_path)
+        command_id,  task_id="task-a", repository_root=str(repo_root)
     )
     assert scoped_record is not None
-    assert scoped_record["repository_root"] == str(tmp_path.resolve())
+    assert scoped_record["repository_root"] == str(repo_root.resolve())
     assert broker.get_command_execution_record(
-        command_id,  task_id="task-a", repository_root=str(tmp_path)
+        command_id,  task_id="task-a", repository_root=str(repo_root)
     ) == scoped_record
     assert broker.get_command_execution_record(
-        command_id,  task_id="other-task", repository_root=str(tmp_path)
+        command_id,  task_id="other-task", repository_root=str(repo_root)
     ) is None
     record = broker._get_server_command_execution_record(command_id)
     assert record is not None
@@ -157,7 +159,7 @@ def test_scoped_test_receipt_binds_exact_inventory_inputs(tmp_path: Path) -> Non
         ("commit", "-m", "seed command inventory"),
     ):
         subprocess.run(["git", "-C", str(repo_root), *args], check=True, capture_output=True)
-    coordination_id = resolve_project_context(repo_root, state_dir).coordination_id
+    coordination_id = bootstrap_project(repo_root)
     task_store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
     task_store.create(
         GoalContract(

@@ -42,7 +42,7 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
     contract = get_mcp_server_module().operation_contract(tool_name) if tool_name else None
     actions = contract.get("actions", {}) if isinstance(contract, dict) else {}
     effect = actions.get(arguments.get("action"), {}).get("side_effects", "read_only")
-    if effect != "read_only" and requested < 512:
+    if effect not in {"read_only", "local_model_execution"} and requested < 512:
         return {
             "success": False,
             "status_code": 413,
@@ -51,6 +51,7 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
             "operation_not_started": True,
             "mutation_applied": False,
             "error": "Mutation requires max_response_tokens of at least 512",
+            "next_action": "request_larger_response_budget",
         }
     return None
 
@@ -584,21 +585,7 @@ def _validate_context_pack_inputs(
         return services_module._context_input_error("token_budget and max_tokens must match when both are provided")
     if not isinstance(include_diagnostics, bool):
         return services_module._context_input_error("include_diagnostics must be boolean")
-    guarded_requested = (
-        guarded or bool(task_id.strip()) or bool(phase.strip()) or bool(session_id.strip())
-        or bool(str(clone_id).strip()) or bool(str(worktree_id).strip()) or bool(str(branch).strip())
-        or bool(str(repository_id).strip()) or bool(str(repository_revision).strip()) or include_diagnostics
-        or changed_paths is not None or focus is not None
-    )
-    guarded_only_values = (
-        focus is not None or bool(preload_profile) or changed_paths is not None or base != "HEAD"
-        or staged or bool(since_hash) or approval != "" or bool(override_reason) or bool(token_budget)
-        or bool(str(clone_id).strip()) or bool(str(worktree_id).strip()) or bool(str(branch).strip())
-        or bool(str(repository_id).strip()) or bool(str(repository_revision).strip()) or include_diagnostics
-    )
-    if guarded_only_values and not guarded_requested:
-        return services_module._context_input_error("guarded context fields require guarded=true, task_id, or phase")
-    if (guarded or phase.strip() or focus is not None or changed_paths is not None) and not task_id.strip():
+    if guarded and not task_id.strip():
         return services_module._context_input_error("guarded context requires a non-empty task_id")
     return None
 

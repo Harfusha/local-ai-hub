@@ -22,6 +22,7 @@ from .agent_task_models import (
     TaskIdempotencyConflictError,
     TaskState,
     TaskStatus,
+    TaskScopeSnapshot,
     _canonical_repository_root,
     _preserve_checkpoint_memory_state,
     _task_scope_root,
@@ -652,6 +653,8 @@ class TaskPlanSyncMixin:
         expected_revision: float | None = None,
         allow_server_execution_update: bool = False,
         allow_server_mutation_freshness: bool = False,
+        _rollback_snapshot: TaskScopeSnapshot | None = None,
+        _plan_commit_lock_held: bool = False,
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         if updated.updated_at <= current.updated_at:
@@ -668,6 +671,29 @@ class TaskPlanSyncMixin:
         )
         if checkpoint != updated.checkpoint:
             updated = replace(updated, checkpoint=checkpoint)
+        work_snapshot = None
+        root = _task_scope_root(current)
+        if _rollback_snapshot is not None:
+            if event.kind != "task.rolled_back" or not _plan_commit_lock_held or not root:
+                raise ValueError("rollback snapshot requires the guarded task rollback lifecycle")
+            work_snapshot = _rollback_snapshot
+        elif allow_server_work_update and "_pending_fenced_work" in current.checkpoint.state_data and root:
+            # Only the fenced work lifecycle may advance the source snapshot
+            # after its own writes. Ordinary stale task mutations stay rejected.
+            work_snapshot = TaskScopeSnapshot.capture(root)
+        if work_snapshot is not None:
+            scope = current.checkpoint.state_data.get("_agent_task_scope", {})
+            if (scope.get("project_id") != work_snapshot.project_id
+                    or scope.get("worktree_id") != work_snapshot.worktree_id
+                    or scope.get("repo_root") != work_snapshot.root or not work_snapshot.is_current()):
+                raise ConcurrentTaskUpdateError("fenced work repository identity changed")
+            updated_data = dict(updated.checkpoint.state_data)
+            updated_data["_agent_task_scope"] = {**scope, "snapshot_id": work_snapshot.snapshot_id}
+            updated = replace(updated, checkpoint=replace(updated.checkpoint, state_data=updated_data))
+            if _rollback_snapshot is not None:
+                event = replace(event, payload={
+                    **event.payload, "restored_checkpoint": updated.checkpoint.to_dict(),
+                })
         if not self._db_path_available():
             raise RuntimeError("agent task storage is unavailable")
         expected_context = json_dumps({
@@ -807,7 +833,11 @@ class TaskPlanSyncMixin:
         from .repo_plan.storage import RepoPlanStorage
 
         lock_target, pending = self._plan_sync_paths(current.task_id)
-        with exclusive_file_update(self._plan_commit_lock(lock_target)):
+        with nullcontext() if _plan_commit_lock_held else exclusive_file_update(self._plan_commit_lock(lock_target)):
+            if not _plan_commit_lock_held:
+                from .agent_task_rollback import assert_no_pending_rollback
+
+                assert_no_pending_rollback(current.task_id, root)
             if pending.is_symlink() or getattr(pending, "is_junction", lambda: False)():
                 raise ValueError("checkpoint recovery record is a link")
             latest = self.get(current.task_id)
@@ -822,7 +852,7 @@ class TaskPlanSyncMixin:
                     raise ConcurrentTaskUpdateError(
                         f"Task {current.task_id} checkpoint revision changed; reload and retry"
                     )
-                self._publish_project_task_update(current, updated, event, root)
+                self._publish_project_task_update(current, updated, event, root, work_snapshot=work_snapshot)
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():
                 raise ValueError("checkpoint recovery binding is unavailable")
@@ -868,6 +898,8 @@ class TaskPlanSyncMixin:
             res = self._run_ordered_task_write(
                 _do_commit, timeout_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS
             )
+        if _plan_commit_lock_held:
+            return res
         try:
             self._sync_project_plan_checkpoint(res)
         except Exception as exc:
@@ -876,6 +908,7 @@ class TaskPlanSyncMixin:
 
     def _publish_project_task_update(
         self, current: TaskState, updated: TaskState, event: AgentEvent, root: str,
+        *, work_snapshot: TaskScopeSnapshot | None = None,
     ) -> None:
         """CAS-publish shared task progress before updating its SQLite projection."""
         from .repo_plan.schema_validation import RepoPlanConflictError
@@ -892,7 +925,10 @@ class TaskPlanSyncMixin:
         from .project_identity import repository_snapshot_id
 
         source_snapshot_id = repository_snapshot_id(root)
-        if scope.get("snapshot_id") != source_snapshot_id:
+        if work_snapshot is not None:
+            if not work_snapshot.is_current():
+                raise ConcurrentTaskUpdateError("fenced work source changed during task update")
+        elif scope.get("snapshot_id") != source_snapshot_id:
             raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
 
         try:
@@ -949,8 +985,12 @@ class TaskPlanSyncMixin:
                 candidate_record,
                 expected_revision=existing["revision"],
                 owner=event.actor or "agent-task-update",
-                idempotency_key=event.idempotency_key,
-                authorize_write=lambda: True,
+                idempotency_key=(f"rollback-{event.event_id}" if event.kind == "task.rolled_back"
+                                 else event.idempotency_key),
+                authorize_write=lambda: (
+                    work_snapshot.is_current() if work_snapshot is not None
+                    else repository_snapshot_id(root) == source_snapshot_id
+                ),
             )
         except RepoPlanConflictError as exc:
             expected_target = f".local-ai-hub/agent-os/tasks/{current.task_id}.json"

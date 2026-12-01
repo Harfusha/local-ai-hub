@@ -39,6 +39,8 @@ def handle_post_plan(handler: Any, payload: dict[str, Any], path: str, app: Any)
     from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanError, RepoPlanNotFoundError, RepoPlanValidationError
 
     action = path.removeprefix("/api/coord/")
+    # Repository path hints are transport metadata, not planner arguments.
+    payload = {key: value for key, value in payload.items() if key != "changed_paths"}
     actions = operation_contract("local_ai_coord")["actions"]
     if action not in actions:
         handler._send(404, {"success": False, "error": "unknown plan operation",

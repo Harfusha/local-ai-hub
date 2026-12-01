@@ -81,8 +81,8 @@ def test_network_security_accepts_only_ipv4_loopback():
 @pytest.mark.parametrize(
     ("method", "path", "expected"),
     [
-        ("GET", "/api/metrics", "api:read"),
-        ("HEAD", "/api/status", "api:read"),
+        ("GET", "/api/metrics", "operator:read"),
+        ("HEAD", "/api/status", "operator:read"),
         ("GET", "/api/agent-state/tasks", "agent_tasks:read"),
         ("GET", "/api/delegate", "api:read"),
         ("POST", "/api/admin/mode", "admin:write"),

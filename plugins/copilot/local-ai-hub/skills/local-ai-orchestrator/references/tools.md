@@ -36,7 +36,7 @@ The active tool surface reflects your configuration:
 
 ### 5. Planning & Agent OS Coordination (`local_ai_coord`)
 - **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
-- **Milestone Progress**: Record the typed checkpoint object with affected paths -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`
+- **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`; for a session-bound task, include the current claim fence, exact session binding and checkpoint revision from `task_get`.
 - **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
 - **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`
 
@@ -44,8 +44,8 @@ The active tool surface reflects your configuration:
 - **Evidence Compression**: Compress voluminous logs/evidence -> `local_ai_task(action="compress", ...)`
 
 ### 7. Exact Slices & Artifacts (`local_ai_artifact`)
-- **Bounded File Slice**: Read repository line ranges with `local_ai_artifact(action="source", path="<relpath>", line_start=N, line_end=M, root=ABS_ROOT)`; use `action="slice"` with a returned `artifact_id`, `offset`, and `max_chars` for stored artifacts.
-- **Exact Source**: Use `action="source"` with explicit absolute `root=ABS_ROOT` and `path="<relpath>"`; source roots are never inferred.
+- **Bounded File Slice**: Read source line ranges -> `local_ai_artifact(action="source", path="<relpath>", line_start=N, line_end=M, root=ABS_ROOT)`; source roots are never inferred.
+- **Artifact Slices**: Use `action="slice"` with the returned `artifact_id`, `offset` and `max_chars`; repository paths are read through `action="source"`.
 
 
 

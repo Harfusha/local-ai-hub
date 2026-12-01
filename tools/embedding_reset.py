@@ -304,21 +304,6 @@ def verify_embedding_reset(state_dir: Path | str) -> bool:
     return True
 
 
-def clear_embedding_payloads(state_dir: Path | str) -> bool:
-    """Clear vectors in a verified state snapshot that already has an updater backup."""
-    state = Path(state_dir).absolute()
-    if not state.is_dir() or state.is_symlink():
-        raise ValueError("embedding cleanup requires an existing, unlinked state directory")
-    for path in _embedding_databases(state):
-        _clear_database(
-            path, is_rag=path.name == "rag.sqlite3",
-            is_preprocess=path == state / "preprocess.sqlite3",
-        )
-    if not verify_embedding_reset(state):
-        raise RuntimeError(f"embedding cleanup verification failed: {state}")
-    return True
-
-
 def _reset_marker_present(state_dir: Path, index_fingerprint: str) -> bool:
     rag = state_dir / "rag.sqlite3"
     if not rag.exists():

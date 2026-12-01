@@ -261,19 +261,19 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
     db_path = tmp_path / "rag.sqlite3"
     with closing(sqlite3.connect(db_path)) as con:
         con.execute("CREATE TABLE files(workspace TEXT, path TEXT)")
-        con.execute("CREATE TABLE chunks(workspace TEXT, path TEXT)")
+        con.execute("CREATE TABLE chunks(workspace TEXT, path TEXT, embedding TEXT)")
         con.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
         con.executemany(
             "INSERT INTO files(workspace, path) VALUES(?, ?)",
             [("wanted", "a.py"), ("wanted", "b.py"), ("wanted", "empty.py"), ("unrelated", "other.py")],
         )
         con.executemany(
-            "INSERT INTO chunks(workspace, path) VALUES(?, ?)",
+            "INSERT INTO chunks(workspace, path, embedding) VALUES(?, ?, ?)",
             [
-                ("wanted", "a.py"),
-                ("wanted", "a.py"),
-                ("wanted", "b.py"),
-                ("unrelated", "other.py"),
+                ("wanted", "a.py", "[0.1,0.2]"),
+                ("wanted", "a.py", "[]"),
+                ("wanted", "b.py", "[0.3,0.4]"),
+                ("unrelated", "other.py", "[0.5,0.6]"),
             ],
         )
         con.executemany(
@@ -300,6 +300,9 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
             "chunks": 3,
             "files": 3,
             "chunked_files": 2,
+            "vector_chunks": 2,
+            "empty_chunks": 1,
+            "fully_indexed": False,
             "index_generation": 7,
             "read_uncertain_files": 2,
         },

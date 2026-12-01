@@ -31,7 +31,6 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = false\n"
-        f'\n[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'
         f'\n[telemetry]\nmode = "{"full" if detailed_diagnostics else "minimal"}"\n'
         f'\n[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n',
         encoding="utf-8",

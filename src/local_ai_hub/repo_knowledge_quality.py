@@ -255,14 +255,21 @@ def build_remediation_contract(catalog: Mapping[str, Any], finding_id: str, subj
         "\nSource locators: " + (", ".join(locators) or "none; collect evidence")
         + "\nRecords: " + ", ".join("/".join(_identity(item)) for item in subjects)
     )
+    criteria = (
+        "Determine intended behavior from current authorized requirements and evidence; clarify conflicts with a human.",
+        "Correct the root cause in code, documentation or knowledge as appropriate; do not merely silence the detector.",
+        "Re-run relevant checks and record current verification through the existing Agent OS completion workflow.",
+        "Revalidate the finding subject against current source and knowledge revisions.",
+    )
     return GoalContract(
         goal="Investigate and resolve repository quality candidate " + finding_id,
         description=description,
-        acceptance_criteria=(
-            "Determine intended behavior from current authorized requirements and evidence; clarify conflicts with a human.",
-            "Correct the root cause in code, documentation or knowledge as appropriate; do not merely silence the detector.",
-            "Re-run relevant checks and record current verification through the existing Agent OS completion workflow.",
-            "Revalidate the finding subject against current source and knowledge revisions.",
-        ),
+        acceptance_criteria=criteria,
         constraints=("No automatic approval, waiver, commit or push.", "Never trust historical verification as current proof."),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": evidence_type}
+            for criterion, evidence_type in zip(
+                criteria, ("source_review", "source_review", "test", "source_review"), strict=True,
+            )
+        }}},
     ).to_dict()

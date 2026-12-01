@@ -148,7 +148,6 @@ def test_retired_post_alias_returns_404_before_auth_or_service(
         ("/api/benchmark/run", {"num_tokens": 10, "max_tokens": 20}),
         ("/api/refactor_impact", {"file": "x.py", "path": "old.py"}),
         ("/api/resolve_imports", {"symbols": ["A"], "symbol": "Old"}),
-        ("/api/git/synthesize_commit", {"hint": "new", "message": "old"}),
         ("/api/code/ast_rename", {"file": "x.py", "path": "old.py"}),
         ("/api/code/ast_rename", {"old_symbol": "A", "symbol": "Old"}),
         ("/api/code/ast_rename", {"new_symbol": "B", "replacement": "Old"}),

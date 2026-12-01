@@ -8,6 +8,7 @@ import pytest
 
 from local_ai_hub import scheduler as scheduler_module
 from local_ai_hub.scheduler import AffinityScheduler, Job, SchedulerCancelledError
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 def _scheduler() -> AffinityScheduler:
@@ -101,7 +102,12 @@ def test_initial_inventory_does_not_block_queue_or_reuse_cancelled_selection(tmp
         prepared.append(model)
         return []
 
-    runtime = SimpleNamespace(loaded_models=loaded_models, loaded_model_details=lambda: [], prepare_model=prepare_model)
+    runtime = SimpleNamespace(
+        loaded_models=loaded_models,
+        loaded_model_details=lambda: [],
+        prepare_model=prepare_model,
+        resource_status=fresh_gpu_resource,
+    )
     scheduler = AffinityScheduler(runtime, {"server": {"state_dir": str(tmp_path)}})
     try:
         with ThreadPoolExecutor(max_workers=2) as callers:

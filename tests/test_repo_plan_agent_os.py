@@ -31,7 +31,7 @@ def test_environment(tmp_path):
     intents_dir = tmp_path / ".local-ai-hub" / "local" / "intents"
     storage = RepoPlanStorage(tmp_path, intents_dir=intents_dir)
 
-    db_path = tmp_path / "state.db"
+    db_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     task_store = TaskStore(state_store)
     artifact_store = ArtifactStore(tmp_path / "artifacts")

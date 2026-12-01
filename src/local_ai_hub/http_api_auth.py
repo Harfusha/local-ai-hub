@@ -20,14 +20,13 @@ _RETIRED_HTTP_FIELDS = {
     "/api/benchmark/run": {"task", "max_tokens"},
     "/api/refactor_impact": {"path"},
     "/api/resolve_imports": {"symbol"},
-    "/api/git/synthesize_commit": {"message"},
     "/api/code/ast_rename": {"path", "symbol", "replacement"},
     "/api/code/generate_mocks": {"path"},
     "/api/repo/affected_tests": {"changed_paths", "path"},
     "/api/repo/mutation_test": {"path"},
     "/api/repo/type_stubs": {"path"},
     "/api/repo/skeletonize": {"targets"},
-    "/api/repo/split_changes": {"paths"},
+    "/api/repo/split_changes": {"paths", "changed_files"},
     "/api/rag/docset/index": {"docset", "dir"},
     "/api/rag/docset/search": {"docset"},
     "/api/repo/generate_dataset": {"schema"},
@@ -43,6 +42,9 @@ class HttpAuthorizationMixin:
     def _reject_retired_http_fields(path: str, fields: Any) -> None:
         retired = _RETIRED_HTTP_FIELDS.get(path, set())
         if retired.intersection(fields):
+            if path == "/api/repo/split_changes":
+                names = ", ".join(sorted(retired.intersection(fields)))
+                raise services_module.RequestBodyError(f"Unsupported split_changes field(s): {names}; use changed_paths")
             raise services_module.RequestBodyError("retired HTTP request field")
 
     def _memory_project_identity(self, requested_root: Any) -> tuple[str, str] | None:

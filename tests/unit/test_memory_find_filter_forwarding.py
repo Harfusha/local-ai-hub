@@ -48,7 +48,7 @@ def test_registered_memory_record_forwards_explicit_status(monkeypatch, tmp_path
     monkeypatch.setattr(mcp_server, "CLIENT", Client())
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
     asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
-        "action": "memory_record", "root": str(tmp_path), "scope": "repository",
+        "action": "memory_record", "root": str(tmp_path), "scope": "global",
         "key": "candidate-key", "value": "synthetic", "status": "candidate",
     }))
     assert len(requests) == 1
@@ -73,7 +73,7 @@ def test_registered_memory_find_filters_real_store(monkeypatch, tmp_path, key, s
     store = MemoryStore(AgentStateStore(tmp_path / "memory.sqlite3"))
     for record_key, record_status in (("alpha", MemoryStatus.ACTIVE), ("beta", MemoryStatus.CANDIDATE)):
         record = MemoryRecord.create(
-            kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key=record_key,
+            kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY, key=record_key,
             value="shared synthetic text", status=record_status,
             provenance={"root": root, "repository_id": repository_id},
         )

@@ -1437,9 +1437,9 @@ const requests=[
             pipe_request_lines.clear()
             observed.clear()
 
-            opencode = shutil.which("opencode") or (
-                r"C:\Users\Adam\AppData\Local\Programs\OpenCode-LocalAIHub\2.2.5\opencode.exe"
-            )
+            from tools.opencode_local import _DEFAULT_EXECUTABLE
+
+            opencode = shutil.which("opencode") or str(_DEFAULT_EXECUTABLE)
             assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
             staged_opencode = stage / "opencode.exe"
             shutil.copy2(opencode, staged_opencode)

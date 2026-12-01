@@ -118,10 +118,11 @@ def test_get_or_ingest_with_expected_hash_invalidates_stale_cache(tmp_path: Path
 
 def test_e2e_two_projects_shared_preprocessor_no_watcher_invalidation(tmp_path: Path):
     from concurrent.futures import ThreadPoolExecutor
-    from contextlib import closing
-    import sqlite3
-    import threading
+    from contextlib import ExitStack, closing
+    from types import SimpleNamespace
+    from local_ai_hub.operational_mode import set_operational_mode
     from local_ai_hub.preprocess import ProjectPreprocessor
+    from local_ai_hub.process_utils import canonical_workspace_id
 
     proj_a = tmp_path / "proj_a"
     proj_b = tmp_path / "proj_b"
@@ -136,42 +137,31 @@ def test_e2e_two_projects_shared_preprocessor_no_watcher_invalidation(tmp_path: 
     ha1 = hashlib.sha256(file_a.read_bytes()).hexdigest()
     hb1 = hashlib.sha256(file_b.read_bytes()).hexdigest()
 
-    db_path = tmp_path / "test_pre.db"
-    with closing(sqlite3.connect(db_path)) as con:
-        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, phase TEXT, generation INTEGER)")
-        con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, rag_hash TEXT, card_key TEXT, needs_hash INTEGER, updated_at REAL, PRIMARY KEY(root, path))")
-        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, updated_at REAL, text_origin TEXT, PRIMARY KEY(root, path))")
-        con.execute("CREATE TABLE source_fts(root TEXT, path TEXT, content TEXT)")
-        con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY, text TEXT, updated_at REAL)")
-        con.execute("CREATE TABLE content_cards(content_hash TEXT, analyzer_version TEXT, card_key TEXT, model TEXT, card_json TEXT, hits INTEGER)")
-        con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at REAL NOT NULL)")
-        con.execute("INSERT INTO projects VALUES(?, 'hash', 1)", (str(proj_a),))
-        con.execute("INSERT INTO projects VALUES(?, 'hash', 1)", (str(proj_b),))
-        con.execute("INSERT INTO file_refs VALUES(?, 'service.py', ?, '', NULL, 0, 0)", (str(proj_a), ha1))
-        con.execute("INSERT INTO file_refs VALUES(?, 'service.py', ?, '', NULL, 0, 0)", (str(proj_b), hb1))
-        con.commit()
-
-    def connect():
-        c = sqlite3.connect(db_path)
-        c.row_factory = sqlite3.Row
-        return c
-
-    pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
-    pre.cfg = {"hash_files_per_step": 10, "lexical_files_per_step": 10}
-    pre.deterministic = None
-    pre._connect = connect
-    pre._db_lock = threading.RLock()
-    pre._stats_lock = threading.RLock()
-    pre._stats = {"hashed_files": 0}
-    pre._record_progress = lambda *a: None
-    pre.repo_tools = RepositoryTools({})
-    pre.ingest_cache = SinglePassIngestCache()
-    pre._hash_git_maps = {}
-    pre._hash_git_maps_lock = threading.RLock()
-    pre._set_project = lambda r, **kw: None
-    pre._prune_missing_file_refs = lambda r: None
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    state = tmp_path / "state"
+    set_operational_mode(state, "active")
+    config = {
+        "server": {"state_dir": str(state)},
+        "preprocessing": {"enabled": True, "fs_watcher_enabled": False,
+                          "hash_files_per_step": 10, "lexical_files_per_step": 10},
+    }
+    with ExitStack() as cleanup:
+        rag = SimpleNamespace(workspace_id=canonical_workspace_id)
+        scheduler = SimpleNamespace(background_allowed=lambda: True)
+        pre = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+        cleanup.callback(pre.close)
+        pre.ingest_cache = SinglePassIngestCache()
+        for project in (proj_a, proj_b):
+            assert pre.register(str(project))["success"] is True
+        connect = pre._connect
+        with closing(connect()) as con, con:
+            con.execute("UPDATE projects SET phase='hash',generation=1")
+            con.executemany(
+                "INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,generation,updated_at) "
+                "VALUES(?, 'service.py', ?, ?, ?, 0, 1, 0)",
+                [(str(project), digest, path.stat().st_size, path.stat().st_mtime_ns)
+                 for project, digest, path in ((proj_a, ha1, file_a), (proj_b, hb1, file_b))],
+            )
+        pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=2))
         pre._cpu_pool = pool
         pre._hash_pool = lambda: pool
 

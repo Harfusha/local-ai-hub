@@ -71,7 +71,7 @@ def test_impact_preserves_typed_static_edge_evidence(tmp_path: Path) -> None:
     result = index.impact(str(root), ["src/api.py"])
 
     consumer = next(item for item in result["likely_dependents"] if item["path"] == "src/consumer.py")
-    assert consumer["edge_kinds"] == ["calls", "imports", "inherits"]
+    assert consumer["edge_kinds"] == ["calls", "imports", "inherits", "symbol_reference", "transitive_import"]
     assert {
         (item["kind"], item["source"], item["target"], item["line"])
         for item in consumer["edge_evidence"]

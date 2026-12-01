@@ -52,7 +52,7 @@ def daemon_app(tmp_path):
     service = _DaemonService()
     task_reads = []
 
-    def get_task(task_id, *, repo_root):
+    def get_task(task_id, *, repo_root=None):
         task_reads.append((task_id, repo_root))
         # Intentionally do not filter root here: HTTP must enforce full scope.
         return task if task_id == task.task_id else None
@@ -102,7 +102,7 @@ def test_task_daemons_list_uses_authorized_task_service_without_diagnostic_detai
     assert body["has_more"] is False
     assert app.services.status_calls == [(None, "task-one")]
     assert app.services.policy_calls == [("daemon_status", {"endpoint": "services.daemon_status", "task_id": "task-one"})]
-    assert task_reads == [("task-one", str(root))]
+    assert task_reads == [("task-one", None), ("task-one", str(root))]
 
 
 def test_task_daemon_detail_uses_same_scope_and_preserves_service_tail(monkeypatch, daemon_app):

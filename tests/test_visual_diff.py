@@ -2,9 +2,9 @@
 
 import pytest
 
-Image = pytest.importorskip("PIL.Image", exc_type=ModuleNotFoundError)
+from PIL import Image
 
-from src.local_ai_hub.visual_diff_verifier import (
+from local_ai_hub.visual_diff_verifier import (
     compute_dhash,
     hamming_distance,
     verify_visual_diff,

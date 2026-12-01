@@ -1029,8 +1029,13 @@ def test_coord_pubsub_adapters_send_canonical_fields_without_numeric_coercion(tm
         root="repo",
         topic="updates",
         message={"state": "ready"},
-        sender="worker-1",
+        publisher="worker-1",
     )
+    retired_sender = client.coord(
+        "pubsub_publish", root="repo", topic="updates", message="ready", sender="worker-1",
+    )
+    assert retired_sender["success"] is False
+    assert "publisher" in retired_sender["error"]
     invalid = client.coord(
         "pubsub_poll",
         root="repo",

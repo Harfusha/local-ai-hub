@@ -88,7 +88,8 @@ def test_cache_fingerprint_does_not_hide_unexpected_project_config_error(tmp_pat
             (str(tmp_path), "complete", "complete", 1, "inventory", "structure", 0),
         )
 
-    def connect():
+    def connect(*, read_only=False):
+        assert read_only is True
         connection = sqlite3.connect(db_path)
         connection.row_factory = sqlite3.Row
         return connection
@@ -100,6 +101,7 @@ def test_cache_fingerprint_does_not_hide_unexpected_project_config_error(tmp_pat
     preprocessor._watcher_active = True
     preprocessor._root = lambda root: root
     preprocessor._db_lock = threading.RLock()
+    preprocessor._sqlite_busy_seconds = 1.0
     preprocessor._connect = connect
     preprocessor._dirty_lock = threading.RLock()
     preprocessor._watch_revisions = {}
@@ -144,7 +146,8 @@ def test_cache_fingerprint_degrades_on_sqlite_unavailability():
     preprocessor._root = lambda root: root
     preprocessor._db_lock = threading.RLock()
 
-    def fail_database():
+    def fail_database(*, read_only=False):
+        assert read_only is True
         raise sqlite3.OperationalError("database unavailable")
 
     preprocessor._connect = fail_database
@@ -207,7 +210,7 @@ def test_enriched_repo_search_returns_symbol_and_evidence_for_hit(tmp_path: Path
 
     (tmp_path / "module.py").write_text("def target():\n    return 1\n", encoding="utf-8")
     monkeypatch.setattr(
-        "local_ai_hub.services.enclosing_symbol_at_line",
+        "local_ai_hub.service_repo_search_lexical.enclosing_symbol_at_line",
         lambda _source, _path, _line: {"name": "target", "kind": "function", "line": 1, "end_line": 2, "name_path": "target"},
     )
     services = LocalAIServices.__new__(LocalAIServices)

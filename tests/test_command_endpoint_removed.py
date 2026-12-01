@@ -82,6 +82,7 @@ def test_status_returns_compact_readiness_only(monkeypatch) -> None:
                 "hub_online": True,
                 "ollama_online": True,
                 "degraded": False,
+                "vram_pressure": "nominal",
                 "scheduler": {"active_model": "qwen2.5-coder:7b", "queued": 5, "inflight": 2},
                 "runtime_stats": {"generation_cache": {"hits": 999}},
                 "observability": {"cache_hits": 999},

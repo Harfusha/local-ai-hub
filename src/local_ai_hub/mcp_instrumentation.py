@@ -460,6 +460,8 @@ def _agent_output(
         if "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
     if isinstance(value, dict) and isinstance(projected, dict):
+        if task_state and isinstance(value.get("attempt_fence"), dict):
+            projected["attempt_fence"] = services_module.copy.deepcopy(value["attempt_fence"])
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             item = value.get(field)
             if isinstance(item, str) and len(item) <= (160 if field == "request_id" else 4096) and not any(

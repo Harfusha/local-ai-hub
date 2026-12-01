@@ -79,7 +79,6 @@ def normalize_context_phase(value: Any) -> str:
     normalized = value.strip().lower()
     if not normalized:
         return ""
-    normalized = {"testing": "test", "planning": "plan", "discovery": "discover"}.get(normalized, normalized)
     try:
         return ContextPhase(normalized).value
     except ValueError as exc:
@@ -990,10 +989,12 @@ class AgentConsistencyGuard:
         task_id: str = "",
         phase: str = "",
     ) -> Any:
+        if type(approved) is not bool:
+            raise ValueError("approved must be a boolean")
         return self._record_memory(
             "decision", request,
             stable_key=stable_key or decision or "decision",
-            value={"decision": _text(decision, 120), "approved": bool(approved), "reason": _text(reason, 240)},
+            value={"decision": _text(decision, 120), "approved": approved, "reason": _text(reason, 240)},
             evidence_ids=evidence_ids, repository_revision=repository_revision, path_refs=path_refs,
             confidence=confidence, root=root, task_id=task_id, phase=phase,
         )

@@ -147,7 +147,7 @@ def test_selective_export_and_import_valid_records(tmp_path: Path):
             (AgentScope.SESSION, "session-repo1", {"workflow": "review"}),
         ):
             record = MemoryRecord.create(
-                kind=MemoryKind.FACT,
+                kind=MemoryKind.FINDING if scope is AgentScope.TASK else MemoryKind.FACT,
                 scope=scope,
                 key="repo_fact",
                 value=value,
@@ -241,7 +241,7 @@ def test_selective_bundle_roundtrips_memory_metadata(tmp_path: Path):
         assert restored.supersedes_record_id == "record-older"
 
 
-def test_project_bundle_roundtrips_agent_state_memory_metadata(tmp_path: Path):
+def test_project_bundle_rejects_repository_memory_projection(tmp_path: Path):
     source_repo = tmp_path / "source-repo"
     target_repo = tmp_path / "target-repo"
     source_repo.mkdir()
@@ -256,7 +256,7 @@ def test_project_bundle_roundtrips_agent_state_memory_metadata(tmp_path: Path):
             status=MemoryStatus.CONFIRMED,
             provenance={"root": str(source_repo)},
         ), actor="user")
-        with pytest.raises(BundleValidationError, match="not found"):
+        with pytest.raises(BundleValidationError, match="Git-owned"):
             app1.export_bundle(
                 str(source_repo), agent_state_record_ids=[record.record_id],
                 agent_state_contexts={record.record_id: memory_export_context(record)},
@@ -456,7 +456,7 @@ def test_bundle_requires_exact_current_application_version(tmp_path: Path, scope
         repository_root.mkdir(parents=True)
         scope_id = "task-version" if scope is AgentScope.TASK else "session-version"
         rec = MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING if scope is AgentScope.TASK else MemoryKind.FACT,
             scope=scope,
             key="version_contract",
             value="current-only",
@@ -539,7 +539,7 @@ def test_t08_root_export_global_with_project_root(tmp_path: Path):
             key="t08-global-export", value="verified",
             status=MemoryStatus.CONFIRMED, provenance={},
         ), actor="user")
-        with pytest.raises(BundleValidationError, match="not found"):
+        with pytest.raises(BundleValidationError, match="Git-owned"):
             source.export_bundle(str(repository_root), agent_state_record_ids=[record.record_id],
                 agent_state_contexts={record.record_id: {"scope": AgentScope.REPOSITORY,
                     "root": str(repository_root)}})

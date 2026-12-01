@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskStatus
 from local_ai_hub.app import LocalAIApp
@@ -41,6 +42,7 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
+    project_id = bootstrap_project(repo)
     try:
         task_id = "t09-v6-project-positive"
         app.agent_tasks.create(
@@ -51,7 +53,7 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
                     "test": {"evidence_type": "test"},
                 }}},
             ),
-            ScopeContext(task_id=task_id, repository_id=str(repo)),
+            ScopeContext(task_id=task_id, repository_id=project_id),
             task_id=task_id,
             actor="agent",
             repo_root=str(repo),
@@ -118,7 +120,7 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
                     "test": {"evidence_type": "test"},
                 }}},
             ),
-            ScopeContext(task_id=rejected_task_id, repository_id=str(repo)),
+            ScopeContext(task_id=rejected_task_id, repository_id=project_id),
             task_id=rejected_task_id,
             actor="agent",
             repo_root=str(repo),

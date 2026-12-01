@@ -16,6 +16,7 @@ from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStore
 from local_ai_hub.project_config import resolve_project_context
 from local_ai_hub.state_paths import configured_state_dir
+from tests.agent_fixture_support import bootstrap_project, task_contract
 
 import subprocess
 import uuid
@@ -72,7 +73,7 @@ def test_plan_get_never_reports_success_for_partial_projection(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("budget", [128, 256, 1000, 3000])
-def test_plan_get_wire_success_requires_complete_plan_and_revision(monkeypatch, tmp_path, budget):
+def test_plan_get_wire_complete_result_preserves_plan_and_revision(monkeypatch, tmp_path, budget):
     plan = {"id": "plan_x", "description": "abcdefghij" * 400,
             "tasks": {f"task_{i}": {"title": f"Task {i}"} for i in range(40)}}
     revision = "f" * 64
@@ -86,10 +87,16 @@ def test_plan_get_wire_success_requires_complete_plan_and_revision(monkeypatch, 
         "max_response_tokens": budget, "response_profile": "compact",
     }))
     content = raw[0][0] if isinstance(raw, tuple) else raw[0]
-    response = json.loads(content.text)
-    if response.get("success") is True:
+    visible = json.loads(content.text)
+    response = raw[1] if isinstance(raw, tuple) else visible
+    if response.get("success") is True and response.get("complete") is True:
         assert response.get("plan") == plan
         assert response.get("file_revision") == revision
+        assert visible["plan_id"] == plan["id"]
+        assert visible["file_revision"] == revision
+    elif response.get("success") is True:
+        assert response["partial"] is True
+        assert response["complete"] is False
 
 
 @pytest.mark.parametrize("budget", [1000, 3000])
@@ -514,7 +521,8 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
         mcp_server, "load_operational_mode",
         lambda *_args, **_kwargs: SimpleNamespace(mode="active", revision=1, degraded=False),
     )
-    db_path = tmp_path / "agent-state.sqlite3"
+    project_id = bootstrap_project(tmp_path)
+    db_path = tmp_path / "state" / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     from local_ai_hub.work_fencing import FencingLeaseStore
@@ -523,9 +531,9 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     target = tmp_path / "rollback-target.txt"
     target.write_text("baseline", encoding="utf-8")
     tasks.create(
-        GoalContract(goal="exercise rollback"),
+        task_contract("exercise rollback"),
         ScopeContext(
-            repository_id=mcp_server.canonical_workspace_id(str(tmp_path.resolve())),
+            repository_id=project_id,
             task_id=task_id,
             session_id="api-token-default",
         ),
@@ -537,7 +545,6 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
         TaskCheckpoint(
             phase="baseline",
             state_data={
-                "_agent_task_scope": {"version": 2, "repo_root": str(tmp_path.resolve())},
                 "file_snapshots": {str(target): "baseline"},
             },
         ),
@@ -548,7 +555,6 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
         TaskCheckpoint(
             phase="changed",
             state_data={
-                "_agent_task_scope": {"version": 2, "repo_root": str(tmp_path.resolve())},
                 "file_snapshots": {str(target): "changed"},
             },
         ),
@@ -566,13 +572,15 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
         mcp_server._OPENCODE_TASK_ATTEMPT_FENCES,
         ("api-token-default", task_id), claim["attempt_fence"],
     )
+    dispatched = []
 
     def post_without_socket(path, payload, **_kwargs):
         assert path == "/api/agent-state/tasks"
         assert payload["action"] == "rollback"
         assert payload["task_id"] == task_id
         status, response = _direct_post(app, path, payload)
-        assert status == 200
+        dispatched.append((status, response))
+        assert status == 200, response
         return response
 
     monkeypatch.setattr(mcp_server.CLIENT, "post", post_without_socket)
@@ -582,6 +590,22 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
         SimpleNamespace(meta={"ai.opencode/sessionID": "api-token-default"})
     )
     try:
+        before_rejections = tasks.get(task_id)
+        before_events = state_store.events(f"task:{task_id}")
+        for malformed_reason in ("", " \t", None, 42):
+            rejected_wire = asyncio.run(mcp_server.mcp.call_tool(
+                "local_ai_coord", {
+                    "action": "task_rollback", "task_id": task_id,
+                    "root": str(tmp_path.resolve()), "reason": malformed_reason,
+                },
+            ))
+            rejected_content = rejected_wire[0][0] if isinstance(rejected_wire, tuple) else rejected_wire[0]
+            rejected = json.loads(rejected_content.text)
+            assert rejected["success"] is False, rejected
+            assert dispatched == []
+            assert target.read_text(encoding="utf-8") == "changed"
+            assert tasks.get(task_id) == before_rejections
+            assert state_store.events(f"task:{task_id}") == before_events
         tool_result = asyncio.run(
             mcp_server.mcp.call_tool(
                 "local_ai_coord", {
@@ -600,7 +624,7 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     assert isinstance(content, mcp_types.TextContent)
     result = json.loads(content.text)
 
-    assert result["success"] is True, result
+    assert result["success"] is True, json.dumps({"result": result, "dispatched": dispatched})
     assert target.read_text(encoding="utf-8") == "baseline"
     reopened = TaskStore(AgentStateStore(db_path))
     persisted = reopened.get(task_id)
@@ -663,7 +687,7 @@ def _prepare_coord_rpc(monkeypatch):
     return backend
 
 
-def test_local_ai_coord_plan_list_ignores_host_injected_acceptance_criteria(monkeypatch, tmp_path):
+def test_local_ai_coord_plan_list_rejects_host_injected_acceptance_criteria(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     backend = _prepare_coord_rpc(monkeypatch)
 
@@ -680,8 +704,9 @@ def test_local_ai_coord_plan_list_ignores_host_injected_acceptance_criteria(monk
     content = tool_result[0][0] if isinstance(tool_result, tuple) else tool_result[0]
     result = json.loads(content.text)
 
-    assert result["success"] is True, result
-    assert backend.calls == [{"action": "plan_list", "root": root}]
+    assert result["success"] is False, result
+    assert result["status_code"] == 400
+    assert backend.calls == []
 
 
 def test_local_ai_coord_plan_actions_still_reject_other_cross_action_fields(monkeypatch, tmp_path):
@@ -794,13 +819,13 @@ def test_local_ai_coord_memo_get_is_private_and_never_dispatches(monkeypatch, tm
 def test_local_ai_coord_memory_promote_forwards_record_identity(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     backend = _prepare_coord_rpc(monkeypatch)
-    result = mcp_server.local_ai_coord(action='memory_promote', root=root, record_id="memory-42", target_scope="repository", scope="task", scope_id="task-42", task_id="task-42")
+    result = mcp_server.local_ai_coord(action='memory_promote', root=root, record_id="memory-42", target_scope="session", target_scope_id="session-42", scope="task", task_id="task-42")
     assert result["success"] is True
     calls = backend.calls
     assert calls == [{
         "action": "memory_promote", "root": root, "scope": "task",
-        "scope_id": "task-42", "task_id": "task-42", "record_id": "memory-42",
-        "target_scope": "repository",
+        "task_id": "task-42", "record_id": "memory-42",
+        "target_scope": "session", "target_scope_id": "session-42",
     }]
 
 
@@ -1255,7 +1280,7 @@ def test_local_ai_coord_memory_find_forwards_query_and_scope(monkeypatch, tmp_pa
     assert result["success"] is True
     assert backend.calls == [{
         "action": "memory_find", "root": root, "scope": "repository",
-        "scope_id": root, "query": "lease timeout",
+        "query": "lease timeout",
     }]
 
 
@@ -1264,13 +1289,13 @@ def test_local_ai_coord_memory_get_forwards_record_identity(monkeypatch, tmp_pat
     backend = _prepare_coord_rpc(monkeypatch)
     tool_result = asyncio.run(mcp_server.mcp.call_tool(
         "local_ai_coord", {"action": "memory_get", "root": root,
-        "record_id": "memory-64", "scope": "repository", "scope_id": root}
+        "record_id": "memory-64", "scope": "repository"}
     ))
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls == [{
         "action": "memory_get", "record_id": "memory-64",
-        "root": root, "scope": "repository", "scope_id": root,
+        "root": root, "scope": "repository",
     }]
 
 
@@ -1280,12 +1305,12 @@ def test_local_ai_coord_memory_record_forwards_record_and_ttl(monkeypatch, tmp_p
     tool_result = asyncio.run(mcp_server.mcp.call_tool(
         "local_ai_coord", {"action": "memory_record", "root": root,
          "key": "bounded-retry", "value": "verified", "kind": "fact",
-         "ttl_seconds": 3600, "scope": "repository"}
+         "ttl_seconds": 3600, "scope": "session", "session_id": "session-64"}
     ))
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls == [{
-        "action": "memory_record", "root": root, "scope": "repository",
+        "action": "memory_record", "root": root, "scope": "session", "session_id": "session-64",
         "key": "bounded-retry", "value": "verified", "kind": "fact",
         "ttl_seconds": 3600,
     }]
@@ -1308,7 +1333,7 @@ def test_local_ai_coord_simulate_merge_forwards_branch_pair(monkeypatch, tmp_pat
 
 def test_local_ai_coord_task_create_forwards_goal_and_contract(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
-    contract = {"goal": "verify scoped dispatch", "acceptance_criteria": ["receipt"]}
+    contract = task_contract("verify scoped dispatch", acceptance_criteria=("receipt",)).to_dict()
     backend = _prepare_coord_rpc(monkeypatch)
     tool_result = asyncio.run(mcp_server.mcp.call_tool(
         "local_ai_coord", {"action": "task_create", "root": root,
@@ -1340,24 +1365,28 @@ def test_local_ai_coord_task_create_rejects_session_id_alias(monkeypatch, tmp_pa
 @pytest.mark.parametrize("bad_value", ["", "one item", False, 0, None])
 def test_task_contract_invalid_collections_are_not_coerced(monkeypatch, tmp_path, field, bad_value):
     backend = _prepare_coord_rpc(monkeypatch)
-    contract = {"goal": "test", field: bad_value}
-    asyncio.run(mcp_server.mcp.call_tool(
+    contract = {**task_contract("test").to_dict(), field: bad_value}
+    result = _mcp_coord_json(asyncio.run(mcp_server.mcp.call_tool(
         "local_ai_coord", {"action": "task_create", "root": str(tmp_path.resolve()),
                            "task_id": "bad-collection", "contract": contract}
-    ))
-    assert backend.calls[0]["contract"][field] == bad_value
+    )))
+    assert result["success"] is False
+    assert result["status_code"] == 400
+    assert backend.calls == []
     with pytest.raises(ValueError):
-        GoalContract.from_dict(backend.calls[0]["contract"])
+        GoalContract.from_dict(contract)
 
 
 def test_task_create_explicit_empty_criteria_is_not_replaced(monkeypatch, tmp_path):
     backend = _prepare_coord_rpc(monkeypatch)
-    asyncio.run(mcp_server.mcp.call_tool(
+    result = _mcp_coord_json(asyncio.run(mcp_server.mcp.call_tool(
         "local_ai_coord", {"action": "task_create", "root": str(tmp_path.resolve()),
                            "task_id": "empty-criteria",
                            "contract": {"goal": "test", "acceptance_criteria": []}}
-    ))
-    assert backend.calls[0]["contract"]["acceptance_criteria"] == []
+    )))
+    assert result["success"] is False
+    assert "acceptance criterion" in result["error"]
+    assert backend.calls == []
 
 
 def test_local_ai_coord_verify_receipt_forwards_criterion_and_pass_state(monkeypatch, tmp_path):
@@ -1441,13 +1470,14 @@ def test_local_ai_coord_memory_record_dispatch(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     backend = _prepare_coord_rpc(monkeypatch)
     tool_result = mcp_server.local_ai_coord(
-        action="memory_record", root=root, scope="repository", key="accepted", value="v"
+        action="memory_record", root=root, scope="session", session_id="session-accepted", key="accepted", value="v"
     )
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls[0]["action"] == "memory_record"
     assert backend.calls[0]["root"] == root
-    assert backend.calls[0]["scope"] == "repository"
+    assert backend.calls[0]["scope"] == "session"
+    assert backend.calls[0]["session_id"] == "session-accepted"
     assert backend.calls[0]["key"] == "accepted"
     assert backend.calls[0]["value"] == "v"
 
@@ -1518,7 +1548,8 @@ def test_local_ai_coord_task_create_dispatch(monkeypatch, tmp_path):
     instance_token = mcp_server._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.set("b" * 32)
     try:
         tool_result = mcp_server.local_ai_coord(
-            action="task_create", root=root, contract={"goal": "canonical task"}, task_id="canonical-task-71"
+            action="task_create", root=root, contract=task_contract("canonical task").to_dict(),
+            task_id="canonical-task-71", max_response_tokens=8192,
         )
     finally:
         mcp_server._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.reset(instance_token)
@@ -1526,13 +1557,14 @@ def test_local_ai_coord_task_create_dispatch(monkeypatch, tmp_path):
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls[0]["action"] == "task_create"
-    assert backend.calls[0]["contract"] == {"goal": "canonical task"}
+    assert backend.calls[0]["contract"] == task_contract("canonical task").to_dict()
     assert backend.calls[0]["task_id"] == "canonical-task-71"
     assert backend.calls[0]["context"] == {"session_id": "ses_71"}
     assert backend.calls[1] == {
         "action": "task_claim", "task_id": "canonical-task-71",
         "owner": "opencode-local", "root": root,
         "session_id": "ses_71", "client_instance_id": "b" * 32,
+        "response_budget_tokens": 8192,
     }
     assert mcp_server._OPENCODE_TASK_ATTEMPT_FENCES[("ses_71", "canonical-task-71")] == fence
     assert "attempt_fence" not in result
@@ -1779,7 +1811,7 @@ def test_task_rollback_rejects_file_snapshots_without_repository_scope(tmp_path)
     external = tmp_path / "outside.txt"
     external.write_text("private", encoding="utf-8")
     tasks.create(
-        GoalContract(goal="reject unscoped restore", acceptance_criteria=("keep external file",)),
+        task_contract("reject unscoped restore", acceptance_criteria=("keep external file",)),
         ScopeContext(task_id=task_id), task_id=task_id,
     )
     tasks.checkpoint(task_id, TaskCheckpoint(

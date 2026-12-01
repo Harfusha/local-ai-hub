@@ -60,8 +60,6 @@ def test_debug_trace_search_filters_before_paging_and_preserves_request_scope(tm
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
     handler._reconcile_debug_trace = lambda item: None
     responses = []
     handler._send = lambda status, data: responses.append((status, data))

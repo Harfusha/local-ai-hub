@@ -1036,6 +1036,8 @@ def test_workspace_package_dependency_is_hash_only_nonordering_candidate():
     assert graph["hard_dependencies"] == []
     assert graph["soft_dependencies"] == []
     assert "@acme/" not in repr(graph)
+    assert graph["coverage"]["candidate_only_edge_classes"] == ["workspace_package_dependency"]
+    assert "workspace_package_dependency" not in graph["coverage"]["unmodeled_edge_classes"]
 
 
 def test_complete_js_ts_ast_unique_import_is_a_hard_dependency():
@@ -1403,7 +1405,9 @@ def test_dependency_graph_reports_incomplete_input_scope():
 
     assert full["coverage"]["complete"] is False
     assert full["coverage"]["input_scope"] == "git_visible_changes"
-    assert full["coverage"]["candidate_only_edge_classes"] == ["workspace_package_dependency"]
+    assert full["uncertain_candidates"] == []
+    assert full["coverage"]["candidate_only_edge_classes"] == []
+    assert "workspace_package_dependency" in full["coverage"]["unmodeled_edge_classes"]
     assert "build_and_package" in full["coverage"]["unmodeled_edge_classes"]
     assert selected["coverage"]["input_scope"] == "selected_paths"
     assert compared["coverage"]["input_scope"] == "committed_comparison"

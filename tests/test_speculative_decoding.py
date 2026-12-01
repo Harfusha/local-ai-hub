@@ -2,9 +2,9 @@
 
 import pytest
 
-torch = pytest.importorskip("torch", exc_type=ModuleNotFoundError)
+torch = pytest.importorskip("torch", reason="install the ml-tests extra", exc_type=ModuleNotFoundError)
 
-from src.local_ai_hub.speculative_decoding import speculative_step
+from local_ai_hub.speculative_decoding import speculative_step
 
 
 def test_speculative_step_full_agreement():

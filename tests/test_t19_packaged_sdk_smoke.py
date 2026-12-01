@@ -230,6 +230,7 @@ installed = {"src/local_ai_hub/" + p.relative_to(package).as_posix(): hashlib.sh
 resource = importlib.resources.files("local_ai_hub").joinpath("defaults.toml").read_bytes()
 configuration = scratch / "smoke.toml"
 configuration.write_text(
+    '[local_ai_hub]\nconfig_schema_version=1\n'
     '[hardware]\nprofile="cpu"\nauto_tune=false\n'
     '[server]\nport=59992\nauto_start_ollama=false\nstate_dir=' + json.dumps(str(scratch / "state")) + '\n'
     '[llama_cpp]\nmode="off"\n[features]\nlocal_models=false\n', encoding="utf-8")

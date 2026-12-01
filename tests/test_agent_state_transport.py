@@ -10,6 +10,7 @@ from local_ai_hub.client import HubClient
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_memory import MemoryRecord
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus
+from local_ai_hub.agent_verification import VerificationReceipt
 
 
 def _init_git_project(root: Path, project_id: str) -> None:
@@ -39,7 +40,7 @@ def _init_git_project(root: Path, project_id: str) -> None:
 
 
 def _transport_contract(goal: str, *acceptance_criteria: str) -> GoalContract:
-    criteria = tuple(acceptance_criteria)
+    criteria = tuple(acceptance_criteria) or ("focused test",)
     return GoalContract(
         goal=goal, acceptance_criteria=criteria,
         slo_profile={"verified_execution": {"version": 1, "units": {
@@ -1003,12 +1004,9 @@ _transport_contract("Verification receipt fixture", *("Receipt without proof is 
             "task_id": "route-task",
             "root": str(repo_root),
             "attempt_fence": attempt_fence,
-            "receipt": {
-                "receipt_id": "route-receipt-no-evidence",
-                "task_id": "route-task",
-                "criterion": "focused test",
-                "passed": True,
-            },
+            "receipt": {**VerificationReceipt.create(
+                "route-task", "focused test", passed=False, evidence_type="test",
+            ).to_dict(), "passed": True},
         }).encode("utf-8")
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/verification",
@@ -1552,13 +1550,6 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
 
 
-def test_dashboard_agent_os_tab():
-    from local_ai_hub.dashboard import DASHBOARD_HTML
-    assert 'data-tab="agentos"' in DASHBOARD_HTML
-    assert 'id="agentos"' in DASHBOARD_HTML
-    assert 'loadAgentOsView' in DASHBOARD_HTML
-    assert 'renderAgentOsView' in DASHBOARD_HTML
-    assert 'agentStateCard' in DASHBOARD_HTML
 
 
 def test_http_verification_history_is_scoped_and_paged(tmp_path: Path):
@@ -1699,7 +1690,9 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
             assert result["terminal"] is True
             assert result["retryable"] is False
 
-        status, result = post({"task_id": "route-task", "criterion": "focused test", "passed": False})
+        status, result = post(VerificationReceipt.create(
+            "route-task", "focused test", passed=False, evidence_type="test",
+        ).to_dict())
         assert status == 200
         assert result["receipt"]["passed"] is False
     finally:
@@ -1724,6 +1717,7 @@ def test_http_project_command_requires_current_task_attempt_fence(tmp_path: Path
 
     root = tmp_path / "project"
     root.mkdir()
+    _init_git_project(root, "182603a5-1e8c-45df-8f4b-6cf27664af50")
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11503\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -1735,7 +1729,7 @@ def test_http_project_command_requires_current_task_attempt_fence(tmp_path: Path
     actor = "opencode-local"
     repository_id = resolve_project_context(root, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Run configured validation", acceptance_criteria=("test",)),
+        _transport_contract("Run configured validation", "test"),
         ScopeContext(task_id="project-command-task", repository_id=repository_id, session_id=session_id),
         task_id="project-command-task",
         repo_root=str(root),

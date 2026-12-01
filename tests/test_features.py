@@ -366,7 +366,11 @@ enabled = true
         old_app = http_server.APP
 
         class DummyApp:
-            config = {"_config_path": str(cfg_file), "features": {"commands": True}}
+            config = {
+                "_config_path": str(cfg_file),
+                "local_ai_hub": {"config_schema_version": 1},
+                "features": {"commands": True},
+            }
             recovery = journal
 
         try:

@@ -48,11 +48,15 @@ def test_release_uses_only_current_local_ai_hub_contracts():
     # The v3 contract no longer contains migration/version markers.  The word
     # "blended" remains valid for the compatibility estimate of old telemetry
     # rows, so it must not be treated as a historical release marker.
-    forbidden = ["bundle" + "_version"]
+    # Check the retired field itself, not unrelated compound identifiers such
+    # as a desktop test describing its platform bundle metadata.
+    retired_field = re.compile(r"\b" + re.escape("bundle" + "_version") + r"\b")
+    forbidden = []
     for major in historical_majors:
         forbidden.extend((f"Version {major}.", f"version {major}.", f"/v{major}/"))
     for path in files:
         text = path.read_text(encoding="utf-8")
+        assert not retired_field.search(text), f"retired bundle metadata field in {path.relative_to(ROOT)}"
         if path == ROOT / "tools" / "release_inventory.py":
             # OSV versions its external API independently of the Hub contract.
             text = text.replace("https://api.osv.dev/" + "v1" + "/querybatch", "OSV_QUERYBATCH")
@@ -251,8 +255,13 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
     assert "### Shared-memory iGPU and Intel NPU" in configuration
 
     testing = (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8")
-    for step in ("release_check.py", "release_check.py --post-test", "git clean -fdX", "check_desktop_cutover.py"):
+    for step in ("release_check.py", "release_check.py --post-test", "separate clean release checkout", "desktop cutover gate"):
         assert step in testing
+    assert "Do not use `git clean` to prepare a developer checkout" in testing
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "ci_provider_assets.py capture" in workflow
+    assert "ci_provider_assets.py cleanup" in workflow
+    assert "git clean -fdX" not in testing
 
 
 def test_no_personal_paths_or_runtime_payloads_in_tracked_release_sources():

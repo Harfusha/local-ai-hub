@@ -90,9 +90,9 @@ def _task_event_app(root, store):
     )
     lookups = []
 
-    def get_task(task_id, *, repo_root):
+    def get_task(task_id, *, repo_root=None):
         lookups.append((task_id, repo_root))
-        return task if task_id == task.task_id and repo_root == canonical_root else None
+        return task if task_id == task.task_id and repo_root in (None, canonical_root) else None
 
     return SimpleNamespace(
         config={"security": {"allowed_roots": [canonical_root]}},
@@ -132,7 +132,7 @@ def test_http_events_route_returns_event_page_envelope(monkeypatch, tmp_path) ->
     }
     assert payload["events"][0]["seq"] == 2
     assert set(payload["events"][0]) == EVENT_FIELDS
-    assert app.agent_tasks.lookups == [("task-1", str(tmp_path.resolve()))]
+    assert app.agent_tasks.lookups == [("task-1", None), ("task-1", str(tmp_path.resolve()))]
 
     handler.path = "/api/agent-state/events?" + _event_query(tmp_path, "stream_id=task%3Atask-1&after_seq=invalid&limit=0")
     handler.responses.clear()
@@ -169,7 +169,7 @@ def test_http_events_route_rejects_task_outside_requested_root(monkeypatch, tmp_
     assert handler.responses == [(404, {
         "success": False, "error": "task not found", "terminal": True, "retryable": False,
     })]
-    assert app.agent_tasks.lookups == [("task-1", str(other_root.resolve()))]
+    assert app.agent_tasks.lookups == [("task-1", None), ("task-1", str(other_root.resolve()))]
 
 
 def test_http_events_route_rejects_disabled_store_without_page_metadata(monkeypatch, tmp_path) -> None:

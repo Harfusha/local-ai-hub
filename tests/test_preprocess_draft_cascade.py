@@ -123,5 +123,5 @@ def test_hardware_profiles_enable_cascade_by_default() -> None:
             assert prep.get("model") == "qwen2.5-coder-prep-v4:3b", f"model should be 3b in {profile_name}"
             assert prep.get("refiner_model") == "qwen2.5-coder-prep-v3:1.5b", f"refiner_model mismatch in {profile_name}"
         if profile_name == "cpu":
-            assert ov.get("models", {}).get("reasoning") == "qwen2.5-coder:3b", "cpu reasoning should be 3b"
+            assert ov.get("models", {}).get("reasoning") == "qwen3.5:9b"
 

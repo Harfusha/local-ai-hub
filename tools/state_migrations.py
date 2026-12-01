@@ -13,17 +13,20 @@ import sys
 import tempfile
 import time
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from local_ai_hub.state_lifecycle import (
+    AGENT_STATE_FILENAME_MIGRATION_ID as _AGENT_STATE_FILENAME_MIGRATION_ID,
+    AGENT_STATE_FILENAME_RECEIPT as _AGENT_STATE_FILENAME_RECEIPT,
+    AGENT_STATE_FILENAME_RECEIPT_SQL,
     BOOTSTRAP_STATE_ENTRIES,
     CURRENT_STATE_VERSION,
     ensure_state_version,
     read_state_version,
     write_state_version,
 )
-from local_ai_hub.project_identity import project_scope_id, unavailable_task_scope, worktree_scope_id
+from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
 from local_ai_hub.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
 from local_ai_hub.endpoint_stats import ENDPOINT_CALL_IDS_TABLE_SIGNATURE, ENDPOINT_STATS_TABLE_SIGNATURE
 from local_ai_hub.telemetry_contracts import (
@@ -35,12 +38,21 @@ from local_ai_hub.telemetry_contracts import (
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
-_AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
-_AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"
 _EMBEDDING_SPACE_RECOVERY_MESSAGE = (
     "Embedding space metadata is missing. Run an explicit workspace reindex after verifying "
     "the configured embedding model."
 )
+
+
+def _read_only_uri(database: Path) -> str:
+    """Avoid creating SQLite sidecars while inspecting a checkpointed database."""
+    uri = database.resolve().as_uri() + "?mode=ro"
+    for suffix in ("-wal", "-journal"):
+        sidecar = database.with_name(database.name + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            # Pending transactions must be read through SQLite's journal rules.
+            return uri
+    return uri + "&immutable=1"
 
 
 class StateMigration:
@@ -136,13 +148,13 @@ def _is_supported_unversioned_v5_state(root: Path) -> bool:
     """Recognize the last unversioned v5 layout by exact durable schema, never by filename alone."""
     canonical_db = root / "agent_state.sqlite"
     legacy_db = root / "agent_state.sqlite3"
-    if canonical_db.exists() and legacy_db.exists():
+    if canonical_db.exists() and legacy_db.exists() and not _retained_agent_state_is_verified(root):
         raise RuntimeError("unversioned state contains both Agent State database paths; state is unchanged")
     agent_db = canonical_db if canonical_db.exists() else legacy_db
     board_db = root / "agent_board.sqlite"
     if not agent_db.is_file() or agent_db.is_symlink() or not board_db.is_file() or board_db.is_symlink():
         return False
-    uri = agent_db.resolve().as_uri() + "?mode=ro"
+    uri = _read_only_uri(agent_db)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
@@ -186,7 +198,7 @@ def _reject_retired_memory_tenant_state(root: Path) -> None:
         return
     if not database.is_file() or database.is_symlink():
         raise RuntimeError("agent state path is not a regular database file; state is unchanged")
-    uri = database.resolve().as_uri() + "?mode=ro"
+    uri = _read_only_uri(database)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
@@ -257,7 +269,7 @@ def _preprocess_schema_v7(state: Path) -> bool:
         return True
     from local_ai_hub.preprocess_lexical import has_canonical_shared_fts
 
-    with closing(sqlite3.connect(database)) as con:
+    with closing(sqlite3.connect(_read_only_uri(database), uri=True)) as con:
         tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "source_index" in tables and _table_columns(con, "source_index") != _SOURCE_INDEX_V7:
             return False
@@ -331,7 +343,7 @@ def _migrate_preprocess_schema_6_to_7(state: Path) -> None:
 def _state_schema_v7(state: Path) -> bool:
     database = state / "agent_state.sqlite"
     if database.exists():
-        with closing(sqlite3.connect(database)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True)) as con:
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             expected = {
                 "agent_entity_relations": _RELATION_V7,
@@ -361,7 +373,7 @@ def _endpoint_stats_schema_v9(state: Path) -> bool:
     if not database.is_file() or database.is_symlink():
         return False
     try:
-        uri = database.resolve().as_uri() + "?mode=ro"
+        uri = _read_only_uri(database)
         with closing(sqlite3.connect(uri, uri=True, timeout=3.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
@@ -421,7 +433,7 @@ def _telemetry_laya_schema_v10(state: Path) -> bool:
     if not database.is_file() or database.is_symlink():
         return False
     try:
-        uri = database.resolve().as_uri() + "?mode=ro"
+        uri = _read_only_uri(database)
         with closing(sqlite3.connect(uri, uri=True, timeout=3.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
@@ -469,7 +481,7 @@ def _agent_incidents_v11(state: Path, *, migrate: bool) -> bool:
             raise RuntimeError("agent state path is not a regular database file")
         return False
     try:
-        uri = database.resolve().as_uri() + ("?mode=rw" if migrate else "?mode=ro")
+        uri = database.resolve().as_uri() + "?mode=rw" if migrate else _read_only_uri(database)
         with closing(sqlite3.connect(uri, uri=True, timeout=15.0 if migrate else 3.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 if migrate:
@@ -585,7 +597,7 @@ def _work_order_receipts_v12(state: Path, *, migrate: bool) -> bool:
     if not database.is_file() or database.is_symlink():
         raise RuntimeError(f"work order state path is not a regular database file: {database}")
     try:
-        with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        with closing(sqlite3.connect(database if migrate else _read_only_uri(database), uri=not migrate, timeout=15.0)) as con:
             con.execute("PRAGMA busy_timeout=15000")
             con.execute("BEGIN IMMEDIATE" if migrate else "BEGIN")
             tables = {
@@ -779,9 +791,9 @@ def _migrate_problem_dispositions_12_to_13(state: Path) -> None:
 def _state_schema_v13_vee(state: Path) -> bool:
     database = state / "agent_state.sqlite"
     if not database.exists():
-        return _state_schema_v12(state)
+        return _state_schema_v12_vee(state)
     try:
-        with closing(sqlite3.connect(database, timeout=5.0)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=5.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             tables = {str(row[0]) for row in con.execute(
@@ -796,13 +808,13 @@ def _state_schema_v13_vee(state: Path) -> bool:
                     converted, changed = _archive_unsigned_problem_dispositions(value)
                     if changed or converted != value:
                         return False
-            return _state_schema_v12(state)
+            return _state_schema_v12_vee(state)
     except (OSError, sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
         return False
 
 
 def _state_schema_v14_vee(state: Path) -> bool:
-    if not _state_schema_v13(state):
+    if not _state_schema_v13_vee(state):
         return False
     database = state / "preprocess.sqlite3"
     if not database.exists():
@@ -810,7 +822,7 @@ def _state_schema_v14_vee(state: Path) -> bool:
     if not database.is_file() or database.is_symlink():
         return False
     try:
-        with closing(sqlite3.connect(database, timeout=5.0)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=5.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             tables = {str(row[0]) for row in con.execute(
@@ -831,7 +843,8 @@ def _state_schema_v14_vee(state: Path) -> bool:
         return False
 
 
-_LEGACY_DURABLE_PATHS = ("agent_state.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3")
+_LEGACY_DURABLE_PATHS = ("leases.sqlite3", "agent_blackboard.sqlite3")
+_AGENT_STATE_FILENAME_ARCHIVE = Path("archives") / "agent-state-filename-v1" / "agent_state.sqlite3"
 
 
 def _sqlite_ok(path: Path) -> None:
@@ -842,53 +855,18 @@ def _sqlite_ok(path: Path) -> None:
             raise RuntimeError(f"legacy durable database failed integrity check: {path.name}")
 
 
-def _sqlite_has_rows(path: Path) -> bool:
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=5.0)) as con:
-        for (table,) in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ):
-            quoted = '"' + str(table).replace('"', '""') + '"'
-            if con.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone() is not None:
-                return True
-    return False
-
-
-def _same_file_digest(left: Path, right: Path) -> bool:
-    def digest(path: Path) -> bytes:
-        value = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                value.update(chunk)
-        return value.digest()
-    return digest(left) == digest(right)
-
-
-def _move_legacy_agent_state(state: Path) -> None:
-    source, target = state / "agent_state.sqlite3", state / "agent_state.sqlite"
-    if not source.exists():
-        return
-    marker = state / ".update-migration-validate-agent-state"
-    if marker.exists():
-        raise RuntimeError("Agent State migration validation marker already exists")
-    marker.touch(exist_ok=False)
-    _sqlite_ok(source)
-    for suffix in ("-wal", "-shm", "-journal"):
-        if (state / f"{source.name}{suffix}").exists():
-            raise RuntimeError(f"legacy durable database has an uncheckpointed sidecar: {source.name}{suffix}")
-    if not target.exists():
-        os.replace(source, target)
-        return
-    _sqlite_ok(target)
-    source_rows, target_rows = _sqlite_has_rows(source), _sqlite_has_rows(target)
-    if _same_file_digest(source, target):
-        source.unlink()
-    elif source_rows and not target_rows:
-        target.unlink()
-        os.replace(source, target)
-    elif target_rows and not source_rows or not source_rows and not target_rows:
-        source.unlink()
-    else:
-        raise RuntimeError("legacy Agent State and canonical history both contain conflicting data; backup retained")
+def _retained_agent_state_is_verified(state: Path) -> bool:
+    """A retired source is archival only; its receipt must prove the original copy."""
+    legacy = state / "agent_state.sqlite3"
+    if not legacy.exists():
+        return not any((state / f"{legacy.name}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal"))
+    canonical = state / "agent_state.sqlite"
+    if any(_is_link(path) or not path.is_file() for path in (canonical, legacy)):
+        return False
+    try:
+        return not _sqlite_has_user_rows(legacy) or _verified_filename_migration(canonical, legacy)
+    except (OSError, sqlite3.Error, RuntimeError):
+        return False
 
 
 def _sqlite_table_shape(con: sqlite3.Connection, schema: str, table: str) -> tuple[tuple[str, str, int, int], ...]:
@@ -941,7 +919,7 @@ def _merge_legacy_tables(
     if not source.exists():
         return False
     _sqlite_ok(source)
-    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as source_con:
+    with closing(sqlite3.connect(_read_only_uri(source), uri=True, timeout=5.0)) as source_con:
         tables = {str(row[0]) for row in source_con.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )}
@@ -1025,7 +1003,8 @@ def _merge_legacy_tables(
 
 
 def _migrate_legacy_durable_paths_14_to_15(state: Path) -> None:
-    _move_legacy_agent_state(state)
+    prepare_canonical_agent_state_database(state)
+    _archive_legacy_agent_state_database(state)
     staged_sources = []
     for name in ("agent_blackboard.sqlite3", "leases.sqlite3"):
         source = state / name
@@ -1068,18 +1047,9 @@ def _migrate_legacy_durable_paths_14_to_15(state: Path) -> None:
             state, source,
             expected={"agent_blackboard": _BOARD_SHAPE},
         )
-    marker = state / ".update-migration-validate-agent-state"
-    if marker.exists():
-        from local_ai_hub.agent_events import AgentStateStore
-
-        database = state / "agent_state.sqlite"
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=5.0)) as con:
-            AgentStateStore._classify_schema(con)
-        marker.unlink()
-
-
 def _state_schema_v15_vee(state: Path) -> bool:
-    if (not _state_schema_v14(state)
+    if (not _state_schema_v14_vee(state)
+            or not _retained_agent_state_is_verified(state)
             or any((state / name).exists() for name in _LEGACY_DURABLE_PATHS)
             or any(state.glob(".update-migration-*.sqlite3"))
             or (state / ".update-migration-validate-agent-state").exists()):
@@ -1144,7 +1114,7 @@ def _migrate_laya_candidate_hashes_15_to_16(state: Path) -> None:
 
 
 def _state_schema_v16_vee(state: Path) -> bool:
-    if not _state_schema_v15(state):
+    if not _state_schema_v15_vee(state):
         return False
     database = state / "agent_state.sqlite"
     if not database.exists():
@@ -1152,7 +1122,7 @@ def _state_schema_v16_vee(state: Path) -> bool:
     try:
         from local_ai_hub.laya_candidates import _candidate_content_hash
 
-        uri = database.resolve().as_uri() + "?mode=ro"
+        uri = _read_only_uri(database)
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
@@ -1191,7 +1161,7 @@ def _verified_execution_receipts_17(state: Path, *, migrate: bool) -> bool:
 
     from local_ai_hub.agent_verification import _stored_receipt
 
-    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+    with closing(sqlite3.connect(database if migrate else _read_only_uri(database), uri=not migrate, timeout=15.0)) as con:
         con.execute("PRAGMA busy_timeout=15000")
         if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
             raise RuntimeError("Agent State failed integrity check before receipt migration")
@@ -1615,7 +1585,7 @@ def _vee_contracts_18(state: Path) -> bool:
     try:
         from local_ai_hub.agent_task_models import GoalContract
 
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=5.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -1655,7 +1625,7 @@ def _blackboard_json_state_v19(state: Path) -> bool:
         return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm"))
     if not database.is_file() or database.is_symlink():
         return False
-    uri = database.resolve().as_uri() + "?mode=rw"
+    uri = _read_only_uri(database)
     with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
         if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
             return False
@@ -1773,7 +1743,7 @@ def _preprocess_phase_state_v20(state: Path) -> bool:
         )
     if not database.is_file():
         return False
-    uri = database.resolve().as_uri() + "?mode=ro"
+    uri = _read_only_uri(database)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
@@ -2087,7 +2057,7 @@ def _laya_candidate_hashes_v14(state: Path) -> bool:
     if not database.is_file() or database.is_symlink():
         return False
     try:
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=2.0)) as con:
             con.row_factory = sqlite3.Row
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "laya_candidates" not in tables:
@@ -2174,7 +2144,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
         return True
     if not database.is_file() or database.is_symlink():
         raise RuntimeError(f"agent state path is not a regular database file: {database}")
-    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+    with closing(sqlite3.connect(database if migrate else _read_only_uri(database), uri=not migrate, timeout=15.0)) as con:
         con.execute("PRAGMA busy_timeout=15000")
         tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "agent_tasks_projection" not in tables:
@@ -2264,7 +2234,7 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
     if database.is_symlink():
         return False
     try:
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=2.0)) as con:
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -2303,7 +2273,7 @@ def _git_change_ledger_schema_v14(state: Path) -> bool:
     if not database.is_file() or database.is_symlink():
         return False
     try:
-        with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as con:
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=5.0)) as con:
             tables = {str(row[0]) for row in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )}
@@ -2413,7 +2383,8 @@ def _migrate_state_13_to_14(state: Path) -> None:
 
 
 def _state_schema_v14(state: Path) -> bool:
-    return (_state_schema_v14_vee(state) and _git_change_ledger_schema_v14(state)
+    return (_state_schema_v14_vee(state) and _task_scopes_v13(state, migrate=False)
+            and _verify_change_snapshot(state, 3) and _git_change_ledger_schema_v14(state)
             and _laya_candidate_hashes_v14(state))
 
 
@@ -2423,7 +2394,9 @@ def _migrate_state_14_to_15(state: Path) -> None:
 
 
 def _state_schema_v15(state: Path) -> bool:
-    return _state_schema_v15_vee(state) and _verify_change_snapshot(state, 4)
+    return (_state_schema_v15_vee(state) and _task_scopes_v13(state, migrate=False)
+            and _verify_change_snapshot(state, 4) and _git_change_ledger_schema_v14(state)
+            and _laya_candidate_hashes_v14(state))
 
 
 def _migrate_state_15_to_16(state: Path) -> None:
@@ -2434,7 +2407,9 @@ def _migrate_state_15_to_16(state: Path) -> None:
 def _state_schema_v16(state: Path) -> bool:
     from local_ai_hub.change_commit_journal import verify_commit_journal_for_update
 
-    return (_state_schema_v16_vee(state)
+    return (_state_schema_v16_vee(state) and _task_scopes_v13(state, migrate=False)
+            and _verify_change_snapshot(state, 4) and _git_change_ledger_schema_v14(state)
+            and _laya_candidate_hashes_v14(state)
             and verify_commit_journal_for_update(state / "git-commit-journal.sqlite"))
 
 
@@ -2505,7 +2480,7 @@ def _reject_link_components(path: Path) -> None:
 
 
 def _sqlite_has_user_rows(path: Path) -> bool:
-    uri = path.resolve().as_uri() + "?mode=ro"
+    uri = _read_only_uri(path)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
             con.execute("PRAGMA query_only=ON")
@@ -2529,7 +2504,7 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 def _snapshot_agent_state_database(source_path: Path, snapshot_path: Path) -> str:
-    source_uri = source_path.resolve().as_uri() + "?mode=ro"
+    source_uri = _read_only_uri(source_path)
     with closing(sqlite3.connect(source_uri, uri=True, timeout=15.0)) as source:
         with closing(sqlite3.connect(snapshot_path)) as target:
             source.backup(target, pages=256, sleep=0.05)
@@ -2547,7 +2522,7 @@ def _verified_filename_migration(canonical: Path, legacy: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix=".agent_state.sqlite-verify-", dir=legacy.parent) as temp_dir:
         snapshot = Path(temp_dir) / "legacy.sqlite"
         source_digest = _snapshot_agent_state_database(legacy, snapshot)
-    uri = canonical.resolve().as_uri() + "?mode=ro"
+    uri = _read_only_uri(canonical)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
             con.execute("PRAGMA query_only=ON")
@@ -2632,10 +2607,7 @@ def prepare_canonical_agent_state_database(state_dir: Path | str) -> bool:
     try:
         source_digest = _snapshot_agent_state_database(legacy, staging)
         with closing(sqlite3.connect(staging)) as target:
-            target.execute(
-                f'CREATE TABLE "{_AGENT_STATE_FILENAME_RECEIPT}" '
-                "(migration_id TEXT PRIMARY KEY, source_sha256 TEXT NOT NULL)"
-            )
+            target.execute(AGENT_STATE_FILENAME_RECEIPT_SQL)
             target.execute(
                 f'INSERT INTO "{_AGENT_STATE_FILENAME_RECEIPT}" (migration_id, source_sha256) VALUES (?, ?)',
                 (_AGENT_STATE_FILENAME_MIGRATION_ID, source_digest),
@@ -2655,30 +2627,96 @@ def prepare_canonical_agent_state_database(state_dir: Path | str) -> bool:
     finally:
         staging.unlink(missing_ok=True)
 
+
+def _archive_legacy_agent_state_database(state: Path) -> bool:
+    """Retire only a proven source; the runtime sees one canonical database."""
+    legacy = state / "agent_state.sqlite3"
+    if not legacy.exists():
+        return False
+    if not _retained_agent_state_is_verified(state):
+        raise RuntimeError("legacy Agent State source has no verified filename migration receipt")
+    destination = state / _AGENT_STATE_FILENAME_ARCHIVE
+    if destination.exists() or _is_link(destination):
+        raise RuntimeError("legacy Agent State archive already exists; preserve both sources for offline recovery")
+    for suffix in ("-wal", "-shm", "-journal"):
+        if (state / f"agent_state.sqlite3{suffix}").exists():
+            raise RuntimeError("legacy Agent State archival requires a checkpointed offline source")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _reject_link_components(destination.parent)
+    os.replace(legacy, destination)
+    return True
+
 def _is_process_alive(pid: int) -> bool:
+    """Preserve migration work whenever process liveness cannot be disproved."""
     if pid <= 0:
         return False
     if sys.platform == "win32":
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel32.CloseHandle.restype = wintypes.BOOL
             handle = kernel32.OpenProcess(0x1000, False, pid)
             if handle:
                 try:
-                    exit_code = ctypes.c_ulong()
+                    exit_code = wintypes.DWORD()
                     if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                         return exit_code.value == 259  # STILL_ACTIVE
-                    return False
+                    return True
                 finally:
                     kernel32.CloseHandle(handle)
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such PID
         except Exception:
-            pass
-        return False
+            return True
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except OSError:
+        return True
+
+
+def _verify_backup_manifest(backup: Path) -> dict[str, Any]:
+    """Verify every backed-up byte before restoration or retention decisions."""
+    _reject_links(backup)
+    manifest_path = backup / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise OSError(f"state backup verification failed: unreadable manifest in {backup}") from exc
+    if (not isinstance(manifest, dict) or manifest.get("format") != 1
+            or manifest.get("kind") != "state_migration_backup"):
+        raise OSError(f"state backup verification failed: unsupported manifest in {backup}")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        raise OSError(f"state backup verification failed: empty file inventory in {backup}")
+    actual_files = {
+        path.relative_to(backup).as_posix()
+        for path in backup.rglob("*") if path.is_file() and path != manifest_path
+    }
+    if set(files) != actual_files:
+        raise OSError(f"state backup verification failed: file inventory differs in {backup}")
+    for relative, metadata in files.items():
+        path = PurePosixPath(relative)
+        if (not relative or path.is_absolute() or ".." in path.parts
+                or path.as_posix() != relative or "\\" in relative or ":" in relative
+                or not isinstance(metadata, dict)):
+            raise OSError(f"state backup verification failed: invalid file entry in {backup}")
+        size = metadata.get("size_bytes")
+        digest = metadata.get("sha256")
+        target = backup / relative
+        if (type(size) is not int or size < 0 or type(digest) is not str
+                or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)
+                or target.stat().st_size != size or _sha256_file(target) != digest):
+            raise OSError(f"state backup verification failed for {relative}: corrupt or missing file")
+    return manifest
 
 
 def _estimate_required_space(source: Path) -> int:
@@ -2750,7 +2788,7 @@ def discard_stale_migration_artifacts(
                 try:
                     lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
                     pid = lock_data.get("pid")
-                    if isinstance(pid, int) and _is_process_alive(pid):
+                    if type(pid) is not int or pid <= 0 or _is_process_alive(pid):
                         # Migration process is actively running, do not touch
                         continue
                     # Process is confirmed dead, lock is stale -> delete
@@ -2759,14 +2797,8 @@ def discard_stale_migration_artifacts(
                     continue
                 except Exception:
                     pass
-            # If no lock file, skip if modified within last 10 seconds to prevent race
-            try:
-                if time.time() - candidate.stat().st_mtime < 10:
-                    continue
-            except OSError:
-                pass
-            shutil.rmtree(candidate, ignore_errors=True)
-            removed.append(str(candidate))
+            # A name or mtime does not establish ownership. Preserve unknown
+            # directories and malformed locks rather than guessing they are ours.
 
     # 2. Inspect candidate backups ({state.name}.backup-v*)
     verified_backups: list[tuple[int, int, Path]] = []  # (version, timestamp_ns, path)
@@ -2781,19 +2813,9 @@ def discard_stale_migration_artifacts(
             if not manifest_file.is_file():
                 continue
             try:
-                manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-                if manifest.get("format") != 1 or manifest.get("kind") != "state_migration_backup":
-                    continue
-                manifest_files = manifest.get("files", {})
-                if not isinstance(manifest_files, dict) or not manifest_files:
-                    continue
-                files_ok = True
-                for rel_path, file_meta in manifest_files.items():
-                    target_file = candidate / rel_path
-                    if not target_file.is_file() or target_file.stat().st_size != file_meta.get("size_bytes"):
-                        files_ok = False
-                        break
-                if not files_ok:
+                manifest = _verify_backup_manifest(candidate)
+                if (manifest.get("source_version") != int(version_text)
+                        or manifest.get("timestamp_ns") != int(timestamp_text)):
                     continue
                 verified_backups.append((int(version_text), int(timestamp_text), candidate))
             except Exception:
@@ -2839,7 +2861,10 @@ def _tree_digest(root: Path, *, exclude_names: set[str] | None = None) -> str:
 def _make_backup(source: Path, version: int) -> Path:
     _reject_link_components(source)
     _reject_links(source)
+    if (source / "manifest.json").exists():
+        raise OSError("state root contains reserved backup manifest.json; original state is unchanged")
     _check_disk_space(source.parent, _estimate_required_space(source))
+    source_digest = _tree_digest(source)
 
     timestamp_ns = time.time_ns()
     backup = source.with_name(f"{source.name}.backup-v{version}-{timestamp_ns}")
@@ -2869,7 +2894,7 @@ def _make_backup(source: Path, version: int) -> Path:
                     if ".corrupt-" in fn.casefold():
                         shutil.copy2(src_file, dst_file)
                         continue
-                    with closing(sqlite3.connect(f"file:{src_file.resolve()}?mode=ro", uri=True)) as src_con, \
+                    with closing(sqlite3.connect(_read_only_uri(src_file), uri=True)) as src_con, \
                          closing(sqlite3.connect(dst_file)) as dst_con:
                         src_con.backup(dst_con)
                         row = dst_con.execute("PRAGMA quick_check").fetchone()
@@ -2877,6 +2902,9 @@ def _make_backup(source: Path, version: int) -> Path:
                             raise OSError(f"SQLite backup failed quick check: {src_file} ({row})")
                 else:
                     shutil.copy2(src_file, dst_file)
+
+        if _tree_digest(source) != source_digest:
+            raise OSError("state changed while creating backup; stop all state writers before retrying")
 
         # Record verified file manifest
         manifest_files: dict[str, dict[str, Any]] = {}
@@ -2902,6 +2930,7 @@ def _make_backup(source: Path, version: int) -> Path:
             "files": manifest_files,
         }
         (backup / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        _verify_backup_manifest(backup)
         return backup
     except Exception:
         shutil.rmtree(backup, ignore_errors=True)
@@ -2913,20 +2942,9 @@ def _apply_chain(
     migrations: tuple[StateMigration, ...],
     current: int,
 ) -> tuple[Path, list[str]]:
-    backup = _make_backup(state_dir, current)
-    source_digest = _tree_digest(state_dir, exclude_names={"manifest.json", ".migration_lock.json"})
-    stage: Path | None = None
-    try:
-        stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
-        (stage / ".migration_lock.json").write_text(
-            json.dumps({"pid": os.getpid(), "timestamp_ns": time.time_ns(), "state": str(state_dir)}),
-            encoding="utf-8",
-        )
-        stage_work = stage / "work"
-        shutil.copytree(backup, stage_work, symlinks=False)
-        (stage_work / "manifest.json").unlink(missing_ok=True)
-        _move_legacy_agent_state(stage_work)
-
+    def apply(stage_work: Path) -> None:
+        prepare_canonical_agent_state_database(stage_work)
+        _archive_legacy_agent_state_database(stage_work)
         step_version = current
         for migration in migrations:
             if migration.source_version != step_version or migration.target_version != step_version + 1:
@@ -2940,6 +2958,31 @@ def _apply_chain(
                 raise ValueError(f"state migration post-marker verification failed for {step_version}->{step_version + 1}")
             step_version += 1
 
+    backup, warnings, _ = _apply_staged_state_change(state_dir, current, apply)
+    return backup, warnings
+
+
+def _apply_staged_state_change(
+    state_dir: Path, current: int, apply: Callable[[Path], Any],
+) -> tuple[Path, list[str], Any]:
+    """Keep all offline conversion writes behind a verified original backup."""
+    # A safe replay can start one step before the stored marker. The backup
+    # describes the actual original marker, not the step about to be retried.
+    source_digest = _tree_digest(state_dir)
+    backup = _make_backup(state_dir, read_state_version(state_dir) or current)
+    stage: Path | None = None
+    try:
+        stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
+        (stage / ".migration_lock.json").write_text(
+            json.dumps({"pid": os.getpid(), "timestamp_ns": time.time_ns(), "state": str(state_dir)}),
+            encoding="utf-8",
+        )
+        stage_work = stage / "work"
+        shutil.copytree(backup, stage_work, symlinks=False)
+        _verify_backup_manifest(stage_work)
+        (stage_work / "manifest.json").unlink(missing_ok=True)
+        result = apply(stage_work)
+
         if _tree_digest(state_dir) != source_digest:
             raise OSError(
                 f"state changed after verified backup {backup}; "
@@ -2948,6 +2991,10 @@ def _apply_chain(
         swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
         os.replace(state_dir, swap)
         try:
+            # Close the final-check-to-rename race before installing the new
+            # tree. Installer ownership must still keep all writers stopped.
+            if _tree_digest(swap) != source_digest:
+                raise OSError("state changed during activation; retaining the newer original state")
             os.replace(stage_work, state_dir)
         except OSError as install_error:
             try:
@@ -2963,7 +3010,7 @@ def _apply_chain(
             shutil.rmtree(swap)
         except OSError as exc:
             cleanup_warnings.append(f"old-state swap retained at {swap}: {exc}")
-        return backup, cleanup_warnings
+        return backup, cleanup_warnings, result
     except Exception as exc:
         raise StateMigrationError(backup, exc) from exc
     finally:
@@ -3032,26 +3079,21 @@ def inspect_state_migration_path(
         by_source[migration.source_version] = migration
     # A competing release may have written the version marker after applying
     # only one branch's subset of a shared migration. Verify the composed
-    # schema at that marker. Replay is allowed only if every older cumulative
-    # verifier accepts the current state; otherwise an earlier gap or schema
-    # incompatibility cannot be repaired safely by replaying the latest step.
+    # schema at that marker. Replay requires the immediately preceding composed
+    # schema, which already includes its predecessors' surviving invariants.
+    # Older exact schemas need not accept later versions of the same database.
     replay_from = current
-    if current > min(by_source) and current - 1 in by_source:
+    if by_source and current > min(by_source) and current - 1 in by_source:
         prior_step = by_source[current - 1]
         if prior_step.verify(root) is not True:
-            older_failures = []
-            for marked_version in range(current - 1, min(by_source), -1):
-                migration = by_source.get(marked_version - 1)
-                if migration is None:
-                    older_failures.append(marked_version)
-                    break
-                if migration.verify(root) is not True:
-                    older_failures.append(marked_version)
-            if older_failures:
-                failed_version = min(older_failures)
+            previous_version = current - 1
+            previous_step = by_source.get(previous_version - 1)
+            if previous_version > min(by_source) and (
+                previous_step is None or previous_step.verify(root) is not True
+            ):
                 raise RuntimeError(
                     f"state marker {current} fails its composed verifier, and an earlier "
-                    f"state schema v{failed_version} also fails; refusing automatic replay "
+                    f"state schema v{previous_version} also fails; refusing automatic replay "
                     "because newer data may not be accepted by that older migration. "
                     "State is unchanged. See docs/INSTALLER_RECOVERY.md."
                 )
@@ -3085,16 +3127,37 @@ def run_state_migrations(
     target_version: int = CURRENT_STATE_VERSION,
     backup_current: bool = False,
     create_backup: bool = True,
-    filename_prepared: bool = False,
+    before_migrate: Callable[[Path], None] | None = None,
 ) -> dict[str, object]:
     root = Path(state_dir)
-    filename_migrated = False if filename_prepared else prepare_canonical_agent_state_database(root)
+    # Filename normalization and project cutover are conversion steps too.
+    # Run them inside the same protected staging transaction as schema changes.
+    # In particular, a failed preflight must not leave a new canonical database
+    # in an otherwise untouched installation.
+    needs_preparation = (root / "agent_state.sqlite3").exists() or before_migrate is not None
+    if create_backup and needs_preparation and root.is_dir():
+        unexpected = [item for item in root.iterdir() if item.name not in BOOTSTRAP_STATE_ENTRIES]
+        if unexpected or read_state_version(root) is not None:
+            def apply(stage: Path) -> dict[str, object]:
+                return run_state_migrations(
+                    stage, migrations=migrations, target_version=target_version,
+                    create_backup=False, before_migrate=before_migrate,
+                )
+
+            backup, warnings, result = _apply_staged_state_change(
+                root, read_state_version(root) or 6, apply,
+            )
+            return {**result, "backups": [str(backup)], "warnings": warnings}
+    filename_migrated = prepare_canonical_agent_state_database(root)
+    filename_archived = _archive_legacy_agent_state_database(root)
     filename_status = (
         "legacy_filename_copied_to_canonical" if filename_migrated else
-        "canonical_preferred_legacy_retained"
-        if (root / "agent_state.sqlite").is_file() and (root / "agent_state.sqlite3").is_file()
+        "canonical_preferred_legacy_archived" if filename_archived
         else None
     )
+    if before_migrate is not None:
+        root.mkdir(parents=True, exist_ok=True)
+        before_migrate(root)
     plan = inspect_state_migration_path(root, migrations=migrations, target_version=target_version)
     if plan["status"] == "initialize":
         result = ensure_state_version(root, target_version)
@@ -3136,23 +3199,12 @@ def restore_state_backup(state_dir: Path, backup: Path) -> Path | None:
     """Restore a copy of the verified backup, retaining failed candidate state."""
     _reject_link_components(state_dir)
     _reject_link_components(backup)
-    _reject_links(backup)
-    manifest_file = backup / "manifest.json"
-    if manifest_file.is_file():
-        try:
-            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-            if manifest.get("format") == 1 and manifest.get("kind") == "state_migration_backup":
-                files = manifest.get("files", {})
-                for rel, meta in files.items():
-                    target_file = backup / rel
-                    if not target_file.is_file() or target_file.stat().st_size != meta.get("size_bytes"):
-                        raise OSError(f"state backup verification failed for {rel}: corrupt or missing file")
-        except (json.JSONDecodeError, KeyError) as exc:
-            raise OSError(f"state backup manifest is corrupt: {backup}: {exc}") from exc
+    _verify_backup_manifest(backup)
 
     with tempfile.TemporaryDirectory(prefix=f".{state_dir.name}.restore-", dir=state_dir.parent) as temporary:
         restored = Path(temporary) / "state"
         shutil.copytree(backup, restored, symlinks=False)
+        _verify_backup_manifest(restored)
         (restored / "manifest.json").unlink(missing_ok=True)
         if _tree_digest(backup, exclude_names={"manifest.json"}) != _tree_digest(restored, exclude_names={"manifest.json"}):
             raise OSError(f"state restore staging failed verification: {backup}")

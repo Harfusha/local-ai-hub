@@ -60,8 +60,12 @@ class AppBundleMixin:
                     }
                     lookup_context.setdefault("root", root or None)
                     scope_value = getattr(lookup_context.get("scope"), "value", lookup_context.get("scope"))
-                    if scope_value == "repository" and not str(lookup_context.get("root") or "").strip():
-                        raise BundleValidationError("repository memory requires provenance root")
+                    if scope_value == "repository":
+                        if not str(lookup_context.get("root") or "").strip():
+                            raise BundleValidationError("repository memory requires provenance root")
+                        raise BundleValidationError(
+                            "repository memory is Git-owned and cannot be exported from SQLite"
+                        )
                     if rid in (agent_state_contexts or {}):
                         rec = self.agent_memory.get(rid, **lookup_context)
                     else:

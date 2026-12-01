@@ -51,9 +51,12 @@ def test_one_time_memory_migration_maps_repository_and_task_scopes(tmp_path: Pat
         con.execute("""CREATE TABLE agent_memory_records (
             record_id TEXT, kind TEXT, scope TEXT, scope_id TEXT, key TEXT, value TEXT,
             confidence REAL, source TEXT, sensitivity TEXT, status TEXT, quarantine_reason TEXT,
-            provenance TEXT)""")
+            provenance TEXT, created_at REAL NOT NULL DEFAULT 1, updated_at REAL NOT NULL DEFAULT 1,
+            expires_at REAL, contradicts_record_id TEXT, supersedes_record_id TEXT)""")
         provenance = json.dumps({"root": str(root), "repository_id": project_id})
-        con.executemany("INSERT INTO agent_memory_records VALUES (?, 'fact', ?, ?, ?, ?, 0.9, 'human', 'normal', 'active', '', ?)", [
+        con.executemany("""INSERT INTO agent_memory_records
+            (record_id,kind,scope,scope_id,key,value,confidence,source,sensitivity,status,quarantine_reason,provenance)
+            VALUES (?, 'fact', ?, ?, ?, ?, 0.9, 'human', 'normal', 'active', '', ?)""", [
             ("legacy-repository-memory", "repository", project_id, "project_rule", json.dumps("Shared project rule"), provenance),
             ("legacy-task-memory", "task", "task-migrated", "task_rule", json.dumps("Task-only rule"), provenance),
             ("legacy-global-memory", "global", "", "personal_rule", json.dumps("Private rule"), provenance),

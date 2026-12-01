@@ -49,6 +49,22 @@ def _project_state(root: Path, state_dir: Path):
     return state, resolve_project_context(root, state_dir).coordination_id
 
 
+def _task_attempt_fields(app, task_id: str, session_id: str) -> dict:
+    """Acquire a real fence so security tests reach the intended mutation gate."""
+    from local_ai_hub.http_post_tasks import _attempt_fence_payload
+    from local_ai_hub.work_fencing import FencingLeaseStore
+
+    store = getattr(app.agent_tasks, "fencing_store", None)
+    if store is None:
+        store = FencingLeaseStore(Path(app.agent_state.db_path).with_name("work_fencing.sqlite3"))
+        app.agent_tasks.fencing_store = store
+    attempt = store.claim_attempt(
+        app.agent_state.db_path, task_id, "generic:security-fixture",
+        ttl_seconds=300, coordination_id=session_id,
+    )
+    return {"session_id": session_id, "attempt_fence": _attempt_fence_payload(attempt)}
+
+
 def _bootstrap_shared_project(root: Path) -> str:
     import uuid
 
@@ -954,7 +970,8 @@ def test_task_completion_rejects_missing_owner(tmp_path, monkeypatch):
     responses = _dispatch_post(
         monkeypatch,
         "/api/agent-state/tasks",
-        {"action": "complete", "task_id": "ownerless", "root": str(root)},
+        {"action": "complete", "task_id": "ownerless", "root": str(root),
+         **_task_attempt_fields(app, "ownerless", "session-test")},
         app,
     )
 
@@ -1333,6 +1350,7 @@ def test_task_reaper_canonical_action_is_scoped_and_retired_aliases_reject(tmp_p
             "action": action,
             "task_id": "task-1",
             "auto_recover": True,
+            **_task_attempt_fields(app, "task-1", "session-actual"),
         },
         app,
         authenticate=True,
@@ -1378,7 +1396,8 @@ def test_task_reaper_uses_authenticated_token_and_explicit_repository_root(tmp_p
     responses = _dispatch_post(
         monkeypatch,
         "/api/agent-state/tasks",
-        {"root": str(root), "action": "reap_expired", "task_id": "task-1"},
+        {"root": str(root), "action": "reap_expired", "task_id": "task-1",
+         **_task_attempt_fields(app, "task-1", "session-real-task")},
         app,
         authenticate=True,
     )
@@ -1412,6 +1431,7 @@ def scoped_reaper_store(tmp_path, monkeypatch, shared_project_templates):
                 ),
                 slo_profile={"verified_execution": {"version": 1, "units": {
                     "reap stale task": {"evidence_type": "test"},
+                    "Expired task recovery preserves its repository scope": {"evidence_type": "test"},
                 }}},
             ), ScopeContext(
                 repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
@@ -1432,10 +1452,15 @@ def scoped_reaper_store(tmp_path, monkeypatch, shared_project_templates):
         "allowed_roots": [str(root)],
     }}, agent_state=state_store, agent_tasks=store, recovery=None)
     headers = {}
+    attempt_fields = {
+        task_id: _task_attempt_fields(app, task_id, store.get(task_id).context.session_id)
+        for task_id in ("target", "sibling", "other-root", "different-session", "fresh")
+    }
 
     def post(task_id, **extra):
+        fields = attempt_fields.get(task_id.strip() if isinstance(task_id, str) else task_id, {})
         return _dispatch_post(monkeypatch, "/api/agent-state/tasks", {
-            "action": "reap_expired", "root": str(root), "task_id": task_id, **extra,
+            "action": "reap_expired", "root": str(root), "task_id": task_id, **fields, **extra,
         }, app, headers=headers, authenticate=True)[0]
 
     return store, post
@@ -1461,23 +1486,45 @@ def test_scoped_reaper_hides_foreign_or_missing_tasks(scoped_reaper_store, task_
     assert {name: store.get(name) for name in before} == before
 
 
-def test_scoped_reaper_does_not_partition_tasks_by_session(scoped_reaper_store):
+def test_scoped_reaper_targets_another_session_with_its_exact_fence(scoped_reaper_store):
     store, post = scoped_reaper_store
     status, result = post("different-session", auto_recover=True)
     assert status == 200 and result["reaped"] == ["different-session"]
     assert store.get("different-session").context.session_id == "session-distinct"
 
 
+@pytest.mark.parametrize("session_id", [None, "session-target"])
+def test_scoped_reaper_rejects_missing_or_other_session(scoped_reaper_store, session_id):
+    store, post = scoped_reaper_store
+    before = store.get("different-session")
+
+    status, result = post("different-session", auto_recover=True, session_id=session_id)
+
+    assert status == 409
+    assert result["error_code"] == "task_session_binding_mismatch"
+    assert result["mutation_applied"] is False
+    assert store.get("different-session") == before
+
+
 @pytest.mark.parametrize(("task_id", "auto_recover"), [
     ("", True), (None, True), (3, True), (True, True), (" target ", True),
     ("target", "true"), ("target", 1), ("target", None),
 ])
-def test_scoped_reaper_rejects_invalid_mutation_inputs(scoped_reaper_store, task_id, auto_recover):
+def test_scoped_reaper_rejects_invalid_mutation_inputs(scoped_reaper_store, task_id, auto_recover, monkeypatch):
     store, post = scoped_reaper_store
     before = store.get("target")
+    original_get = store.get
+    lookups = []
+
+    def record_lookup(*args, **kwargs):
+        lookups.append((args, kwargs))
+        return original_get(*args, **kwargs)
+
+    monkeypatch.setattr(store, "get", record_lookup)
     status, result = post(task_id, auto_recover=auto_recover)
     assert status == 400 and result["success"] is False
-    assert store.get("target") == before
+    assert lookups == []
+    assert original_get("target") == before
 
 
 def test_scoped_reaper_preserves_fresh_task(scoped_reaper_store):
@@ -2131,7 +2178,8 @@ def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, t
 def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     log_calls = []
     app = SimpleNamespace(
-        config={"security": {}, "_config_path": str(tmp_path / "hub.toml")},
+        config={"local_ai_hub": {"config_schema_version": 1},
+                "security": {}, "_config_path": str(tmp_path / "hub.toml")},
         logger=SimpleNamespace(error=lambda *args, **kwargs: log_calls.append((args, kwargs))),
         recovery=None,
     )
@@ -2144,7 +2192,8 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     responses = _dispatch_post(
         monkeypatch,
         "/api/config/update",
-        {"settings": {"features.status": False, "features.rag": False}},
+        {"settings": {"features.status": False, "features.rag": False},
+         "expected_revision": hashlib.sha256(b"").hexdigest()},
         app,
     )
 
@@ -2159,7 +2208,8 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
 
 def test_config_update_reports_stale_revision_as_retryable_conflict(monkeypatch, tmp_path):
     app = SimpleNamespace(
-        config={"security": {}, "_config_path": str(tmp_path / "hub.toml")},
+        config={"local_ai_hub": {"config_schema_version": 1},
+                "security": {}, "_config_path": str(tmp_path / "hub.toml")},
         recovery=None,
     )
     monkeypatch.setattr(
@@ -2384,11 +2434,13 @@ def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, 
         agent_incidents=incidents,
         recovery=None,
     )
-    monkeypatch.setattr(
-        http_post_agent_state,
-        "_canonical_project_incidents",
-        lambda root, query="", limit=100: calls.append((query, limit, root)) or [],
-    )
+    canonical_lookup = http_post_agent_state._canonical_project_incidents
+
+    def find_incidents(root, query="", limit=100):
+        calls.append((query, limit, root))
+        return canonical_lookup(root, query, limit)
+
+    monkeypatch.setattr(http_post_agent_state, "_canonical_project_incidents", find_incidents)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     responses = _dispatch_post(
         monkeypatch,
@@ -2399,7 +2451,7 @@ def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, 
     )
 
     assert responses[0][0] == 200
-    assert calls == []
+    assert calls == [("TimeoutError", 100, str(root.resolve()))]
     assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
 
 
@@ -2568,7 +2620,10 @@ def test_supervisor_restart_gracefully_reaps_owned_hub_before_respawn(tmp_path, 
     monkeypatch.setattr(supervisor, "hub_online", lambda: False)
     monkeypatch.setattr(supervisor, "hub_ready", lambda: False)
     monkeypatch.setattr(supervisor, "write_status", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=lambda: clock[0], monotonic=lambda: clock[0], sleep=time.sleep,
+        strftime=time.strftime,
+    ))
     def advance_wait(seconds):
         clock[0] += max(seconds, 0.3)
         return supervisor.stopping

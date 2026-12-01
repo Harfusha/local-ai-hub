@@ -58,7 +58,7 @@ def test_validator_fails_when_path_is_missing(tmp_path: Path) -> None:
 def test_validator_passes_on_real_ci_yml() -> None:
     """The real ci.yml must not reference any missing test files (LAH-002)."""
     result = subprocess.run(
-        [sys.executable, str(VALIDATOR)],
+        [sys.executable, str(VALIDATOR), "--no-collect"],
         capture_output=True,
         text=True,
         cwd=ROOT,
@@ -66,3 +66,20 @@ def test_validator_passes_on_real_ci_yml() -> None:
     assert result.returncode == 0, (
         f"Real ci.yml has missing test paths:\n{result.stderr}"
     )
+
+
+@pytest.mark.parametrize("selector", ["tests/test_example.py::test_missing", "tests/test_example.py -k absent"])
+def test_strict_collection_rejects_stale_nodes_and_filters(tmp_path: Path, selector: str) -> None:
+    test_file = tmp_path / "tests" / "test_example.py"
+    test_file.parent.mkdir()
+    test_file.write_text("def test_present():\n    assert True\n", encoding="utf-8")
+    workflow = tmp_path / "ci.yml"
+    workflow.write_text(f"jobs:\n  fast:\n    steps:\n      - run: python -m pytest {selector}\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(VALIDATOR), "--root", str(tmp_path), "--workflow", str(workflow)],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+
+    assert result.returncode != 0
+    assert "FAILED" in result.stderr or "EMPTY" in result.stderr

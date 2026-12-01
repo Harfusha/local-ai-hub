@@ -14,6 +14,12 @@ from typing import Any, Iterator
 
 CURRENT_STATE_VERSION = 20
 STATE_VERSION_FILE = "state_version.json"
+AGENT_STATE_FILENAME_RECEIPT = "_hub_agent_state_filename_migration"
+AGENT_STATE_FILENAME_MIGRATION_ID = "agent_state.sqlite3_to_agent_state.sqlite:v1"
+AGENT_STATE_FILENAME_RECEIPT_SQL = (
+    f'CREATE TABLE "{AGENT_STATE_FILENAME_RECEIPT}" '
+    "(migration_id TEXT PRIMARY KEY, source_sha256 TEXT NOT NULL)"
+)
 BOOTSTRAP_STATE_ENTRIES = {
     STATE_VERSION_FILE,
     "supervisor.log",
@@ -151,6 +157,22 @@ def ensure_state_version(
                 "refusing to delete or migrate state. Complete an offline state conversion "
                 "with backup and verified record preservation before startup."
             )
+
+        # Publish the marker only after its required durable schema exists.
+        # Keep this under the same lock so a second starter cannot observe a
+        # current marker while the first process is still provisioning it.
+        if target_version >= 12:
+            from .change_snapshot_sessions import (
+                DATABASE_NAME, _create_schema_v2, create_schema, migrate_v2_sessions_for_update,
+            )
+
+            database = root / DATABASE_NAME
+            if target_version >= 15:
+                create_schema(database)
+            else:
+                _create_schema_v2(database)
+                if target_version >= 13:
+                    migrate_v2_sessions_for_update(database)
 
         write_state_version(root, version=target_version, migrated_from=current_ver)
 

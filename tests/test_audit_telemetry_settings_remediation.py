@@ -51,32 +51,6 @@ def test_telemetry_mode_rejects_non_enum_values(hub_server, value):
     assert not config.with_name("config.runtime.toml").exists()
 
 
-def test_dashboard_memory_options_match_the_canonical_enums():
-    from local_ai_hub.agent_identity import AgentScope
-    from local_ai_hub.agent_memory import MemoryKind
-    from local_ai_hub.dashboard import DASHBOARD_HTML
-    class Options(HTMLParser):
-        current = ""
-        values = {}
-        def handle_starttag(self, tag, attrs):
-            attributes = dict(attrs)
-            if tag == "select":
-                self.current = attributes.get("id", "")
-                self.values[self.current] = set()
-            if tag == "option" and self.current:
-                self.values[self.current].add(attributes.get("value", ""))
-        def handle_endtag(self, tag):
-            if tag == "select":
-                self.current = ""
-    parser = Options()
-    parser.feed(DASHBOARD_HTML)
-    assert parser.values["agentOsMemScope"] == {"", *(scope.value for scope in AgentScope)}
-    assert parser.values["agentOsMemKind"] == {"", *(kind.value for kind in MemoryKind)}
-    modal = re.search(r"function openRecordMemoryModal\(\)\{.*?innerHTML=`(.*?)`;", DASHBOARD_HTML, re.S)
-    assert modal, "record-memory modal template must remain inspectable"
-    parser.feed(modal.group(1))
-    assert parser.values["newMemScope"] == {scope.value for scope in AgentScope if scope is not AgentScope.REPOSITORY}
-    assert parser.values["newMemKind"] == {kind.value for kind in MemoryKind}
 @pytest.mark.parametrize("requested, error", [
     (None, "settings must be an object"),
     ([("features.tasks", True)], "settings must be an object"),

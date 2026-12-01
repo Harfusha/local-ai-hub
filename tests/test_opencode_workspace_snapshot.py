@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub.opencode_workspace import WorkspaceSnapshotError, create_workspace_snapshot, export_workspace_patch
+from local_ai_hub.opencode_workspace import WorkspaceSnapshotError, create_git_workspace_snapshot, export_workspace_patch
 from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
 
 
@@ -37,7 +37,7 @@ def test_workspace_snapshot_copies_dirty_and_untracked_files_into_independent_re
     untracked = source / "new.py"
     untracked.write_text("new_value = 1\n", encoding="utf-8")
     destination = tmp_path / "private-stage" / "workspace"
-    snapshot = create_workspace_snapshot(source, destination)
+    snapshot = create_git_workspace_snapshot(source, destination)
 
     assert snapshot.workspace_root == destination
     assert snapshot.baseline_commit
@@ -66,7 +66,7 @@ def test_workspace_snapshot_refuses_destination_inside_source_without_creating_i
     destination = source / "private-stage" / "workspace"
 
     with pytest.raises(WorkspaceSnapshotError, match="outside the source"):
-        create_workspace_snapshot(source, destination)
+        create_git_workspace_snapshot(source, destination)
 
     assert not destination.parent.exists()
 
@@ -82,7 +82,7 @@ def test_workspace_snapshot_rejects_project_root_symlink(tmp_path):
         pytest.skip("directory symlink creation unavailable")
 
     with pytest.raises(WorkspaceSnapshotError, match="symbolic links or reparse points"):
-        create_workspace_snapshot(link, tmp_path / "stage")
+        create_git_workspace_snapshot(link, tmp_path / "stage")
 
 
 def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_path):
@@ -93,7 +93,7 @@ def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_pa
     tracked.write_text("base = True\n", encoding="utf-8")
     _git(source, "add", "tracked.py")
     _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid", "commit", "--quiet", "-m", "initial")
-    snapshot = create_workspace_snapshot(source, tmp_path / "stage" / "workspace")
+    snapshot = create_git_workspace_snapshot(source, tmp_path / "stage" / "workspace")
     (snapshot.workspace_root / "tracked.py").write_text("base = False\n", encoding="utf-8")
     (snapshot.workspace_root / "generated.py").write_text("answer = 42\n", encoding="utf-8")
 

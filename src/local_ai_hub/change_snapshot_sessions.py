@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from .file_locks import exclusive_file_update
+from .sqlite_support import readonly_sqlite_connection
 
 DATABASE_NAME = "change_snapshot_sessions.sqlite3"
 SCHEMA_VERSION = 4
@@ -181,7 +182,7 @@ def verify_schema_v2(database: Path | str) -> bool:
     if not path.is_file() or path.is_symlink():
         return False
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+        with readonly_sqlite_connection(path, timeout_seconds=2.0, max_vm_steps=None) as con:
             version = con.execute("SELECT schema_version FROM change_snapshot_schema").fetchall()
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
             columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_sessions)"))
@@ -196,7 +197,7 @@ def verify_schema_v2(database: Path | str) -> bool:
                 "session_id", "path", "record_json", "record_bytes", "capture_pending",
                 "revalidation_pending", "capture_attempts", "revalidation_attempts",
             ) and con.execute("PRAGMA quick_check").fetchone() == ("ok",)
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         return False
 
 
@@ -283,7 +284,9 @@ def _verify_schema(database: Path | str, version_number: int, *, verify_integrit
     if not path.is_file() or path.is_symlink():
         return False
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+        # A complete integrity check must cover the whole bounded session store,
+        # rather than stop at the lightweight probe's default VM-step budget.
+        with readonly_sqlite_connection(path, timeout_seconds=2.0, max_vm_steps=None) as con:
             version = con.execute("SELECT schema_version FROM change_snapshot_schema").fetchall()
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
             columns = tuple(row[1] for row in con.execute("PRAGMA table_info(change_snapshot_sessions)"))
@@ -322,7 +325,7 @@ def _verify_schema(database: Path | str, version_number: int, *, verify_integrit
                 and (version_number != SCHEMA_VERSION or triggers == {
                     "change_snapshot_graph_insert", "change_snapshot_graph_update", "change_snapshot_graph_delete",
                 }) and (not verify_integrity or con.execute("PRAGMA quick_check").fetchone() == ("ok",))
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         return False
 
 

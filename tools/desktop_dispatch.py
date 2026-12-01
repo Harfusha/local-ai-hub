@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import http.client as http
+import http.client
 import json
 import os
 import stat
@@ -48,7 +48,7 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
 
         return dispatch_observability(bridge, control, op, args)
 
-    if op in {"timeline_page", "log_tail", "trace_page", "task_page", "event_page", "event_stream",
+    if op in {"timeline_page", "activity_page", "log_tail", "trace_page", "task_page", "event_page", "event_stream",
               "trace_detail", "trace_content", "trace_metrics", "trace_export"}:
         from tools.desktop_dispatch_activity import dispatch_activity
 

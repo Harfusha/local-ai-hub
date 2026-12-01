@@ -118,7 +118,7 @@ def test_mcp_get_forwards_small_page_exactly_and_schema_keeps_canonical_bounds(t
     schema = operation_parameters_schema("local_ai_artifact")
     assert schema["properties"]["max_chars"]["minimum"] == 1
     assert schema["properties"]["max_chars"]["maximum"] == 50_000
-    assert not any(
+    assert any(
         item.get("if", {}).get("properties", {}).get("action", {}).get("const") == "source"
         and "max_chars" in item.get("then", {}).get("properties", {})
         for item in schema["allOf"]

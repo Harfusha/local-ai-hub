@@ -143,10 +143,7 @@ def test_debug_trace_export_http_is_bounded_and_redacted(tmp_path, monkeypatch):
     handler.command = "GET"
     handler.client_address = ("127.0.0.1", 12345)
     handler.headers = {}
-    handler._authorization_succeeded = True
     handler._require_authorized = lambda: True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.export"
-    handler._audit_admin_action = lambda *_args, **_kwargs: True
     handler._begin_trace = lambda _path: None
     handler.responses = []
     handler._send = lambda status, data: handler.responses.append((status, data))
@@ -212,10 +209,7 @@ def test_debug_trace_export_maps_detail_failures_to_http_status(
     handler.command = "GET"
     handler.client_address = ("127.0.0.1", 12345)
     handler.headers = {}
-    handler._authorization_succeeded = True
     handler._require_authorized = lambda: True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.export"
-    handler._audit_admin_action = lambda *_args, **_kwargs: True
     handler._begin_trace = lambda _path: None
     handler.responses = []
     handler._send = lambda status, data: handler.responses.append((status, data))
@@ -237,10 +231,7 @@ def test_debug_trace_purge_http_requires_explicit_confirm_and_admin(tmp_path, mo
     handler.path = "/api/debug-traces/purge"
     handler.command = "POST"
     handler.headers = {}
-    handler._authorization_succeeded = True
     handler._require_authorized = lambda: True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.purge"
-    handler._audit_admin_action = lambda *_args, **_kwargs: True
     handler._begin_trace = lambda _path: None
     handler._read_json = lambda: {"confirm": True}
     handler.responses = []
@@ -262,10 +253,7 @@ def test_debug_trace_purge_http_rejects_noncanonical_confirmation(tmp_path, monk
     handler.path = "/api/debug-traces/purge"
     handler.command = "POST"
     handler.headers = {}
-    handler._authorization_succeeded = True
     handler._require_authorized = lambda: True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.purge"
-    handler._audit_admin_action = lambda *_args, **_kwargs: True
     handler._begin_trace = lambda _path: None
     handler._read_json = lambda: payload
     handler.responses = []
@@ -589,8 +577,6 @@ def test_debug_trace_list_route_handles_sqlite_oversized_offset(tmp_path, monkey
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
     handler._reconcile_debug_trace = lambda item: None
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
@@ -618,8 +604,6 @@ def test_debug_trace_list_route_filters_request_id(tmp_path, monkeypatch):
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
     handler._reconcile_debug_trace = lambda item: None
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
@@ -642,8 +626,6 @@ def test_debug_trace_list_route_rejects_oversized_request_id(tmp_path, monkeypat
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
 
@@ -1256,7 +1238,6 @@ def test_debug_trace_route_forwards_bounded_content_page_cursor(monkeypatch):
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
     monkeypatch.setattr(http_server, "APP", App())

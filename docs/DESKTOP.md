@@ -140,7 +140,7 @@ Select a repository root and open **Changes & commits** for summary, details, lo
 
 ## Release status
 
-The current repository metadata marks a release candidate. [Parity and acceptance](DESKTOP_PARITY.md) maps the current source contracts and outstanding verification gates; [the dated archive](history/2026-12-01-desktop-parity.md) preserves earlier migration results. Neither replaces the current checkout's test status. Release acceptance requires full feature coverage, supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
+See [architecture and acceptance](DESKTOP_PARITY.md) for capability coverage and platform requirements, and the [current audit](audits/2026-12-01-public-master-audit.md) for observed findings and verification results. Release acceptance requires supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
 
 The native desktop workflow defines bridge tests against a real loopback HTTP server in an isolated installation with model startup disabled, including one-shot bridge dispatch, scoped statistics and offline behavior. Their presence is not a passing result on the current commit. Graphical interaction, managed service startup, model inference and signed release acceptance require their own evidence.
 
@@ -151,3 +151,5 @@ The native desktop workflow defines bridge tests against a real loopback HTTP se
 ## Verified execution
 
 Tasks → Create task requires each acceptance criterion on its own line with an explicit `source_review:`, `test:`, or `benchmark:` evidence type. Session-scoped tasks also require a session ID and bind it to task context. Tasks → Work Center shows the canonical verification projection for a scoped Agent OS task, pages the full obligation hierarchy and newest-first receipt history separately, opens that task's event history in Activity, and runs its independent critic review. Receipt history classifies current verified, stale or failed receipts and marks older evidence superseded. Required critic review blocks completion until current reviewer identity and task binding are verified. Tasks → Plan execution retrieves the bounded plan-level execution validation. Completion remains gated by Agent OS. See [Verified execution](VERIFIED_EXECUTION.md).
+
+When creating a plan task, use the same typed acceptance criteria. **Create execution task from this plan** prepares a task draft from the saved criteria and execution graph, including its dependencies and other verification metadata. Review and create that task, then bind its exact task/session identity to the observed plan revision. Save or discard plan edits before binding; an edited draft cannot replace the saved contract used for the binding check.

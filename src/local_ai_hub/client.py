@@ -1486,7 +1486,7 @@ class HubClient:
             kwargs.pop("coordination_id", None)
             if kwargs.get("scope") == "repository":
                 kwargs.pop("scope_id", None)
-        if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_find"}:
+        if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find"}:
             try:
                 reject_retired_tenancy_fields(kwargs)
                 record = kwargs.get("record")
@@ -1494,7 +1494,7 @@ class HubClient:
                     raise RepositoryScopeError("record cannot override root", "invalid_incident_root")
             except RepositoryScopeError as exc:
                 return self._identity_preflight(str(exc), exc.code)
-        if act in {"context_compile", "verify_receipt", "verify_completion", "critic_review", "verify_export", "memory_record", "memory_delete", "memory_promote"}:
+        if act in {"context_compile", "verify_receipt", "verify_completion", "verify_export", "memory_record", "memory_find", "memory_get", "memory_delete", "memory_promote"}:
             validation_error = validate_operation_arguments("local_ai_coord", act, dict(kwargs))
             if validation_error:
                 return {
@@ -1546,7 +1546,7 @@ class HubClient:
                 payload["record"] = record
             payload["action"] = mem_action
             return self.post("/api/agent-state/memory", payload)
-        if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_find"}:
+        if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find"}:
             validation_error = validate_operation_arguments(
                 "local_ai_coord",
                 act,
@@ -1597,11 +1597,6 @@ class HubClient:
             if "repository_revision" in kwargs:
                 payload["repository_revision"] = kwargs["repository_revision"]
             return self.post("/api/agent-state/verification", payload)
-        if act == "critic_review":
-            return self.post("/api/agent-state/verification", {
-                "action": "critic_review", "task_id": kwargs["task_id"],
-                "root": kwargs.get("root", "."),
-            })
         if act == "verify_export":
             return self.post("/api/agent-state/verification", {
                 "action": "export",
@@ -1649,6 +1644,10 @@ class HubClient:
                 "limit": kwargs.get("limit", 100),
                 "root": kwargs.get("root"),
             })
+        if act == "negative_knowledge_record":
+            return self.post("/api/agent-state/incidents", {
+                "action": "record", "root": kwargs["root"], **kwargs["record"],
+            })
         if act in ("claim", "claim_batch"):
             if "value" in kwargs:
                 raise ValueError("lease claim accepts purpose; value is not an alias")
@@ -1660,19 +1659,17 @@ class HubClient:
                 "purpose": kwargs.get("purpose", "agent edit"),
             })
         if act.startswith("blackboard_"):
+            validation_error = validate_operation_arguments("local_ai_coord", act, dict(kwargs))
+            if validation_error:
+                return {"success": False, "status_code": 400, "terminal": True,
+                        "retryable": False, "error": validation_error}
             bb_action = act.replace("blackboard_", "")
-            board_id = kwargs.get("board_id") or kwargs.get("task_id") or "default"
-            payload = {
-                "action": bb_action,
-                "board_id": board_id,
-                "section": kwargs.get("section") or kwargs.get("key"),
-                "content": kwargs.get("content") or kwargs.get("value"),
-                "author": kwargs.get("author", "agent"),
-                "remote_sections": kwargs.get("remote_sections") or kwargs.get("sections") or {},
-                "clock": kwargs.get("clock"),
-            }
-            if kwargs.get("expected_version") is not None:
-                payload["expected_version"] = kwargs["expected_version"]
+            payload = {**kwargs, "action": bb_action}
+            if bb_action != "list":
+                payload.setdefault("board_id", kwargs.get("task_id", "default"))
+            if bb_action == "update":
+                payload.setdefault("section", "main")
+                payload.setdefault("author", "agent")
             return self.post("/api/agent-state/blackboard", payload)
         if act == "release":
             return self.post("/api/leases/release", {"owner": kwargs.get("owner"), "lease_id": kwargs.get("lease_id", "")})
@@ -1694,18 +1691,18 @@ class HubClient:
                 "branch": kwargs.get("branch") or None,
             })
         if act == "pubsub_publish":
-            allowed = {"root", "topic", "message", "sender"}
+            allowed = {"root", "topic", "message", "publisher"}
             if set(kwargs) - allowed:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                        "error": "pubsub_publish accepts only root, topic, message, and sender"}
+                        "error": "pubsub_publish accepts only root, topic, message, and publisher"}
             if "message" not in kwargs:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
                         "error": "pubsub_publish requires message"}
             topic = kwargs.get("topic", "default")
-            sender = kwargs.get("sender", "agent")
+            sender = kwargs.get("publisher", "agent")
             if not isinstance(topic, str) or not isinstance(sender, str):
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                        "error": "pubsub topic and sender must be strings"}
+                        "error": "pubsub topic and publisher must be strings"}
             return self.post("/api/coord/pubsub_publish", {
                 "root": kwargs.get("root", "."),
                 "topic": topic,

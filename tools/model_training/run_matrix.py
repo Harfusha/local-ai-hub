@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,14 @@ from jsonschema import Draft202012Validator
 from .benchmark import benchmark_from_manifest
 from .manifest import validate_dataset_pair, validate_run_options
 from .train import train_from_manifest
+
+
+def _release_model_memory() -> None:
+    """Release loaded model allocations without loading an optional backend."""
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def _sha256(path: Path) -> str:
@@ -150,11 +160,7 @@ def run_matrix(
                 run_manifest, adapter_path=None, output_path=before_path,
                 allow_model_download=allow_model_download,
             )
-        import gc
-        import torch
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _release_model_memory()
 
         training_record_path = adapter_dir / "training_run.json"
         if training_record_path.exists():
@@ -166,9 +172,7 @@ def run_matrix(
                 raise ValueError(f"partial adapter output exists without training receipt: {adapter_dir}")
             training_record = train_from_manifest(run_manifest, allow_model_download=allow_model_download)
 
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _release_model_memory()
 
         after_path = run_dir / "benchmark-after.json"
         if after_path.exists():

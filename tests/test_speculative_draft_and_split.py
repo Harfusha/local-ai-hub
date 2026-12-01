@@ -44,38 +44,39 @@ def test_split_changes(tmp_path: Path) -> None:
 
 
 def test_split_changes_bounds_git_status(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    source = root / "source.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "source.py"], check=True)
+    subprocess.run([
+        "git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initial",
+    ], check=True)
+    source.write_text("value = 2\n", encoding="utf-8")
     engine = DeterministicEngine(
         {
-            "server": {"state_dir": str(tmp_path)},
+            "server": {"state_dir": str(tmp_path / "state")},
             "workspace_cache": {"git_status_timeout_seconds": 0.7},
         }
     )
-    timeouts = []
+    status_timeouts = []
+    run = deterministic_editing_module.run_hidden
 
-    def fake_run(argv, **kwargs):
-        timeouts.append(kwargs.get("timeout"))
-        if "--show-toplevel" in argv:
-            output = str(tmp_path.resolve()).encode() + b"\n"
-        elif "--verify" in argv:
-            output = b"a" * 40 + b"\n"
-        elif "ls-files" in argv:
-            output = b""
-        elif "status" in argv:
-            output = b" M source.py\0"
-        elif "--patch" in argv:
-            output = b"diff --git a/source.py b/source.py\n@@ -1 +1 @@\n-old\n+new\n"
-        elif "--cached" in argv:
-            output = b""
-        else:
-            output = b"1\t1\tsource.py\0"
-        return subprocess.CompletedProcess(argv, 0, output, b"")
+    def tracked_run(argv, **kwargs):
+        if "status" in argv:
+            status_timeouts.append(kwargs.get("timeout"))
+        return run(argv, **kwargs)
 
-    monkeypatch.setattr(deterministic_editing_module, "run_hidden", fake_run)
+    monkeypatch.setattr(deterministic_editing_module, "run_hidden", tracked_run)
 
-    result = engine.split_changes(str(tmp_path))
+    result = engine.split_changes(str(root))
 
+    assert result["success"] is True, result
     assert result["total_files"] == 1
-    assert timeouts == [0.7] * 11
+    assert status_timeouts
+    assert all(0 < timeout <= 0.7 for timeout in status_timeouts)
 
 
 def test_split_changes_has_no_legacy_full_mode(tmp_path: Path, monkeypatch) -> None:

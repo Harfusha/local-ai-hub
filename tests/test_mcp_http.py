@@ -524,10 +524,10 @@ def test_deleting_session_cancels_its_calls_without_affecting_another_session(mo
         "protocolVersion": "2025-03-26", "capabilities": {},
         "clientInfo": {"name": "test", "version": "1"}}}
     try:
-        with httpx.Client(timeout=5) as client, concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        with httpx.Client(timeout=5, trust_env=False) as client, concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             sessions = [client.post(url, headers=headers, json=init).headers["mcp-session-id"] for _ in range(2)]
             def call(index, key):
-                return httpx.post(url, timeout=5, headers={**headers, "Mcp-Session-Id": sessions[index]},
+                return client.post(url, timeout=5, headers={**headers, "Mcp-Session-Id": sessions[index]},
                     json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "wait", "arguments": {"key": key}}})
             calls = [pool.submit(call, index, key) for index, key in enumerate(("a", "b"))]
             try:
@@ -562,7 +562,7 @@ def test_real_hub_status_over_http(monkeypatch):
     supervisor._start_mcp_http()
     try:
         url = f"http://127.0.0.1:{supervisor._mcp_http.port}/mcp"
-        client = httpx.Client(timeout=10)
+        client = httpx.Client(timeout=10, trust_env=False)
         headers = {"Accept": "application/json, text/event-stream"}
         init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26", "capabilities": {},
@@ -836,7 +836,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26", "capabilities": {},
             "clientInfo": {"name": "test", "version": "1"}}}
-        with httpx.Client(timeout=3) as probe:
+        with httpx.Client(timeout=3, trust_env=False) as probe:
             response = probe.post(f"http://127.0.0.1:{transport.port}/mcp", headers=headers, json=initialize)
             session = response.headers["mcp-session-id"]
         body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -1019,7 +1019,7 @@ def test_transport_lifecycle_listens_only_until_stopped():
     try:
         assert service.port > 0
         assert _http_mcp_ready(f"http://127.0.0.1:{service.port}/mcp")
-        with httpx.Client(timeout=3) as client:
+        with httpx.Client(timeout=3, trust_env=False) as client:
             response = client.post(f"http://127.0.0.1:{service.port}/mcp", json={})
             assert response.status_code != 401 and response.status_code < 500
     finally:
@@ -1080,7 +1080,7 @@ def test_tcp_disconnect_cancels_running_request():
         init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26", "capabilities": {},
             "clientInfo": {"name": "test", "version": "1"}}}
-        with httpx.Client(timeout=3) as client:
+        with httpx.Client(timeout=3, trust_env=False) as client:
             session = client.post(url, headers=headers, json=init).headers["mcp-session-id"]
         connections = []
         for request_id, key in ((9, "a"), (10, "b")):

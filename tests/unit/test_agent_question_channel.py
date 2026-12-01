@@ -110,6 +110,8 @@ def test_task_question_is_git_shared_across_clones_without_session_data(tmp_path
         "mode": "shared",
     }), encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Fixture"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "fixture@example.invalid"], check=True, timeout=15)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
@@ -204,7 +206,7 @@ def test_task_question_is_git_shared_across_clones_without_session_data(tmp_path
     unresolved = subprocess.run(["git", "-C", str(root), "ls-files", "-u", "--",
                                  str(question_path.relative_to(root))],
                                 check=True, capture_output=True, text=True, timeout=15)
-    assert unresolved.stdout.strip()
+    assert unresolved.stdout.strip(), conflict.stderr
     import sqlite3
     with closing(sqlite3.connect(_task_store(tmp_path / "state-a").state_store.db_path)) as connection:
         assert connection.execute(

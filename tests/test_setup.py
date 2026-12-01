@@ -19,6 +19,16 @@ setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
 
 
+@pytest.fixture(autouse=True)
+def isolated_agent_config_roots(monkeypatch, tmp_path):
+    """Host profile overrides must never redirect setup fixtures outside tmp_path."""
+    test_home = tmp_path / "user-home"
+    test_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: test_home)
+    for name in ("XDG_CONFIG_HOME", "OPENCODE_HOME", "COPILOT_HOME", "CODEX_HOME", "APPDATA"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_path, monkeypatch):
     install = tmp_path / "install"
     install.mkdir()
@@ -53,7 +63,7 @@ def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_pa
 )
 def test_setup_wizard_hf_download_choice_inherits_config(tmp_path, config_text, expected):
     config = tmp_path / "config.toml"
-    config.write_text(config_text, encoding="utf-8")
+    config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n\n' + config_text, encoding="utf-8")
     effective = load_config(config, probe_hardware=False)
 
     choices = setup._setup_wizard_module.defaults_from_config(effective)
@@ -117,8 +127,10 @@ def test_provider_plugin_generation_tracks_current_hub_release_version(tmp_path,
 
 
 def test_all_provider_skills_ship_the_canonical_git_change_workflow():
-    source = setup.SOURCE_ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    content = source.read_bytes()
+    from local_ai_hub.generator import generate_skill_markdown
+
+    config = tomllib.loads((setup.SOURCE_ROOT / "defaults.toml").read_text(encoding="utf-8"))
+    content = (generate_skill_markdown(config).rstrip() + "\n").encode("utf-8")
     assert b"## Git Change Intelligence" in content
     assert b"one-time update migration is the only compatibility path" in content
     assert b"candidate-bound receipts" in content
@@ -1727,18 +1739,9 @@ def test_provider_report_distinguishes_configured_host_install_and_enabled_state
     assert report["claude"]["trust"] == "host_controlled_not_observed"
     assert report["claude"]["connection"] == "not_probed_by_setup"
     assert report["claude"]["runtime_verification"] == "not_run"
-    assert report["claude"]["lifecycle"] == {
-        "proposed": "selected_for_setup",
-        "generated": "not_observed_by_setup",
-        "configured": "configured_by_setup",
-        "installed": "not_observed_by_setup",
-        "trusted": "host_controlled_not_observed",
-        "connected": "not_probed_by_setup",
-        "visible": "not_probed_by_setup",
-        "runtime_verified": "not_run",
-    }
+    assert report["claude"]["selected_for_setup"] is True
     assert report["windsurf"]["configured"] == "not_selected"
-    assert report["windsurf"]["lifecycle"]["proposed"] == "not_selected"
+    assert report["windsurf"]["selected_for_setup"] is False
     assert json.loads(json.dumps(report)) == report
 
 
@@ -2685,35 +2688,30 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
 def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Path, monkeypatch):
     from local_ai_hub import agent_state_migration
     from tools import setup
+    from tests.test_state_migration_registry import _state_with_v6_agent_schema
 
     source = tmp_path / "source"
     state = tmp_path / "state"
     source.mkdir()
     (source / ".git").mkdir()
     (source / "pyproject.toml").write_text('[project]\nversion = "7.9.0"\n', encoding="utf-8")
-    state.mkdir()
-    with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
-        con.execute("CREATE TABLE preserved (value TEXT NOT NULL)")
-        con.execute("INSERT INTO preserved VALUES ('keep')")
-        con.commit()
+    database = _state_with_v6_agent_schema(state)
+    database.rename(state / "agent_state.sqlite3")
 
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "run_state_migrations", lambda *_a, **_kw: {
-        "status": "current", "version": 14, "backups": [],
-    })
-    monkeypatch.setattr(agent_state_migration, "migrate_project_state_on_update", lambda root, _repo: {
+    monkeypatch.setattr(agent_state_migration, "migrate_project_state_on_update", lambda root, _repo, **kwargs: {
         "status": "canonical_exists" if (root / "agent_state.sqlite").is_file() else "missing",
     })
     monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", lambda _root: {})
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
 
-    result = setup.migrate_release_state(state, create_backup=False)
+    result = setup.migrate_release_state(state, config={})
 
     assert result["database_filename_migration"] == "legacy_filename_copied_to_canonical"
     assert result["project_state_migration"]["status"] == "canonical_exists"
-    assert (state / "agent_state.sqlite3").is_file()
+    assert not (state / "agent_state.sqlite3").exists()
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
-        assert con.execute("SELECT value FROM preserved").fetchall() == [("keep",)]
+        assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
 
 
 
@@ -2899,6 +2897,9 @@ def test_install_agent_skills_accepts_generated_install_target(tmp_path: Path):
 
 
 def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(setup, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
     install = tmp_path / "install"
     hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
     hook_source.parent.mkdir(parents=True)
@@ -2997,6 +2998,7 @@ def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: 
     source.mkdir()
     install.mkdir()
     config_text = (
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=false\ninstall_optional_tools=false\n"
         "[server]\nauto_start_ollama=false\n"

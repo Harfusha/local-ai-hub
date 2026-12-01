@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any, Literal, TypeAlias
 
-from local_ai_hub.operation_contracts import operation_actions
+from local_ai_hub.operation_contracts import TASK_FENCE_MUTATION_ACTIONS, operation_actions
 from .task_memory_wire import restore_checkpoint_projection_fields
 
 CoordAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_coord", None))
@@ -61,11 +61,46 @@ def _refresh_opencode_task_fence(
     return True
 
 
+def _task_fence_arguments(
+    services_module: Any, action: str, task_id: str, *, session_id: str,
+    client_instance_id: str, attempt_fence: Any, expected_binding: Any,
+) -> tuple[dict[str, Any], str | None]:
+    """Keep explicit MCP credentials separate from the private OpenCode channel."""
+    metadata_session = services_module._CURRENT_OPENCODE_SESSION_ID.get()
+    metadata_instance = services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get()
+    if metadata_session and session_id and session_id != metadata_session:
+        return {}, "session_id conflicts with the OpenCode session metadata"
+    if (metadata_session and client_instance_id
+            and client_instance_id != metadata_instance):
+        return {}, "client_instance_id conflicts with the OpenCode client metadata"
+    selected_session = metadata_session or session_id
+    if (selected_session and isinstance(expected_binding, dict)
+            and expected_binding.get("session_id") != selected_session):
+        return {}, "expected_binding.session_id conflicts with the supplied task session"
+    arguments: dict[str, Any] = {}
+    if selected_session:
+        arguments["session_id"] = selected_session
+    if action == "task_claim":
+        selected_instance = metadata_instance if metadata_session else client_instance_id
+        if selected_instance:
+            arguments["client_instance_id"] = selected_instance
+    elif action in TASK_FENCE_MUTATION_ACTIONS:
+        if metadata_session:
+            cached = _opencode_task_fence(services_module, metadata_session, task_id)
+            if attempt_fence is not None and attempt_fence != cached:
+                return {}, "attempt_fence conflicts with the retained OpenCode task fence"
+            if cached is None:
+                return {}, "OpenCode task fence is unavailable; claim the task first"
+            arguments["attempt_fence"] = cached
+        elif attempt_fence is not None:
+            arguments["attempt_fence"] = attempt_fence
+    return arguments, None
+
+
 def local_ai_coord(
     action: CoordAction,
     root: str = ".",
     paths: list[str] | None = None,
-    changed_paths: list[str] | None = None,
     id: str = "",
     lease_id: str = "",
     owner: str = "",
@@ -87,7 +122,7 @@ def local_ai_coord(
     checkpoint: dict[str, Any] | None = None,
     budget: dict[str, Any] | None = None,
     status: str = "",
-    reason: str = "",
+    reason: str | None = None,
     generation: str = "",
     consent: bool = False,
     audit_reason: str = "",
@@ -101,6 +136,7 @@ def local_ai_coord(
     scope: str = "",
     scope_id: str = "",
     target_scope: str = "",
+    target_scope_id: str | None = None,
     approver: str = "",
     fingerprint: dict[str, Any] | None = None,
     tool_outcome: dict[str, Any] | None = None,
@@ -116,9 +152,12 @@ def local_ai_coord(
     branch: str = "",
     repository_id: str = "",
     session_id: str = "",
+    client_instance_id: str = "",
+    attempt_fence: dict[str, Any] | None = None,
     expected_binding: dict[str, Any] | None = None,
     expected_root: str | None = None,
     expected_criteria: list[str] | None = None,
+    expected_binding_revision: str | None = None,
     expected_task_revision: float | None = None,
     repository_revision: str = "",
     phase: str = "",
@@ -160,7 +199,6 @@ def local_ai_coord(
     description: str = "",
     capacity: int = 1,
     timeout: float = 0.0,
-    filter: dict[str, Any] | None = None,
     filter_payload: dict[str, Any] | None = None,
     include: list[str] | None = None,
     confidence: float | None = None,
@@ -177,25 +215,42 @@ def local_ai_coord(
     plan_id: str = "",
     expected_revision: str | None = None,
     idempotency_key: str = "",
-    expected_binding: dict[str, Any] | None = None,
-    expected_root: str | None = None,
-    expected_criteria: list[str] | None = None,
     task_data: dict[str, Any] | None = None,
     lifecycle: str | None = None,
     default_target_ref: str | None = None,
     spec_refs: list[dict[str, Any]] | None = None,
     accountable_role: str | None = None,
     tasks: dict[str, Any] | None = None,
+    task_offset: int = 0,
+    task_limit: int = 64,
     plan_task_id: str = "",
     steering_id: str = "",
     spec_rel_path: str = "",
     spec_content: str = "",
     expected_spec_revision: str = "",
+    execution_patch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Coordinate project-scoped task questions, memory, plans, and GPU reservations. Task-bound questions use the shared Git project and task ID; taskless questions stay session-local. Session-bound task_checkpoint, task_transition, task_complete and task_resume calls require exact expected_binding, expected_root and expected_criteria from task_get plus an idempotency_key; the Hub checks and forwards these fields unchanged. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Durable knowledge is published through the operator-reviewed Git workflow. Public actions remain limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer agents are coordinated by the host rather than by this Hub tool."""
+    """Coordinate project-scoped task questions, memory, plans, and GPU reservations. Task-bound questions use the shared Git project and task ID; taskless questions stay session-local. Claim a session-bound task with its exact session_id and a stable client_instance_id, then forward its returned attempt_fence with each mutation and retain the renewed fence. The OpenCode metadata channel retains these credentials privately. For session-bound checkpoint, resume, completion, and cancellation, send the current session_id and attempt_fence plus a stable idempotency_key and expected_binding_revision from task_get.binding_revision; task_checkpoint also requires expected_revision from task_get.checkpoint_revision. The Hub derives the exact reviewed binding only after both revisions match. Explicit binding fields, when supplied, must agree. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Durable knowledge is published through the operator-reviewed Git workflow. Public actions remain limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer agents are coordinated by the host rather than by this Hub tool."""
     from . import mcp_server as services_module
+    reason_supplied = reason is not None
+    if reason is None:
+        reason = ""
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
+    if attempt_fence is not None and action not in TASK_FENCE_MUTATION_ACTIONS:
+        return services_module.contract_error("attempt_fence is only valid for fenced task mutations", status_code=400)
+    if expected_binding_revision is not None and (
+        action not in {"task_checkpoint", "task_resume", "task_complete", "task_transition"}
+        or action == "task_transition" and status != "cancelled"
+    ):
+        return services_module.contract_error("expected_binding_revision is supported only for checkpoint, resume, complete, and cancellation", status_code=400)
+    if client_instance_id != "" and action != "task_claim":
+        return services_module.contract_error("client_instance_id is only valid for action='task_claim'", status_code=400)
+    if target_scope_id is not None and action != "memory_promote":
+        return services_module.contract_error("target_scope_id is only valid for action='memory_promote'", status_code=400)
+    if (action.startswith("task_") and session_id != ""
+            and action not in TASK_FENCE_MUTATION_ACTIONS | {"task_claim", "task_repair_session"}):
+        return services_module.contract_error(f"session_id is not valid for action='{action}'", status_code=400)
     if action in {"gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release"}:
         supplied = {"action": action}
         if action == "gpu_reservation_release":
@@ -265,7 +320,11 @@ def local_ai_coord(
                     "task_id": task_id,
                 }
         result = services_module.CLIENT.coord(action=action, **arguments)
-        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_adopt_legacy_board"} and isinstance(result, dict) and result.get("success") is True:
+        if action == "plan_list" and isinstance(result, dict) and result.get("success") is True:
+            # The wire layer paginates the intact list against the final MCP
+            # envelope, preserving a cursor for the exact returned prefix.
+            return result
+        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive"} and isinstance(result, dict) and result.get("success") is True:
             no_op = result.get("no_op")
             if isinstance(no_op, bool):
                 result = {**result, "mutation_applied": not no_op}
@@ -480,7 +539,7 @@ def local_ai_coord(
         "negative_knowledge_record": {
             "key": key, "value": value, "query": query, "reason": reason, "status": status,
             "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
-            "state_revision": state_revision, "limit": limit,
+            "state_revision": state_revision, "limit": limit, "paths": paths,
         },
         "negative_knowledge_find": {
             "key": key, "value": value, "reason": reason, "status": status,
@@ -683,7 +742,7 @@ def local_ai_coord(
             **({"expected_revision": expected_revision} if expected_revision is not None else {}),
         },
         "ask": {
-            "root": root, "session_id": session_id,
+            "root": root, **({"session_id": session_id} if session_id else {}),
             "question_id": question_id, "question": question, "task_id": task_id,
         },
         "answer": {"root": root, "question_id": question_id, "answer": answer, "task_id": task_id},
@@ -736,7 +795,7 @@ def local_ai_coord(
             "root": root, "fingerprint": fingerprint,
             "state_revision": state_revision,
         },
-        "wait_for_event": {k: v for k, v in {"root": root, "topic": topic, "timeout": timeout, "filter": filter or filter_payload}.items() if v is not None and v != ""},
+        "wait_for_event": {k: v for k, v in {"root": root, "topic": topic, "timeout": timeout, "filter_payload": filter_payload}.items() if v is not None and v != ""},
         "semaphore_acquire": {k: v for k, v in {"root": root, "name": name, "capacity": capacity, "timeout": timeout, "ttl_seconds": ttl_seconds, "purpose": purpose, "owner": owner}.items() if v is not None and v != ""},
         "semaphore_release": {k: v for k, v in {"root": root, "name": name, "lease_id": lease_id, "owner": owner}.items() if v is not None and v != ""},
         "semaphore_status": {k: v for k, v in {"root": root, "name": name}.items() if v is not None and v != ""},
@@ -806,17 +865,37 @@ def local_ai_coord(
         rejection = services_module._subminimum_budget_rejection({"max_response_tokens": max_response_tokens})
         if rejection is not None:
             return rejection
+    task_fence_kwargs: dict[str, Any] = {}
+    if action in TASK_FENCE_MUTATION_ACTIONS | {"task_claim"}:
+        fence_inputs = {"root": root, "task_id": task_id}
+        if action == "task_checkpoint":
+            fence_inputs["checkpoint"] = checkpoint
+        if action == "task_rollback" and reason_supplied:
+            fence_inputs["reason"] = reason
+        if expected_binding_revision is not None:
+            fence_inputs["expected_binding_revision"] = expected_binding_revision
+        for field, field_value in (
+            ("session_id", session_id), ("client_instance_id", client_instance_id),
+            ("attempt_fence", attempt_fence),
+        ):
+            if field_value is not None and field_value != "":
+                fence_inputs[field] = field_value
+        validation_error = services_module.validate_operation_arguments("local_ai_coord", action, fence_inputs)
+        if validation_error is not None:
+            return services_module.contract_error(validation_error, status_code=400)
+        task_fence_kwargs, fence_error = _task_fence_arguments(
+            services_module, action, task_id, session_id=session_id,
+            client_instance_id=client_instance_id, attempt_fence=attempt_fence,
+            expected_binding=expected_binding,
+        )
+        if fence_error is not None:
+            return services_module.contract_error(fence_error, status_code=409)
     if action == "task_zombie_reap":
         reap_payload = {
             "action": "reap_expired", "auto_recover": True,
-            "root": root, "task_id": task_id,
+            "root": root, "task_id": task_id, **task_fence_kwargs,
         }
         opencode_session_id = services_module._CURRENT_OPENCODE_SESSION_ID.get()
-        if opencode_session_id:
-            fence = _opencode_task_fence(services_module, opencode_session_id, task_id)
-            if fence is None:
-                return services_module.contract_error("OpenCode task fence is unavailable; claim the task first", status_code=409)
-            reap_payload.update(session_id=opencode_session_id, attempt_fence=fence)
         requested, _, _, budget_enabled = services_module._response_budget(action, {
             "max_response_tokens": max_response_tokens,
             "response_profile": response_profile,
@@ -840,18 +919,12 @@ def local_ai_coord(
         if (opencode_session_id and isinstance(result, dict)
                 and result.get("success") is True and result.get("task_status") in {"completed", "failed", "cancelled"}):
             _forget_opencode_task_fence(services_module, opencode_session_id, task_id)
-        return services_module._compact(result, "status")
+        return services_module._compact(result, "coord")
     if action == "task_cleanup_worktree":
         cleanup_payload = {
-            "action": "cleanup_worktree", "task_id": task_id, "root": root,
+            "action": "cleanup_worktree", "task_id": task_id, "root": root, **task_fence_kwargs,
         }
         opencode_session_id = services_module._CURRENT_OPENCODE_SESSION_ID.get()
-        if opencode_session_id:
-            cleanup_payload["session_id"] = opencode_session_id
-            fence = _opencode_task_fence(services_module, opencode_session_id, task_id)
-            if fence is None:
-                return services_module.contract_error("OpenCode task fence is unavailable; claim the task first", status_code=409)
-            cleanup_payload["attempt_fence"] = fence
         requested, _, _, budget_enabled = services_module._response_budget(action, {
             "max_response_tokens": max_response_tokens,
             "response_profile": response_profile,
@@ -872,7 +945,7 @@ def local_ai_coord(
                 ):
                     return services_module.contract_error("OpenCode task lease renewal was not confirmed", status_code=409)
                 result = {key: value for key, value in result.items() if key != "attempt_fence"}
-        return services_module._compact(result, "status")
+        return services_module._compact(result, "coord")
     if action in {"ask", "answer"}:
         question_payload = {
             "action": action, "root": root,
@@ -898,7 +971,10 @@ def local_ai_coord(
             "action": action, "task_id": task_id, "contract": contract,
             "checkpoint": checkpoint, "status": status, "reason": reason,
             "root": root, "include_stale": include_stale,
+            **task_fence_kwargs,
         }
+        if action == "task_rollback" and not reason_supplied:
+            task_kwargs.pop("reason")
         if ttl_seconds is not None:
             task_kwargs["ttl_seconds"] = ttl_seconds
         if action == "task_budget_increase":
@@ -908,6 +984,8 @@ def local_ai_coord(
             task_kwargs = {"action": action, "root": root, "task_id": task_id,
                            "session_id": session_id, "reason": reason}
         if action in {"task_checkpoint", "task_transition", "task_complete", "task_resume"}:
+            if expected_binding_revision is not None:
+                task_kwargs["expected_binding_revision"] = expected_binding_revision
             if expected_binding is not None:
                 task_kwargs["expected_binding"] = expected_binding
             if expected_root is not None:
@@ -926,7 +1004,7 @@ def local_ai_coord(
         }:
             task_kwargs["idempotency_key"] = idempotency_key
         if action in {
-            "task_create", "task_checkpoint", "task_fail", "task_transition", "task_complete",
+            "task_create", "task_claim", "task_checkpoint", "task_fail", "task_transition", "task_complete",
             "task_rollback", "task_resume", "task_heartbeat", "task_budget_increase", "task_repair_session",
         }:
             budget_options = {
@@ -968,11 +1046,6 @@ def local_ai_coord(
         opencode_instance_id = services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get()
         if opencode_session_id and action == "task_create":
             task_kwargs["context"] = {"session_id": opencode_session_id}
-        elif opencode_session_id and action in {
-            "task_checkpoint", "task_fail", "task_transition", "task_complete",
-            "task_rollback", "task_resume", "task_heartbeat",
-        }:
-            task_kwargs["session_id"] = opencode_session_id
         if action == "task_create":
             task_inputs: dict[str, services_module.Any] = {
                 "root": root, "task_id": task_id, "contract": contract,
@@ -996,11 +1069,14 @@ def local_ai_coord(
             task_kwargs["allow_adopt"] = True
         if action == "task_complete" and operator_waiver is not None:
             task_kwargs["operator_waiver"] = operator_waiver
-        if action in {"task_claim", "task_adopt"}:
-            claim_kwargs = {"action": "task_claim", "task_id": task_id, "owner": owner, "root": root}
+        if action == "task_claim":
+            claim_kwargs = {
+                "action": "task_claim", "task_id": task_id, "owner": owner,
+                "root": root, **task_fence_kwargs,
+            }
+            if "response_budget_tokens" in task_kwargs:
+                claim_kwargs["response_budget_tokens"] = task_kwargs["response_budget_tokens"]
             if opencode_session_id:
-                claim_kwargs["session_id"] = opencode_session_id
-                claim_kwargs["client_instance_id"] = opencode_instance_id
                 cached = _opencode_task_fence(services_module, opencode_session_id, task_id)
                 if cached is not None:
                     task = services_module.CLIENT.post(
@@ -1010,6 +1086,8 @@ def local_ai_coord(
                     return services_module._compact(task, "task_memory")
             claim_result = services_module.CLIENT.coord(**claim_kwargs)
             if opencode_session_id and isinstance(claim_result, dict):
+                if claim_result.get("success") is not True:
+                    return services_module._compact(claim_result, "task_memory")
                 fence = claim_result.get("attempt_fence")
                 if claim_result.get("success") is True and _remember_opencode_task_fence(
                     services_module, opencode_session_id, task_id, fence
@@ -1021,28 +1099,9 @@ def local_ai_coord(
                         status_code=409,
                     )
             return services_module._compact(claim_result, "task_memory")
-        if opencode_session_id and action in {
-            "task_checkpoint", "task_fail", "task_transition", "task_complete",
-            "task_rollback", "task_resume", "task_heartbeat",
-        }:
-            fence = _opencode_task_fence(services_module, opencode_session_id, task_id)
-            if fence is None:
-                return services_module.contract_error("OpenCode task fence is unavailable; claim the task first", status_code=409)
-            task_kwargs["attempt_fence"] = fence
         task_result = services_module.CLIENT.coord(
             **task_kwargs,
         )
-        if (action == "task_checkpoint" and budget_enabled
-                and isinstance(task_result, dict)
-                and task_result.get("success") is False
-                and task_result.get("status_code") == 413
-                and task_result.get("operation_not_started") is True
-                and task_result.get("error") == "checkpoint_response_budget_too_small"):
-            response_budget = task_result.get("response_budget")
-            required_tokens = response_budget.get("required_tokens") if isinstance(response_budget, dict) else None
-            if type(required_tokens) is int and required_tokens > requested:
-                task_kwargs["response_budget_tokens"] = required_tokens
-                task_result = services_module.CLIENT.coord(**task_kwargs)
         if (opencode_session_id and action in {
                 "task_checkpoint", "task_fail", "task_transition", "task_complete",
                 "task_rollback", "task_resume", "task_heartbeat",
@@ -1064,6 +1123,7 @@ def local_ai_coord(
                     action="task_claim", task_id=created_task_id,
                     owner=getattr(services_module.CLIENT, "agent", "opencode-local"), root=root,
                     session_id=opencode_session_id, client_instance_id=opencode_instance_id,
+                    **({"response_budget_tokens": requested} if budget_enabled else {}),
                 )
                 fence = claim_result.get("attempt_fence") if isinstance(claim_result, dict) else None
                 if (not isinstance(claim_result, dict) or claim_result.get("success") is not True
@@ -1100,8 +1160,14 @@ def local_ai_coord(
             supplied["record_id"] = record_id
         if action == "memory_promote":
             supplied["target_scope"] = target_scope
-        if session_id:
-            supplied["session_id"] = session_id
+            if target_scope_id is not None:
+                supplied["target_scope_id"] = target_scope_id
+        for field, field_value in (
+            ("task_id", task_id), ("session_id", session_id), ("clone_id", clone_id),
+            ("worktree_id", worktree_id), ("branch", branch), ("scope_id", scope_id),
+        ):
+            if field_value:
+                supplied[field] = field_value
         for alias, alias_value in (("name", name), ("content", content), ("query", query)):
             if alias_value not in (None, ""):
                 supplied[alias] = alias_value
@@ -1112,16 +1178,6 @@ def local_ai_coord(
         if value is None:
             value = ""
         mem_root = root if (requested_root and requested_root != ".") else services_module._workspace
-        if not repository_id and mem_root:
-            from .project_config import resolve_project_context
-            from .state_paths import configured_state_dir
-            try:
-                ctx = resolve_project_context(mem_root, configured_state_dir(services_module.load_config()))
-                repository_id = getattr(ctx, "coordination_id", "")
-                if not scope_id and getattr(ctx, "root", None):
-                    scope_id = str(ctx.root)
-            except Exception:
-                pass
         mem_include_all = True if (action == "memory_find" and not requested_root and not scope) else False
         memory_kwargs = {"action": action, "root": mem_root}
         for field, field_value in (
@@ -1149,6 +1205,8 @@ def local_ai_coord(
             memory_kwargs["record_id"] = record_id
         if action == "memory_promote":
             memory_kwargs["target_scope"] = target_scope
+            if target_scope_id is not None:
+                memory_kwargs["target_scope_id"] = target_scope_id
         if kind:
             memory_kwargs["kind"] = kind
         if mem_include_all:
@@ -1216,20 +1274,6 @@ def local_ai_coord(
         }, timeout=services_module._timeout("quick")), "task_memory")
     if action == "negative_knowledge_record":
         rec = dict(record) if isinstance(record, dict) else {}
-        if "paths" in rec and "affected_paths" not in rec:
-            rec["affected_paths"] = rec.pop("paths")
-        if "description" in rec and "message" not in rec:
-            rec["message"] = rec.pop("description")
-        if "reason" in rec and "root_cause" not in rec:
-            rec["root_cause"] = rec.pop("reason")
-        if "fix" in rec and "verified_fix" not in rec:
-            rec["verified_fix"] = rec.pop("fix")
-        if "error_class" in rec and "operation_class" not in rec:
-            rec["operation_class"] = rec.pop("error_class")
-        if paths and "affected_paths" not in rec:
-            rec["affected_paths"] = paths
-        if reason and "root_cause" not in rec:
-            rec["root_cause"] = reason
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
             **rec, "action": "record", "root": root,
         }, timeout=services_module._timeout("quick")), "task_memory")
@@ -1375,7 +1419,7 @@ def local_ai_coord(
             name=name,
             capacity=capacity, timeout=timeout, ttl_seconds=ttl_seconds, purpose=purpose,
             owner=owner, lease_id=lease_id, topic=topic,
-            filter=filter or filter_payload, limit=limit, include=include, session_id=session_id,
+            filter_payload=filter_payload, limit=limit, include=include, session_id=session_id,
             query=query,
         )
         return services_module._compact(services_module.CLIENT.coord(**coord_kwargs), "status")

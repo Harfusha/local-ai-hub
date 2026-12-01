@@ -781,7 +781,6 @@ def dispatch_managed_mcp_request(
         except Exception:
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": f"{error_label} failed"}], "isError": True,
-                "content": [{"type": "text", "text": f"{error_label} failed"}], "isError": True,
             }}
         return {"jsonrpc": "2.0", "id": request_id, "result": {
             "content": [{"type": "text", "text": encoded}],
@@ -1400,7 +1399,6 @@ class WindowsOpenCodePipeListener:
         """Accept, authenticate, forward, frame and acknowledge one request."""
         if __import__("sys").platform != "win32":
             raise OSError("OpenCode named-pipe listener requires Windows")
-        import pywintypes
         import win32api
         import win32pipe
         import win32security

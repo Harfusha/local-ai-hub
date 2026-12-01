@@ -251,8 +251,6 @@ def test_post_failure_diagnostics_keep_stack_without_request_secrets(monkeypatch
         headers={"Content-Type": "application/json"},
         _agent=lambda: "generic",
         _require_authorized=lambda: True,
-        _handle_telemetry_post=lambda *_args: False,
-        _async_delivery=lambda *_args: None,
         _begin_trace=lambda *args: None,
         _read_json=lambda: {"secret": "private-payload-token-537"},
         _validate_payload=lambda *args: None,

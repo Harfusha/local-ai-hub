@@ -149,4 +149,6 @@ Follow [CONTRIBUTING.md](../CONTRIBUTING.md) and [Testing](TESTING.md) for sourc
 
 CodeGraphContext is a separate tool with no Hub backend or installer integration. If independently wanted, use its [official installation guide](https://codegraphcontext.github.io/getting-started/installation/) and configure it directly with the agent that should use it; it is not part of the Hub's `local-ai` MCP entry.
 
+For optional tests that use PyTorch or Pillow, install the `ml-tests` extra in a separate environment. See [Testing](TESTING.md) for the selection.
+
 For programmatic use of the Hub, see the [Python SDK](PYTHON_SDK.md).

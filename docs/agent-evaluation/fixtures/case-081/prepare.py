@@ -20,7 +20,7 @@ if not 1024 <= args.provider_port <= 65535 or args.provider_port in {args.port, 
     raise ValueError("choose a separate, unprivileged, non-production provider port")
 root = module.prepare(args.target, args.port, args.source)
 with (root / "config.toml").open("a", encoding="utf-8") as file:
-    file.write(f'''\n[ollama]\nenabled = true\n[llama_cpp]\nmode = "off"\n[openvino]\nenabled = false\n[models]\nfast_code = "qwen2.5-coder:3b"\nheavy_code = "qwen2.5-coder:3b"\nreasoning = "qwen2.5-coder:3b"\ngeneral = "qwen2.5-coder:3b"\n''')
+    file.write('''\n[ollama]\nenabled = true\n[llama_cpp]\nmode = "off"\n[openvino]\nenabled = false\n[models]\nfast_code = "qwen2.5-coder:3b"\nheavy_code = "qwen2.5-coder:3b"\nreasoning = "qwen2.5-coder:3b"\ngeneral = "qwen2.5-coder:3b"\n''')
     # Existing [server] is not reopened: insert its provider URL explicitly.
 config = (root / "config.toml").read_text(encoding="utf-8")
 config = config.replace('bind = "127.0.0.1"', f'bind = "127.0.0.1"\nollama_url = "http://127.0.0.1:{args.provider_port}"', 1)

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config
 from local_ai_hub.llama_cpp_runtime import llama_cpp_backend_selection
-from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state, terminate_tree
+from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state
 
 ROOT_CONFIG = ROOT / "config.toml"
 ACTIVITY_MODES = ("active", "gaming", "maintenance", "preprocessing")
@@ -293,7 +293,7 @@ def status_inventory_lines(st: dict) -> tuple[str, str]:
 
 def main() -> int:
     parser = HubctlArgumentParser(description="Control the Local AI Hub singleton")
-    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "changes", "execution"])
+    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "compress-instructions", "client", "knowledge", "changes", "execution"])
     parser.add_argument("sub_arg", nargs="?", default=None, metavar="ARG", help="Mode name (for mode action) or client subcommand (status, detect, inject, remove, config)")
     parser.add_argument("--client", dest="client_name", type=str, default="", help="Client ID for client commands (antigravity, codex, claude, opencode, cursor, windsurf, devin, vscode, gemini_cli)")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
@@ -301,7 +301,7 @@ def main() -> int:
     parser.add_argument("--install", action="store_true", help="Also deploy generated skill/instructions to configured agents")
     parser.add_argument("--all-agents", action="store_true", help="Discover and compress instructions across all configured agent directories (.gemini, .codex, .claude, etc.)")
     parser.add_argument("--apply", action="store_true", help="Apply explicitly reviewed knowledge or supported client configuration changes")
-    parser.add_argument("--model", type=str, default="", help="Model name for caveman compression (defaults to configured model)")
+    parser.add_argument("--model", type=str, default="", help="Model name for staged instruction compression (defaults to configured model)")
     parser.add_argument("--staging-dir", type=Path, default=None, help="Directory for backups and candidates")
     parser.add_argument("--manifest", type=Path, default=None, help="Exact staged instruction manifest for review-staged, apply-staged or restore-staged")
     parser.add_argument("--manifest-sha256", default="", help="Digest of the reviewed staged instruction manifest")

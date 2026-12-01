@@ -173,7 +173,7 @@ def test_split_changes_http_and_mcp_share_terminal_validation(
     http_response = _post_split_changes(monkeypatch, arguments, service)[0]
     mcp_response = _local_ai_repo_impl("split_changes", **arguments)
 
-    assert http_response == (200, mcp_response)
+    assert http_response == (400, mcp_response)
 
 
 def test_split_changes_rejects_explicit_null_page_limit_consistently() -> None:

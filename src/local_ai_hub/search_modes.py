@@ -27,7 +27,7 @@ def search_execution_stopped(value: Any) -> bool:
 
 def repository_search_timeout(config: Mapping[str, Any]) -> float:
     resilience = config.get("resilience", {})
-    return max(0.1, float(resilience.get("repository_search_timeout_seconds", 10.0)))
+    return max(0.1, float(resilience.get("repository_search_timeout_seconds", 30.0)))
 
 
 def _is_version_or_number(token: str) -> bool:

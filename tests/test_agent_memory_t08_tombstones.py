@@ -15,9 +15,9 @@ from local_ai_hub.sqlite_support import connect_sqlite
 def test_deleted_memory_record_replay_is_tombstoned_after_reopen(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     original = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         scope_id=str(root),
         key="deleted memory replay fact",

@@ -57,8 +57,12 @@ def test_hubctl_client_config_vscode():
 
 def test_hubctl_client_apply_vscode_requires_explicit_root(tmp_path):
     proc = run_hubctl("client", "config", "--client", "vscode", "--apply", "--json")
-    assert proc.returncode != 0
-    assert "--root" in proc.stderr
+    assert proc.returncode == 2
+    result = json.loads(proc.stdout)
+    assert result["success"] is False
+    assert result["status_code"] == 2
+    assert "--root" in result["error"]
+    assert proc.stderr == ""
 
 
 def test_hubctl_client_apply_vscode_merges_workspace_config(tmp_path, monkeypatch, capsys):

@@ -36,7 +36,6 @@ from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, Me
 from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 import local_ai_hub.project_config as project_config_module
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskCheckpoint, TaskStatus, TaskStore
-from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub import trace_context
@@ -113,19 +112,6 @@ def build_task_store(tmp_path: Path) -> tuple[TaskStore, MemoryStore, IncidentSt
         incident_store=incidents,
     )
     return tasks, memory, incidents
-
-
-def _task_contract(*, goal: str) -> GoalContract:
-    return GoalContract(goal=goal, acceptance_criteria=("tests",))
-
-
-def record_task_receipt(tasks: TaskStore, task_id: str) -> None:
-    task = tasks.get(task_id)
-    tasks.verification_store.record(VerificationReceipt.create(
-        task_id=task_id, criterion="tests", owner=getattr(task, "owner", ""), passed=True,
-        evidence_id=f"E_{task_id}", command_id=f"cmd_{task_id}", details={"output": "verified"},
-        evidence_type="test",
-    ))
 
 
 def repository_id(memory: MemoryStore, root: Path) -> str:
@@ -230,7 +216,7 @@ def add_memory(
             "value": text,
             "source": "acceptance_fixture",
             "sensitivity": "internal",
-            "status": status,
+            "status": MemoryStatus.CONFIRMED if stale_source is not None else status,
             "evidence": evidence,
         }, provenance={"origin_kind": "acceptance_fixture", "volatile": volatile})
         memory_path = memory_file_path(root, record.record_id)
@@ -275,22 +261,24 @@ def with_agent(agent: str):
     return trace_context.set_context(agent=agent, request_id="task-memory-adoption", trace_id=agent)
 
 
-def seed_legacy_sensitive_memory(
+def seed_legacy_repository_memory(
     memory: MemoryStore,
     *,
     root: Path,
     text: str,
+    status: MemoryStatus = MemoryStatus.CONFIRMED,
+    sensitivity: str = "normal",
 ) -> MemoryRecord:
-    """Seed pre-policy data directly; current write API rejects sensitive rows."""
+    """Seed legacy SQLite rows that the canonical Git write API no longer accepts."""
     record = MemoryRecord.create(
         kind=MemoryKind.FACT,
         scope=AgentScope.REPOSITORY,
         scope_id=repository_id(memory, root),
         key=text,
         value=text,
-        status=MemoryStatus.CONFIRMED,
+        status=status,
         source="user",
-        sensitivity="secret",
+        sensitivity=sensitivity,
         provenance={"root": str(root), "repository_id": repository_id(memory, root)},
     )
     with closing(connect_sqlite(memory.state_store.db_path, isolation_level=None)) as con:
@@ -359,10 +347,10 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
         memory, root=None, text="shared global fact", scope=AgentScope.GLOBAL
     )
     add_memory(memory, root=root_b, text="other repository fact")
-    sensitive = seed_legacy_sensitive_memory(
-        memory, root=root_a, text="private token fact"
+    sensitive = seed_legacy_repository_memory(
+        memory, root=root_a, text="private token fact", sensitivity="secret",
     )
-    candidate = add_memory(
+    candidate = seed_legacy_repository_memory(
         memory, root=root_a, text="unconfirmed candidate", status=MemoryStatus.CANDIDATE
     )
 
@@ -448,10 +436,11 @@ def test_scope_filtering_survives_real_producer_deadline_and_same_agent_resume(t
 
 
 def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
-    tasks, _, incidents = build_task_store(tmp_path)
+    tasks, memory, incidents = build_task_store(tmp_path)
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
     root_b.mkdir()
+    context = task_context(root_a, memory=memory)
     incidents.capture(ToolOutcome(
         tool_name="command",
         error="scope-related failure",
@@ -476,11 +465,7 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
     try:
         task = tasks.create(
             _memory_task_contract("failure"),
-            ScopeContext(
-                repository_id=repository_id(memory, root_a),
-                branch="main",
-                task_id="incident-task",
-            ),
+            context,
             task_id="incident-context",
             repo_root=str(root_a),
         )
@@ -618,7 +603,7 @@ def test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle(tmp_path: Pat
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
-    revision = _initialize_memory_test_repo(root)
+    _initialize_memory_test_repo(root)
     initial = add_memory(memory, root=root, text="first fact")
     token = with_agent("agent-a")
     try:
@@ -641,10 +626,8 @@ def test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle(tmp_path: Pat
 
     bundle = resumed.checkpoint.state_data["memory_context"]
     assert {item["id"] for item in bundle["items"]} == {initial.record_id, later.record_id}
-    assert resumed.checkpoint.state_data["memory_audit"] == {
-        "used_ids": [],
-        "not_used_reason": "Refreshed memory context has not yet been reviewed or used by the resumed task.",
-    }
+    assert "memory_audit" not in resumed.checkpoint.state_data
+    assert resumed.checkpoint.state_data["memory_audit_pending"] is True
     tasks.checkpoint(task.task_id, TaskCheckpoint(phase="work", state_data={
         "note": "saved",
         "memory_audit": {"used_ids": [initial.record_id, later.record_id]},
@@ -782,7 +765,6 @@ def test_expired_memory_is_skipped_with_bounded_warnings(tmp_path: Path):
     finally:
         trace_context.reset_context(token)
     task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
-    record_task_receipt(tasks, task.task_id)
     bundle = task.checkpoint.state_data["memory_context"]
     warning_codes = {item["code"] for item in bundle["warnings"]}
     assert bundle["items"] == []
@@ -862,7 +844,6 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
     finally:
         trace_context.reset_context(token)
     task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
-    record_task_receipt(tasks, task.task_id)
 
     stored = tasks.checkpoint(
         task.task_id, TaskCheckpoint(phase="work", state_data={"progress": 1}), actor="test",
@@ -1126,7 +1107,6 @@ def test_shared_task_update_preserves_and_rejects_memory_context_changes(tmp_pat
     try:
         current = tasks.create(
             _memory_task_contract("Shared task updates preserve authoritative fact"),
-            _memory_task_contract("Shared task updates preserve authoritative fact"),
             task_context(root, memory=memory),
             task_id=task_id,
             repo_root=str(root),
@@ -1315,7 +1295,6 @@ def test_create_and_resume_lookup_scoped_memory_without_unscoped_get(
     trace_token = with_agent("agent-a")
     try:
         task = tasks.create(
-            _memory_task_contract("Use matching repository fact in scoped memory task"),
             _memory_task_contract("Use matching repository fact in scoped memory task"),
             task_context(root, memory=memory),
             task_id="scoped-memory-create-resume",

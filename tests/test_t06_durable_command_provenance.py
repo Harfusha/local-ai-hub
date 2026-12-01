@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
@@ -47,7 +48,8 @@ def _repo(tmp_path: Path) -> Path:
     _git(repo, "remote", "add", "origin", "https://example.invalid/t06/repo.git")
     (repo / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
     (repo / "test_smoke.py").write_text("def test_smoke():\n    assert 1 + 1 == 2\n", encoding="utf-8")
-    _git(repo, "add", ".gitignore", "test_smoke.py")
+    bootstrap_project(repo)
+    _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "seed")
     return repo
 
@@ -64,6 +66,7 @@ def _task_store(state_dir: Path, repo: Path, *, create: bool = False) -> TaskSto
                 goal="record actual command execution",
                 acceptance_criteria=("record an authentic command execution", "pytest"),
                 slo_profile={"verified_execution": {"version": 1, "units": {
+                    "record an authentic command execution": {"evidence_type": "test"},
                     "pytest": {"evidence_type": "test"},
                 }}},
             ),

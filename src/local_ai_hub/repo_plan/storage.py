@@ -242,7 +242,7 @@ def compute_file_sha256(file_path: Path) -> str:
 
 
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
-    """Return (branch, head_commit) if git repository is present, else (None, None)."""
+    """Return the checkout identity, using ``unborn`` before its first commit."""
     try:
         git_dir = repo_root / ".git"
         if not git_dir.exists():
@@ -253,10 +253,26 @@ def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
                                 env=clean_git_env(), **hidden_run_kwargs(text=True))
         branch = proc_b.stdout.strip() if proc_b.returncode == 0 else None
 
-        cmd_head = ["git", "-C", str(repo_root), "rev-parse", "HEAD"]
+        cmd_head = ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
         proc_h = subprocess.run(cmd_head, capture_output=True, timeout=2.0,
                                 env=clean_git_env(), **hidden_run_kwargs(text=True))
         head = proc_h.stdout.strip() if proc_h.returncode == 0 else None
+
+        if head is None:
+            # A valid symbolic HEAD with no branch ref is an ordinary new
+            # checkout. Do not confuse a broken existing ref with that state.
+            symbolic = subprocess.run(
+                ["git", "-C", str(repo_root), "symbolic-ref", "--quiet", "HEAD"],
+                capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True),
+            )
+            ref = symbolic.stdout.strip()
+            if symbolic.returncode == 0 and ref.startswith("refs/heads/"):
+                existing = subprocess.run(
+                    ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", ref],
+                    capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True),
+                )
+                if existing.returncode == 1:
+                    branch, head = ref.removeprefix("refs/heads/"), "unborn"
 
         return branch, head
     except Exception as exc:
@@ -867,12 +883,12 @@ class RepoPlanStorage:
     def _reject_handoff_lineage_reset(self, path: str, data: bytes, actual: str) -> None:
         if not actual or not path.startswith(".local-ai-hub/agent-os/handoffs/"):
             return
-        from ..repo_knowledge import validate_knowledge_file
+        from ..repo_knowledge import _MAX_TASK_BYTES, validate_knowledge_file
 
         candidate = validate_knowledge_file(path, data)
         if candidate["payload"].get("previous_attempt") is not None:
             return
-        previous = self._read_record(self.repo_root / path, max_record_bytes=10000)
+        previous = self._read_record(self.repo_root / path, max_record_bytes=_MAX_TASK_BYTES)
         if self._target_sha256(path) != actual:
             raise RepoPlanConflictError("Handoff changed during lineage check")
         if not isinstance(previous.get("payload"), dict) or previous["payload"].get("previous_attempt") is not None:

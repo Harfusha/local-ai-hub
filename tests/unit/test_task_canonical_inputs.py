@@ -52,6 +52,10 @@ class DummyClient:
     ("speculative_draft", {"candidate": "src/a.py"}, {"workspace": "src/a.py"}),
     ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"task": "old prompt"}),
     ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"context": "old image"}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"html": "<main />"}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"accessibility_snapshot": {}}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"computed_style_data": {}}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"runtime_context": {}}),
     ("eval_drift", {"task": "suite-a"}, {"prompt": "suite-a"}),
     ("complete_code", {"prompt": "prefix", "candidate": "suffix"}, {"context": "old prefix"}),
     ("complete_code", {"prompt": "prefix", "candidate": "suffix"}, {"task": "old suffix"}),
@@ -249,10 +253,6 @@ def test_vision_contract_rejects_retired_inline_aliases(alias):
     ("hardware_benchmark", {"prompt": "benchmark"}, {"task": "old prompt"}),
     ("speculative_draft", {"task": "draft"}, {"prompt": "old task"}),
     ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"context": "old image"}),
-    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"html": "<main />"}),
-    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"accessibility_snapshot": {}}),
-    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"computed_style_data": {}}),
-    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"runtime_context": {}}),
     ("eval_drift", {"task": "suite"}, {"prompt": "old suite"}),
     ("complete_code", {"prompt": "prefix", "candidate": "suffix"}, {"task": "old suffix"}),
     ("scaffold", {"prompt": "spec", "language": "rust"}, {"candidate": "old language"}),
@@ -298,12 +298,7 @@ def test_task_action_contract_accepts_canonical_task_inputs_and_rejects_aliases(
         assert validate_operation_arguments("local_ai_task", action, {**canonical, **alias}) is not None
 
 
-def test_benchmark_ignores_tool_schema_defaults_but_rejects_overrides():
-    assert validate_operation_arguments("local_ai_task", "benchmark", {}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"path": ""}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"audio_path": ""}) is not None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"cloud_fallback": False}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"complexity": "auto"}) is None
+def test_benchmark_rejects_unrelated_input_overrides():
     assert validate_operation_arguments(
         "local_ai_task", "benchmark", {"audio_path": "clip.wav"},
     ) is not None

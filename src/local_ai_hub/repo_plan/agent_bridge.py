@@ -726,7 +726,7 @@ def reconcile_contract_revision(
         from local_ai_hub.agent_task_lifecycle import _PLAN_RECONCILIATION_AUTHORITY
         revised = task_store.revise_contract(
             binding.task_id,
-            GoalContract.from_dict({
+            revised_contract if revised_contract is not None else GoalContract.from_dict({
                 **execution.contract.to_dict(),
                 "acceptance_criteria": new_acceptance_criteria,
             }),
@@ -998,11 +998,20 @@ def _reconcile_task_steering_pinned(
                             pending["projection_base_plan"] = latest_plan
                             save_pending()
                         from local_ai_hub.agent_tasks import GoalContract
+                        candidate = {
+                            **execution.contract.to_dict(),
+                            "acceptance_criteria": acceptance_criteria,
+                        }
+                        if execution_patch is not None:
+                            # The saved graph is the validated target of this
+                            # pending reconciliation. New criteria cannot be
+                            # normalized against the pre-amendment graph.
+                            candidate["slo_profile"] = {
+                                **execution.contract.slo_profile,
+                                "verified_execution": pending["verified_execution"],
+                            }
                         execution = task_store.revise_contract(
-                            task_id, GoalContract.from_dict({
-                                **execution.contract.to_dict(),
-                                "acceptance_criteria": acceptance_criteria,
-                            }), actor=execution.owner,
+                            task_id, GoalContract.from_dict(candidate), actor=execution.owner,
                             reason=reason, expected_revision=revision,
                             execution_patch=execution_patch,
                             _plan_reconciliation_authority=_PLAN_RECONCILIATION_AUTHORITY,

@@ -7,6 +7,7 @@ import os
 import sys
 import argparse
 import subprocess
+import tempfile
 import tomllib
 import re
 import shutil
@@ -421,50 +422,36 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
         part for part in (source_path, existing_pythonpath) if part
     )
     env.setdefault("LOCAL_AI_CONFIG", str(root / "config.toml"))
-    messages = (
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2024-11-05", "capabilities": {},
-            "clientInfo": {"name": "local-ai-hub-handshake-check", "version": "1"},
-        }},
-        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    )
-    payload = "".join(json.dumps(message, separators=(",", ":")) + "\n" for message in messages)
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "local_ai_hub.mcp_server"],
-            cwd=root,
-            env=env,
-            input=payload,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=timeout_seconds,
-            check=False,
+        import anyio
+        from mcp import ClientSession, types
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+
+        parameters = StdioServerParameters(
+            command=sys.executable, args=["-m", "local_ai_hub.mcp_server"],
+            cwd=str(root), env=env,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+
+        async def exchange() -> list[str]:
+            # Closing stdin with communicate(input=...) races the asynchronous
+            # tools/list response. The SDK observes initialize before sending
+            # initialized and keeps the transport open until the catalog arrives.
+            # End the exchange deadline before the SDK's bounded process cleanup.
+            with tempfile.TemporaryFile(mode="w+b") as stderr:
+                async with stdio_client(parameters, errlog=stderr) as (read, write):
+                    async with ClientSession(
+                        read, write, client_info=types.Implementation(
+                            name="local-ai-hub-handshake-check", version="1",
+                        ),
+                    ) as session:
+                        with anyio.fail_after(timeout_seconds):
+                            await session.initialize()
+                            listing = await session.list_tools()
+                            return sorted(tool.name for tool in listing.tools)
+
+        names = anyio.run(exchange)
+    except Exception as exc:
         return False, f"MCP stdio handshake could not complete ({type(exc).__name__})"
-
-    responses: dict[int, dict[str, Any]] = {}
-    for line in result.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(message, dict) and isinstance(message.get("id"), int):
-            responses[message["id"]] = message
-
-    initialized = responses.get(1, {}).get("result")
-    listing = responses.get(2, {}).get("result")
-    tools = listing.get("tools") if isinstance(listing, dict) else None
-    if result.returncode != 0:
-        return False, f"MCP server exited with code {result.returncode}"
-    if not isinstance(initialized, dict) or not isinstance(tools, list):
-        return False, "MCP server did not complete initialize and tools/list"
-    names = sorted(
-        item["name"] for item in tools
-        if isinstance(item, dict) and isinstance(item.get("name"), str)
-    )
     required = {
         "local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag",
         "local_ai_coord", "local_ai_artifact",

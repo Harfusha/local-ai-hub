@@ -4,6 +4,7 @@ import time
 import os
 import json
 import threading
+from types import SimpleNamespace
 
 from local_ai_hub.background_gpu import IdleGPUWorker
 from local_ai_hub import client as client_module
@@ -159,7 +160,7 @@ def test_client_does_not_bypass_live_managed_supervisor(tmp_path, monkeypatch):
     assert client.ensure_server() is False
 
 
-def test_client_does_not_direct_spawn_during_managed_restart(tmp_path, monkeypatch):
+def test_client_recovers_missing_managed_supervisor_without_direct_hub_spawn(tmp_path, monkeypatch):
     config = tmp_path / "config.toml"
     state = tmp_path / "state"
     state.mkdir()
@@ -171,9 +172,27 @@ def test_client_does_not_direct_spawn_during_managed_restart(tmp_path, monkeypat
     )
     (state / "service.managed").write_text("managed", encoding="utf-8")
     client = HubClient( config_path=str(config))
-    monkeypatch.setattr(client, "_online", lambda *_args: False)
-    monkeypatch.setattr(client_module.subprocess, "Popen", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not spawn")))
-    assert client.ensure_server() is False
+    launched = []
+    retained = []
+
+    def start_supervisor(command, **kwargs):
+        launched.append((command, kwargs))
+        return SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+
+    monkeypatch.setattr(client, "_online", lambda *_args: bool(launched))
+    monkeypatch.setattr(client_module, "find_listening_pid", lambda _port: None)
+    monkeypatch.setattr(client_module.subprocess, "Popen", start_supervisor)
+    monkeypatch.setattr(client_module, "popen_managed", start_supervisor)
+    monkeypatch.setattr(client_module, "retain_process_job_in_child", lambda _process: True)
+    monkeypatch.setattr(client_module, "_retain_detached_child", retained.append)
+
+    assert client.ensure_server(timeout=0.5) is True
+    assert len(launched) == len(retained) == 1
+    command, kwargs = launched[0]
+    module = command[command.index("-m") + 1]
+    assert module == "local_ai_hub.supervisor"
+    assert command[-2:] == ["--config", str(config)]
+    assert kwargs["env"]["LOCAL_AI_CONFIG"] == str(config)
 
 
 def test_supervisor_status_replaces_stale_hub_pid_with_owned_child(tmp_path):

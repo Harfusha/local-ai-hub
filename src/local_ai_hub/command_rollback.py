@@ -912,6 +912,7 @@ def _restore_rollback_scope(
                         os.setxattr(fd, attr_name, attr_value)
                     if file_snapshot.atime_ns is not None and file_snapshot.mtime_ns is not None:
                         os.utime(fd, ns=(file_snapshot.atime_ns, file_snapshot.mtime_ns))
+                    os.fsync(fd)
                     if not postimage_still_matches():
                         incomplete.append(relative)
                         continue
@@ -1027,6 +1028,7 @@ def _restore_rollback_scope(
                 _restore_windows_file_times(temp_fd, file_snapshot.atime_ns, file_snapshot.mtime_ns)
                 if file_snapshot.windows_dacl is not None:
                     _set_windows_dacl(temp_fd, file_snapshot.windows_dacl)
+                os.fsync(temp_fd)
                 if not postimage_still_matches():
                     incomplete.append(relative)
                     continue
@@ -1037,6 +1039,7 @@ def _restore_rollback_scope(
                     replace_if_exists=expected_postimage.fingerprint is not None,
                 )
                 renamed = True
+                os.fsync(temp_fd)
             finally:
                 import sys
 

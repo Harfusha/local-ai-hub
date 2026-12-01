@@ -1074,7 +1074,9 @@ def test_snapshot_dependency_annotations_finalize_persisted_plan_and_group_detai
     assert result["dependency_plan"]["candidate_order_count"] == 1
     assert result["dependency_plan"]["candidate_commit_units_count"] == 1
     assert result["dependency_plan"]["coverage"]["input_scope"] == "git_visible_changes"
-    assert result["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == ["workspace_package_dependency"]
+    assert result["dependency_plan"]["uncertain_candidates"] == []
+    assert result["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == []
+    assert "workspace_package_dependency" in result["dependency_plan"]["coverage"]["unmodeled_edge_classes"]
     assert stored["cluster"]["dependency_component_keys"] == [group]
     assert stored["cluster"]["dependency_group_candidates"] == []
 
@@ -1326,8 +1328,15 @@ def test_concurrent_service_continuations_return_one_committed_page(tmp_path):
 
     service = _service(tmp_path, ConcurrentEngine())
     with ThreadPoolExecutor(max_workers=2) as executor:
-        first, second = list(executor.map(lambda _: service._continue_change_snapshot(root, cursor), range(2)))
+        pending = [executor.submit(service._continue_change_snapshot, root, cursor) for _ in range(2)]
+        outcomes = []
+        for future in pending:
+            error = future.exception()
+            outcomes.append(error if error is not None else future.result())
 
+    assert all(isinstance(result, dict) for result in outcomes), outcomes
+    first, second = outcomes
+    assert first.get("success") is True and second.get("success") is True, outcomes
     assert first["continuation_token"] == second["continuation_token"]
     assert first["continuation_sequence"] == second["continuation_sequence"] == 1
     assert {first.get("continuation_recovered", False), second.get("continuation_recovered", False)} == {False, True}
@@ -2498,6 +2507,7 @@ def test_more_than_256_changed_scopes_finish_across_server_pages(tmp_path, monke
     assert result["dependency_plan"]["observed_import_count"] > 0
     assert result["dependency_plan"]["coverage"]["complete"] is False
     assert result["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == []
+    assert "workspace_package_dependency" in result["dependency_plan"]["coverage"]["unmodeled_edge_classes"]
     from local_ai_hub.change_snapshot_sessions import read_finalized_observation
 
     all_clusters = []

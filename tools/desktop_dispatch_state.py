@@ -9,6 +9,78 @@ from pathlib import Path
 from typing import Any
 
 
+def task_creation_payload(bridge: Any, args: dict[str, Any], root: str) -> dict[str, Any]:
+    """Accept the native canonical contract and the typed-line command form."""
+    from local_ai_hub.agent_identity import AgentScope
+    from local_ai_hub.agent_task_models import GoalContract
+    from local_ai_hub.verified_execution import EVIDENCE_TYPES, EXECUTION_KEY
+
+    context = args.get("context", {"session_id": args.get("session_id", "")})
+    if not isinstance(context, dict) or set(context) - {"session_id"}:
+        raise ValueError("Invalid task session context")
+    session = context.get("session_id", "")
+    if (not isinstance(session, str) or len(session) > 200 or session.strip() != session
+            or any(ord(char) < 32 or ord(char) == 127 for char in session)):
+        raise ValueError("Invalid task session ID")
+    if "contract" in args:
+        supplied = args["contract"]
+        if not isinstance(supplied, dict):
+            raise ValueError("Task creation requires the canonical contract")
+        contract = dict(supplied)
+    else:
+        contract = {"goal": bridge.text_field(args, "goal", 12000),
+                    "scope": args.get("scope", "task"), "risk_profile": args.get("risk", "normal")}
+        for source, field in (("criteria", "acceptance_criteria"), ("non_goals", "non_goals"),
+                              ("constraints", "constraints")):
+            value = args.get(source, "")
+            if not isinstance(value, str) or len(value) > 12000 or "\x00" in value:
+                raise ValueError(f"Invalid task {field}")
+            contract[field] = [line.strip() for line in value.splitlines() if line.strip()]
+        description = args.get("description", "")
+        slo = args.get("slo", "")
+        if not isinstance(description, str) or len(description) > 12000 or "\x00" in description:
+            raise ValueError("Invalid task description")
+        if not isinstance(slo, str) or len(slo) > 12000:
+            raise ValueError("Invalid task SLO profile")
+        contract.update({"description": description, "slo_profile": json.loads(slo) if slo.strip() else {}})
+    scope, risk = contract.get("scope", "task"), contract.get("risk_profile", "normal")
+    if (type(scope) is not str or scope not in {item.value for item in AgentScope}
+            or type(risk) is not str or risk not in {"low", "normal", "high", "critical"}):
+        raise ValueError("Invalid task scope or risk")
+    if scope == "session" and not session:
+        raise ValueError("A session-scoped task requires a session ID")
+    profile = contract.get("slo_profile", {})
+    if not isinstance(profile, dict):
+        raise ValueError("Task SLO profile must be a JSON object")
+    profile = dict(profile)
+    if EXECUTION_KEY not in profile:
+        criteria = contract.get("acceptance_criteria", [])
+        if not isinstance(criteria, list):
+            raise ValueError("Task acceptance criteria must be an array")
+        units = {}
+        for item in criteria:
+            if not isinstance(item, str):
+                raise ValueError("Task criteria must be strings")
+            evidence_type, separator, criterion = item.partition(":")
+            evidence_type, criterion = evidence_type.strip(), criterion.strip()
+            if (not separator or evidence_type not in EVIDENCE_TYPES
+                    or not criterion or criterion in units):
+                raise ValueError("Task criteria require unique names and explicit source_review, test, or benchmark evidence types")
+            units[criterion] = {"evidence_type": evidence_type}
+        if not units:
+            raise ValueError("At least one typed acceptance criterion is required")
+        contract["acceptance_criteria"] = list(units)
+        profile[EXECUTION_KEY] = {"version": 1, "units": units}
+    contract["slo_profile"] = profile
+    # Use the same validation as the server, including advanced execution
+    # metadata. Preserve the reviewed contract rather than inventing evidence.
+    GoalContract.from_dict(contract)
+    payload = {"root": root, "action": "create", "contract": contract}
+    if session:
+        payload["context"] = {"session_id": session}
+    return payload
+
+
 def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
     if op == "project":
         if args.get("confirmed") is not True:
@@ -151,35 +223,8 @@ def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> 
                                 {"action": "update", "settings": {f"features.{feature}": args["enabled"]}})
         root = bridge.explicit_root(args.get("root"))
         if op == "task_create":
-            from local_ai_hub.agent_identity import AgentScope
-            scope, risk = args.get("scope", "task"), args.get("risk", "normal")
-            if (type(scope) is not str or scope not in {item.value for item in AgentScope}
-                    or type(risk) is not str or risk not in {"low", "normal", "high", "critical"}):
-                raise ValueError("Invalid task scope or risk")
-            contract: dict[str, Any] = {"goal": bridge.text_field(args, "goal", 12000), "scope": scope, "risk_profile": risk}
-            for source, field in (("criteria", "acceptance_criteria"), ("non_goals", "non_goals"),
-                                  ("constraints", "constraints")):
-                value = args.get(source, "")
-                if not isinstance(value, str) or len(value) > 12000 or "\x00" in value:
-                    raise ValueError(f"Invalid task {field}")
-                contract[field] = [line.strip() for line in value.splitlines() if line.strip()]
-            description = args.get("description", "")
-            slo = args.get("slo", "")
-            if not isinstance(description, str) or len(description) > 12000 or "\x00" in description:
-                raise ValueError("Invalid task description")
-            if not isinstance(slo, str) or len(slo) > 12000:
-                raise ValueError("Invalid task SLO profile")
-            profile = json.loads(slo) if slo.strip() else {}
-            if not isinstance(profile, dict):
-                raise ValueError("Task SLO profile must be a JSON object")
-            contract.update({"description": description, "slo_profile": profile})
-            session = args.get("session_id", "")
-            if (not isinstance(session, str) or len(session) > 200 or session.strip() != session
-                    or any(ord(char) < 32 or ord(char) == 127 for char in session)):
-                raise ValueError("Invalid task session ID")
-            payload = {"root": root, "action": "create", "contract": contract}
-            if session:
-                payload["context"] = {"session_id": session}
+            payload = task_creation_payload(bridge, args, root)
+            session = payload.get("context", {}).get("session_id", "")
             result = bridge.checked_post(control, "/api/agent-state/tasks", payload)
             task = result.get("task")
             if (result.get("success") is not True or not isinstance(task, dict)

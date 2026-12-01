@@ -44,19 +44,19 @@ def test_swarm_coordinator_list_and_cancel(tmp_path):
     assert len(held_after) == 0
 
 
-def test_agent_memory_auto_linking(tmp_path):
-    state_db = tmp_path / "agent_state.sqlite3"
+def test_session_memory_auto_linking(tmp_path):
+    state_db = tmp_path / "state" / "agent_state.sqlite"
     state_store = AgentStateStore(state_db, enabled=True)
     mem_store = MemoryStore(state_store)
 
     rec = MemoryRecord.create(
         kind=MemoryKind.DECISION,
-        scope=AgentScope.REPOSITORY,
-        scope_id="repo_1",
+        scope=AgentScope.SESSION,
+        scope_id="session_1",
         key="auth_strategy",
         value="Use JWT tokens in src/auth/service.py and refresh tokens in src/auth/refresh.py",
         confidence=0.9,
-        provenance={"root": str(tmp_path), "repository_id": "repo_1"},
+        provenance={"root": str(tmp_path), "repository_id": "repo_1", "session_id": "session_1"},
     )
     saved = mem_store.record(rec)
     assert saved.record_id == rec.record_id

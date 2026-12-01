@@ -1,8 +1,8 @@
 # API surface coverage
 
 Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, provenance, and coverage details live in `API_COVERAGE.json`.
-Reproduce with `python tools/surface_inventory.py --check`.
-<!-- coverage-task-id:  -->
+Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`.
+<!-- coverage-task-id: task_audits -->
 
 | Surface | Name | Evidence status | Owner | Operation ID |
 |---|---|---|---|---|
@@ -285,7 +285,7 @@ Reproduce with `python tools/surface_inventory.py --check`.
 | HTTP POST | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_route_registry.py | op-e7c38a4c7425 |
 | HTTP POST | /api/telemetry/tool-accounting | confirmed | src/local_ai_hub/http_route_registry.py | op-04438ec90d60 |
 | HTTP POST | /api/test_matrix | confirmed | src/local_ai_hub/http_route_registry.py | op-1321702d7984 |
-| HTTP POST | /api/updates | confirmed | src/local_ai_hub/http_routes_post.py | op-f05f0b3792b9 |
+| HTTP POST | /api/updates | confirmed | src/local_ai_hub/http_route_registry.py | op-f05f0b3792b9 |
 | HTTP POST | /api/work-orders | confirmed | src/local_ai_hub/http_route_registry.py | op-44a15019a847 |
 | MCP action local_ai_artifact | get | confirmed | src/local_ai_hub/generator.py | op-9d00ab4f0eec |
 | MCP action local_ai_artifact | list | confirmed | src/local_ai_hub/generator.py | op-901c14322762 |
@@ -450,7 +450,6 @@ Reproduce with `python tools/surface_inventory.py --check`.
 | MCP action local_ai_repo | source | confirmed | src/local_ai_hub/generator.py | op-6e23a8795056 |
 | MCP action local_ai_repo | split_changes | confirmed | src/local_ai_hub/generator.py | op-929bf5e6106e |
 | MCP action local_ai_repo | structural_search | confirmed | src/local_ai_hub/generator.py | op-f98d38248780 |
-| MCP action local_ai_repo | synthesize_commit | confirmed | src/local_ai_hub/generator.py | op-24b5da3a8c9d |
 | MCP action local_ai_repo | synthesize_rules | confirmed | src/local_ai_hub/generator.py | op-adf35c87317d |
 | MCP action local_ai_repo | test_matrix | confirmed | src/local_ai_hub/generator.py | op-57f5c5d88d5a |
 | MCP action local_ai_repo | topology | confirmed | src/local_ai_hub/generator.py | op-fda3cc91631a |
@@ -487,12 +486,11 @@ Reproduce with `python tools/surface_inventory.py --check`.
 | MCP action schema gap local_ai_coord | markdown | confirmed | src/local_ai_hub/mcp_server.py | op-980db1e41c65 |
 | MCP action schema gap local_ai_coord | memory_reap | confirmed | src/local_ai_hub/mcp_server.py | op-6b44ba5235e0 |
 | MCP action schema gap local_ai_coord | merge | confirmed | src/local_ai_hub/mcp_server.py | op-4ae1b9fe51e3 |
-| MCP action schema gap local_ai_coord | plan_adopt_legacy_board | confirmed | src/local_ai_hub/mcp_server.py | op-1fe08bd17f7a |
 | MCP action schema gap local_ai_coord | plans | confirmed | src/local_ai_hub/mcp_server.py | op-af09d9135c87 |
 | MCP action schema gap local_ai_coord | relation_find | confirmed | src/local_ai_hub/mcp_server.py | op-b1cf01dbfd56 |
 | MCP action schema gap local_ai_coord | relation_record | confirmed | src/local_ai_hub/mcp_server.py | op-82d193562e1f |
 | MCP action schema gap local_ai_coord | relation_traverse | confirmed | src/local_ai_hub/mcp_server.py | op-4788e51bcd53 |
-| MCP action schema gap local_ai_coord | task_adopt | confirmed | src/local_ai_hub/mcp_server.py | op-0d77dc6fe2ff |
+| MCP action schema gap local_ai_coord | response_budget_tokens | confirmed | src/local_ai_hub/mcp_server.py | op-aee76d4d711f |
 | MCP action schema gap local_ai_coord | update | confirmed | src/local_ai_hub/mcp_server.py | op-7895aef1d660 |
 | MCP action schema gap local_ai_repo | adaptive | confirmed | src/local_ai_hub/mcp_server.py | op-8a5e7e14dbba |
 | MCP action schema gap local_ai_repo | delegate | confirmed | src/local_ai_hub/mcp_server.py | op-f4fd3aad1a27 |
@@ -609,10 +607,10 @@ Reproduce with `python tools/surface_inventory.py --check`.
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-8739b57533bb |
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-12dc510c404b |
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-f6c028a3851b |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-466dbe2eb62a |
 | HubClient target | POST /api/laya/decision | confirmed | src/local_ai_hub/client.py | op-8652b51fe3f3 |
 | HubClient target | POST /api/repo/knowledge/manage | confirmed | src/local_ai_hub/client.py | op-1542d2ae8781 |
 | HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-50bb1678de07 |
+| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-90d40a71354f |
 | HubClient target | POST /api/leases/claim_batch | confirmed | src/local_ai_hub/client.py | op-c5b2e5d89db3 |
 | HubClient target | POST /api/agent-state/blackboard | confirmed | src/local_ai_hub/client.py | op-25a64fbfedfd |
 | HubClient target | POST /api/leases/release | confirmed | src/local_ai_hub/client.py | op-1967f10cce9e |
@@ -668,7 +666,6 @@ Reproduce with `python tools/surface_inventory.py --check`.
 | HubClient target | POST /api/rag/ingest_diagram | confirmed | src/local_ai_hub/client.py | op-69fef0ffcfae |
 | HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-c7342144ec03 |
 | CLI operation | agent-state | confirmed | tools/hubctl.py | op-7e8d2221e554 |
-| CLI operation | caveman-compress | confirmed | tools/hubctl.py | op-0cf2adc425ec |
 | CLI operation | changes | confirmed | tools/hubctl.py | op-a0fea7dd2b24 |
 | CLI operation | clean | confirmed | tools/hubctl.py | op-02e6bf344b35 |
 | CLI operation | cleanup | confirmed | tools/hubctl.py | op-78d6f8c8a97e |

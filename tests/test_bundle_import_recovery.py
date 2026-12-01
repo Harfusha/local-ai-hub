@@ -78,7 +78,9 @@ def _source_bundle(tmp_path: Path, source_root: Path) -> bytes:
             records.append(
                 source_app.agent_memory.record(
                     MemoryRecord.create(
-                        kind="fact",
+                        # Portable local task findings belong in the runtime
+                        # bundle; durable facts are published through Git.
+                        kind="finding",
                         scope="task",
                         scope_id=task_id,
                         key=f"bundle-memory-{index}",
@@ -365,7 +367,7 @@ def test_agent_state_bundle_recovers_after_partial_memory_commit(tmp_path: Path,
             records.append(
                 source_app.agent_memory.record(
                     MemoryRecord.create(
-                        kind="fact", scope="task", scope_id=task_id,
+                        kind="finding", scope="task", scope_id=task_id,
                         key=f"standalone-memory-{index}", value=index,
                         provenance={"root": source_root_path, "task_id": task_id},
                     ),
@@ -580,7 +582,7 @@ def test_agent_state_initial_journal_failure_reports_no_pending_recovery(tmp_pat
         task_id = "staging-failure-task"
         record = source_app.agent_memory.record(
             MemoryRecord.create(
-                kind="fact", scope="task", scope_id=task_id, key="staging-failure", value=True,
+                kind="finding", scope="task", scope_id=task_id, key="staging-failure", value=True,
                 provenance={"root": source_root_path, "task_id": task_id},
             ),
             actor="bundle_fixture",

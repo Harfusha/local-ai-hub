@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import json
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +28,23 @@ from local_ai_hub.token_accounting import json_tokens
 
 
 guard_state = contextvars.ContextVar("test_snapshot_guard", default=None)
+
+
+def _initialize_snapshot_repository(root):
+    (root / ".local-ai-hub" / ".gitignore").write_text("local/\n", encoding="utf-8")
+    for args in (
+        ["init", "--quiet"], ["add", ".local-ai-hub"],
+        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "--quiet", "-m", "memory snapshot fixture"],
+    ):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+def _snapshot_contract(goal, criterion):
+    return GoalContract(goal=goal, acceptance_criteria=(criterion,),
+                        slo_profile={"verified_execution": {"version": 1, "units": {
+                            criterion: {"evidence_type": "test"},
+                        }}})
 
 
 class Memory:
@@ -91,6 +109,7 @@ def setup(tmp_path, monkeypatch):
     (control / "project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
     }), encoding="utf-8")
+    _initialize_snapshot_repository(root)
     tasks = TaskStore(AgentStateStore(tmp_path / "state.sqlite3"))
     memory = Memory(root)
     compiler = Compiler(memory)
@@ -349,7 +368,7 @@ def test_task_creation_continues_when_real_backend_is_blocked(setup, monkeypatch
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
-            GoalContract(goal="use verified fact", acceptance_criteria=("tests",)),
+            _snapshot_contract("use verified fact", "tests"),
             context, task_id="snapshot-task", repo_root=str(root),
         )
         # The lookup owns the bounded deadline. Durable SQLite commits run
@@ -420,6 +439,7 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     (control / "project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
     }), encoding="utf-8")
+    _initialize_snapshot_repository(root)
     state = AgentStateStore(tmp_path / "ranked-state.sqlite3")
     tasks = TaskStore(state)
     memory = MemoryStore(state)
@@ -440,7 +460,7 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
         return record_id
 
     wanted_id = publish_memory(
-        "mem-renderer-theme-cache", "fact", "renderer theme cache invalidation",
+        "mem-z-renderer-theme-cache", "fact", "renderer theme cache invalidation",
         "Renderer theme cache invalidation uses the theme revision",
     )
     for index in range(25):
@@ -457,7 +477,7 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
-            GoalContract(goal="Fix renderer theme cache invalidation", acceptance_criteria=("Keep ranking stable",)),
+            _snapshot_contract("Fix renderer theme cache invalidation", "Keep ranking stable"),
             ScopeContext(repository_id=repository_id, task_id="ranked-snapshot"),
             task_id="ranked-snapshot", repo_root=str(root),
         )
@@ -498,15 +518,21 @@ def test_scorer_only_receives_scope_validated_compiled_records(setup, monkeypatc
     assert [item["id"] for item in snapshot["items"]] == [valid.record_id]
 
 
-def test_negative_expiry_uses_full_scoped_incident_when_finder_omits_it(setup):
-    _, memory, _, incidents, _, _ = setup
+def test_sqlite_incident_projection_cannot_override_canonical_expiry(setup):
+    _, memory, _, incidents, root, _ = setup
     memory.records = []
     expiry = time.time() + 600
     incidents.find_negative_knowledge = lambda *args, **kwargs: [{
-        "incident_id": "full-incident", "verified_fix": "verified fix", "state_revision": "rev-9",
+        "incident_id": "full-incident", "verified_fix": "stale projection fix", "state_revision": "rev-0",
         "provenance": {"repository_key": "r"},
     }]
-    incidents.get = lambda record_id: SimpleNamespace(repository_key="r", expires_at=expiry)
+    incidents.get = lambda record_id: SimpleNamespace(repository_key="r", expires_at=0)
+    publish_incident(root, {
+        "incident_id": "full-incident", "operation_class": "verification",
+        "error_class": "verified_failure", "signature_hash": "a1b2c3d4e5f607182931",
+        "resolved": True, "verified_fix": "verified fix", "state_revision": "rev-9",
+        "expires_at": expiry,
+    })
     snapshot = lookup(setup)
     assert snapshot["items"][0]["version"] == "rev-9"
     assert snapshot["items"][0]["validity"]["expires_at"] == expiry

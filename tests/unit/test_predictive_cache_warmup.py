@@ -4,6 +4,19 @@ from types import SimpleNamespace
 
 from local_ai_hub.context_warmup import ContextWarmup
 from local_ai_hub.services import LocalAIServices
+from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
+from agent_fixture_support import bootstrap_project
+
+
+def _scope(root):
+    bootstrap_project(root)
+    return {
+        "version": 4,
+        "repo_root": str(root.resolve()),
+        "project_id": project_scope_id(root),
+        "worktree_id": worktree_scope_id(root),
+        "snapshot_id": repository_snapshot_id(root),
+    }
 
 
 def test_queue_is_bounded_and_never_duplicates_active_prediction():
@@ -36,11 +49,10 @@ def test_task_prediction_uses_existing_adaptive_request_identity(tmp_path, monke
     task = SimpleNamespace(task_id="task-one", updated_at=10,
                            contract=SimpleNamespace(goal="Find bounded context", acceptance_criteria=("criterion",)),
                            context=SimpleNamespace(session_id="session-one"), status="active",
-                           checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
-                               "version": 2, "repo_root": str(tmp_path.resolve()),
-                           }}))
+                           checkpoint=SimpleNamespace(state_data={"_agent_task_scope": _scope(tmp_path)}))
     service = object.__new__(LocalAIServices)
-    service.config = {"server": {"state_dir": str(tmp_path / "state")}}
+    service.config = {"server": {"state_dir": str(tmp_path / "state")},
+                      "security": {"allowed_roots": [str(tmp_path)]}}
     service.task_store = SimpleNamespace(get=lambda _task_id: task)
     predictions = []
     service._context_warmup = SimpleNamespace(submit=lambda key, operation: predictions.append((key, operation)) or True)
@@ -66,14 +78,13 @@ def test_task_prediction_uses_existing_adaptive_request_identity(tmp_path, monke
 
 def test_gaming_mode_never_queues_prediction(tmp_path, monkeypatch):
     service = object.__new__(LocalAIServices)
-    service.config = {"server": {"state_dir": str(tmp_path / "state")}}
+    service.config = {"server": {"state_dir": str(tmp_path / "state")},
+                      "security": {"allowed_roots": [str(tmp_path)]}}
     task = SimpleNamespace(
         task_id="task-gaming", updated_at=10, status="active",
         contract=SimpleNamespace(acceptance_criteria=("criterion",)),
         context=SimpleNamespace(session_id="session-gaming"),
-        checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
-            "version": 2, "repo_root": str(tmp_path.resolve()),
-        }}),
+        checkpoint=SimpleNamespace(state_data={"_agent_task_scope": _scope(tmp_path)}),
     )
     monkeypatch.setattr(
         "local_ai_hub.operational_mode.load_operational_mode",

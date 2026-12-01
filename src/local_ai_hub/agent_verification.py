@@ -66,6 +66,60 @@ def classify_verification_command(command: str) -> str:
     return "source_review"
 
 
+def _configured_command_evidence_type(command: Any) -> str | None:
+    """Classify an actual configured command, never an object's repr."""
+    if isinstance(command, str):
+        return classify_verification_command(command) if command.strip() else None
+    argv = getattr(command, "argv", None)
+    if (not isinstance(argv, (tuple, list)) or not argv
+            or any(not isinstance(token, str) or not token or "\x00" in token for token in argv)):
+        return None
+    return classify_verification_command(shlex.join(argv))
+
+
+def _project_rule_requirements(
+    criteria: Sequence[str], verification_rules: Any,
+) -> tuple[bool, bool, tuple[str, ...]]:
+    """Resolve required aliases consistently for receipt creation and gating."""
+    active = False
+    invalid = False
+    names: list[str] = []
+    if isinstance(verification_rules, Mapping):
+        required = set(criteria)
+        rules = [value for key, value in verification_rules.items() if str(key).strip() in required]
+    elif verification_rules is False or verification_rules is None:
+        rules = []
+    else:
+        rules = [verification_rules]
+    for rule in rules:
+        active = True
+        if rule is True:
+            names.extend(("lint", "test"))
+        elif isinstance(rule, (tuple, list)):
+            normalized = tuple(str(item).strip() for item in rule if str(item).strip())
+            invalid = invalid or not normalized
+            names.extend(normalized)
+        else:
+            invalid = True
+    return active, invalid, tuple(dict.fromkeys(names))
+
+
+def project_rule_evidence_types(
+    criteria: Sequence[str], verification_rules: Any, configured_commands: Mapping[str, Any],
+) -> dict[str, str]:
+    """Resolve only additional obligations from trusted project command policy."""
+    _active, invalid, aliases = _project_rule_requirements(criteria, verification_rules)
+    if invalid:
+        return {}
+    declared = set(criteria)
+    result: dict[str, str] = {}
+    for alias in aliases:
+        kind = _configured_command_evidence_type(configured_commands.get(alias))
+        if alias not in declared and kind is not None:
+            result[alias] = kind
+    return result
+
+
 @dataclass(frozen=True)
 class VerificationReceipt:
     receipt_id: str
@@ -714,43 +768,14 @@ def evaluate_completion_receipts(
     configured receipt criteria.
     """
     criteria = tuple(str(item) for item in required_criteria if str(item).strip())
-    active_verification_rules = False
-    invalid_verification_rules = False
+    active_verification_rules, invalid_verification_rules, rule_criteria = _project_rule_requirements(
+        criteria, verification_rules,
+    )
     unavailable_rule_criteria: set[str] = set()
-    rule_criteria_list: list[str] = []
-    if isinstance(verification_rules, Mapping):
-        required_names = set(criteria)
-        matching_rules = (
-            value
-            for key, value in verification_rules.items()
-            if str(key).strip() in required_names
-        )
-        for rule in matching_rules:
-            active_verification_rules = True
-            if rule is True:
-                rule_criteria_list.extend(("lint", "test"))
-            elif isinstance(rule, (tuple, list)):
-                normalized = tuple(str(item).strip() for item in rule if str(item).strip())
-                if not normalized:
-                    invalid_verification_rules = True
-                rule_criteria_list.extend(normalized)
-            else:
-                invalid_verification_rules = True
-    elif verification_rules is True:
-        active_verification_rules = True
-        rule_criteria_list.extend(("lint", "test"))
-    elif verification_rules is False or verification_rules is None:
-        pass
-    elif isinstance(verification_rules, (tuple, list)):
-        active_verification_rules = True
-        normalized = tuple(str(item).strip() for item in verification_rules if str(item).strip())
-        invalid_verification_rules = not normalized
-        rule_criteria_list.extend(normalized)
-    else:
-        active_verification_rules = True
-        invalid_verification_rules = True
-
-    rule_criteria = tuple(dict.fromkeys(rule_criteria_list))
+    evidence_types = {
+        **project_rule_evidence_types(criteria, verification_rules, configured_commands or {}),
+        **(required_evidence_types or {}),
+    }
     if active_verification_rules:
         configured = {
             str(item).strip()
@@ -783,7 +808,7 @@ def evaluate_completion_receipts(
             criterion_mutation_generations.get(criterion, expected_generation)
             if criterion_mutation_generations is not None else expected_generation
         )
-        kind = (required_evidence_types or {}).get(criterion)
+        kind = evidence_types.get(criterion)
         if criterion in unavailable_rule_criteria:
             unsatisfied.append(criterion)
             continue
@@ -791,7 +816,7 @@ def evaluate_completion_receipts(
             unsatisfied.append(criterion)
             continue
         configured_command = (configured_commands or {}).get(criterion)
-        if configured_command and classify_verification_command(configured_command) != kind:
+        if configured_command is not None and _configured_command_evidence_type(configured_command) != kind:
             unsatisfied.append(criterion)
             continue
         receipt = latest_by_criterion.get(criterion)
@@ -1819,18 +1844,11 @@ class VerificationStore:
                         }
                         selective = True
                     affected = list(dict.fromkeys(list(task.checkpoint.affected_paths or ()) + list(change.affected_paths or ())))
-                    from .agent_tasks import TaskCheckpoint
-
-                    new_chk = TaskCheckpoint(
-                        phase=task.checkpoint.phase,
-                        next_action=task.checkpoint.next_action,
-                        affected_paths=tuple(affected),
-                        evidence_ids=task.checkpoint.evidence_ids,
-                        state_data=current_sd,
-                    )
+                    new_chk = replace(task.checkpoint, affected_paths=tuple(affected), state_data=current_sd)
                     self.task_store.checkpoint(
                         change.task_id, new_chk, actor="agent",
                         idempotency_key=f"chg_gen_{change.change_id}_{generation}",
+                        expected_revision=task.updated_at,
                         _allow_server_mutation_freshness_refresh=selective,
                     )
             except KeyError:

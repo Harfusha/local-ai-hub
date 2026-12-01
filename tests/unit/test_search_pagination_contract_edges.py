@@ -421,7 +421,7 @@ def test_code_index_projection_preserves_requested_page_larger_than_24() -> None
 
 
 def test_http_code_index_route_returns_bounded_400_for_upper_bound(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service_calls: list[tuple[object, object]] = []
 
@@ -441,16 +441,12 @@ def test_http_code_index_route_returns_bounded_400_for_upper_bound(
     )
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_repo_code_index_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
-
     handler = object.__new__(http_server.Handler)
     handler.path = "/api/repo/code-index"
     handler.headers = {"Content-Type": "application/json"}
     handler._require_authorized = lambda: True
     handler._begin_trace = lambda _path: None
-    handler._read_json = lambda: {"root": ".", "query": "symbol", "limit": MAX_PAGE_SIZE + 1, "offset": 0}
-    handler._validate_payload = lambda _path, _payload: None
+    handler._read_json = lambda: {"root": str(tmp_path), "query": "symbol", "limit": MAX_PAGE_SIZE + 1, "offset": 0}
     handler._bind_repository_root_payload = lambda _payload: True
     handler._claim_recovery = lambda *_args: True
     responses: list[tuple[int, dict[str, object]]] = []
@@ -460,11 +456,12 @@ def test_http_code_index_route_returns_bounded_400_for_upper_bound(
 
     handler.do_POST()
 
-    assert service_calls == [(MAX_PAGE_SIZE + 1, 0)]
+    assert service_calls == []
     assert responses[0][0] == 400
     assert responses[0][1]["success"] is False
-    assert responses[0][1]["total_matches"] == 0
-    assert responses[0][1]["has_more"] is False
+    assert "limit" in responses[0][1]["error"]
+    assert responses[0][1]["terminal"] is True
+    assert responses[0][1]["retryable"] is False
 
 
 def test_http_search_route_maps_service_503_to_transport_status(

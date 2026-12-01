@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 import threading
 import urllib.request
+
+from tests.agent_fixture_support import bootstrap_project
 
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.artifacts import ArtifactStore
@@ -44,7 +47,7 @@ def _init_test_repo(root: Path) -> str:
 
 def test_command_validator_classifies_doctor_and_selftest(tmp_path: Path):
     class _RepoState:
-        def fingerprint(self, _cwd):
+        def fingerprint(self, _cwd, force=False):
             return {"fingerprint": "hash1"}
 
     state_dir = tmp_path / "broker_state"
@@ -139,7 +142,7 @@ def test_passing_task_test_command_records_verification_receipt(tmp_path: Path):
     )
 
     class _RepoState:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             current = subprocess.run(
                 ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, text=True, capture_output=True
             ).stdout.strip()
@@ -164,7 +167,7 @@ def test_passing_task_test_command_records_verification_receipt(tmp_path: Path):
 
     # Run a passing python test command with task_id
     res = broker.run(
-        "python -m pytest -q tests/test_smoke.py",
+        subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "tests/test_smoke.py"]),
         str(tmp_path),
         task_id="task-test-1",
         criterion="Tests must pass",
@@ -191,8 +194,8 @@ def test_memory_store_query_search(tmp_path: Path):
     mem_store = MemoryStore(state_store)
     provenance = {"repository_id": "query-test-repository"}
 
-    mem_store.record(MemoryRecord.create(key="backend_config", value="Serena runs on port 9000", kind="config", scope="repository", provenance=provenance))
-    mem_store.record(MemoryRecord.create(key="db_port", value="Port 5432 is postgres", kind="fact", scope="repository", provenance=provenance))
+    mem_store.record(MemoryRecord.create(key="backend_config", value="Serena runs on port 9000", kind="finding", scope="repository", provenance=provenance))
+    mem_store.record(MemoryRecord.create(key="db_port", value="Port 5432 is postgres", kind="finding", scope="repository", provenance=provenance))
     mem_store.record(MemoryRecord.create(key="auth_token_pattern", value="JWT tokens use RS256", kind="finding", scope="repository", provenance=provenance))
 
     # Search query in value
@@ -208,6 +211,7 @@ def test_memory_store_query_search(tmp_path: Path):
 
 
 def test_http_agent_state_uses_canonical_task_and_rejects_legacy_memory_write(tmp_path: Path):
+    bootstrap_project(tmp_path)
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = tmp_path / "config.toml"
@@ -461,7 +465,7 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
     assert task_store.fail("t-3").status == TaskStatus.FAILED
 
     # Cannot complete a failed task
-    with pytest.raises(InvalidTransitionError):
+    with pytest.raises(CompletionGateError, match="from failed"):
         task_store.complete("t-3")
 
     # 4. Fail from WAITING and BLOCKED
@@ -478,8 +482,8 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
 
     # 6. MemoryStore count
     assert mem_store.count() == 0
-    mem_store.record(MemoryRecord.create(key="k1", value="first", kind="fact", scope="repository"))
-    mem_store.record(MemoryRecord.create(key="k2", value="second", kind="decision", scope="repository"))
+    mem_store.record(MemoryRecord.create(key="k1", value="first", kind="finding", scope="repository"))
+    mem_store.record(MemoryRecord.create(key="k2", value="second", kind="finding", scope="repository"))
     assert mem_store.count() == 2
 
 

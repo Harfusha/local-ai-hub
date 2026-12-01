@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 project_config = pytest.importorskip("local_ai_hub.project_config")
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
@@ -42,6 +43,7 @@ def _write_project(tmp_path: Path) -> tuple[LocalAIApp, Path, str]:
     )
     app = LocalAIApp(str(config_path))
     task_id = "t06-project-validation"
+    project_id = bootstrap_project(repo)
     app.agent_tasks.create(
         GoalContract(
             goal="validate project",
@@ -51,7 +53,7 @@ def _write_project(tmp_path: Path) -> tuple[LocalAIApp, Path, str]:
                 "lint": {"evidence_type": "source_review"},
             }}},
         ),
-        ScopeContext(task_id=task_id, repository_id=str(repo)),
+        ScopeContext(task_id=task_id, repository_id=project_id),
         task_id=task_id,
         actor="agent",
         repo_root=str(repo),
@@ -239,5 +241,79 @@ def test_generic_test_receipt_cannot_satisfy_configured_alias_rule(
         )
         assert generic["success"] is True, generic
         assert "verification_receipt" not in generic
+    finally:
+        app.close()
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_new_command_receipt_refreshes_cached_source_identity_and_detects_later_edits(
+    tmp_path: Path, force: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("T06_PRIVATE", "private-project-command-value")
+    app, repo, task_id = _write_project(tmp_path)
+    try:
+        baseline = app.repo_state.fingerprint(str(repo), force=True)["fingerprint"]
+        source = repo / "tests" / "test_smoke.py"
+        source.write_text("def test_smoke():\n    assert 2 + 2 == 4\n", encoding="utf-8")
+        # The proof boundary must refresh independently of the ordinary cache TTL.
+        assert app.repo_state.fingerprint(str(repo))["fingerprint"] == baseline
+        result = app.commands.run_project_command(
+            "test", str(repo), task_id=task_id, criterion="test",
+            args=["tests/test_smoke.py"], force=force,
+        )
+        assert result["success"] is True, result
+        receipt = result["verification_receipt"]
+        current = app.repo_state.fingerprint(str(repo), force=True)["fingerprint"]
+        assert receipt["repository_revision"] == current
+        assert current != baseline
+        assert _proof(app, result)["repository_revision"] == current
+        record = app.commands.get_command_execution_record(
+            receipt["command_id"], task_id=task_id, repository_root=str(repo),
+        )
+        assert record is not None and record["repository_revision"] == current
+
+        context = project_config.resolve_project_context(repo, app.config["server"]["state_dir"])
+
+        def completion(revision: str):
+            return app.agent_verification.completion(
+                task_id, current_revision=revision, current_mutation_generation=0,
+                verification_rules=context.settings.verification_rules,
+                configured_criteria=tuple(context.settings.commands),
+                configured_commands=context.settings.commands,
+                project_config_digest=context.config_digest,
+                configured_environment_sha256={
+                    name: project_command_environment_sha256(context.settings, name)
+                    for name in context.settings.commands
+                },
+                project_root=repo,
+            )
+
+        valid = completion(current)
+        assert "test" in valid.satisfied_criteria, valid
+        source.write_text("def test_smoke():\n    assert 2 + 2 == 5\n", encoding="utf-8")
+        changed = app.repo_state.fingerprint(str(repo), force=True)["fingerprint"]
+        assert changed != current
+        stale = completion(changed)
+        assert "test" in stale.stale_criteria, stale
+        assert "test" not in stale.satisfied_criteria
+        assert stale.complete is False
+    finally:
+        app.close()
+
+
+def test_command_verification_opt_out_does_not_mint_generic_receipt(tmp_path: Path) -> None:
+    app, repo, task_id = _write_project(tmp_path)
+    try:
+        result = app.commands.run(
+            f'"{sys.executable}" -B -m pytest -q -p no:cacheprovider tests/test_smoke.py',
+            str(repo), task_id=task_id, criterion="test", force=True,
+            record_verification=False,
+        )
+        assert result["success"] is True, result
+        assert "verification_receipt" not in result
+        assert "verification_evidence_id" not in result
+        assert app.commands.get_command_execution_record(
+            result["execution_id"], task_id=task_id, repository_root=str(repo),
+        ) is None
     finally:
         app.close()

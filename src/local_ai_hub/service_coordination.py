@@ -211,7 +211,7 @@ class ServiceCoordinationMixin:
         ws = self._plan_workspace(root, "plan_task_edit", arguments)
         allowed = {"title", "description", "kind", "work_status", "depends_on", "clarifications",
                    "acceptance_criteria", "next_action", "blocker", "order", "accountable_role",
-                   "work_phase", "spec_refs", "scope", "results", "deliveries"}
+                   "work_phase", "spec_refs", "scope", "results", "deliveries", "verified_execution"}
         if set(task_data) - allowed:
             raise ValueError(f"invalid task_data field: {sorted(set(task_data) - allowed)[0]}")
         return ws.edit_task(plan_id=plan_id, task_id=task_id, expected_revision=expected_revision,

@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.agent_tasks import TaskStore
+from local_ai_hub.repo_agent_state import (
+    ensure_agent_os_layout,
+    ensure_agent_state_projection_current,
+    rebuild_agent_state_projection,
+)
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_project_incidents import build_project_incident_record
+from local_ai_hub.repo_project_memory import build_project_memory_record
+from local_ai_hub.repo_project_tasks import build_project_task_record
+
+
+@pytest.fixture
+def canonical_project(tmp_path: Path) -> tuple[Path, Path, dict[str, Path]]:
+    root = tmp_path / "repo"
+    hub = root / ".local-ai-hub"
+    hub.mkdir(parents=True)
+    (hub / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(root)
+    store = RepoKnowledgeStore(root)
+    records = {
+        "tasks": build_project_task_record(store, {
+            "task_id": "task-projection", "status": "planned",
+            "contract": {"goal": "Find the elephant", "acceptance_criteria": ["Search finds canonical tasks"]},
+            "checkpoint": {"phase": "planned", "next_action": "search"},
+        }),
+        "memory": build_project_memory_record(store, {
+            "record_id": "mem-projection", "kind": "fact", "scope": "project",
+            "key": "architecture", "value": "Git stores durable state",
+        }),
+        "incidents": build_project_incident_record(store, {
+            "incident_id": "inc-projection", "operation_class": "agent",
+            "error_class": "TimeoutError", "signature_hash": "0123456789abcdef",
+            "resolved": False,
+        }),
+    }
+    paths = {}
+    for kind, record in records.items():
+        path = hub / "agent-os" / kind / f"{record['id']}.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        paths[kind] = path
+    return root, tmp_path / "state", paths
+
+
+def _projection_rows(state: Path) -> dict[str, list]:
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        return {
+            table: con.execute(f"SELECT * FROM {table}").fetchall()
+            for table in ("agent_tasks_projection", "agent_memory_records", "agent_incidents")
+        }
+
+
+@pytest.mark.parametrize("kind", ["tasks", "memory", "incidents"])
+@pytest.mark.parametrize("damage", ["invalid_json", "wrong_project"])
+def test_invalid_canonical_record_preserves_complete_previous_projection(canonical_project, kind, damage):
+    root, state, paths = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    previous = _projection_rows(state)
+    if damage == "invalid_json":
+        paths[kind].write_text("<<<<<<< HEAD\n", encoding="utf-8")
+    else:
+        record = json.loads(paths[kind].read_text(encoding="utf-8"))
+        record["project_id"] = "62a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+        paths[kind].write_text(json.dumps(record), encoding="utf-8")
+
+    for _ in range(2):
+        result = ensure_agent_state_projection_current(root, state)
+        assert result["success"] is False, result
+        assert paths[kind].relative_to(root).as_posix() in result["error"]
+        assert _projection_rows(state) == previous
+
+
+def test_fresh_projection_refresh_creates_missing_state_directory(canonical_project):
+    root, state, _ = canonical_project
+    assert not state.exists()
+    result = ensure_agent_state_projection_current(root, state)
+    assert result["success"] is True, result
+    assert result["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
+
+
+def test_standalone_projection_rebuild_initializes_task_search_dependencies(canonical_project):
+    root, state, _ = canonical_project
+    result = subprocess.run(
+        [sys.executable, "-c", "import json, sys; "
+         "from local_ai_hub.repo_agent_state import rebuild_agent_state_projection; "
+         "print(json.dumps(rebuild_agent_state_projection(sys.argv[1], sys.argv[2])))", str(root), str(state)],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
+
+
+@pytest.mark.parametrize("damage", ["missing_database", "missing_task", "missing_memory", "missing_incident"])
+def test_projection_cache_cannot_hide_missing_runtime_rows(canonical_project, damage):
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    assert ensure_agent_state_projection_current(root, state)["rebuilt"] is False
+    if damage == "missing_database":
+        (state / "agent_state.sqlite").unlink()
+    else:
+        table = {
+            "missing_task": "agent_tasks_projection",
+            "missing_memory": "agent_memory_records",
+            "missing_incident": "agent_incidents",
+        }[damage]
+        with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+            con.execute(f"DELETE FROM {table}")
+            con.commit()
+    result = ensure_agent_state_projection_current(root, state)
+    assert result["success"] is True, result
+    assert result["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
+    assert all(len(rows) == 1 for rows in _projection_rows(state).values())
+
+
+def test_projection_refresh_keeps_search_current_in_existing_task_store(canonical_project):
+    root, state, paths = canonical_project
+    tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
+    assert [task.task_id for task in tasks.list_tasks(repo_root=str(root), query="elephant").tasks] == [
+        "task-projection"
+    ]
+    record = json.loads(paths["tasks"].read_text(encoding="utf-8"))
+    record["payload"]["contract"]["goal"] = "Find the giraffe"
+    paths["tasks"].write_text(json.dumps(record), encoding="utf-8")
+    assert [task.task_id for task in tasks.list_tasks(repo_root=str(root), query="giraffe").tasks] == [
+        "task-projection"
+    ]
+    assert tasks.list_tasks(repo_root=str(root), query="elephant").tasks == ()
+
+
+def test_projection_relocation_refreshes_canonical_task_context(canonical_project, tmp_path):
+    import shutil
+
+    from local_ai_hub.project_identity import worktree_scope_id
+
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    relocated = tmp_path / "moved-repo"
+    shutil.copytree(root, relocated)
+    assert rebuild_agent_state_projection(relocated, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        context = json.loads(con.execute("SELECT context FROM agent_tasks_projection").fetchone()[0])
+    assert context["worktree_id"] == worktree_scope_id(relocated)
+
+
+def test_failed_projection_never_becomes_a_cached_complete_result(canonical_project):
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
+        con.commit()
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("DELETE FROM agent_project_projection_records WHERE record_kind='task'")
+        con.commit()
+    result = rebuild_agent_state_projection(root, state)
+    assert result["success"] is False, result
+    assert "live runtime state" in result["error"]
+    again = ensure_agent_state_projection_current(root, state)
+    assert again["success"] is False, again
+    assert "live runtime state" in again["error"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("DELETE FROM agent_tasks_projection")
+        con.commit()
+    repaired = ensure_agent_state_projection_current(root, state)
+    assert repaired["success"] is True, repaired
+    assert repaired["rebuilt"]["tasks"] == 1
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_projection_reads_reject_an_unfinished_publication(canonical_project, cached):
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    previous = _projection_rows(state)
+    store = RepoKnowledgeStore(root)
+    store.storage._begin_knowledge_batch("unfinished-publication")
+    refresh = ensure_agent_state_projection_current if cached else rebuild_agent_state_projection
+    result = refresh(root, state)
+    assert result["success"] is False, result
+    assert "publication pending" in result["error"]
+    assert _projection_rows(state) == previous
+
+
+def test_memory_metadata_edit_reconciles_existing_and_fresh_projections(canonical_project):
+    root, state, paths = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    record = json.loads(paths["memory"].read_text(encoding="utf-8"))
+    record["payload"].update({
+        "created_at": 100.25, "updated_at": 200.5, "expires_at": 900.75,
+        "contradicts_record_id": "mem-old-assumption", "supersedes_record_id": "mem-old-rule",
+    })
+    paths["memory"].write_text(json.dumps(record), encoding="utf-8")
+    assert ensure_agent_state_projection_current(root, state)["success"]
+    fresh_state = state.parent / "fresh-state"
+    assert rebuild_agent_state_projection(root, fresh_state)["success"]
+    for location in (state, fresh_state):
+        with closing(sqlite3.connect(location / "agent_state.sqlite")) as con:
+            assert con.execute(
+                """SELECT created_at, updated_at, expires_at, contradicts_record_id, supersedes_record_id
+                   FROM agent_memory_records WHERE record_id='mem-projection'"""
+            ).fetchone() == (100.25, 200.5, 900.75, "mem-old-assumption", "mem-old-rule")

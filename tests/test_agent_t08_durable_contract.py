@@ -30,16 +30,6 @@ from local_ai_hub.sqlite_support import (
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.swarm import SwarmCoordinator, SwarmState
 from local_ai_hub.leases import ScopeLeaseStore
-import local_ai_hub.sqlite_support as sqlite_support
-def test_event_insert_failure_does_not_advance_cursor_or_survive_restart(tmp_path):
-    db_path = tmp_path / "agent_state.sqlite3"
-    store = AgentStateStore(db_path)
-    store._ensure_schema()
-    with closing(sqlite3.connect(db_path)) as con, con:
-        con.execute(
-            "CREATE TRIGGER fail_event BEFORE INSERT ON agent_events "
-            "WHEN NEW.kind = 'test.fault' BEGIN SELECT RAISE(ABORT, 'event fault'); END"
-        )
 
 
 def _contract(goal: str) -> GoalContract:
@@ -50,6 +40,18 @@ def _contract(goal: str) -> GoalContract:
             "tests": {"evidence_type": "test"},
         }}},
     )
+
+
+def test_event_insert_failure_does_not_advance_cursor_or_survive_restart(tmp_path):
+    db_path = tmp_path / "agent_state.sqlite3"
+    store = AgentStateStore(db_path)
+    store._ensure_schema()
+    with closing(sqlite3.connect(db_path)) as con, con:
+        con.execute(
+            "CREATE TRIGGER fail_event BEFORE INSERT ON agent_events "
+            "WHEN NEW.kind = 'test.fault' BEGIN SELECT RAISE(ABORT, 'event fault'); END"
+        )
+
 
     failed = store.append(AgentEvent.create("task:fault", "test.fault", {"x": 1}))
     assert failed.error == "event fault"
@@ -1405,8 +1407,8 @@ def test_compaction_event_failure_rolls_back_digest_sources_and_relations(tmp_pa
         saved = memory.record(
             MemoryRecord.create(
                 kind=MemoryKind.FACT,
-                scope=AgentScope.TASK,
-                scope_id="task-atomic-compact",
+                scope=AgentScope.SESSION,
+                scope_id="session-atomic-compact",
                 key=f"fact-{index}",
                 value={"index": index},
             )

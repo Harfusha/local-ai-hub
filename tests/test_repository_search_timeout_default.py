@@ -13,6 +13,6 @@ def test_repository_search_timeout_default_is_bounded_and_distributions_match():
     ]
 
     assert defaults[0] == defaults[1]
-    assert defaults[0]["repository_search_timeout_seconds"] == 10
+    assert defaults[0]["repository_search_timeout_seconds"] == 30
     assert repository_search_timeout({}) == defaults[0]["repository_search_timeout_seconds"]
 

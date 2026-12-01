@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from tools.embedding_reset import (
-    EmbeddingResetMigrationError, apply_embedding_reset, clear_embedding_payloads,
+    EmbeddingResetMigrationError, apply_embedding_reset,
     restore_embedding_reset_backup, verify_embedding_reset,
 )
 
@@ -174,7 +174,7 @@ def test_embedding_reset_rolls_back_rag_when_preprocess_schema_is_incomplete(tmp
         assert con.execute("SELECT rag_hash FROM file_refs").fetchone() == ("content-hash",)
 
 
-def test_retained_state_snapshot_is_sanitized_without_restoring_old_vectors(tmp_path: Path) -> None:
+def test_forward_reset_clears_active_vectors_and_recovery_caches(tmp_path: Path) -> None:
     snapshot = tmp_path / "state-snapshot"
     snapshot.mkdir()
     _state(snapshot)
@@ -182,7 +182,8 @@ def test_retained_state_snapshot_is_sanitized_without_restoring_old_vectors(tmp_
     archived.parent.mkdir()
     _db(archived, "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);", "INSERT INTO chunks VALUES('[0.8,0.9]','old');")
 
-    assert clear_embedding_payloads(snapshot)
+    result = apply_embedding_reset(snapshot, index_fingerprint="a" * 64)
+    assert result["status"] == "migrated"
     assert verify_embedding_reset(snapshot)
     with closing(sqlite3.connect(snapshot / "rag.sqlite3")) as con:
         assert con.execute("SELECT COUNT(*) FROM chunks WHERE embedding<>'[]' OR embedding_space<>''").fetchone() == (0,)

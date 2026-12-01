@@ -35,7 +35,9 @@ def _seed_durable_state(db_path):
         )
     ).event
     memory = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        # Findings remain local task state; durable facts use canonical Git
+        # knowledge and are covered by the explicit project cutover tests.
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="t08-migration-memory",

@@ -924,10 +924,11 @@ class IncidentStore:
 
         row = retry_busy(_fetch_existing, retries=5, base_delay_seconds=0.02)
         if project_root:
+            canonical_project = (Path(project_root).expanduser() / ".local-ai-hub" / "project.json").is_file()
             canonical = self._canonical_project_incident(project_root, fingerprint=fp)
-            if canonical is None:
+            if canonical is None and canonical_project:
                 row = None
-            else:
+            elif canonical is not None:
                 local_attempts = int(row[2]) if row and row[0] == canonical.incident_id else 0
                 row = (
                     canonical.incident_id, canonical.state_revision, local_attempts,

@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
+from local_ai_hub.repo_plan.storage import RepoPlanStorage, get_git_context
+from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace
+
+
+def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True, check=True)
+
+
+def test_new_git_repository_can_create_its_first_project_plan(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-b", "main")
+    workspace = RepoPlanWorkspace(tmp_path)
+
+    assert workspace.init_workspace()["success"] is True
+    created = workspace.create_plan("plan_first", "First feature")
+
+    assert created["success"] is True
+    assert (tmp_path / ".local-ai-hub/project.json").is_file()
+    assert workspace.get_plan("plan_first")["plan"]["title"] == "First feature"
+    assert get_git_context(tmp_path) == ("main", "unborn")
+
+
+def test_first_commit_invalidates_an_unborn_write_fence(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-b", "main")
+    storage = RepoPlanStorage(tmp_path)
+    before = storage._context()
+    _git(tmp_path, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "commit", "--allow-empty", "-m", "Initial commit")
+
+    with pytest.raises(RepoPlanConflictError, match="Git context changed"):
+        storage._check_fence(before, None)
+
+
+def test_broken_branch_ref_is_not_treated_as_an_unborn_repository(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-b", "main")
+    (tmp_path / ".git/refs/heads/main").write_text("a" * 40 + "\n", encoding="ascii")
+
+    with pytest.raises(RepoPlanConflictError, match="Git context unavailable"):
+        RepoPlanStorage(tmp_path)._context()

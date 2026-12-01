@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import sys
 
 import pytest
@@ -12,9 +13,11 @@ def test_current_desktop_acceptance_doc_has_no_retired_ui_guidance():
     root = Path(__file__).resolve().parents[1]
     text = (root / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8").casefold()
 
-    assert "dashboard" not in text
-    assert "browser" not in text
-    assert "html" not in text
+    # Historical migration evidence can name the removed implementation. It
+    # must not direct operators to launch it or link to the retired endpoint.
+    assert not re.search(r"(?:python\S*\s+)?tools[/\\]dashboard\.py\b", text)
+    assert not re.search(r"\bhubctl(?:\.py)?\s+(?:--\S+\s+)*dashboard\b", text)
+    assert not re.search(r"\]\(https?://[^)\s]+/dashboard(?:[/?)#]|$)", text)
 
 
 def test_retired_dashboard_cli_name_is_rejected(monkeypatch):

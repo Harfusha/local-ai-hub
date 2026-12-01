@@ -28,16 +28,22 @@ def test_legacy_board_import_is_not_a_runtime_operation(public_planner):
     assert not hasattr(services, "plan_adopt_legacy_board")
     assert not hasattr(RepoPlanWorkspace, "adopt_legacy_board_items")
     assert validate_operation_arguments("local_ai_coord", "plan_adopt_legacy_board", {})
-def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
+def test_handoff_preflight_reports_unavailable_scoped_inventory(monkeypatch, tmp_path, capsys):
     import sys
     from tools import hubctl
 
+    captured = []
+    monkeypatch.setattr(hubctl, "HubClient", lambda **_kwargs: SimpleNamespace(
+        post=lambda path, body: captured.append((path, body)) or {"success": False},
+    ))
     monkeypatch.setattr(sys, "argv", [
-        "hubctl.py", "knowledge", "handoff-preflight", "--root", ".",
+        "hubctl.py", "knowledge", "handoff-preflight", "--root", str(tmp_path),
     ])
-    with pytest.raises(SystemExit) as error:
-        hubctl.main()
-    assert error.value.code == 2
+    assert hubctl.main() == 1
+    assert captured[0][0] == "/api/agent-state/tasks"
+    assert captured[0][1]["root"] == str(tmp_path)
+    assert "Scoped task inventory unavailable" in capsys.readouterr().out
+    assert not (tmp_path / ".local-ai-hub").exists()
 def test_real_public_plan_lifecycle(public_planner):
     services, root = public_planner
     assert services.plan_init(root=root)["success"]
@@ -84,6 +90,51 @@ def test_public_plan_list_returns_truthful_pages(public_planner):
     assert [plan["id"] for plan in second["plans"]] == ["plan_2", "plan_3"]
     assert second["offset"] == 2 and second["next_offset"] is None
     assert second["partial"] is False and second["complete"] is True
+
+
+def test_public_task_edit_persists_typed_graph_without_dropping_obligations(public_planner):
+    services, root = public_planner
+    assert services.plan_init(root=root)["success"]
+    created = services.plan_create(root=root, plan_id="plan_graph", title="Verified work")
+    graph = {"version": 1, "units": {"test behavior": {"evidence_type": "test"}}}
+    edited = services.plan_task_edit(
+        root=root, plan_id="plan_graph", task_id="task_tests",
+        task_data={"title": "Test behavior", "acceptance_criteria": ["test behavior"],
+                   "verified_execution": graph},
+        expected_revision=created["file_revision"], idempotency_key="create-typed-task",
+    )
+    stored = services.plan_get(root=root, plan_id="plan_graph")
+    assert stored["plan"]["tasks"]["task_tests"]["verified_execution"] == graph
+
+    for changes in (
+        {"verified_execution": None},
+        {"acceptance_criteria": ["different test"], "verified_execution": {
+            "version": 1, "units": {"different test": {"evidence_type": "test"}},
+        }},
+        {"work_status": "completed", "verified_execution": graph},
+    ):
+        with pytest.raises(RepoPlanConflictError, match="verified execution"):
+            services.plan_task_edit(
+                root=root, plan_id="plan_graph", task_id="task_tests", task_data=changes,
+                expected_revision=edited["file_revision"],
+            )
+    assert services.plan_get(root=root, plan_id="plan_graph")["file_revision"] == edited["file_revision"]
+
+
+def test_public_task_edit_rejects_import_of_completed_typed_task(public_planner):
+    services, root = public_planner
+    assert services.plan_init(root=root)["success"]
+    created = services.plan_create(root=root, plan_id="plan_completed", title="Verified work")
+    with pytest.raises(RepoPlanConflictError, match="verified execution completion"):
+        services.plan_task_edit(
+            root=root, plan_id="plan_completed", task_id="task_import",
+            task_data={"title": "Claimed complete", "work_status": "completed",
+                       "acceptance_criteria": ["test behavior"], "verified_execution": {
+                           "version": 1, "units": {"test behavior": {"evidence_type": "test"}},
+                       }},
+            expected_revision=created["file_revision"],
+        )
+    assert services.plan_get(root=root, plan_id="plan_completed")["plan"]["tasks"] == {}
 
 
 def test_plan_list_schema_publishes_bounded_default_and_cursor():

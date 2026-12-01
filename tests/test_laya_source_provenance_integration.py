@@ -54,7 +54,7 @@ def test_laya_runtime_api_needs_no_per_example_consent_before_runtime_setup():
     app = LocalAIApp.__new__(LocalAIApp)
     app.laya_candidates = SimpleNamespace()
     operation = {
-        "action": "evaluate_context_source",
+        "action": "evaluate_decision",
         "task_id": "task-1",
         "session_id": "session-1",
         "evidence": {},
@@ -70,7 +70,7 @@ def test_laya_runtime_api_accepts_the_session_id_it_validates():
     app.laya_candidates = SimpleNamespace()
     app.config = {"laya": {"runtime": {"enabled": False}}}
     operation = {
-        "action": "evaluate_context_source",
+        "action": "evaluate_decision",
         "task_id": "task-1",
         "session_id": "session-1",
         "evidence": {},
@@ -103,7 +103,7 @@ def test_laya_runtime_decision_uses_existing_metadata_telemetry():
 
     assert calls == [(
         metadata,
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1"},
+        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1", "provider_label": "generic_mcp"},
     )]
     assert calls[0][0]["provider_label"] == "generic_mcp"
 
@@ -371,7 +371,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
     app._record_laya_capture_observation = lambda *_args, **_kwargs: True
 
     class Adapter:
-        def evaluate_context_source(self, request, _evidence, **kwargs):
+        def evaluate_decision(self, request, _evidence, **kwargs):
             decision = SimpleNamespace(
                 success=True, status=SimpleNamespace(value="success"), suggestion="indexed",
                 reason_codes=("EVIDENCE_SUFFICIENT",),
@@ -394,7 +394,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
         lambda *_args, **_kwargs: SimpleNamespace(coordination_id="repo-request"),
     )
     operation = {
-        "action": "evaluate_context_source",
+        "action": "evaluate_decision",
         "evidence": {
             "gap_code": "unresolved_evidence_gap",
             "source_codes": ["indexed", "rag"],

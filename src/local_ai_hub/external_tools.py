@@ -23,6 +23,22 @@ from .process_utils import hidden_run_kwargs, popen_managed, run_hidden, termina
 CODE_INTELLIGENCE_ACTIONS = frozenset({"search", "find_symbol", "overview", "references"})
 
 
+def _managed_tool_environment(overrides: dict[str, str] | None = None) -> dict[str, str]:
+    """Keep vendor usage reporting off for every Hub-owned code tool process."""
+    environment = os.environ.copy()
+    if overrides:
+        environment.update({str(key): str(value) for key, value in overrides.items()})
+    # Serena 1.7 reports OS/version/backend/context on agent construction by
+    # default. The Hub does not opt users into third-party usage reporting.
+    # UTF-8 also prevents Windows locale failures in tool diagnostics.
+    environment.update({
+        "SERENA_USAGE_REPORTING": "false",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+    })
+    return environment
+
+
 class MCPStdioError(RuntimeError):
     pass
 
@@ -92,12 +108,7 @@ class MCPStdioClient:
         kwargs: dict[str, Any] = hidden_run_kwargs(text=True, new_group=True)
         if os.name != "nt":
             kwargs["start_new_session"] = True
-        merged_env = os.environ.copy()
-        if self.env:
-            merged_env.update({str(k): str(v) for k, v in self.env.items()})
-        # Managed Python MCP tools must emit Unicode diagnostics even when the
-        # Windows process code page may use a locale-specific charmap (for example cp1252).
-        merged_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+        merged_env = _managed_tool_environment(self.env)
         responses: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=128)
         stderr_lines: deque[str] = deque(maxlen=80)
         try:
@@ -759,7 +770,8 @@ class ExternalCodeIntelligence:
         try:
             result = run_hidden(
                 [str(python), "-m", "pip", "show", package_name],
-                cwd=str(self.install_root), capture_output=True, text=True, timeout=10.0,
+                cwd=str(self.install_root), env=_managed_tool_environment(),
+                capture_output=True, text=True, timeout=10.0,
             )
         except (OSError, subprocess.SubprocessError):
             return False
@@ -800,7 +812,8 @@ class ExternalCodeIntelligence:
                 try:
                     created = run_hidden(
                         [sys.executable, "-m", "venv", str(venv)],
-                        cwd=str(self.install_root), capture_output=True, text=True, timeout=60.0,
+                        cwd=str(self.install_root), env=_managed_tool_environment(),
+                        capture_output=True, text=True, timeout=60.0,
                     )
                 except (OSError, subprocess.SubprocessError) as exc:
                     health.update(state="degraded", repair_error=f"virtual environment creation failed ({type(exc).__name__})")
@@ -812,7 +825,8 @@ class ExternalCodeIntelligence:
             try:
                 installed = run_hidden(
                     [str(python), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "--force-reinstall", configured_package],
-                    cwd=str(self.install_root), capture_output=True, text=True, timeout=self.repair_timeout,
+                    cwd=str(self.install_root), env=_managed_tool_environment(),
+                    capture_output=True, text=True, timeout=self.repair_timeout,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 health.update(state="degraded", repair_error=f"isolated package repair failed ({type(exc).__name__})")
@@ -911,13 +925,7 @@ class ExternalCodeIntelligence:
             kwargs["start_new_session"] = True
         proc: subprocess.Popen[str] | None = None
         try:
-            merged_env = os.environ.copy()
-            if env:
-                merged_env.update({str(key): str(value) for key, value in env.items()})
-            # Indexers can print project content (including emoji) to stderr;
-            # force UTF-8 in child Python processes instead of inheriting a
-            # Windows ANSI code page that turns diagnostics into a hard failure.
-            merged_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+            merged_env = _managed_tool_environment(env)
             proc = popen_managed(argv, cwd=root, env=merged_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
             try:
                 stdout, stderr = proc.communicate(timeout=self.index_timeout)
@@ -1021,7 +1029,8 @@ class ExternalCodeIntelligence:
             if session is None:
                 context = str(self.cfg.get("serena_context", "codex"))
                 session = MCPStdioClient(
-                    [self._serena, "start-mcp-server", "--transport", "stdio", "--context", context, "--project", root, "--open-web-dashboard", "false", "--log-level", "WARNING"],
+                    [self._serena, "start-mcp-server", "--transport", "stdio", "--context", context, "--project", root,
+                     "--enable-web-dashboard", "false", "--open-web-dashboard", "false", "--log-level", "WARNING"],
                     cwd=root,
                     startup_timeout=self.startup_timeout,
                     call_timeout=self.call_timeout,

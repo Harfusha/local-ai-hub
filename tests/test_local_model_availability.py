@@ -15,6 +15,7 @@ from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.resilience import CircuitBreakerAdmission
 from local_ai_hub.scheduler import AffinityScheduler, Job, QueueFullError, SchedulerTimeoutError
 from local_ai_hub.services import LocalAIServices
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 class _ConfiguredLlamaCpp:
@@ -624,7 +625,7 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
 
 def _scheduler_harness(*, max_queue: int = 4) -> AffinityScheduler:
     scheduler = object.__new__(AffinityScheduler)
-    scheduler.runtime = SimpleNamespace()
+    scheduler.runtime = SimpleNamespace(resource_status=fresh_gpu_resource)
     scheduler.unload_others = True
     scheduler.config = {"scheduler": {}}
     scheduler._cond = threading.Condition()

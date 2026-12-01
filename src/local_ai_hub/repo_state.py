@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 from .cache import MemoryLRUCache, stable_hash
 from .process_utils import canonical_path, canonical_root, hidden_run_kwargs
+from .project_identity import CANONICAL_PROGRESS_GIT_EXCLUSIONS, is_canonical_progress_path
 
 
 class RepoStateTracker:
@@ -39,6 +40,9 @@ class RepoStateTracker:
         self.non_git_max_files = int(cfg.get("non_git_max_files", config.get("search", {}).get("max_files", 8000)))
         self.degraded_max_files = max(128, int(cfg.get("degraded_fingerprint_max_files", 2048)))
         self.non_git_ignore_dirs = set(config.get("rag", {}).get("ignore_dirs", [".git", "node_modules", "vendor", "dist", "build", "bin", "obj", ".cache", ".venv", "tool-envs", "site-packages"]))
+        # Search can omit all Hub metadata. Source fingerprints must retain the
+        # project manifest and exclude only the canonical progress subtrees.
+        self.non_git_ignore_dirs.discard(".local-ai-hub")
         self.cache = MemoryLRUCache(int(cfg.get("fingerprint_l1_entries", 128)), self.ttl)
         self._lock = threading.RLock()
         self._flight_lock = threading.Lock()
@@ -95,7 +99,12 @@ class RepoStateTracker:
             raise error
         try:
             for dirpath, dirnames, filenames in os.walk(path, onerror=raise_walk_error):
-                dirnames[:] = sorted(d for d in dirnames if d not in self.non_git_ignore_dirs)
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d not in self.non_git_ignore_dirs
+                    and not is_canonical_progress_path((Path(dirpath) / d).relative_to(root).as_posix())
+                    and (Path(dirpath) / d).relative_to(root).as_posix() != ".local-ai-hub/local"
+                )
                 for name in sorted(filenames):
                     child = Path(dirpath) / name
                     try:
@@ -221,7 +230,12 @@ class RepoStateTracker:
             raise error
         try:
             for dirpath, dirnames, filenames in os.walk(root_path, onerror=raise_walk_error):
-                dirnames[:] = sorted(d for d in dirnames if d not in self.non_git_ignore_dirs)
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d not in self.non_git_ignore_dirs
+                    and not is_canonical_progress_path((Path(dirpath) / d).relative_to(root_path).as_posix())
+                    and (Path(dirpath) / d).relative_to(root_path).as_posix() != ".local-ai-hub/local"
+                )
                 for name in sorted(filenames):
                     path = Path(dirpath) / name
                     try:
@@ -297,7 +311,10 @@ class RepoStateTracker:
                     return dict(cached)
             try:
                 status_proc = self._run_git(
-                    root_path, "status", "--porcelain=v2", "-z", "--untracked-files=normal", "--branch",
+                    # Explicit files keep an untracked manifest's identity stable
+                    # when sibling progress files are added to the Git index.
+                    root_path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--branch",
+                    "--", ".", *CANONICAL_PROGRESS_GIT_EXCLUSIONS,
                     timeout=self.git_status_timeout,
                 )
             except subprocess.TimeoutExpired:

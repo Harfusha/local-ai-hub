@@ -170,6 +170,8 @@ use `plan_reconcile_steering` with current plan/spec revisions and a stable
 steering identity. Reload after a revision conflict; never overwrite a concurrent
 edit or directly patch canonical plan storage.
 
+Canonical Git task records and reviewed handoffs preserve typed graphs and declared inventories. A clean rebuild starts without local receipts. Server-checked repository and change inventories must be compiled again in the destination checkout. A historical handoff without a graph remains readable and must be converted before it can create a task.
+
 An explicit operator receipt waiver records unverified completion only where
 that action's contract permits it. It cannot bypass unresolved checkpoint
 blockers, scope drift, blocking problems, required critic or knowledge checks.
@@ -179,7 +181,7 @@ blockers, scope drift, blocking problems, required critic or knowledge checks.
 Use returned task/session context and current revisions. For session-bound tasks,
 claim the existing session with a stable client-instance identity and retain the
 returned attempt fence. Read `task_get` before checkpointing and supply its
-current checkpoint revision plus the latest fence required by that action.
+current checkpoint revision plus the latest fence required by that action. Use the returned `binding_revision` as `expected_binding_revision` and preserve the request’s stable idempotency key when the action requires these fields.
 Do not reuse expired fences, invent bindings or treat a rejected mutation as a
 successful checkpoint. The [agent integration guide](MCP_AND_AGENTS.md) gives the
 provider workflow.

@@ -95,6 +95,8 @@ The desktop's service-log catalog covers Hub-managed logs and the configured age
 
 Laya training candidate text is excluded from the regular export. Its explicit snapshot export requires the matching repository/task/session provenance and verified train split. Archive limits are declared in configuration; temporary disk space is required. See [Configuration](CONFIGURATION.md#diagnostics-support-archive).
 
+With `telemetry.mode="off"`, operator actions remain available without telemetry audit receipts. With the sink enabled, a rejected authorization audit stops the action. A rejected result audit reports an unknown outcome because the action may already have completed. Re-enabling telemetry cannot reconstruct events during the opt-out.
+
 ## Latency, overload and derived-state failures
 
 Inspect service and queue timings before changing deadlines. `server.max_concurrent_requests` bounds HTTP admission; overloaded calls report retryable unavailability. Model wait/preparation deadlines, repository Git budgets and SQLite busy/retry limits are separate. Back off after retryable failures rather than duplicating active requests.

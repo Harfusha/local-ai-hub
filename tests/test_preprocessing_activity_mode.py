@@ -99,7 +99,7 @@ def test_scheduler_skips_project_already_owned_by_another_worker(tmp_path):
     from local_ai_hub.preprocess import ProjectPreprocessor
 
     db = tmp_path / "projects.sqlite"
-    def connect():
+    def connect(*, read_only=False):
         con = sqlite3.connect(db)
         con.row_factory = sqlite3.Row
         return con
@@ -117,6 +117,7 @@ def test_scheduler_skips_project_already_owned_by_another_worker(tmp_path):
     processor._connect = connect
     processor._db_lock = threading.RLock()
     processor._sqlite_write_retries = 1
+    processor._sqlite_busy_seconds = 1.0
     processor._step_locks_guard = threading.Lock()
     processor._step_locks = {}
     processor.max_preprocessing_projects = 2

@@ -23,6 +23,24 @@ from local_ai_hub.agent_verification import VerificationReceipt, VerificationSto
 from local_ai_hub.sqlite_support import DurableSchemaMismatchError
 
 
+def _execution_root(parent: Path) -> Path:
+    root = parent / "repo"
+    control = root / ".local-ai-hub"
+    control.mkdir(parents=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, timeout=15)
+    return root
+
+
 @pytest.fixture
 def compiler(tmp_path: Path) -> ContextCompiler:
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
@@ -244,7 +262,12 @@ def test_agent_task_handoff_resumes_after_restart_with_fresh_git_snapshot(tmp_pa
     task_store = TaskStore(state_store)
     task_id = "gci-restart-task"
     task_store.create(
-        GoalContract(goal="Review Git changes", acceptance_criteria=("review changed paths",)),
+        GoalContract(
+            goal="Review Git changes", acceptance_criteria=("review changed paths",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "review changed paths": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id=task_id), task_id=task_id,
     )
 
@@ -1477,6 +1500,7 @@ def test_verified_execution_context_adds_bounded_related_retrieval(tmp_path: Pat
     from types import SimpleNamespace
     from local_ai_hub import execution_source_context
 
+    root = _execution_root(tmp_path)
     state = AgentStateStore(tmp_path / "state.sqlite3")
     tasks = TaskStore(state)
     verifier = VerificationStore(state, task_store=tasks)
@@ -1489,7 +1513,7 @@ def test_verified_execution_context_adds_bounded_related_retrieval(tmp_path: Pat
             }},
         ),
         ScopeContext(task_id="related-context"), task_id="related-context",
-        repo_root=str(tmp_path),
+        repo_root=str(root),
     )
     monkeypatch.setattr(verifier, "completion", lambda *_args, **_kwargs: SimpleNamespace(
         execution={"scope_check": {"complete": True}, "next_obligation": {
@@ -1513,7 +1537,7 @@ def test_verified_execution_context_adds_bounded_related_retrieval(tmp_path: Pat
     )
 
     context = compiler.compile(ContextRequest(
-        task_id=task.task_id, root=str(tmp_path), include_kinds=("execution_source",),
+        task_id=task.task_id, root=str(root), include_kinds=("execution_source",),
         token_budget=2000,
     ))
 
@@ -1534,6 +1558,7 @@ def test_verified_execution_context_surfaces_unavailable_related_retrieval(tmp_p
     from types import SimpleNamespace
     from local_ai_hub import execution_source_context
 
+    root = _execution_root(tmp_path)
     state = AgentStateStore(tmp_path / "state.sqlite3")
     tasks = TaskStore(state)
     verifier = VerificationStore(state, task_store=tasks)
@@ -1546,7 +1571,7 @@ def test_verified_execution_context_surfaces_unavailable_related_retrieval(tmp_p
             }},
         ),
         ScopeContext(task_id="related-context-unavailable"),
-        task_id="related-context-unavailable", repo_root=str(tmp_path),
+        task_id="related-context-unavailable", repo_root=str(root),
     )
     monkeypatch.setattr(verifier, "completion", lambda *_args, **_kwargs: SimpleNamespace(
         execution={"scope_check": {"complete": True}, "next_obligation": {
@@ -1566,7 +1591,7 @@ def test_verified_execution_context_surfaces_unavailable_related_retrieval(tmp_p
     )
 
     context = compiler.compile(ContextRequest(
-        task_id=task.task_id, root=str(tmp_path), include_kinds=("execution_source",),
+        task_id=task.task_id, root=str(root), include_kinds=("execution_source",),
         token_budget=2000,
     ))
 

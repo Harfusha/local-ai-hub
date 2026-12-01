@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import threading
 import pytest
 
@@ -140,7 +142,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
     try:
         submitted = call({"action": "submit", "root": str(root), "task": "change file",
             "mode": "bounded", "acceptance_criteria": ["test passes"], "allowed_paths": ["test_sample.py" if scenario == "denied" else "a.txt"],
-            "approved_commands": ["python -m pytest -q test_sample.py"],
+            "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])],
             "permissions": {"edit": True, "tests": True, "build": True},
             "budget": {"max_steps": 8, "max_seconds": 90, "max_llm_calls": 8},
             "keep_failed_workspace": scenario == "handoff_keep"})
@@ -153,7 +155,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         report = json.loads(app.artifacts.get(handoff["artifact_id"], max_chars=30000)["text"])
         if scenario not in {"denied", "handoff_storage_none", "handoff_storage_error", "handoff_keep"}:
             assert handoff["requires_primary_review"] is True
-            assert report["validation"][0]["command"] == "python -m pytest -q test_sample.py"
+            assert report["validation"][0]["command"] == subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])
             assert report["validation"][0]["exit_code"] == 0
         elif scenario == "denied":
             assert report["validation"] == []
@@ -374,7 +376,7 @@ def test_documented_i1_fixture_runs_approved_pytest_through_broker(tmp_path, mon
         submitted = app.work_orchestrator.submit({
             "root": str(root), "task": "Fix clamp for inclusive bounds; add meaningful boundary tests. Preserve its public signature.",
             "mode": "bounded", "acceptance_criteria": ["Clamp handles both bounds and inverted bounds", "Meaningful boundary tests pass"],
-            "allowed_paths": list(originals), "approved_commands": ["python -m pytest -q tests/test_clamp.py"],
+            "allowed_paths": list(originals), "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "tests/test_clamp.py"])],
             "permissions": {"read": True, "edit": True, "tests": True, "build": True, "network": False,
                             "git_commit": False, "create": False, "delete": False},
             "budget": {"max_steps": 8, "max_seconds": 300},
@@ -387,7 +389,7 @@ def test_documented_i1_fixture_runs_approved_pytest_through_broker(tmp_path, mon
         edit = next(step for step in report["steps"] if step["kind"] == "edit")
         assert edit["model_observations"] == [{"reported_model": "synthetic:9b",
                 "requested_model": "synthetic:9b", "fallback_used": False, "identity_verified": False}]
-        assert report["validation"][0]["command"] == "python -m pytest -q tests/test_clamp.py"
+        assert report["validation"][0]["command"] == subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "tests/test_clamp.py"])
         assert report["validation"][0]["exit_code"] == 0
         assert all((root / name).read_text(encoding="utf-8") == updated[name] for name in updated)
     finally:
@@ -408,9 +410,19 @@ def test_bounded_i2_patch_runs_in_real_browser(tmp_path, monkeypatch):
     candidates = [shutil.which("chromium"), shutil.which("google-chrome"),
                   r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                   r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
-    browser = next((p for p in candidates if p and Path(p).is_file()), None)
+    browser = None
+    for candidate in candidates:
+        if not candidate or not Path(candidate).is_file():
+            continue
+        try:
+            probe = run_hidden([candidate, "--version"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 0:
+            browser = candidate
+            break
     if not browser:
-        pytest.skip("A Chromium-compatible browser is required for this UI integration test")
+        pytest.skip("A runnable Chromium-compatible browser is required for this UI integration test")
 
     root = tmp_path / "fixture"
     prepare_fixture(root, "I2")
@@ -502,7 +514,7 @@ def test_bounded_i2_patch_runs_in_real_browser(tmp_path, monkeypatch):
                     "criteria": [{"criterion": "toggle works", "passed": True}], "risks": []})})
             submitted = app.work_orchestrator.submit({"root": str(root), "task": "Fix the details toggle and aria-expanded",
                 "mode": "bounded", "acceptance_criteria": ["toggle works"], "allowed_paths": ["index.html"],
-                "approved_commands": ["python -m pytest -q tests/test_ui.py"],
+                "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "tests/test_ui.py"])],
                 "permissions": {"edit": True, "tests": True, "build": True},
                 "budget": {"max_steps": 8, "max_seconds": 90}})
             assert submitted["success"] is True, submitted

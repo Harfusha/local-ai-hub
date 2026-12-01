@@ -11,7 +11,8 @@ from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore, _task_scope_root
 from local_ai_hub import http_server
-import subprocess, uuid
+import subprocess
+import uuid
 from local_ai_hub.project_identity import repository_snapshot_id, worktree_scope_id
 from local_ai_hub.repo_agent_state import ensure_agent_os_layout
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore

@@ -106,9 +106,13 @@ class CommandCacheMixin:
         project_env_fingerprint: str = "",
         argv_fingerprint: str = "",
         cache_context: str = "",
+        force_fingerprint: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         fingerprint_started = time.perf_counter()
-        state = self.repo_state.fingerprint(cwd)
+        state = (
+            self.repo_state.fingerprint(cwd, force=True)
+            if force_fingerprint else self.repo_state.fingerprint(cwd)
+        )
         if phase_timings_ms is not None:
             phase_timings_ms["repository_fingerprint_ms"] = round((time.perf_counter() - fingerprint_started) * 1000, 3)
         env_keys = self.config.get("commands", {}).get("environment_keys", ["CI", "NODE_ENV", "APP_ENV", "PYTHONPATH"])

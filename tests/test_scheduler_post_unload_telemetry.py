@@ -217,7 +217,7 @@ def test_post_unload_rejects_stale_or_unknown_sample_age(telemetry, expected_rea
     assert result["vram_admission_phase"] == "post_unload"
 
 
-def test_normal_admission_rejects_unavailable_stale_vram_capacity():
+def test_normal_admission_rejects_unavailable_capacity_even_with_retained_stale_numbers():
     class Balancer:
         def status(self, force=False):
             return {
@@ -237,7 +237,7 @@ def test_normal_admission_rejects_unavailable_stale_vram_capacity():
     )
 
     assert result["state"] == "rejected"
-    assert result["reason"] == "vram_telemetry_stale"
+    assert result["reason"] == "vram_telemetry_unavailable"
     assert result["vram_admission"] == "unknown"
     assert "vram_available_bytes" not in result
 

@@ -797,7 +797,7 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
         status, adaptive = post({"root": str(tmp_path), "query": "route repair", "mode": "adaptive", "max_tokens": 512})
         assert status == 200
         assert hybrid_calls[-1]["quality_first"] is True
-        assert "retrieval" not in adaptive
+        assert adaptive["retrieval"]["backend_states"]["deterministic"] == "used"
         assert adaptive["warnings"] == route_warnings
         assert hybrid_budgets[-1] == 512
 

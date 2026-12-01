@@ -191,6 +191,12 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     budget = value.get("response_budget")
     if isinstance(budget, dict) and budget.get("truncated") is True and value.get("truncated") is not True:
         value = {**value, "truncated": True}
+    recovery_metadata = (
+        value.get("outcome_unknown") is True
+        or value.get("error_code") == "response_budget_too_small"
+        or (isinstance(budget, dict) and budget.get("rejected") is True)
+        or bool(value.get("task_context_artifact_id"))
+    )
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
@@ -203,7 +209,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 }
                 if item.get("unit") == "estimated_tokens" and len(safe_budget) == 2:
                     projected[key] = {**safe_budget, "unit": "estimated_tokens"}
-            elif "response_budget" not in requested_extra:
+            elif "response_budget" not in requested_extra and not recovery_metadata:
                 continue
             elif isinstance(item, dict):
                 safe_budget = {
@@ -229,11 +235,6 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
             continue
-        if not enabled and key == "response_budget" and isinstance(item, dict):
-            if (item.get("rejected") is not True and not value.get("task_context_artifact_id")
-                    and value.get("success") is True and set(value) <= {"success", "response_budget"}):
-                continue
-            item = {name: detail for name, detail in item.items() if name != "original_tokens"}
         if not enabled and key == "routing":
             if "routing" not in requested_extra or not isinstance(item, dict):
                 continue
@@ -260,7 +261,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"})
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-            if key == "request_id" and (value.get("outcome_unknown") is True or key in requested_extra):
+            if key == "request_id" and (recovery_metadata or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:
                 pass
@@ -281,8 +282,6 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 pass
             else:
                 continue
-        if not enabled and key == "response_budget" and isinstance(item, dict):
-            item = {name: field for name, field in item.items() if name != "original_tokens"}
         if not enabled and key in {"bypass_reason", "quality_warning"} and item is None:
             continue
         if not enabled and key in {"skipped_files", "skipped_directories", "parse_error_count", "read_error_count", "syntax_error_count"} and (item == 0 or not item):

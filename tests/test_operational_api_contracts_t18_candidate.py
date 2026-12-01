@@ -26,6 +26,16 @@ _EVENT_TEST_ROOT = str(Path(__file__).resolve().parents[1])
 _EVENT_TEST_SESSION_ID = "event-session-t18-test"
 
 
+@pytest.fixture(autouse=True)
+def isolated_event_repository(request, tmp_path, monkeypatch):
+    if request.node.name.startswith("test_agent_event"):
+        from tests.agent_fixture_support import bootstrap_project
+        import sys
+        root = tmp_path / "event-repository"
+        bootstrap_project(root)
+        monkeypatch.setattr(sys.modules[__name__], "_EVENT_TEST_ROOT", str(root))
+
+
 def _event_task_scope():
     scope = TaskScopeSnapshot.capture(_EVENT_TEST_ROOT)
     return {
@@ -62,8 +72,8 @@ def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
         SimpleNamespace(
             agent_state=agent_state,
             agent_tasks=SimpleNamespace(
-                get=lambda task_id, *, repo_root: (
-                    agent_tasks.get(task_id) if repo_root == _EVENT_TEST_ROOT else None
+                get=lambda task_id, *, repo_root=None: (
+                    agent_tasks.get(task_id) if repo_root in (None, _EVENT_TEST_ROOT) else None
                 )
             ),
             config=config,
@@ -98,12 +108,15 @@ def test_agent_event_list_rejects_task_from_other_scope_before_read(monkeypatch,
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
 
     handler.do_GET()
 
+    if scope_field == "snapshot_id":
+        assert responses[0][0] == 409
+        assert responses[0][1]["error_code"] == "task_snapshot_conflict"
+        return
     assert responses == [(404, {
         "success": False,
         "error": "task not found",
@@ -279,7 +292,6 @@ def test_agent_event_list_route_returns_canonical_page_and_retention_gaps(monkey
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
 
@@ -312,7 +324,6 @@ def test_agent_event_list_route_fails_closed_without_usable_event_page(monkeypat
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
 
@@ -341,7 +352,6 @@ def test_agent_event_list_route_preserves_canonical_gap_ranges(monkeypatch):
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
 
@@ -390,7 +400,6 @@ def test_agent_event_sse_uses_numeric_last_event_id_with_explicit_stream_filter(
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     handler.wfile = io.BytesIO()
     handler.send_response = lambda status: None
     handler.send_header = lambda name, value: None
@@ -413,7 +422,6 @@ def test_agent_event_sse_route_forwards_saved_cursor_query(monkeypatch):
     handler.headers = {}
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     calls = []
     handler._stream_agent_events = lambda **kwargs: calls.append(kwargs)
 
@@ -479,7 +487,6 @@ def test_agent_event_sse_prefers_header_and_pages_replay_with_gap_metadata(monke
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     handler.wfile = io.BytesIO()
     handler.send_response = lambda status: None
     handler.send_header = lambda name, value: None
@@ -865,7 +872,6 @@ def test_agent_event_list_route_preserves_provider_page_failure(monkeypatch):
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
 
@@ -1014,8 +1020,6 @@ def test_debug_trace_list_retryable_store_failure_returns_503(monkeypatch):
     handler.command = "GET"
     handler._begin_trace = lambda path: None
     handler._require_authorized = lambda: True
-    handler._authorization_succeeded = True
-    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
     handler._reconcile_debug_trace = lambda item: item
     responses = []
     handler._send = lambda status, data: responses.append((status, data))
@@ -1453,9 +1457,7 @@ def test_resolve_all_errors_propagates_retryable_store_deadlines(tmp_path):
             return {"success": False, "degraded": True, "retryable": True}
 
     class TimedOutIncidents:
-        def resolve_all(self, *, verified_fix, root_cause, timeout_seconds):
-            assert verified_fix == "Resolved by operator"
-            assert root_cause == "Operator manual resolve"
+        def resolve_all(self, *, timeout_seconds):
             assert 0 < timeout_seconds <= 0.05 + 1e-9
             raise TimeoutError("incident resolution time budget exceeded")
 
@@ -1485,7 +1487,7 @@ def test_resolve_all_errors_shares_one_deadline_across_stores(tmp_path, monkeypa
             return {"success": True}
 
     class Incidents:
-        def resolve_all(self, *, verified_fix, root_cause, timeout_seconds):
+        def resolve_all(self, *, timeout_seconds):
             captured["incidents"] = timeout_seconds
             return 0
 
@@ -1502,81 +1504,58 @@ def test_resolve_all_errors_shares_one_deadline_across_stores(tmp_path, monkeypa
     assert result["success"] is True
 
 
-def test_admin_action_policy_rejects_wrong_method_and_audits_metadata_only(monkeypatch):
-    handler = object.__new__(http_server.Handler)
-    handler.command = "GET"
-    handler.path = "/api/maintenance/optimize_db"
-    handler._authorization_succeeded = True
-    sent = []
-    handler._send = lambda status, body, **kwargs: sent.append((status, body, kwargs.get("headers", {})))
-
-    assert handler._authorize_admin_action("maintenance.optimize_db") is False
-    assert sent[0][0] == 405
-    assert sent[0][2] == {"Allow": "POST"}
-
+def test_admin_authorization_and_result_audit_contains_only_route_metadata(monkeypatch):
     audits = []
+
     def record_system(action, **event):
         audits.append((action, event))
         return True
 
-    telemetry = SimpleNamespace(record_system=record_system)
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(telemetry=telemetry))
-    handler._admin_operation = "maintenance.optimize_db"
-    handler._request_started = time.perf_counter() - 0.01
-    assert handler._audit_admin_action(200, {"prompt": "secret", "source_text": "private", "path": "C:\\private\\repo"}) is True
-
-    assert audits[0][0] == "admin.maintenance.optimize_db"
-    assert "prompt" not in audits[0][1]
-    assert "source_text" not in audits[0][1]
-    assert "path" not in audits[0][1]
-
-
-def test_admin_audit_queue_rejection_is_visible_in_response(monkeypatch):
-    import io
-    import json
-
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"security": {}}, telemetry=SimpleNamespace(record_system=record_system),
+    ))
     handler = object.__new__(http_server.Handler)
-    handler._admin_operation = "maintenance.optimize_db"
-    handler._admin_audited = False
-    handler._request_started = time.perf_counter()
-    handler._telemetry_finished = True
-    handler._debug_trace_finished = True
-    handler._journal_request_id = None
-    handler.wfile = io.BytesIO()
-    handler.send_response = lambda status: None
-    handler.send_header = lambda name, value: None
-    handler.end_headers = lambda: None
-    handler._common_headers = lambda: None
-    handler._finish_debug_trace = lambda *args, **kwargs: None
-    handler._close_trace_context = lambda: None
-    telemetry = SimpleNamespace(record_system=lambda action, **event: False)
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(telemetry=telemetry))
+    handler.command = "POST"
+    handler.path = "/api/maintenance/optimize_db?prompt=secret&source_text=private&path=private-repo"
+    handler.headers = {}
+    handler.client_address = ("127.0.0.1", 23456)
+    handler.server = None
+    handler._send = lambda *_args, **_kwargs: pytest.fail("authorized request was rejected")
 
-    handler._send(200, {"success": True, "changed": True})
-    response = json.loads(handler.wfile.getvalue())
+    assert handler._require_authorized() is True
+    assert handler._audit_admin_result(200) is True
 
-    assert response["success"] is True
-    assert response["audit_accepted"] is False
-    assert "may have completed" in response["warning"]
-    assert handler._admin_audited is False
+    metadata = {
+        "success": True, "component": "http_admin", "operation": "maintenance",
+        "route": "/api/maintenance/optimize_db", "stage": "maintenance",
+    }
+    assert audits == [
+        ("admin.authorization", metadata),
+        ("admin.action.result", {**metadata, "status_code": 200}),
+    ]
 
 
-def test_admin_wrong_method_sends_allow_header_over_http(monkeypatch):
+@pytest.mark.parametrize("operation", ["optimize_db", "purge_cache", "resolve_errors"])
+def test_admin_wrong_method_sends_allow_header_over_http(monkeypatch, tmp_path, operation):
     import http.client
     import threading
+    from local_ai_hub.operational_mode import set_operational_mode
 
-    class AdminGuardHandler(http_server.Handler):
-        def do_GET(self):
-            self._authorization_succeeded = True
-            self._authorize_admin_action("maintenance.optimize_db")
+    class AdminHandler(http_server.Handler):
+        def _begin_trace(self, path):
+            self._telemetry_finished = True
 
-    monkeypatch.setattr(http_server, "APP", None)
-    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), AdminGuardHandler)
+    set_operational_mode(tmp_path, "active")
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"server": {"state_dir": str(tmp_path)}, "security": {}},
+        telemetry=SimpleNamespace(record_system=lambda *_args, **_kwargs: True),
+    ))
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), AdminHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     connection = http.client.HTTPConnection(*server.server_address, timeout=2)
     try:
-        connection.request("GET", "/api/maintenance/optimize_db")
+        connection.request("GET", f"/api/maintenance/{operation}")
         response = connection.getresponse()
         body = json.loads(response.read())
 
@@ -1603,7 +1582,6 @@ def test_retryable_error_resolution_returns_503_over_http(monkeypatch, tmp_path)
             self._telemetry_finished = True
 
         def _require_authorized(self):
-            self._authorization_succeeded = True
             return True
 
     app = SimpleNamespace(
@@ -1636,35 +1614,45 @@ def test_retryable_error_resolution_returns_503_over_http(monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize(
-    ("operation", "method", "path", "payload"),
+    ("operation", "method", "path"),
     [
-        ("db.query", "GET", "/api/db/query", {}),
-        ("debug_traces.list", "GET", "/api/debug-traces", {}),
-        ("debug_traces.detail", "GET", "/api/debug-traces/trace-1", {}),
-        ("config.read", "GET", "/api/config", {}),
-        ("config.update", "POST", "/api/config/update", {"action": "update"}),
-        ("config.reset", "POST", "/api/config/update", {"action": "reset"}),
-        ("maintenance.optimize_db", "POST", "/api/maintenance/optimize_db", {}),
-        ("maintenance.purge_cache", "POST", "/api/maintenance/purge_cache", {}),
-        ("maintenance.resolve_errors", "POST", "/api/maintenance/resolve_errors", {}),
-        ("models.list", "GET", "/api/models/manage", {}),
-        ("models.list", "POST", "/api/models/manage", {"action": "list"}),
-        ("models.pull", "POST", "/api/models/manage", {"action": "pull"}),
-        ("models.delete", "POST", "/api/models/manage", {"action": "delete"}),
-        ("bundle.import", "POST", "/api/bundle/import", {}),
+        ("db.query", "GET", "/api/db/query"),
+        ("db.query", "POST", "/api/db/query"),
+        ("trace.read", "GET", "/api/debug-traces"),
+        ("trace.read", "GET", "/api/debug-traces/trace-1"),
+        ("trace.manage", "POST", "/api/debug-traces/purge"),
+        ("config.read", "GET", "/api/config"),
+        ("config.write", "POST", "/api/config/update"),
+        ("config.write", "POST", "/api/project/config"),
+        ("maintenance", "POST", "/api/maintenance/optimize_db"),
+        ("maintenance", "POST", "/api/maintenance/purge_cache"),
+        ("maintenance", "POST", "/api/maintenance/resolve_errors"),
+        ("model.manage", "GET", "/api/models/manage"),
+        ("model.manage", "POST", "/api/models/manage"),
+        ("bundle.import", "POST", "/api/bundle/import"),
     ],
 )
-def test_admin_action_policy_covers_each_t18_operation(operation, method, path, payload):
+def test_authorization_classifies_and_audits_each_t18_admin_route(monkeypatch, operation, method, path):
+    audits = []
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"security": {}},
+        telemetry=SimpleNamespace(record_system=lambda action, **event: audits.append((action, event)) or True),
+    ))
     handler = object.__new__(http_server.Handler)
     handler.command = method
     handler.path = path
-    handler._authorization_succeeded = True
-    handler._admin_payload = payload
+    handler.headers = {}
+    handler.client_address = ("127.0.0.1", 23456)
+    handler.server = None
     sent = []
     handler._send = lambda status, body, **kwargs: sent.append((status, body))
 
-    assert handler._authorize_admin_action(operation) is True
-    assert handler._admin_operation == operation
+    assert handler._require_authorized() is True
+    assert handler._admin_action == operation
+    assert audits == [("admin.authorization", {
+        "success": True, "component": "http_admin", "operation": operation,
+        "route": path, "stage": operation,
+    })]
     assert sent == []
 
 

@@ -34,6 +34,10 @@ def test_endpoint_stats_api_lifecycle(tmp_path: Path):
     assert items["/api/search"]["calls"] == 2
     assert items["/api/search"]["success_rate"] == 100.0
     assert items["local_ai_repo:context"]["calls"] == 1
+    compact = _compact_endpoint_stats(global_res)
+    compact_items = {(item["type"], item["name"]): item for item in compact["items"]}
+    assert compact_items[("http", "/api/search")]["calls"] == 2
+    assert compact_items[("mcp", "local_ai_repo:context")]["calls"] == 1
 
     # Project-specific stats
     proj1_res = store.get_stats(root=root1)
@@ -84,7 +88,7 @@ def test_compact_endpoint_stats_preserves_all_issue_dimensions():
             "p95_ms": 25.0,
             "status": "active",
         }, {
-            "type": "http",
+            "type": "endpoint",
             "name": "/api/invalid-last-used",
             "calls": 1,
             "last_used": float("nan"),
@@ -99,7 +103,7 @@ def test_compact_endpoint_stats_preserves_all_issue_dimensions():
     assert response["histogram_top_bucket_open_ended"] is True
     assert response["last_used_unit"] == "unix_seconds"
     assert response["items"][0]["last_used"] == 1794537000.0
-    assert response["items"][1]["type"] == "endpoint"
+    assert response["items"][1]["type"] == "http"
     assert response["items"][1]["name"] == "/api/telemetry/endpoint-stats"
     assert response["items"][1]["p95_ms"] == 25.0
     assert "last_used" not in response["items"][2]

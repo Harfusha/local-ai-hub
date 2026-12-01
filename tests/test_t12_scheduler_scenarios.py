@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from local_ai_hub.scheduler import AffinityScheduler
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 SCENARIOS = ("scheduler", "batch", "deadline", "overload", "cancel", "fallback")
@@ -638,7 +639,7 @@ def test_t12_scheduler_close_signals_running_job_cancellation() -> None:
 
     class Runtime:
         def resource_status(self) -> dict[str, Any]:
-            return {"pressure_level": "nominal", "context_budget_factor": 1.0}
+            return fresh_gpu_resource()
 
         def loaded_model_details(self) -> list[dict[str, Any]]:
             return [{"name": "fast", "context_length": 131072}]
@@ -705,7 +706,7 @@ def test_t12_preempt_hook_obeys_caller_deadline_before_dispatch() -> None:
 
     class Runtime:
         def resource_status(self) -> dict[str, Any]:
-            return {"pressure_level": "nominal", "context_budget_factor": 1.0}
+            return fresh_gpu_resource()
 
         def loaded_model_details(self) -> list[dict[str, Any]]:
             return [{"name": "fast", "context_length": 131072}]
@@ -765,7 +766,7 @@ def test_t12_active_cancel_keeps_worker_admission_until_child_exits() -> None:
             self.prepared: list[str] = []
 
         def resource_status(self) -> dict[str, Any]:
-            return {"pressure_level": "nominal", "context_budget_factor": 1.0}
+            return fresh_gpu_resource()
 
         def loaded_model_details(self) -> list[dict[str, Any]]:
             return [{"name": "fast", "context_length": 131072}]

@@ -7,6 +7,7 @@ import pytest
 
 from local_ai_hub.scheduler import AffinityScheduler, Job
 from local_ai_hub.semantic_cache import SemanticGenerationCache
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 class _StubEmbeddings:
@@ -36,6 +37,7 @@ def test_scheduler_init_and_submit_edge_cases():
         },
     }
     runtime = SimpleNamespace(
+        resource_status=fresh_gpu_resource,
         loaded_model_details=lambda: [],
         prepare_model=lambda *args, **kwargs: [],
     )

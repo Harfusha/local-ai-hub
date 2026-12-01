@@ -25,7 +25,7 @@ def temp_dir(tmp_path: Path):
 
 
 class _RepoState:
-    def fingerprint(self, _cwd):
+    def fingerprint(self, _cwd, force=False):
         return {"fingerprint": "test-fingerprint"}
 
 

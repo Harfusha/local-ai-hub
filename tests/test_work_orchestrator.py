@@ -262,7 +262,7 @@ def owned_verification_context(
     *, acceptance_criteria=("work order verified",), evidence_types=None,
     verified_execution=None,
 ):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     coordination_id = resolve_project_context(str(root), tmp_path / "project-state").coordination_id
     declared_types = evidence_types or {}
@@ -297,15 +297,19 @@ def owned_verification_context(
 
 
 def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Path):
+    from local_ai_hub.execution_inventory import repository_resources
+
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     artifacts = FakeArtifacts()
     criterion = "review: a.txt"
+    resources = repository_resources(str(root))
+    criteria = tuple(f"review: {path}" for path in resources)
     verification_store = owned_verification_context(
         tmp_path, root, artifacts, "scoped-source-review",
-        acceptance_criteria=(criterion,), evidence_types={criterion: "source_review"},
+        acceptance_criteria=criteria, evidence_types={item: "source_review" for item in criteria},
         verified_execution={"inventory": {
-            "scope": "repository", "resources": ["a.txt"],
+            "scope": "repository", "resources": resources,
             "checks": [{"name": "review"}],
         }},
     )
@@ -348,7 +352,10 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
         proof = json.loads(artifacts.data[source_receipts[0]["evidence_id"]]["text"])
         assert proof["criteria"] == [criterion]
         assert proof["criterion_input_sha256"] == {
-            criterion: {"a.txt": hashlib.sha256((root / "a.txt").read_bytes()).hexdigest()},
+            criterion: {
+                path: hashlib.sha256((root / path).read_bytes()).hexdigest()
+                for path in (".gitignore", "a.txt")
+            },
         }
     finally:
         wo.close()

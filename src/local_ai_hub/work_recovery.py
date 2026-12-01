@@ -433,7 +433,9 @@ class WorkRecoveryMixin:
                 root = str(Path(str(row["root"])).resolve(strict=False))
                 state_data = getattr(getattr(task, "checkpoint", None), "state_data", None)
                 marker = state_data.get("_pending_fenced_work") if isinstance(state_data, dict) else None
-                if task is None or not _task_matches_scope(task, root, task_id):
+                if task is None or not _task_matches_scope(
+                    task, root, task_id, require_current_snapshot=False,
+                ):
                     continue
                 marker_absent = isinstance(state_data, dict) and "_pending_fenced_work" not in state_data
                 if marker_absent:

@@ -34,6 +34,13 @@ from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckp
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
+def _verified_contract(**fields) -> GoalContract:
+    criteria = fields["acceptance_criteria"]
+    return GoalContract(**fields, slo_profile={"verified_execution": {
+        "version": 1, "units": {criterion: {"evidence_type": "test"} for criterion in criteria},
+    }})
+
+
 def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
@@ -156,7 +163,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         assert con.execute(
             "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?",
             (str(root),),
-        ).fetchone() == (original_generation,)
+        ).fetchone() is None  # failed rebuild must not retain a success marker
     updated = ensure_agent_state_projection_current(root, state_dir)
     assert updated["success"] and updated["rebuilt"]["tasks"] == 1
     m_rec["payload"]["key"] = "git_first_principle_updated"
@@ -200,7 +207,7 @@ def test_update_migrates_old_projection_ownership_before_runtime_rebuild(tmp_pat
     }), encoding="utf-8")
     ensure_agent_os_layout(root)
     task_id = "task-update-projection-cutover"
-    contract = GoalContract(
+    contract = _verified_contract(
         goal="Resume old project task",
         acceptance_criteria=["Legacy ownership metadata is imported once during update"],
     )
@@ -737,7 +744,7 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
 
     store = TaskStore(AgentStateStore(tmp_path / "state" / "agent_state.sqlite"))
     runtime_task = store.create(
-        GoalContract(goal="Branch-bound runtime work", acceptance_criteria=["Work remains scoped to the selected branch"]),
+        _verified_contract(goal="Branch-bound runtime work", acceptance_criteria=["Work remains scoped to the selected branch"]),
         ScopeContext(task_id="task-runtime-branch-snapshot"),
         task_id="task-runtime-branch-snapshot",
         repo_root=str(repo),
@@ -788,7 +795,7 @@ def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkey
 
     store = TaskStore(AgentStateStore(tmp_path / "state" / "agent_state.sqlite"))
     task = store.create(
-        GoalContract(goal="Change branch safely", acceptance_criteria=["old work cannot write to new HEAD"]),
+        _verified_contract(goal="Change branch safely", acceptance_criteria=["old work cannot write to new HEAD"]),
         ScopeContext(task_id="task-head-fence"), task_id="task-head-fence", repo_root=str(repo),
     )
     subprocess.run(["git", "-C", str(repo), "add", ".local-ai-hub/agent-os/tasks"], check=True)
@@ -812,7 +819,7 @@ def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkey
     subprocess.run(["git", "-C", str(repo), "add", "unrelated.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "advance snapshot"], check=True)
 
-    from local_ai_hub import http_api_identity
+    from local_ai_hub import http_api_identity, http_server
     from local_ai_hub.project_identity import repository_snapshot_id
 
     local_task = store.get(task.task_id)
@@ -821,7 +828,7 @@ def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkey
     assert local_scope["repo_root"] == str(repo)
     assert local_scope["snapshot_id"] != repository_snapshot_id(repo)
 
-    monkeypatch.setattr(http_api_identity.services_module, "APP", SimpleNamespace(
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         agent_tasks=store, _strict_root_path=lambda value: str(Path(value).resolve()),
     ))
     assert str(http_api_identity.services_module._strict_root_path(str(repo))) == local_scope["repo_root"]
@@ -947,7 +954,7 @@ def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_
     agent_a = TaskStore(AgentStateStore(tmp_path / "agent-a" / "agent_state.sqlite"))
     agent_b = TaskStore(AgentStateStore(tmp_path / "agent-b" / "agent_state.sqlite"))
     task_id = "task-shared-checkpoint"
-    contract = GoalContract(
+    contract = _verified_contract(
         goal="Reconcile billing retries",
         acceptance_criteria=["One charge per request key"],
     )
@@ -1014,7 +1021,7 @@ def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path:
     state = AgentStateStore(tmp_path / "state" / "agent_state.sqlite3")
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="Resolve finding f-123456789012345678901234", acceptance_criteria=["Recheck current source"]),
+        _verified_contract(goal="Resolve finding f-123456789012345678901234", acceptance_criteria=["Recheck current source"]),
         ScopeContext(task_id="task-remediation-proof"), task_id="task-remediation-proof", repo_root=str(repo),
     )
     verifier = VerificationStore(state, task_store=tasks)
@@ -1049,7 +1056,7 @@ def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path:
     assert canonical["payload"]["historical_verification"][0]["source_snapshot_digest"] == source_snapshot
 
     waived = tasks.create(
-        GoalContract(goal="Waived task", acceptance_criteria=["Waived criterion"]),
+        _verified_contract(goal="Waived task", acceptance_criteria=["Waived criterion"]),
         ScopeContext(task_id="task-waived-proof"), task_id="task-waived-proof", repo_root=str(repo),
     )
     waived_current = tasks.get(waived.task_id, repo_root=str(repo))
@@ -1090,7 +1097,7 @@ def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_
     agent_a = TaskStore(AgentStateStore(tmp_path / "agent-a" / "agent_state.sqlite"))
     agent_b = TaskStore(AgentStateStore(tmp_path / "agent-b" / "agent_state.sqlite"))
     agent_a.create(
-        GoalContract(goal="Coordinate offline work", acceptance_criteria=["Conflicts remain visible"]),
+        _verified_contract(goal="Coordinate offline work", acceptance_criteria=["Conflicts remain visible"]),
         ScopeContext(task_id=task_id), task_id=task_id, repo_root=str(repo),
     )
     current_a = agent_a.get(task_id, repo_root=str(repo))
@@ -1150,7 +1157,7 @@ def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Pa
     state_dir = tmp_path / "state"
     store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
     task = store.create(
-        GoalContract(goal="Recover a published checkpoint", acceptance_criteria=["Git remains authoritative"]),
+        _verified_contract(goal="Recover a published checkpoint", acceptance_criteria=["Git remains authoritative"]),
         ScopeContext(task_id="task-projection-crash"), task_id="task-projection-crash", repo_root=str(repo),
     )
     current = store.get(task.task_id, repo_root=str(repo))

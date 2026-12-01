@@ -11,6 +11,35 @@ from typing import Any
 _MAX_DEPENDENCY_RELATIONS = 64
 
 
+def _dependency_coverage(input_scope: str, uncertain_candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Classify only the candidate evidence actually returned with this graph."""
+    workspace_observed = any(
+        item.get("kind") == "workspace_package_dependency_candidate"
+        for item in uncertain_candidates
+    )
+    return {
+        "complete": False,
+        "input_scope": input_scope,
+        "candidate_only_edge_classes": ["workspace_package_dependency"] if workspace_observed else [],
+        "observed_edge_classes": [
+            "unique_import_resolution", "unique_import_removal_resolution",
+            "complete_python_ast_import_removal_ordering", "complete_python_ast_import_ordering",
+            "complete_js_ts_ast_import_removal_ordering", "complete_js_ts_ast_import_ordering",
+        ],
+        "unmodeled_edge_classes": [
+            "unchanged_consumers", "symbol_and_call_graph", "task_associations",
+            "test_mappings", "database_migrations", "configuration", "build_and_package",
+            "implementation_documentation", "semantic_similarity", "project_conventions",
+            *([] if workspace_observed else ["workspace_package_dependency"]),
+        ],
+        "reason": (
+            "Current graph uses observed import facts and hash-only workspace package candidates; dependency coverage remains incomplete."
+            if workspace_observed else
+            "Current graph uses observed import facts; dependency coverage remains incomplete."
+        ),
+    }
+
+
 def _overlaps(start: int, count: int, span: Any) -> bool:
     if not isinstance(span, list) or len(span) != 2:
         return False
@@ -466,22 +495,7 @@ def annotate_dependencies(
     )
     return {
         "method": "observed_import_edges_v4",
-        "coverage": {
-            "complete": False,
-            "input_scope": input_scope,
-            "candidate_only_edge_classes": ["workspace_package_dependency"],
-            "observed_edge_classes": [
-                "unique_import_resolution", "unique_import_removal_resolution",
-                "complete_python_ast_import_removal_ordering", "complete_python_ast_import_ordering",
-                "complete_js_ts_ast_import_removal_ordering", "complete_js_ts_ast_import_ordering",
-            ],
-            "unmodeled_edge_classes": [
-                "unchanged_consumers", "symbol_and_call_graph", "task_associations",
-                "test_mappings", "database_migrations", "configuration", "build_and_package",
-                "implementation_documentation", "semantic_similarity", "project_conventions",
-            ],
-            "reason": "Current graph uses observed import facts and hash-only workspace package candidates; dependency coverage remains incomplete.",
-        },
+        "coverage": _dependency_coverage(input_scope, uncertain_candidates),
         "hard_dependencies": hard_dependencies[:_MAX_DEPENDENCY_RELATIONS],
         "hard_dependencies_omitted": max(0, len(hard_dependencies) - _MAX_DEPENDENCY_RELATIONS),
         "soft_dependencies": soft_dependencies[:_MAX_DEPENDENCY_RELATIONS],
@@ -1532,21 +1546,7 @@ def _advance_snapshot_dependency_annotations(
     uncertain = [{key: value for key, value in item.items() if key != "key"} for item in uncertain_records]
     plan = {
         "method": "observed_import_edges_v4",
-        "coverage": {
-            "complete": False, "input_scope": state["input_scope"],
-            "candidate_only_edge_classes": ["workspace_package_dependency"],
-            "observed_edge_classes": [
-                "unique_import_resolution", "unique_import_removal_resolution",
-                "complete_python_ast_import_removal_ordering", "complete_python_ast_import_ordering",
-                "complete_js_ts_ast_import_removal_ordering", "complete_js_ts_ast_import_ordering",
-            ],
-            "unmodeled_edge_classes": [
-                "unchanged_consumers", "symbol_and_call_graph", "task_associations",
-                "test_mappings", "database_migrations", "configuration", "build_and_package",
-                "implementation_documentation", "semantic_similarity", "project_conventions",
-            ],
-            "reason": "Current graph uses observed import facts and hash-only workspace package candidates; dependency coverage remains incomplete.",
-        },
+        "coverage": _dependency_coverage(state["input_scope"], uncertain),
         "hard_dependencies": hard, "hard_dependencies_omitted": hard_omitted,
         "soft_dependencies": soft, "soft_dependencies_omitted": soft_omitted,
         "uncertain_candidates": uncertain, "uncertain_candidates_omitted": max(0, uncertain_count - 256),

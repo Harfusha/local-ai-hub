@@ -133,7 +133,7 @@ def environment(tmp_path: Path):
     (project_dir / "project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": project_id, "mode": "shared",
     }), encoding="utf-8")
-    state = AgentStateStore(tmp_path / "state.db")
+    state = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state)
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
@@ -387,7 +387,7 @@ def test_persisted_checkpoint_sync_failure_can_recover_without_repeating_update(
         raise OSError("simulated plan write failure")
 
     monkeypatch.setattr(agent_bridge, "sync_checkpoint_to_plan", fail)
-    with pytest.raises(RuntimeError, match="persisted.*plan_bind_task"):
+    with pytest.raises(RuntimeError, match="persisted.*project-plan checkpoint sync failed"):
         tasks.checkpoint("execution_a", TaskCheckpoint(phase="implementation", next_action="persisted action"), actor="agent_a")
     assert tasks.get("execution_a").checkpoint.next_action == "persisted action"
     monkeypatch.setattr(agent_bridge, "sync_checkpoint_to_plan", real_sync)
@@ -736,7 +736,7 @@ def test_separate_processes_cannot_bind_two_active_attempts(environment):
     start = context.Event()
     outcomes = context.Queue()
     processes = [context.Process(target=_bind_from_process, args=(
-        str(root), str(root.parent / "state.db"), f"execution_{name}", revision, start, outcomes,
+        str(root), str(root.parent / "agent_state.sqlite"), f"execution_{name}", revision, start, outcomes,
     )) for name in ("b", "c")]
     try:
         for process in processes:

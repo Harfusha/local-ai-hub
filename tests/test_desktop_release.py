@@ -31,7 +31,7 @@ def test_release_tag_version_rejects_nonstable_or_command_injection(tag):
         verify_desktop_release.release_version(tag)
 
 
-def test_macos_signing_workflow_validates_tag_before_using_bundle_version():
+def test_macos_signing_workflow_validates_tag_before_using_bundle_metadata():
     workflow = (verify_desktop_release.ROOT / ".github/workflows/desktop.yml").read_text(encoding="utf-8")
     assert "release_version(sys.argv[1])" in workflow
     assert 'Set :CFBundleShortVersionString $VERSION' in workflow

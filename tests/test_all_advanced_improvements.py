@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+from tests.agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStore, TaskStatus
 from local_ai_hub import trace_context
 from local_ai_hub.deterministic import DeterministicEngine
@@ -53,7 +54,8 @@ def test_event_delta_sync_export_import(tmp_path: Path) -> None:
 
 def test_zombie_task_watchdog_and_recovery(tmp_path: Path) -> None:
     import time
-    db_path = tmp_path / "state.sqlite3"
+    project_id = bootstrap_project(tmp_path)
+    db_path = tmp_path / "state" / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
 
@@ -64,7 +66,7 @@ def test_zombie_task_watchdog_and_recovery(tmp_path: Path) -> None:
             "c1": {"evidence_type": "test"},
         }}},
     )
-    context = ScopeContext(repository_id="repo1")
+    context = ScopeContext(repository_id=project_id)
     context_token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(contract, context, repo_root=str(tmp_path))
@@ -93,13 +95,14 @@ def test_auto_worktree_task_lifecycle(tmp_path: Path) -> None:
     subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "hub@test.local"], cwd=str(repo_dir), check=True)
     subprocess.run(["git", "config", "user.name", "Hub Test"], cwd=str(repo_dir), check=True)
+    project_id = bootstrap_project(repo_dir)
 
     dummy_file = repo_dir / "README.md"
     dummy_file.write_text("# Test Repo\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True)
     subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo_dir), check=True)
 
-    db_path = tmp_path / "state.sqlite3"
+    db_path = tmp_path / "state" / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
 
@@ -110,7 +113,7 @@ def test_auto_worktree_task_lifecycle(tmp_path: Path) -> None:
             "feature": {"evidence_type": "test"},
         }}},
     )
-    context = ScopeContext(repository_id=str(repo_dir))
+    context = ScopeContext(repository_id=project_id)
     task = tasks.create(contract, context, auto_worktree=True, repo_root=str(repo_dir))
     wt_info = task.checkpoint.state_data.get("worktree", {})
     assert "worktree_path" in wt_info

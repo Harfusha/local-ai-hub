@@ -15,6 +15,7 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.client import HubClient
 from local_ai_hub import mcp_server
+from local_ai_hub.project_identity import project_scope_id
 
 
 @pytest.fixture
@@ -165,6 +166,7 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
+        "\n[code_intelligence]\nenabled = false\n"
         f'\n[security]\nallowed_roots = ["{project_root.as_posix()}"]\n',
         encoding="utf-8",
     )
@@ -200,7 +202,7 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     assert "root" in split_root["error"].lower()
     assert not (Path(root) / ".local-ai-hub/agent-os/tasks/query-split-root.json").exists()
     created = client.create_task(
-        {"goal": "goal-needle", "acceptance_criteria": ["criterion-needle"]}, task_id="query-match", root=root
+        _contract("goal-needle", "criterion-needle").to_dict(), task_id="query-match", root=root
     )
     assert created["success"], created
     checkpointed = client.post("/api/agent-state/tasks", {
@@ -216,12 +218,12 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     })
     assert checkpointed["success"], checkpointed
     assert client.create_task(
-        {"goal": "Newest unrelated task", "acceptance_criteria": ["Task remains searchable"]},
+        _contract("Newest unrelated task", "Task remains searchable").to_dict(),
         task_id="query-other", root=root,
     )["success"]
     owner_task_id = f"query-owner-{uuid.uuid4().hex}"
     app.agent_tasks.create(
-        GoalContract(goal="Owner-only task", acceptance_criteria=("Owner identity stays scoped",)),
+        _contract("Owner-only task", "Owner identity stays scoped"),
         ScopeContext(session_id="session-query-owner"),
         task_id=owner_task_id,
         actor="distinct-owner",
@@ -278,12 +280,11 @@ def test_rootless_task_get_never_reads_global_inventory(live_api, monkeypatch) -
 
 
 def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None:
-    from local_ai_hub.agent_tasks import GoalContract
     from local_ai_hub.sqlite_support import connect_sqlite
 
     app, _client = live_api
-    stale = app.agent_tasks.create(GoalContract(goal="page-needle stale"), ScopeContext(), task_id="stale-match")
-    fresh = app.agent_tasks.create(GoalContract(goal="page-needle fresh"), ScopeContext(), task_id="fresh-match")
+    stale = app.agent_tasks.create(_contract("page-needle stale"), ScopeContext(), task_id="stale-match")
+    fresh = app.agent_tasks.create(_contract("page-needle fresh"), ScopeContext(), task_id="fresh-match")
     with closing(connect_sqlite(app.agent_state.db_path)) as con:
         con.execute(
             "UPDATE agent_tasks_projection SET heartbeat_expires_at=?, updated_at=? WHERE task_id=?",
@@ -304,7 +305,7 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     from local_ai_hub.agent_identity import ScopeContext
 
     app, client = live_api
-    root = str(Path(__file__).resolve().parents[1])
+    root = str(app.config["security"]["allowed_roots"][0])
     session_id = "opencode-fence-session"
     now = [1_000.0]
     fencing = app.agent_tasks.fencing_store
@@ -313,7 +314,7 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     memory_context = {
         "schema_version": 2,
         "context": {
-            "root": root, "coordination_id": "test-coordination", "task_id": "fenced-task",
+            "root": root, "coordination_id": project_scope_id(root), "task_id": "fenced-task",
             "session_id": session_id, "clone_id": "", "worktree_id": "", "branch": "",
         },
         "items": [], "warnings": [{"code": "memory_context_unavailable"}],
@@ -322,8 +323,8 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     monkeypatch.setattr(app.agent_tasks, "_task_memory_context", lambda *_args, **_kwargs: memory_context)
     client.agent = "opencode-local"
     app.agent_tasks.create(
-        GoalContract(goal="Fenced OpenCode task"),
-        ScopeContext(repository_id=root, session_id=session_id, task_id="fenced-task"),
+        _contract("Fenced OpenCode task"),
+        ScopeContext(repository_id=project_scope_id(root), session_id=session_id, task_id="fenced-task"),
         task_id="fenced-task",
         actor="opencode-local",
         repo_root=root,
@@ -331,7 +332,8 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     initial_state_data = app.agent_tasks.get("fenced-task").checkpoint.state_data
     assert initial_state_data["memory_context"] == memory_context
     initial_audit = initial_state_data.get("memory_audit")
-    assert initial_audit and initial_audit["used_ids"] == [] and initial_audit["not_used_reason"]
+    assert initial_audit is None
+    assert initial_state_data["memory_audit_pending"] is True
 
     claimed = client.post("/api/agent-state/tasks", {
         "action": "claim",
@@ -354,6 +356,11 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     })
     assert current_task.get("success") is True, current_task
     checkpoint_revision = current_task["task"]["checkpoint_revision"]
+    binding = {
+        "expected_binding": {"goal": "Fenced OpenCode task", "session_id": session_id},
+        "expected_root": root,
+        "expected_criteria": ["query"],
+    }
 
     competing = client.post("/api/agent-state/tasks", {
         "action": "claim", "task_id": "fenced-task", "root": root,
@@ -364,8 +371,8 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     assert competing.get("error_code") == "task_attempt_already_active"
 
     app.agent_tasks.create(
-        GoalContract(goal="Second task in same session"),
-        ScopeContext(repository_id=root, session_id=session_id, task_id="fenced-task-2"),
+        _contract("Second task in same session"),
+        ScopeContext(repository_id=project_scope_id(root), session_id=session_id, task_id="fenced-task-2"),
         task_id="fenced-task-2",
         actor="opencode-local",
         repo_root=root,
@@ -383,7 +390,13 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
         "action": "checkpoint", "task_id": "fenced-task", "root": root,
         "session_id": session_id, "attempt_fence": fence,
         "expected_revision": checkpoint_revision,
-        "checkpoint": {"phase": "renewed", "next_action": "retain the live lease"},
+        **binding, "idempotency_key": "fence-renewed",
+        "checkpoint": {
+            "phase": "renewed", "next_action": "retain the live lease",
+            "state_data": {"memory_audit": {
+                "used_ids": [], "not_used_reason": "The memory snapshot is unavailable in this fixture.",
+            }},
+        },
     })
     assert renewed.get("success") is True, renewed
     renewed_fence = renewed.get("attempt_fence")
@@ -399,6 +412,7 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
         "session_id": session_id, "attempt_fence": renewed_fence,
         "expected_revision": checkpoint_revision,
         "checkpoint": {"phase": "after-original-expiry", "next_action": "continue safely"},
+        **binding, "idempotency_key": "fence-after-original-expiry",
     })
     assert resumed.get("success") is True, resumed
     checkpoint_revision = client.post("/api/agent-state/tasks", {
@@ -420,6 +434,7 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
         "session_id": session_id, "attempt_fence": fence,
         "expected_revision": checkpoint_revision,
         "checkpoint": {"phase": "stale", "next_action": "must be rejected"},
+        **binding, "idempotency_key": "fence-stale",
     })
     assert stale.get("success") is False
     assert stale.get("error_code") == "task_fence_lost"
@@ -431,6 +446,7 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
         "session_id": session_id, "attempt_fence": current_fence,
         "expected_revision": checkpoint_revision,
         "checkpoint": {"phase": "current", "next_action": "accepted"},
+        **binding, "idempotency_key": "fence-current",
     })
     assert accepted.get("success") is True, accepted
     assert app.agent_tasks.get("fenced-task").checkpoint.phase == "current"
@@ -446,14 +462,14 @@ def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
     from mcp.server.lowlevel.server import request_ctx
 
     app, client = live_api
-    root = str(Path(__file__).resolve().parents[1])
+    root = str(app.config["security"]["allowed_roots"][0])
     session_id = "opencode-mcp-resume-session"
     task_id = "mcp-resume-fenced-task"
     criteria = ["resume only the exact session-bound task"]
     client.agent = "opencode-local"
     app.agent_tasks.create(
-        GoalContract(goal="MCP fenced OpenCode resume", acceptance_criteria=tuple(criteria)),
-        ScopeContext(repository_id=root, session_id=session_id, task_id=task_id),
+        _contract("MCP fenced OpenCode resume", criteria[0]),
+        ScopeContext(repository_id=project_scope_id(root), session_id=session_id, task_id=task_id),
         task_id=task_id,
         actor="opencode-local",
         repo_root=root,
@@ -525,11 +541,11 @@ def test_http_task_resume_reports_persisted_update_when_plan_sync_fails(live_api
     from local_ai_hub.agent_identity import ScopeContext
 
     app, client = live_api
-    root = str(Path(__file__).resolve().parents[1])
+    root = str(app.config["security"]["allowed_roots"][0])
     task_id = "resume-plan-sync-failure"
     app.agent_tasks.create(
-        GoalContract(goal="Resume task with plan sync failure"),
-        ScopeContext(repository_id=root, task_id=task_id),
+        _contract("Resume task with plan sync failure"),
+        ScopeContext(repository_id=project_scope_id(root), task_id=task_id),
         task_id=task_id,
         repo_root=root,
     )
@@ -553,7 +569,7 @@ def test_http_task_resume_reports_persisted_update_when_plan_sync_fails(live_api
     assert app.agent_tasks.get(task_id).updated_at > before.updated_at
 
 
-def test_http_task_query_rejects_non_string_payload(live_api) -> None:
+def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) -> None:
     _app, client = live_api
 
     result = client.post("/api/agent-state/tasks", {

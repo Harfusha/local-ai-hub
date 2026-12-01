@@ -10,6 +10,7 @@ import pytest
 
 from local_ai_hub.ollama import OllamaRuntime, RepetitionWatchdog
 from local_ai_hub.scheduler import AffinityScheduler
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 class StreamingResponse:
@@ -54,7 +55,7 @@ class RepetitionWatchdogStreamingTests(unittest.TestCase):
             )
 
         request = urlopen_mock.call_args.args[0]
-        self.assertFalse(json.loads(request.data)["stream"])
+        self.assertTrue(json.loads(request.data)["stream"])
         self.assertEqual(response.iterated_chunks, len(response.chunks))
         self.assertTrue(result["_lah_repetition_loop_detected"])
         self.assertIsNot(result.get("_lah_backend_completed"), True)
@@ -145,7 +146,10 @@ def test_repetition_fence_requires_backend_completion(tmp_path, ending, uncertai
     backend.base_url = "http://ollama/"
     backend.timeout = 1.0
     response = StreamingResponse(["text "] * 4 + ([] if ending is None else [ending]))
-    scheduler = AffinityScheduler(SimpleNamespace(loaded_model_details=lambda: []), {"server": {"state_dir": str(tmp_path)}})
+    scheduler = AffinityScheduler(
+        SimpleNamespace(loaded_model_details=lambda: [], resource_status=fresh_gpu_resource),
+        {"server": {"state_dir": str(tmp_path)}},
+    )
 
     def switch(model, **_kwargs):
         with scheduler._cond:

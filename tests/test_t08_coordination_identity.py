@@ -12,7 +12,7 @@ from local_ai_hub.task_context import build_context_request
 
 
 def build_memory_store(tmp_path: Path) -> MemoryStore:
-    state = AgentStateStore(tmp_path / "agent_state.sqlite3")
+    state = AgentStateStore(tmp_path / "agent_state.sqlite")
     return MemoryStore(state)
 
 
@@ -33,7 +33,9 @@ def add_scoped_memory(
         # field; the fixture never derives this opaque value.
         provenance["repository_id"] = coordination_id
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        # These are ephemeral working findings. Reviewed durable facts use the
+        # canonical Git memory path exercised by the HTTP context test below.
+        kind=MemoryKind.FINDING,
         scope=scope,
         scope_id=scope_id or str(root),
         key=key,
@@ -47,7 +49,7 @@ def add_scoped_memory(
     return store.record(record, actor="user", idempotency_key=f"coord-{key}")
 
 
-def test_repository_memory_shares_by_coordination_id_and_declared_scope(tmp_path: Path):
+def test_repository_working_findings_share_only_by_coordination_id_and_declared_scope(tmp_path: Path):
     worktree_a = tmp_path / "worktree-a"
     worktree_b = tmp_path / "worktree-b"
     unrelated_repo = tmp_path / "unrelated-repo"
@@ -324,7 +326,9 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         '\n[security]\n'
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'
-        '\n[agent_state]\nenabled = true\n',
+        '\n[agent_state]\nenabled = true\n'
+        '\n[code_intelligence]\nenabled = false\n'
+        '\n[setup]\ninstall_optional_tools = false\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -334,6 +338,7 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
             goal="Compile trusted repository context",
             acceptance_criteria=("Use current trusted project context", "context identity"),
             slo_profile={"verified_execution": {"version": 1, "units": {
+                "Use current trusted project context": {"evidence_type": "test"},
                 "context identity": {"evidence_type": "test"},
             }}},
         ),

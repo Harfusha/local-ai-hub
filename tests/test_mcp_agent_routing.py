@@ -140,6 +140,7 @@ def test_status_exposes_profile_capability_reasons_without_model_inference(monke
     monkeypatch.setattr(local_ai_mcp.FEATURES, "search_summaries_opt_in", True)
     monkeypatch.setattr(local_ai_mcp.CLIENT, "get", lambda path, **kwargs: {
         "hub_online": True, "version": "test", "ollama_online": True,
+        "gpu_admission_state": "external_reservation",
         "scheduler": {"active_model": None, "gpu_admission_state": "external_reservation"},
         "vram_balancer": {
             "available": False, "pressure_level": "unknown", "context_budget_factor": 0.25,
@@ -686,7 +687,7 @@ def test_public_action_parameters_are_explicit_literals() -> None:
         "plan_board_view", "plan_bind_task",
         "plan_reconcile_steering", "task_claim", "record_native_receipt",
         "task_heartbeat", "task_cleanup_worktree", "task_repair_session",
-        "task_zombie_reap", "curate_dataset",
+        "task_zombie_reap", "curate_dataset", "negative_knowledge_preview",
     })
     if not getattr(local_ai_mcp.FEATURES, "vision", False):
         expected["local_ai_task"].discard("vision")
@@ -788,7 +789,7 @@ def test_mcp_descriptions_explain_agent_tier_boundaries() -> None:
     assert "AGY" not in descriptions
     assert "bounded" in descriptions
     assert "Codex" in descriptions
-    assert "Native peer subagents are coordinated by Codex rather than by this Hub tool." in descriptions
+    assert "Native peer agents are coordinated by the host rather than by this Hub tool." in descriptions
     assert "review_diff" in descriptions
     assert "security_audit" in descriptions
 
@@ -1890,6 +1891,14 @@ def test_status_exposes_sanitized_vram_telemetry_only_with_dashboard_diagnostics
     assert result["context_budget_factor"] == 0.25
 
 
+@pytest.mark.parametrize(("action", "extra"), [
+    ("gpu_reservation_release", {"generation": "generation-one", "consent": True, "audit_reason": "operator request"}),
+    ("gpu_reservation_release_authorized", {"consent": True, "audit_reason": "operator request"}),
+    ("gpu_capacity_lease_release", {"lease_id": "lease-one", "owner": "operator", "generation": "generation-one",
+                                    "consent": True, "audit_reason": "operator request"}),
+    ("gpu_scheduler_capacity_lease_release", {"lease_id": "lease-one", "owner": "operator", "generation": "generation-one",
+                                              "consent": True, "audit_reason": "operator request"}),
+])
 def test_gpu_lease_release_small_budget_is_rejected_before_mutation(monkeypatch, action, extra):
     import asyncio
 

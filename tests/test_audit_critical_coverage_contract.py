@@ -19,6 +19,9 @@ def test_critical_contract_tracks_current_command_broker_surface():
     assert "src/local_ai_hub/command_broker.py" in modules
     assert "src/local_ai_hub/command_run.py" in modules
     assert "src/local_ai_hub/http_api_auth.py" in modules
+    assert "src/local_ai_hub/operator_settings_contracts.py" in modules
+    assert "src/local_ai_hub/operator_settings.py" not in modules
+    assert "src/local_ai_hub/settings_contracts.py" not in modules
     assert "src/local_ai_hub/commands.py" not in modules
     assert "src/local_ai_hub/command_run.py::CommandRunMixin.run" in critical_coverage.REQUIRED_FUNCTIONS
     assert "src/local_ai_hub/http_api_auth.py::HttpAuthorizationMixin._require_authorized" in critical_coverage.REQUIRED_FUNCTIONS
@@ -186,6 +189,7 @@ def test_split_broker_retains_aggregate_historical_threshold_and_requires_every_
     baseline["modules"] = {historical: _summary(8, 10)}
     current = _report({path: _module(8, 10) for path in paths})
     assert critical_coverage.check_report(current, baseline, required_modules=[historical])["success"]
+    assert not critical_coverage.check_report(current, baseline, required_modules=[paths[0]])["success"]
     current["files"][paths[0]] = _module(7, 10)
     assert not critical_coverage.check_report(current, baseline)["success"]
     current["files"].pop(paths[0])
@@ -195,14 +199,18 @@ def test_split_broker_retains_aggregate_historical_threshold_and_requires_every_
     assert any(paths[0] in error for error in result["errors"])
 
 
-def test_renamed_settings_contract_keeps_historical_threshold_without_old_module():
-    historical = "src/local_ai_hub/dashboard_contracts.py"
+@pytest.mark.parametrize("historical", [
+    "src/local_ai_hub/dashboard_contracts.py",
+    "src/local_ai_hub/operator_settings.py",
+    "src/local_ai_hub/settings_contracts.py",
+])
+def test_renamed_settings_contract_keeps_historical_threshold_without_old_module(historical):
     current = "src/local_ai_hub/operator_settings_contracts.py"
     baseline = _baseline(_report({current: _module(8, 10)}), modules=[current])
     baseline["modules"] = {historical: _summary(8, 10)}
 
     report = _report({current: _module(8, 10)})
-    assert critical_coverage.check_report(report, baseline, required_modules=[historical])["success"]
+    assert critical_coverage.check_report(report, baseline, required_modules=[historical, current])["success"]
 
     report["files"][current] = _module(7, 10)
     assert not critical_coverage.check_report(report, baseline)["success"]

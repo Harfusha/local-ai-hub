@@ -7,6 +7,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,6 +19,7 @@ from local_ai_hub.async_jobs import AsyncJobManager
 from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.preprocess_ingest import SinglePassIngestCache
 from local_ai_hub.token_router import LosslessTokenRouter
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 @pytest.mark.parametrize("max_entries", [1, 17])
@@ -356,7 +358,10 @@ def test_t2_10_scheduler_enqueue_refreshes_external_reservation():
     """N07: queued and waiting scheduler admissions both refresh the GPU fence."""
     from local_ai_hub.scheduler import AffinityScheduler
 
-    sched = AffinityScheduler(runtime=None, config={"scheduler": {"max_parallel": 1, "max_queue": 10}})
+    sched = AffinityScheduler(
+        runtime=SimpleNamespace(resource_status=fresh_gpu_resource),
+        config={"scheduler": {"max_parallel": 1, "max_queue": 10}},
+    )
     checks = []
     sched._external_gpu_reserved = lambda: checks.append(True) or False
     try:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 import re
@@ -34,9 +35,7 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
 
 
 def test_orchestrator_skill_discovery_description_covers_supported_providers():
-    source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    if not source.is_file():
-        source = SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md"
+    source = SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md"
     paths = [source] + [
         ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
         for provider in PROVIDERS
@@ -67,6 +66,10 @@ def test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority():
     skills = {
         generate_skill_markdown(tomllib.loads((ROOT / "defaults.toml").read_text(encoding="utf-8"))),
         (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+        *(
+            (ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+            for provider in PROVIDERS
+        ),
     }
     for skill in skills:
         assert "The connected MCP server's current `tools/list` schema is authoritative" in skill
@@ -77,6 +80,10 @@ def test_orchestrator_skill_teaches_active_laya_context_source_flow():
     skills = {
         generate_skill_markdown(tomllib.loads((ROOT / "defaults.toml").read_text(encoding="utf-8"))),
         (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+        *(
+            (ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+            for provider in PROVIDERS
+        ),
     }
     for skill in skills:
         assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
@@ -97,8 +104,9 @@ def test_portable_provider_launchers_stay_identical():
     assert all(b'provider = "generic_mcp"' in launcher for launcher in launchers)
 
 
-@pytest.mark.parametrize("provider", ("codex", "antigravity", "claude", "copilot", "cursor", "gemini", "devin"))
-def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, monkeypatch, provider):
+@pytest.mark.parametrize(("provider", "host"), [("codex", "codex"), ("claude", "claude"),
+    ("copilot", "copilot"), ("cursor", "cursor"), ("gemini", "gemini_cli"), ("devin", "devin")])
+def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, monkeypatch, provider, host):
     script = ROOT / "plugins" / provider / "local-ai-hub" / "scripts" / "run_hub.py"
     spec = importlib.util.spec_from_file_location(f"run_hub_{provider}", script)
     assert spec is not None and spec.loader is not None
@@ -110,11 +118,16 @@ def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, 
     monkeypatch.setattr(module, "resolve_hub_install", lambda: install)
     monkeypatch.setenv("LOCAL_AI_AGENT", "antigravity")
     monkeypatch.setenv("LOCAL_AI_AGENT_PROFILE", "antigravity")
-    monkeypatch.setattr(module.os, "execve", lambda _python, _argv, env: installed.update(env))
+    def invoke(args, *, env):
+        installed.update(env)
+        assert args[1:] == ["-m", "local_ai_hub.repo_plan.host_hooks", "--host", host]
+        return 0
 
-    assert module.main(["host_hooks", "--host", provider]) == 0
-    assert installed["LOCAL_AI_AGENT"] == provider
-    assert installed["LOCAL_AI_AGENT_PROFILE"] == provider
+    monkeypatch.setattr(module.subprocess, "call", invoke)
+
+    assert module.main(["host_hooks", "--host", host]) == 0
+    assert installed["LOCAL_AI_AGENT"] == host
+    assert installed["LOCAL_AI_AGENT_PROFILE"] == host
 
 
 def test_each_native_mcp_bundle_declares_its_own_provider_identity():
@@ -154,7 +167,7 @@ def test_codex_plugin_bundles_native_mcp_hooks_and_current_skills():
     assert (plugin / "scripts" / "run_hub.py").is_file()
     assert set(hooks["hooks"]) == {
         "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
-        "PermissionRequest", "PostToolUse",
+        "PermissionRequest", "PostToolUse", "Stop",
     }
     assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
     for event in ("UserPromptSubmit", "SubagentStart"):

@@ -9,7 +9,7 @@ import pytest
 
 from local_ai_hub import agent_state_migration
 from local_ai_hub.project_identity import project_scope_id
-from local_ai_hub.state_lifecycle import read_state_version, write_state_version
+from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, read_state_version, write_state_version
 from tools import state_migrations, update_install
 
 
@@ -53,7 +53,7 @@ def test_update_commit_journal_migration_and_rollback(tmp_path, monkeypatch, fai
     result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "6.1.2", "6.1.1")
 
     assert result["success"] is not fail_activation
-    assert read_state_version(state) == (15 if fail_activation else 16)
+    assert read_state_version(state) == (15 if fail_activation else CURRENT_STATE_VERSION)
     if fail_activation:
         with closing(sqlite3.connect(journal)) as db:
             assert "attempt" not in {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
@@ -348,7 +348,9 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     )
 
     assert events == ["project-state-migration", "state-migration", "embedding-reset", "start-candidate", "start-previous"], result["message"]
-    assert project_migrations == [(state, install, True)]
+    assert len(project_migrations) == 1
+    staged_state, migrated_install, allow_partial = project_migrations[0]
+    assert staged_state != state and migrated_install == install and allow_partial is True
     manifest = json.loads((install / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
     assert manifest["project_id"] == project_scope_id(install)
     assert result["success"] is False
@@ -356,9 +358,9 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     assert read_state_version(state) == 1
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT value FROM rag_meta WHERE key='migration_value'").fetchone() == ("before",)
-        # The v8 vector wipe survives payload rollback; old embeddings must not
-        # return from the retained state snapshot.
-        assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
+        # Rollback restores the previous release's coherent state. A forward
+        # cache reset must never rewrite the verified original backup.
+        assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() is None
 
 
 def test_embedding_reset_only_runs_when_update_crosses_v8_boundary(tmp_path, monkeypatch):

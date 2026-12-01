@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskCheckpoint, TaskStore
@@ -35,6 +36,7 @@ def _task_with_test_receipt(tmp_path: Path, *, opaque_id: bool = False, require_
     task_id = "root-bound-task"
     owner = "task-owner"
     revision = "current-source-revision"
+    project_id = bootstrap_project(project)
     task = tasks.create(
         GoalContract(
             goal="complete within the task project",
@@ -44,7 +46,7 @@ def _task_with_test_receipt(tmp_path: Path, *, opaque_id: bool = False, require_
             }}},
         ),
         ScopeContext(
-            repository_id="opaque-repository-identity" if opaque_id else str(project),
+            repository_id=project_id if opaque_id else "",
             task_id=task_id,
         ),
         task_id=task_id,

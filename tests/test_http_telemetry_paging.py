@@ -43,10 +43,11 @@ def test_telemetry_report_route_returns_first_next_and_last_error_pages(
         for _ in range(3):
             handler = object.__new__(Handler)
             handler.path = (
-                f"/api/telemetry/report?days=30&recent_errors=2&error_cursor={cursor}"
+                f"/api/telemetry/report?days=30&error_limit=2&error_cursor={cursor}"
             )
             http_server.Handler.do_GET(handler)
             pages.append(responses[-1])
+            assert responses[-1][0] == 200, responses[-1]
             cursor = responses[-1][1]["report"]["error_fingerprints_page"]["next_cursor"] or ""
     finally:
         store.close()

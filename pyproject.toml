@@ -40,7 +40,8 @@ intel-accelerators = ["sentence-transformers[openvino]>=5.4,<6", "optimum-intel[
 token-economy = ["tiktoken>=0.7", "files-to-prompt>=0.4", "grep-ast>=0.3"]
 performance = ["orjson>=3.10,<4", "msgspec>=0.18,<1", "Cython>=3,<4"]
 profiling = ["py-spy>=0.3,<1", "scalene>=1.5,<2"]
-dev = ["pytest>=8,<10", "pyflakes>=3.2,<4", "ruff>=0.9,<1", "coverage[toml]>=7,<8", "psutil>=7,<8", "numpy>=2,<3", "setuptools>=77.0.3", "wheel>=0.45,<1", "mypy>=1.15,<2", "packaging>=24,<27"]
+ml-tests = ["torch==2.15.0", "Pillow==12.3.0"]
+dev = ["pytest>=8.2,<10", "pyflakes>=3.2,<4", "ruff>=0.9,<1", "coverage[toml]>=7,<8", "psutil>=7,<8", "numpy>=2,<3", "setuptools>=77.0.3", "wheel>=0.45,<1", "mypy>=1.15,<2", "packaging>=24,<27"]
 
 [project.scripts]
 local-ai-hub = "local_ai_hub.__main__:main"
@@ -172,3 +173,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["F401", "F811", "F841"]
+# Pinned review corpus deliberately omits the host's payment provider. Preserve
+# its adjudicated bytes; this rule does not apply to runtime or benchmark code.
+"benchmarks/fixtures/git_change_evaluation/payments.py" = ["F821"]

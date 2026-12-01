@@ -36,7 +36,7 @@ def test_accounting_that_crowds_out_payload_reports_truncation():
     assert observed_reduction, "test did not exercise metadata crowding"
 
 
-def test_small_pipeline_step_through_loopback_mcp(tmp_path, monkeypatch):
+def test_small_pipeline_step_through_loopback_mcp(tmp_path, monkeypatch, mcp_diagnostics_enabled):
     import asyncio
     import threading
 
@@ -66,7 +66,7 @@ def test_small_pipeline_step_through_loopback_mcp(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     try:
         _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-            "action": "pipeline", "root": str(project), "response_profile": "compact",
+            "action": "pipeline", "root": str(project), "response_profile": "debug",
             "extra_fields": ["response_budget"],
             "steps": [{"id": "stat", "action": "file_info", "path": "small.py"}],
         }))

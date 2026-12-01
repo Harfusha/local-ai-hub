@@ -23,6 +23,7 @@ def scheduler(tmp_path, monkeypatch):
         )""")
         con.commit()
     instance = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    instance._sqlite_busy_seconds = 5.0
     instance._connect = connect
     instance._db_lock = threading.RLock()
     instance._sqlite_write_retries = 6

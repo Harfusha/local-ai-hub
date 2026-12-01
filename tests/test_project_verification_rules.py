@@ -23,6 +23,7 @@ from local_ai_hub.agent_verification import (
 from local_ai_hub.project_config import CommandDefinition, ProjectSettings
 from local_ai_hub.project_config import resolve_project_context
 from local_ai_hub.verification_rules import evaluate_project_completion, project_command_environment_sha256
+from tests.agent_fixture_support import bootstrap_project, task_contract
 
 
 class _T09CompletionStore:
@@ -198,6 +199,7 @@ def test_http_task_completion_uses_persisted_project_receipts(
 
     project_root = tmp_path / "repo"
     project_root.mkdir()
+    bootstrap_project(project_root)
     required_command = f'{Path(sys.executable).as_posix()} -m pyflakes review'
     (project_root / ".local-ai.toml").write_text(
         f'[commands]\ntest = "python -m pytest -q"\nrequired_commands = "{required_command}"\n'
@@ -209,7 +211,6 @@ def test_http_task_completion_uses_persisted_project_receipts(
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
-        '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
         '[security]\n',
@@ -363,7 +364,8 @@ def test_http_task_completion_uses_persisted_project_receipts(
             data=json.dumps({
                 "action": "complete", "task_id": task_id, "root": str(project_root),
                 "expected_root": str(tmp_path / "stale-project-root"),
-                "expected_criteria": ["required_commands"],
+                "expected_criteria": ["test", "required_commands"],
+                "attempt_fence": attempt_fence, "idempotency_key": "reject-stale-root",
                 "expected_binding": {
                     "goal": "verify configured project rules",
                     "session_id": "session-http-completion",
@@ -382,7 +384,8 @@ def test_http_task_completion_uses_persisted_project_receipts(
             data=json.dumps({
                 "action": "complete", "task_id": task_id, "root": str(project_root),
                 "expected_root": str(project_root.resolve()),
-                "expected_criteria": ["required_commands"],
+                "expected_criteria": ["test", "required_commands"],
+                "attempt_fence": attempt_fence, "idempotency_key": "complete-verified-project",
                 "expected_binding": {
                     "goal": "verify configured project rules",
                     "session_id": "session-http-completion",
@@ -420,6 +423,7 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
 ) -> None:
     project_root = tmp_path / "repo-session-checkpoint"
     project_root.mkdir()
+    bootstrap_project(project_root)
     state_dir = tmp_path / "state-session-checkpoint"
     state_dir.mkdir()
     config_path = tmp_path / "session-checkpoint.toml"
@@ -432,7 +436,7 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
     app = LocalAIApp(str(config_path))
     task_id = "task-session-checkpoint"
     app.agent_tasks.create(
-        GoalContract(goal="session-bound task", acceptance_criteria=("check",)),
+        task_contract("session-bound task", acceptance_criteria=("check",)),
         ScopeContext(task_id=task_id, session_id="session-owner"),
         task_id=task_id,
         actor="opencode-local",
@@ -554,6 +558,9 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
         request.data = json.dumps({
             "action": "checkpoint", "task_id": task_id, "root": str(project_root),
             "session_id": "session-owner", "attempt_fence": attempt_fence,
+            "expected_binding": {"goal": "session-bound task", "session_id": "session-owner"},
+            "expected_root": str(project_root), "expected_criteria": ["check"],
+            "idempotency_key": "checkpoint-without-revision",
             "checkpoint": {
                 "phase": "missing-revision", "next_action": "must be rejected",
                 "affected_paths": [], "evidence_ids": [], "blockers": [], "state_data": {},
@@ -572,6 +579,9 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
             "session_id": "session-owner",
             "attempt_fence": attempt_fence,
             "expected_revision": expected_revision,
+            "expected_binding": {"goal": "session-bound task", "session_id": "session-owner"},
+            "expected_root": str(project_root), "expected_criteria": ["check"],
+            "idempotency_key": "checkpoint-current-revision",
             "checkpoint": {
                 "phase": "verified",
                 "next_action": "continue bound session",
@@ -598,8 +608,8 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
         newer_checkpoint = TaskCheckpoint.from_dict({
             **stale_checkpoint, "phase": "newer", "next_action": "keep newer checkpoint",
         })
-        other_app = LocalAIApp(str(config_path))
-        other_app.agent_tasks.checkpoint(task_id, newer_checkpoint, actor="opencode-local")
+        other_store = TaskStore(AgentStateStore(app.agent_state.db_path))
+        other_store.checkpoint(task_id, newer_checkpoint, actor="opencode-local")
         request.data = json.dumps({
             "action": "checkpoint",
             "task_id": task_id,
@@ -607,6 +617,9 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
             "session_id": "session-owner",
             "expected_revision": expected_revision,
             "attempt_fence": attempt_fence,
+            "expected_binding": {"goal": "session-bound task", "session_id": "session-owner"},
+            "expected_root": str(project_root), "expected_criteria": ["check"],
+            "idempotency_key": "checkpoint-stale-revision",
             "checkpoint": {
                 **stale_checkpoint,
                 "phase": "stale",
@@ -615,7 +628,7 @@ def test_http_task_mutations_reject_wrong_or_missing_session_binding(
         }).encode("utf-8")
         with pytest.raises(urllib.error.HTTPError) as stale_write:
             urllib.request.urlopen(request, timeout=5)
-        assert stale_write.value.code == 409
+        assert stale_write.value.code == 409, stale_write.value.read().decode("utf-8")
         stale_write.value.close()
         assert app.agent_tasks.get(task_id).checkpoint.phase == "newer"
     finally:

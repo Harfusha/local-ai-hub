@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 from collections.abc import Callable, Mapping
 from itertools import islice
@@ -19,12 +21,18 @@ from uuid import UUID
 from .evidence import EvidenceStore, _evidence_path_under_root, _valid_portable_locator
 from .project_config import resolve_project_config
 from .process_utils import clean_git_env, hidden_run_kwargs
-from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError, parse_plan_json
+from .repo_plan.schema_validation import (
+    MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError, parse_plan_json,
+)
 from .repo_plan.storage import RepoPlanStorage
 from .secret_scan_config import _SECRET_SCAN_PATTERNS
 from .source_slice import read_source_slice
 
 _MAX_BYTES = 10000
+# Tasks and reviewed handoffs own up to 512 explicit obligations, their graph
+# and a resource inventory. Keep them within the existing journal JSON limit.
+_MAX_TASK_BYTES = MAX_PLAN_FILE_BYTES
+_TASK_RECORD_DIRS = (".local-ai-hub/agent-os/tasks/", ".local-ai-hub/agent-os/handoffs/")
 _MAX_RECORDS = 128
 _ID = re.compile(r"[a-z][a-z0-9_.-]{0,95}")
 _MANIFEST = ".local-ai-hub/project.json"
@@ -111,7 +119,8 @@ def _path_for(kind: Any, record_id: Any) -> str:
 
 def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
     """Strict envelope and size validation before save, load and journal recovery."""
-    if not isinstance(data, bytes) or not data or len(data) > _MAX_BYTES:
+    maximum = _MAX_TASK_BYTES if rel_path.startswith(_TASK_RECORD_DIRS) else _MAX_BYTES
+    if not isinstance(data, bytes) or not data or len(data) > maximum:
         raise _invalid()
     record = parse_plan_json(data)
     if type(record.get("schema_version")) is not int or record["schema_version"] != 1:
@@ -284,6 +293,8 @@ class RepoKnowledgeStore:
         path = _evidence_path_under_root(str(self.root), rel, strict=True)
         if path is None:
             raise FileNotFoundError("Knowledge file unavailable")
+        if rel.startswith(_TASK_RECORD_DIRS):
+            return self._read_task_raw(rel, path)
         if not path.is_file() or path.stat().st_size > _MAX_BYTES:
             raise _invalid()
         result = read_source_slice(str(self.root), rel, line_end=200, max_chars=12000)
@@ -297,6 +308,37 @@ class RepoKnowledgeStore:
         if hashlib.sha256(raw).hexdigest() != result["file_sha256"]:
             raise _invalid()
         return raw, result["file_sha256"]
+
+    def _read_task_raw(self, rel: str, path: Path) -> tuple[bytes, str]:
+        """Read a complete bounded graph without source-slice line truncation."""
+        before_path = path.stat()
+        if not stat.S_ISREG(before_path.st_mode) or before_path.st_size > _MAX_TASK_BYTES:
+            raise _invalid()
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        if os.name == "nt":
+            descriptor = os.open(path, flags)
+        else:
+            with self.storage._target_directory(path.parent, create=False) as parent_fd:
+                descriptor = os.open(path.name, flags, dir_fd=parent_fd)
+        with os.fdopen(descriptor, "rb") as stream:
+            before_fd = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before_fd.st_mode) or before_fd.st_size > _MAX_TASK_BYTES:
+                raise _invalid()
+            raw = stream.read(_MAX_TASK_BYTES + 1)
+            after_fd = os.fstat(stream.fileno())
+
+        def identity(value: os.stat_result) -> tuple[int, int, int, int, int]:
+            return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+
+        if _evidence_path_under_root(str(self.root), rel, strict=True) != path:
+            raise _invalid()
+        after_path = path.stat()
+        if (len(raw) > _MAX_TASK_BYTES or identity(before_path) != identity(after_path)
+                or identity(before_fd) != identity(after_fd)
+                # Windows fstat and path stat may expose different ctimes.
+                or identity(before_path)[:4] != identity(before_fd)[:4]):
+            raise _invalid()
+        return raw, hashlib.sha256(raw).hexdigest()
 
     def manifest(self) -> tuple[dict[str, Any], str]:
         return self._read(_MANIFEST)

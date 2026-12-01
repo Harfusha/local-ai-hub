@@ -14,10 +14,12 @@ import uuid
 
 import pytest
 
+from tests.agent_fixture_support import task_contract
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub import http_server
-from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+from local_ai_hub.http_post_tasks import _attempt_fence_payload, handle_agent_state_tasks
 from local_ai_hub.agent_tasks import (
     CompletionGateError,
     ConcurrentTaskUpdateError,
@@ -28,6 +30,9 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
+
+
+_CONCURRENCY_WAIVER = {"consent": True, "reason": "Test completion concurrency without claiming verification"}
 
 
 def _init_shared_project(root: str) -> None:
@@ -58,7 +63,7 @@ def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume)
         return lease
 
     FencingLeaseStore.acquire = pause_after_acquire
-    TaskStore(AgentStateStore(state_path)).complete(task_id, actor="test")
+    TaskStore(AgentStateStore(state_path)).complete(task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
 
 
 def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, goal, session_id, criteria, barrier, results):
@@ -101,9 +106,9 @@ def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, 
 
 
 def test_competing_generation_advances_do_not_silently_share_a_generation(tmp_path):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
-    task = tasks.create(GoalContract(goal="generation CAS"), ScopeContext(task_id="generation-cas"),
+    task = tasks.create(task_contract(goal="generation CAS"), ScopeContext(task_id="generation-cas"),
                         task_id="generation-cas")
     barrier = Barrier(2)
     original_get = tasks.get
@@ -132,10 +137,10 @@ def test_competing_generation_advances_do_not_silently_share_a_generation(tmp_pa
 
 
 def test_competing_transitions_use_compare_and_set(tmp_path):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="CAS transition"),
+        task_contract(goal="CAS transition"),
         ScopeContext(task_id="cas-task"),
         task_id="cas-task",
     )
@@ -192,10 +197,10 @@ def test_competing_transitions_use_compare_and_set(tmp_path):
 
 
 def test_competing_checkpoint_updates_use_compare_and_set(tmp_path):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="CAS checkpoint"),
+        task_contract(goal="CAS checkpoint"),
         ScopeContext(task_id="cas-checkpoint"),
         task_id="cas-checkpoint",
     )
@@ -234,11 +239,11 @@ def test_competing_checkpoint_updates_use_compare_and_set(tmp_path):
 
 
 def test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint(tmp_path):
-    state_path = tmp_path / "agent-state.sqlite3"
+    state_path = tmp_path / "agent_state.sqlite"
     first_store = TaskStore(AgentStateStore(state_path))
     second_store = TaskStore(AgentStateStore(state_path))
     task = first_store.create(
-        GoalContract(goal="stale checkpoint"),
+        task_contract(goal="stale checkpoint"),
         ScopeContext(task_id="stale-checkpoint"),
         task_id="stale-checkpoint",
     )
@@ -260,17 +265,17 @@ def test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint(tmp_path):
 
 
 def test_independent_task_stores_fence_completion_by_task_scope(tmp_path, monkeypatch):
-    state_path = tmp_path / "agent-state.sqlite3"
+    state_path = tmp_path / "agent_state.sqlite"
     state_store = AgentStateStore(state_path)
     first_store = TaskStore(state_store)
     second_store = TaskStore(AgentStateStore(state_path))
     task = first_store.create(
-        GoalContract(goal="fenced complete"),
+        task_contract(goal="fenced complete"),
         ScopeContext(task_id="fenced-complete"),
         task_id="fenced-complete",
     )
     independent = first_store.create(
-        GoalContract(goal="independent completion"),
+        task_contract(goal="independent completion"),
         ScopeContext(task_id="independent-completion"),
         task_id="independent-completion",
     )
@@ -292,11 +297,11 @@ def test_independent_task_stores_fence_completion_by_task_scope(tmp_path, monkey
     monkeypatch.setattr(FencingLeaseStore, "acquire", pause_first_acquisition)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(first_store.complete, task.task_id, actor="test")
+        first = pool.submit(first_store.complete, task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
         assert lease_acquired.wait(timeout=5)
         with pytest.raises(LeaseUnavailableError):
-            second_store.complete(task.task_id, actor="test")
-        other = second_store.complete(independent.task_id, actor="test")
+            second_store.complete(task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
+        other = second_store.complete(independent.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
         assert other.status == TaskStatus.COMPLETED
         allow_first_to_continue.set()
         completed = first.result(timeout=5)
@@ -306,11 +311,11 @@ def test_independent_task_stores_fence_completion_by_task_scope(tmp_path, monkey
 
 
 def test_completion_fence_blocks_an_independent_process(tmp_path):
-    state_path = tmp_path / "agent-state.sqlite3"
+    state_path = tmp_path / "agent_state.sqlite"
     first_store = TaskStore(AgentStateStore(state_path))
     second_store = TaskStore(AgentStateStore(state_path))
     task = first_store.create(
-        GoalContract(goal="cross-process fenced completion"),
+        task_contract(goal="cross-process fenced completion"),
         ScopeContext(task_id="cross-process-completion"),
         task_id="cross-process-completion",
     )
@@ -340,13 +345,13 @@ def test_completion_fence_blocks_an_independent_process(tmp_path):
 def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(tmp_path):
     root = str(tmp_path.resolve())
     _init_shared_project(root)
-    state_path = tmp_path / "agent-state.sqlite3"
+    state_path = tmp_path / "agent_state.sqlite"
     tasks = TaskStore(AgentStateStore(state_path))
     goal = "fence cross-process session lifecycle writes"
     session_id = "opencode-session-cross-process"
     criteria = ("criterion one",)
     task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
+        task_contract(goal=goal, acceptance_criteria=criteria),
         ScopeContext(repository_id=root, task_id="cross-process-lifecycle", session_id=session_id),
         task_id="cross-process-lifecycle",
         actor="opencode-local",
@@ -388,10 +393,10 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
 
 
 def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_path, monkeypatch):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
+        task_contract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
         ScopeContext(task_id="receipt-gated-completion"),
         task_id="receipt-gated-completion",
     )
@@ -418,10 +423,10 @@ def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_p
 
 
 def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkeypatch):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="unknown completion response"),
+        task_contract(goal="unknown completion response"),
         ScopeContext(task_id="unknown-completion-response"),
         task_id="unknown-completion-response",
     )
@@ -438,10 +443,10 @@ def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkey
 
     monkeypatch.setattr(tasks, "transition", commit_then_lose_response)
     with pytest.raises(RuntimeError, match="response was lost"):
-        tasks.complete(task.task_id, actor="test")
+        tasks.complete(task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
 
     assert tasks.get(task.task_id).status == TaskStatus.COMPLETED
-    retried = tasks.complete(task.task_id, actor="test")
+    retried = tasks.complete(task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
     assert retried.status == TaskStatus.COMPLETED
     assert tasks.get(task.task_id).status == TaskStatus.COMPLETED
 
@@ -449,13 +454,13 @@ def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkey
 def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_path):
     root = str(tmp_path.resolve())
     _init_shared_project(root)
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     goal = "cancel only the bound OpenCode task"
     session_id = "opencode-session-cancel"
     criteria = ("criterion one", "criterion two")
     task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
+        task_contract(goal=goal, acceptance_criteria=criteria),
         ScopeContext(repository_id=root, task_id="cancel-bound", session_id=session_id),
         task_id="cancel-bound",
         actor="opencode-local",
@@ -504,13 +509,13 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 
     root = str(tmp_path.resolve())
     _init_shared_project(root)
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     goal = "keep checkpoint and resume on the bound OpenCode task"
     session_id = "opencode-session-lifecycle"
     criteria = ("criterion",)
     task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
+        task_contract(goal=goal, acceptance_criteria=criteria),
         ScopeContext(repository_id=root, task_id="bound-lifecycle", session_id=session_id),
         task_id="bound-lifecycle",
         actor="opencode-local",
@@ -537,7 +542,12 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
             expected_root=root, expected_criteria=criteria,
         )
 
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=tasks))
+    tasks.fencing_store = FencingLeaseStore(tmp_path / "work_fencing.sqlite3")
+    attempt_fence = _attempt_fence_payload(tasks.fencing_store.claim_attempt(
+        state_store.db_path, task.task_id, "opencode-local:fixture",
+        coordination_id=session_id, ttl_seconds=300,
+    ))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=tasks, agent_state=state_store))
 
     class Handler:
         def __init__(self):
@@ -553,15 +563,17 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
             self.response = (status, body)
 
     handler = Handler()
+    task = tasks.get(task.task_id, repo_root=root)
     checkpoint_payload = {
         "action": "checkpoint", "root": root, "task_id": task.task_id,
+        "session_id": session_id, "attempt_fence": attempt_fence,
         "checkpoint": checkpoint.to_dict(), "expected_root": root,
         "expected_binding": {"goal": goal, "session_id": session_id},
         "expected_criteria": list(criteria), "expected_revision": task.updated_at,
         "idempotency_key": "bound-checkpoint-write",
     }
     handle_agent_state_tasks(handler, checkpoint_payload)
-    assert handler.response[0] == 200
+    assert handler.response[0] == 200, handler.response
     handle_agent_state_tasks(handler, checkpoint_payload)
     assert handler.response[0] == 200
     tasks.checkpoint(task.task_id, TaskCheckpoint(phase="intervening-write"), actor="opencode-local")
@@ -591,6 +603,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 
     resume_payload = {
         "action": "resume", "root": root, "task_id": task.task_id,
+        "session_id": session_id, "attempt_fence": attempt_fence,
         "expected_root": root,
         "expected_binding": {"goal": goal, "session_id": session_id},
         "expected_criteria": list(criteria),
@@ -625,19 +638,24 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch(tmp_path, monkeypatch):
     root = str(tmp_path.resolve())
     _init_shared_project(root)
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     goal = "cancel a session-bound task through HTTP"
     session_id = "opencode-http-session"
     criteria = ("one",)
     task = tasks.create(
-        GoalContract(goal=goal, acceptance_criteria=criteria),
+        task_contract(goal=goal, acceptance_criteria=criteria),
         ScopeContext(repository_id=root, task_id="http-cancel", session_id=session_id),
         task_id="http-cancel",
         actor="opencode-local",
         root=root,
     )
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=tasks))
+    tasks.fencing_store = FencingLeaseStore(tmp_path / "work_fencing.sqlite3")
+    attempt_fence = _attempt_fence_payload(tasks.fencing_store.claim_attempt(
+        state_store.db_path, task.task_id, "opencode-local:fixture",
+        coordination_id=session_id, ttl_seconds=300,
+    ))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=tasks, agent_state=state_store))
 
     class Handler:
         def __init__(self):
@@ -657,9 +675,12 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
         "action": "transition",
         "root": root,
         "task_id": task.task_id,
+        "session_id": session_id,
+        "attempt_fence": attempt_fence,
         "status": "cancelled",
         "reason": "cancelled by OpenCode goal command",
         "idempotency_key": "goal-cancel-http-test",
+        "expected_root": root,
         "expected_binding": {"goal": goal, "session_id": "wrong-session"},
         "expected_criteria": list(criteria),
     }
@@ -682,10 +703,10 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
 def test_checkpoint_revision_cas_is_shared_by_independent_task_stores(tmp_path):
     from local_ai_hub.agent_task_mutation import _checkpoint_revision
 
-    db_path = tmp_path / "agent-state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     first = TaskStore(AgentStateStore(db_path))
     task = first.create(
-        GoalContract(goal="Independent store checkpoint CAS"),
+        task_contract(goal="Independent store checkpoint CAS"),
         ScopeContext(repository_id="repo-1", session_id="session-1", task_id="shared-cas"),
         task_id="shared-cas",
     )
@@ -736,10 +757,10 @@ def test_checkpoint_revision_cas_is_shared_by_independent_task_stores(tmp_path):
 
 
 def test_competing_complete_calls_use_compare_and_set(tmp_path):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="CAS complete"),
+        task_contract(goal="CAS complete"),
         ScopeContext(task_id="cas-complete"),
         task_id="cas-complete",
     )
@@ -752,7 +773,7 @@ def test_competing_complete_calls_use_compare_and_set(tmp_path):
         try:
             return tasks.complete(
                 task.task_id,
-                actor="test",
+                actor="test", operator_waiver=_CONCURRENCY_WAIVER,
                 idempotency_key=key,
             )
         except (ConcurrentTaskUpdateError, LeaseUnavailableError) as exc:
@@ -779,7 +800,7 @@ def test_competing_complete_calls_use_compare_and_set(tmp_path):
 
 
 def test_task_creation_rolls_back_projection_when_event_insert_fails(tmp_path):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     tasks._init_projection_table()
     with closing(connect_sqlite(state_store.db_path, isolation_level=None)) as con:
@@ -795,7 +816,7 @@ def test_task_creation_rolls_back_projection_when_event_insert_fails(tmp_path):
 
     with pytest.raises(sqlite3.IntegrityError, match="atomic test failure"):
         tasks.create(
-            GoalContract(goal="atomic create"),
+            task_contract(goal="atomic create"),
             ScopeContext(task_id="atomic-create"),
             task_id="atomic-create",
         )
@@ -805,10 +826,10 @@ def test_task_creation_rolls_back_projection_when_event_insert_fails(tmp_path):
 
 
 def test_checkpoint_write_budget_survives_brief_sqlite_contention(tmp_path, monkeypatch):
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="bounded checkpoint write"),
+        task_contract(goal="bounded checkpoint write"),
         ScopeContext(task_id="bounded-checkpoint"),
         task_id="bounded-checkpoint",
     )
@@ -833,7 +854,7 @@ def test_checkpoint_write_budget_survives_brief_sqlite_contention(tmp_path, monk
 def test_standalone_graph_revision_persists_all_metadata_and_rejects_stale_replay(tmp_path):
     from local_ai_hub.execution_steering import GRAPH_REVISION_KEY
 
-    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state_store)
     criteria = ("inspect: a.py", "review", "untouched")
     graph = {
@@ -859,7 +880,7 @@ def test_standalone_graph_revision_persists_all_metadata_and_rejects_stale_repla
         },
     }
     task = tasks.create(
-        GoalContract(goal="persist graph revision", acceptance_criteria=criteria,
+        task_contract(goal="persist graph revision", acceptance_criteria=criteria,
                      slo_profile={"verified_execution": graph}),
         ScopeContext(task_id="graph-revision"),
         task_id="graph-revision",

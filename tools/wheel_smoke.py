@@ -128,6 +128,9 @@ def _write_smoke_config(directory: Path, *, port: int) -> Path:
     config_path.write_text(
         "\n".join(
             (
+                "[local_ai_hub]",
+                "config_schema_version = 1",
+                "",
                 "[server]",
                 'bind = "127.0.0.1"',
                 f"port = {port}",
@@ -149,6 +152,9 @@ def _write_smoke_config(directory: Path, *, port: int) -> Path:
                 "task_context_warmup = false",
                 "",
                 "[prewarm]",
+                "enabled = false",
+                "",
+                "[code_intelligence]",
                 "enabled = false",
                 "",
                 "[resilience]",

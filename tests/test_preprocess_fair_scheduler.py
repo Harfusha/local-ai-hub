@@ -34,6 +34,8 @@ def scheduler(tmp_path, monkeypatch):
         con.commit()
 
     instance = ProjectPreprocessor.__new__(ProjectPreprocessor)
+
+    instance._sqlite_busy_seconds = 5.0
     instance.db_path = db
     instance._connect = connect
     instance._db_lock = threading.RLock()
@@ -463,6 +465,8 @@ def test_restart_resumes_from_persisted_phase(scheduler):
     add(connect, "resumed", "hash", updated_at=now - 10, last_requested_at=now - 5)
 
     resumed = ProjectPreprocessor.__new__(ProjectPreprocessor)
+
+    resumed._sqlite_busy_seconds = 5.0
     resumed._connect = connect
     resumed._db_lock = threading.RLock()
     resumed._sqlite_write_retries = 1

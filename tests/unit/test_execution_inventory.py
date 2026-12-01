@@ -156,11 +156,17 @@ def test_change_inventory_includes_project_mapped_tests_and_binds_policy(tmp_pat
 
 def test_explicit_exclusions_are_exact_persisted_and_rechecked(tmp_path: Path):
     import base64
+    import json
     import subprocess
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     for name in ("a.py", "b.py", "c.py"):
         (tmp_path / name).write_text("pass", encoding="utf-8")
+    (tmp_path / ".local-ai-hub").mkdir()
+    (tmp_path / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
     subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.invalid"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True)
@@ -198,7 +204,9 @@ def test_explicit_exclusions_are_exact_persisted_and_rechecked(tmp_path: Path):
     completion = VerificationStore(task_store.state_store, task_store=task_store).completion(task.task_id)
     assert completion.execution["scope_check"]["complete"] is True
     config = created.slo_profile["verified_execution"]
-    assert created.acceptance_criteria == ("review: .local-ai.toml", "review: a.py", "review: c.py")
+    assert created.acceptance_criteria == (
+        "review: .gitignore", "review: .local-ai.toml", "review: a.py", "review: c.py",
+    )
     assert config["inventory"]["exclusions"] == inventory["exclusions"]
     assert check_repository_scope(
         config, str(tmp_path), reviewer_public_keys=reviewer_keys, requester_id="agent",

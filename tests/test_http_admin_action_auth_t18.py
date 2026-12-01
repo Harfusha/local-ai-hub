@@ -2,7 +2,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from local_ai_hub import http_server
+from local_ai_hub.telemetry import TelemetryStore
 
 
 def test_debug_trace_routes_require_read_or_manage_capabilities():
@@ -29,6 +32,84 @@ def test_admin_authorization_rejects_explicit_audit_queue_rejection(monkeypatch)
 
     assert handler._require_authorized() is False
     assert handler.responses == [(503, {"success": False, "error": "admin audit unavailable", "retryable": True})]
+
+
+@pytest.mark.parametrize(("mode", "rejected_action", "expected_status", "mutated"), [
+    ("off", None, 200, True),
+    ("full", None, 200, True),
+    ("full", "admin.authorization", 503, False),
+    ("full", "admin.action.result", 503, True),
+])
+def test_real_admin_http_distinguishes_telemetry_opt_out_from_active_sink_failure(
+    tmp_path, monkeypatch, mode, rejected_action, expected_status, mutated,
+):
+    import http.client
+    import json
+    import threading
+
+    store = TelemetryStore(tmp_path / "telemetry", mode=mode)
+    attempted = []
+    record = store.record_system
+
+    def controlled_record(action, **event):
+        attempted.append(action)
+        return False if action == rejected_action else record(action, **event)
+
+    monkeypatch.setattr(store, "record_system", controlled_record)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"security": {}, "telemetry": {"mode": mode}}, telemetry=store,
+    ))
+    mutations = []
+    audit_results = []
+    finished = threading.Event()
+
+    class AdminHandler(http_server.Handler):
+        def do_POST(self):
+            try:
+                if not self._require_authorized():
+                    return
+                mutations.append(True)
+                self._send(200, {"success": True, "changed": True})
+                audit_results.append((
+                    self._audit_admin_result(200),
+                    self._admin_result_audit_accepted,
+                    self._admin_result_audit_skipped,
+                ))
+            finally:
+                finished.set()
+
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), AdminHandler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection(*server.server_address, timeout=3)
+    try:
+        connection.request("POST", "/api/maintenance/optimize_db")
+        response = connection.getresponse()
+        payload = json.loads(response.read())
+        assert finished.wait(3)
+        assert response.status == expected_status, payload
+        assert bool(mutations) is mutated
+        assert payload["success"] is (expected_status == 200)
+        if mode == "off":
+            assert attempted == []
+            assert audit_results == [(True, False, True)]
+            assert "audit_accepted" not in payload
+        elif rejected_action == "admin.action.result":
+            assert payload["outcome_unknown"] is True
+            assert payload["retryable"] is False and payload["terminal"] is True
+            assert audit_results == [(False, False, False)]
+        elif rejected_action is None:
+            assert attempted == ["admin.authorization", "admin.action.result"]
+            assert audit_results == [(True, True, False)]
+        else:
+            assert payload["retryable"] is True
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+        store.close()
 
 
 def test_require_authorized_audits_denied_admin_action(monkeypatch):

@@ -14,7 +14,7 @@ import pytest
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import CompletionGateError, ConcurrentTaskUpdateError, GoalContract, InvalidTransitionError, TaskCheckpoint, TaskStatus, TaskStore
+from local_ai_hub.agent_tasks import CompletionGateError, ConcurrentTaskUpdateError, GoalContract, TaskCheckpoint, TaskStatus, TaskStore
 from local_ai_hub.agent_verification import (
     ChangeIntent,
     CompletionResult,
@@ -24,10 +24,18 @@ from local_ai_hub.agent_verification import (
     classify_verification_command,
     evaluate_completion_receipts,
 )
-from local_ai_hub.agent_consistency import AgentConsistencyGuard, ConsistencyRequest, GuardWarning
-from local_ai_hub.agent_memory import MemoryStore
+from local_ai_hub.agent_consistency import AgentConsistencyGuard, GuardWarning
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.sqlite_support import connect_sqlite
+
+
+def _bootstrap_project(root: Path) -> None:
+    control = root / ".local-ai-hub"
+    control.mkdir(exist_ok=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
 
 
 def _test_contract(*args: Any, **kwargs: Any) -> GoalContract:
@@ -216,7 +224,7 @@ def test_receipt_identity_metadata_survives_restart(tmp_path: Path):
 
 def test_stale_receipt_cannot_satisfy_completion(stores: tuple[TaskStore, VerificationStore]):
     task_store, verif_store = stores
-    task = task_store.create(
+    task_store.create(
         _test_contract(goal="test task", acceptance_criteria=("tests",)),
         ScopeContext(task_id="task-1"),
         task_id="task-1",
@@ -1156,7 +1164,7 @@ def test_record_can_skip_task_projection_for_external_work_orders(tmp_path: Path
 
 def test_startup_replays_pending_task_projection_outbox(tmp_path: Path):
     receipt_state = AgentStateStore(tmp_path / "verification.sqlite3")
-    verifier = VerificationStore(receipt_state)
+    VerificationStore(receipt_state)
     task_store = TaskStore(AgentStateStore(tmp_path / "tasks.sqlite3"))
     task = task_store.create(
         _test_contract(goal="startup receipt", acceptance_criteria=("docs",)),
@@ -1798,6 +1806,7 @@ def test_task_completion_forwards_project_rules_and_durable_generation(
     task_store, verifier = stores
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
+    _bootstrap_project(repo_root)
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     (repo_root / ".local-ai.toml").write_text(
@@ -1955,6 +1964,7 @@ def _selective_inventory_repo(tmp_path: Path) -> tuple[Path, str]:
 
     repo_root = tmp_path / "selective-repo"
     repo_root.mkdir()
+    _bootstrap_project(repo_root)
     for name in ("a.md", "b.md", "c.md", "d.md"):
         (repo_root / name).write_text("pass\n", encoding="utf-8")
     for args in (
@@ -2079,6 +2089,7 @@ def test_revision_reuse_preserves_unchanged_inventory_scoped_test_receipt(
     task_id = "task-selective-test-receipts"
     repo_root = tmp_path / "test-receipt-repo"
     (repo_root / "tests").mkdir(parents=True)
+    _bootstrap_project(repo_root)
     for name in ("a", "d"):
         (repo_root / "tests" / f"test_{name}.py").write_text(
             f"def test_{name}():\n    assert True\n", encoding="utf-8",
@@ -2294,6 +2305,7 @@ def test_change_intent_selectively_invalidates_transitive_language_dependents(
     task_store, verif_store = stores
     root = tmp_path / "language-impact-repo"
     root.mkdir()
+    _bootstrap_project(root)
     (root / "a.ts").write_text("export const value = 1;\n", encoding="utf-8")
     (root / "b.ts").write_text('import { value } from "./a"; export const result = value;\n', encoding="utf-8")
     (root / "c.ts").write_text("export const independent = true;\n", encoding="utf-8")
@@ -2347,6 +2359,7 @@ def test_change_intent_selectively_invalidates_transitive_python_dependents(
     task_store, verif_store = stores
     root = tmp_path / "python-impact-repo"
     root.mkdir()
+    _bootstrap_project(root)
     (root / "a.py").write_text("value = 1\n", encoding="utf-8")
     (root / "b.py").write_text("from a import value\nresult = value\n", encoding="utf-8")
     (root / "c.py").write_text("independent = True\n", encoding="utf-8")
@@ -2510,7 +2523,7 @@ def test_cancelled_task_cannot_complete_from_receipt(
         "task-cancelled", TaskStatus.CANCELLED, reason="cancelled", actor="agent", idempotency_key="cancel"
     )
 
-    with pytest.raises(InvalidTransitionError):
+    with pytest.raises(CompletionGateError, match="Cannot transition to COMPLETED from cancelled"):
         task_store.complete("task-cancelled")
 
 
@@ -2531,6 +2544,7 @@ def test_structured_project_receipt_recomputes_argv_env_and_arguments(
     from types import SimpleNamespace
 
     task_store, verifier = stores
+    _bootstrap_project(tmp_path)
     task = task_store.create(
         _test_contract(goal="structured project command", acceptance_criteria=("test",),
                        slo_profile={"verified_execution": {"version": 1, "units": {"test": {"evidence_type": "test"}}}}),

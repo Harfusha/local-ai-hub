@@ -234,7 +234,7 @@ def test_operation_owner_tasks_follow_surface_families():
         ({"surface": "HTTP POST", "name": "/api/conversations/continue"}, "T13"),
         ({"surface": "MCP action local_ai_artifact", "name": "get"}, "T14"),
         ({"surface": "MCP action local_ai_work", "name": "submit"}, "T16"),
-        ({"surface": "HTTP POST", "name": "/api/vision/analyze"}, "T17"),
+        ({"surface": "HTTP POST", "name": "/api/task/vision"}, "T17"),
         ({"surface": "MCP action local_ai_status", "name": "brief"}, "T18"),
         ({"surface": "CLI operation", "name": "generate"}, "T19"),
         ({"surface": "CLI operation", "name": "release-check"}, "T20"),

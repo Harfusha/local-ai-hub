@@ -404,7 +404,11 @@ class TaskMemoryMixin:
                             and provenance.get("canonical_project_id")):
                         canonical_records[record_id] = SimpleNamespace(
                             record_id=record_id,
-                            kind=SimpleNamespace(value=str(provenance.get("project_memory_kind", "fact"))),
+                            kind=SimpleNamespace(value={
+                                "concept": "fact", "rule": "convention", "pattern": "playbook",
+                                "negative_knowledge": "gotcha",
+                            }.get(str(provenance.get("project_memory_kind", "fact")),
+                                  str(provenance.get("project_memory_kind", "fact")))),
                             scope=SimpleNamespace(value=(
                                 "task" if provenance.get("project_memory_scope") == "task" else "repository"
                             )),

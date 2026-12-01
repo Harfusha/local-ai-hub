@@ -13,6 +13,7 @@ from local_ai_hub import rag as rag_module
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.scheduler import AffinityScheduler, SchedulerCancelledError, SchedulerTimeoutError
+from tests.scheduler_fixture_support import fresh_gpu_resource
 from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub.services import LocalAIServices
 
@@ -84,7 +85,10 @@ def test_cancelling_rag_owner_removes_pending_ollama_embedding(rag_with_many_chu
     rag, workspace = rag_with_many_chunks
     cancel, queued = threading.Event(), threading.Event()
     monkeypatch.setattr(AffinityScheduler, "_dispatch_loop", lambda self: None)
-    runtime = SimpleNamespace(request=lambda *_args: pytest.fail("cancelled embedding dispatched"))
+    runtime = SimpleNamespace(
+        request=lambda *_args: pytest.fail("cancelled embedding dispatched"),
+        resource_status=fresh_gpu_resource,
+    )
     config = {"models": {"embedding_backend": "ollama", "embedding": "test-embedder"}}
     scheduler = AffinityScheduler(runtime, config)
     services = object.__new__(LocalAIServices)

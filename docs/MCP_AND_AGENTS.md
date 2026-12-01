@@ -150,6 +150,34 @@ plan and reconcile the existing binding. Only `checkpoint_sync="reconciled"`
 confirms pending progress was applied; do not repeat the stored task mutation or
 overwrite conflicting plan changes.
 
+### Session-bound task ownership
+
+For an existing task with a persisted `context.session_id`, a generic MCP client must claim the task using that exact session and a stable `client_instance_id` matching `[A-Za-z0-9_.-]{1,128}`. The successful claim returns a public `attempt_fence`; keep the whole object unchanged. After claiming, read `task_get` to obtain the current task, including `binding_revision` and `checkpoint_revision`.
+
+```python
+claim = local_ai_coord(
+    action="task_claim", root=ROOT, task_id=TASK_ID,
+    session_id=STORED_SESSION_ID, client_instance_id=CLIENT_INSTANCE_ID,
+)
+assert claim["success"] is True
+current = local_ai_coord(action="task_get", root=ROOT, task_id=TASK_ID)
+assert current["success"] is True
+task = current["task"]
+result = local_ai_coord(
+    action="task_checkpoint", root=ROOT, task_id=TASK_ID,
+    session_id=STORED_SESSION_ID, attempt_fence=claim["attempt_fence"],
+    expected_binding_revision=task["binding_revision"],
+    expected_revision=task["checkpoint_revision"],
+    checkpoint=CANONICAL_CHECKPOINT, idempotency_key=UNIQUE_OPERATION_ID,
+)
+```
+
+These are MCP call examples: substitute the authorized absolute root, returned task identity, stored session and actual checkpoint. The checkpoint contains `phase`, `next_action`, `affected_paths`, `evidence_ids`, `blockers` and `state_data`, including the required memory audit when supplied memory informed the work. After each successful mutation, retain its renewed `attempt_fence` for the next operation. An expired fence cannot authorize another write.
+
+Checkpoint, fail, transition, complete, rollback, resume, heartbeat, zombie reap and worktree cleanup accept the session and attempt fence. Session-bound checkpoint, resume, completion and cancellation also require a stable `idempotency_key` and `expected_binding_revision` from the current `task_get` response. That opaque digest binds the full stored contract, owner, repository scope and session. The server validates the digest again at persistence before deriving the stored binding; clients do not need private contract fields to construct the request. Checkpoints additionally require `expected_revision` from `checkpoint_revision`. Advanced clients may instead supply the exact explicit `expected_binding`, `expected_root` and `expected_criteria` fields. Read actions do not accept `attempt_fence`. Omit the response budget or use at least 512 tokens for mutations; if the complete claim cannot fit, rejection reports `operation_not_started=true` before allocating an attempt. Resolve binding and ownership conflicts from current task state before another mutation.
+
+Generic MCP `task_create` accepts no `session_id`, `client_instance_id` or `attempt_fence` aliases. A sessionless task does not gain a session by passing one to `task_claim`. Use an already persisted session binding or the exposed, authorized session-repair workflow when its preconditions hold. The OpenCode metadata channel binds its session and retains its attempt fence internally; it rejects conflicting explicit values. Do not extract private fenced-work state from checkpoints or treat withheld fields as missing storage.
+
 ### Memory and repository knowledge
 
 Use `memory_find` for relevant task/session memory. Check volatile claims against

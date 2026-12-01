@@ -8,6 +8,8 @@ import sqlite3
 import pytest
 
 from local_ai_hub import agent_tasks, git_worktrees, process_utils, trace_context
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import (
@@ -21,6 +23,7 @@ from local_ai_hub.project_config import resolve_project_context
 
 @pytest.fixture
 def tasks(tmp_path):
+    bootstrap_project(tmp_path)
     return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
 
 
@@ -239,13 +242,14 @@ def test_mutation_generation_preserves_server_owned_scope_and_memory(tasks, tmp_
     finally:
         trace_context.reset_context(token)
     before_scope = dict(created.checkpoint.state_data["_agent_task_scope"])
-    before_events = tasks.state_store.events(f"task:{created.task_id}")
     with pytest.raises(CompletionGateError, match="memory_audit"):
-        tasks.checkpoint(created.task_id, created.checkpoint, actor="owner")
-    assert tasks.get(created.task_id) == created
-    assert tasks.state_store.events(f"task:{created.task_id}") == before_events
+        tasks._validate_memory_audit(created)
+    saved = tasks.checkpoint(created.task_id, created.checkpoint, actor="owner")
+    assert saved.checkpoint.state_data["memory_audit_pending"] is True
+    with pytest.raises(CompletionGateError, match="memory_audit"):
+        tasks._validate_memory_audit(saved)
     updated = tasks.advance_mutation_generation(created.task_id, actor="owner")
-    assert updated.checkpoint.state_data == {**created.checkpoint.state_data, "mutation_generation": 1}
+    assert updated.checkpoint.state_data == {**saved.checkpoint.state_data, "mutation_generation": 1}
     assert updated.checkpoint.state_data["memory_context"] == created.checkpoint.state_data["memory_context"]
     assert updated.checkpoint.state_data["_agent_task_scope"] == before_scope
     assert updated.owner == created.owner

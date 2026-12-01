@@ -5,6 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from local_ai_hub import http_server
 from local_ai_hub.client import HubClient
+from agent_fixture_support import bootstrap_project
 
 
 def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypatch) -> None:
@@ -51,6 +52,7 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         client = HubClient(config_path=str(config), auto_start=False)
         cleanup.callback(client.close)
         root = tmp_path
+        project_id = bootstrap_project(root)
         assert http_server._root_is_allowed(
             http_server._strict_root_path(str(root)), app.config["security"]["allowed_roots"]
         )
@@ -64,10 +66,10 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
                     "event streaming": {"evidence_type": "test"},
                 }}},
             ),
-            ScopeContext(repository_id=str(root), session_id=session_id, task_id=task_id),
+            ScopeContext(repository_id=project_id, session_id=session_id, task_id=task_id),
             task_id=task_id,
             actor="agent",
-                repo_root=str(root),
+            repo_root=str(root),
         )
         deadline_task_id = "t04-public-deadline"
         app.agent_tasks.create(
@@ -78,10 +80,10 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
                     "event deadline": {"evidence_type": "test"},
                 }}},
             ),
-            ScopeContext(repository_id=str(root), session_id=session_id, task_id=deadline_task_id),
+            ScopeContext(repository_id=project_id, session_id=session_id, task_id=deadline_task_id),
             task_id=deadline_task_id,
             actor="agent",
-                repo_root=str(root),
+            repo_root=str(root),
         )
         stream_id = f"task:{task_id}"
         appended = app.agent_state.append(

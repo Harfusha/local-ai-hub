@@ -210,6 +210,55 @@ pub(super) fn task_create_payload(input: TaskCreateInput<'_>) -> Result<Value, S
     ))
 }
 
+pub(super) fn prepare_verified_task_creation(payload: &mut Value) -> Result<(), String> {
+    let contract = payload["args"]["contract"]
+        .as_object_mut()
+        .ok_or_else(|| "Task creation requires its reviewed contract".to_string())?;
+    let mut profile = contract
+        .get("slo_profile")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| "SLO profile must be a JSON object".to_string())?;
+    if profile.contains_key("verified_execution") {
+        // Explicit execution graphs are validated by the canonical bridge and Hub.
+        return Ok(());
+    }
+    let criteria = contract["acceptance_criteria"]
+        .as_array()
+        .ok_or_else(|| "Task criteria must be a list".to_string())?;
+    let mut units = serde_json::Map::new();
+    let mut names = Vec::new();
+    for criterion in criteria {
+        let Some((kind, name)) = criterion.as_str().and_then(|text| text.split_once(':')) else {
+            return Err(
+                "Each new criterion needs an evidence type: source_review:, test:, or benchmark:."
+                    .into(),
+            );
+        };
+        let (kind, name) = (kind.trim(), name.trim());
+        if !matches!(kind, "source_review" | "test" | "benchmark") || name.is_empty() {
+            return Err(
+                "Use source_review:, test:, or benchmark: followed by the criterion.".into(),
+            );
+        }
+        if units.contains_key(name) {
+            return Err("Acceptance criteria must have unique names.".into());
+        }
+        names.push(name.to_owned());
+        units.insert(name.to_owned(), json!({"evidence_type":kind}));
+    }
+    if units.is_empty() {
+        return Err("Add at least one typed acceptance criterion before creating the task.".into());
+    }
+    contract.insert("acceptance_criteria".into(), json!(names));
+    profile.insert(
+        "verified_execution".into(),
+        json!({"version":1,"units":units}),
+    );
+    contract.insert("slo_profile".into(), json!(profile));
+    Ok(())
+}
+
 pub(super) fn task_revision_payload(
     input: TaskCreateInput<'_>,
     task_id: &str,
@@ -640,6 +689,65 @@ mod task_list_tests {
         ] {
             assert!(apply_task_contract_lists(&mut payload, &invalid).is_err());
             assert_eq!(payload, unchanged);
+        }
+    }
+}
+
+#[cfg(test)]
+mod verified_creation_tests {
+    use super::*;
+
+    #[test]
+    fn creation_projects_explicit_evidence_types_without_dropping_rich_contract_fields() {
+        let mut payload = task_create_payload(TaskCreateInput {
+            root: "/repo",
+            goal: "Ship verified work",
+            criteria: "source_review: review source\ntest: suite passes",
+            scope: "task",
+            risk_profile: "high",
+            description: "Preserve exact scope",
+            non_goals: "Other repositories",
+            constraints: "No network",
+            session_id: "session-a",
+            slo_json: "{\"latency_ms\":100}",
+        })
+        .unwrap();
+        prepare_verified_task_creation(&mut payload).unwrap();
+        assert_eq!(
+            payload["args"]["contract"]["acceptance_criteria"],
+            json!(["review source", "suite passes"])
+        );
+        assert_eq!(
+            payload["args"]["contract"]["slo_profile"],
+            json!({"latency_ms":100,
+            "verified_execution":{"version":1,"units":{
+                "review source":{"evidence_type":"source_review"},"suite passes":{"evidence_type":"test"}}}})
+        );
+        assert_eq!(payload["args"]["context"]["session_id"], "session-a");
+        assert_eq!(
+            payload["args"]["contract"]["constraints"],
+            json!(["No network"])
+        );
+    }
+
+    #[test]
+    fn creation_preserves_explicit_execution_graphs_and_rejects_untyped_or_duplicate_criteria() {
+        let mut explicit = json!({"args":{"contract":{"acceptance_criteria":["Exact criterion\nwith detail"],
+            "slo_profile":{"verified_execution":{"version":1,"units":{
+                "Exact criterion\nwith detail":{"evidence_type":"test","risk":90}}}}}}});
+        let original = explicit.clone();
+        prepare_verified_task_creation(&mut explicit).unwrap();
+        assert_eq!(explicit, original);
+        for criteria in [
+            json!(["untyped criterion"]),
+            json!(["test: same", "benchmark: same"]),
+            json!([]),
+        ] {
+            let mut payload =
+                json!({"args":{"contract":{"acceptance_criteria":criteria,"slo_profile":{}}}});
+            let before = payload.clone();
+            assert!(prepare_verified_task_creation(&mut payload).is_err());
+            assert_eq!(payload, before);
         }
     }
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub import http_server, mcp_server
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint
@@ -44,6 +45,7 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     )
 
     app = LocalAIApp(str(config_path))
+    bootstrap_project(project_root)
     project_context = resolve_project_context(project_root, state_dir)
     coordination_id = project_context.coordination_id
     assert isinstance(coordination_id, str) and coordination_id
@@ -134,6 +136,12 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     mcp_client._http_port = server.server_address[1]
     mcp_server.CLIENT = mcp_client
     try:
+        claimed = mcp_server.local_ai_coord(
+            action="task_claim", root=str(project_root), task_id=task_id,
+            session_id=session_id, client_instance_id="t09-persisted-receipts", max_response_tokens=4096,
+        )
+        assert claimed["success"] is True, claimed
+        attempt_fence = claimed["attempt_fence"]
         before_unauthorized = app.agent_tasks.get(task_id)
         assert before_unauthorized is not None
         before_wrong_owner = app.agent_tasks.get(task_id)
@@ -146,6 +154,7 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
             task_id=task_id,
             root=str(project_root),
             reason="wrong-owner completion attempt",
+            session_id=session_id, attempt_fence=attempt_fence,
         )
         assert wrong_owner["success"] is False, wrong_owner
         after_cross_owner = app.agent_tasks.get(task_id)
@@ -166,6 +175,7 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
         missing_key = mcp_server.local_ai_coord(
             action="task_complete", task_id=task_id, root=str(project_root),
             reason="missing idempotency key",
+            session_id=session_id, attempt_fence=attempt_fence,
             expected_binding={"goal": goal, "session_id": session_id},
             expected_root=str(project_root), expected_criteria=list(criteria),
         )
@@ -176,16 +186,19 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
             task_id=task_id,
             root=str(project_root),
             reason="persisted project receipts verified through MCP",
+            session_id=session_id, attempt_fence=attempt_fence,
             expected_binding={"goal": goal, "session_id": session_id},
             expected_root=str(project_root),
             expected_criteria=list(criteria),
             idempotency_key="t09-bound-completion",
         )
+        assert payload["success"] is True, payload
         replay = mcp_server.local_ai_coord(
             action="task_complete",
             task_id=task_id,
             root=str(project_root),
             reason="persisted project receipts verified through MCP",
+            session_id=session_id, attempt_fence=payload["attempt_fence"],
             expected_binding={"goal": goal, "session_id": session_id},
             expected_root=str(project_root),
             expected_criteria=list(criteria),
@@ -213,7 +226,9 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
         event for event in app.agent_tasks.state_store.events(stream_id=f"task:{task_id}")
         if event.kind == "task.completion_attempted"
     ]
-    assert len(completion_attempts) == 2
+    # Binding rejections do not enter the gate; the accepted request and its
+    # idempotent retry share one durable completion attempt.
+    assert len(completion_attempts) == 1
 
     completion = app.agent_verification.completion(
         task_id, current_revision=repository_revision, current_mutation_generation=0

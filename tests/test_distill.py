@@ -1,7 +1,8 @@
 """Unit tests for Knowledge Distillation Engine."""
 
 import pytest
-torch = pytest.importorskip("torch", exc_type=ModuleNotFoundError)
+
+torch = pytest.importorskip("torch", reason="install the ml-tests extra", exc_type=ModuleNotFoundError)
 import torch.nn as nn
 from tools.model_training.distill import (
     DistillationConfig,

@@ -1,152 +1,219 @@
-# Native desktop parity and acceptance
+# Native desktop architecture and acceptance
 
-[Documentation index](README.md) · [Desktop usage](DESKTOP.md) · [Testing](TESTING.md)
+[Documentation index](README.md) · [Test selection](TESTING.md) · [Historical desktop report](history/2026-12-01-desktop-parity.md)
 
-This guide maps the checked-in desktop and CLI contracts and identifies the
-evidence needed to accept them. Source presence, a passing unit test and an
-installed user journey are different levels of evidence. The current release
-candidate has consolidation defects under repair in
-[PR #13](https://github.com/Harfusha/local-ai-hub/pull/13).
+This document defines current desktop boundaries, capability coverage and
+release acceptance requirements. The [operator guide](DESKTOP.md) explains the
+interface. The [current repository audit](audits/2026-12-01-public-master-audit.md)
+records findings, repairs and verification evidence for PR #13. Historical
+implementation notes and earlier test counts remain in Git history; they are
+not evidence that the current candidate has passed a release gate.
 
-The November migration reports, screenshots, test counts and branch snapshots
-are preserved in [the dated parity archive](history/2026-12-01-desktop-parity.md).
-They retain their own revisions and limitations. They are not current receipts,
-and adding their overlapping test counts would give a misleading total.
+## Architecture and ownership
 
-## Source contracts
+The operator application is compiled Rust using eframe/egui 0.37, the Glow
+renderer and AccessKit, with Rust 1.95 as its minimum toolchain. Its seven
+primary sections are Home, Projects, Work, Knowledge, Models, Diagnostics and
+Settings. [Cargo.toml](../desktop/Cargo.toml) and
+[Cargo.lock](../desktop/Cargo.lock) define the dependency versions.
 
-| Surface | Source of truth | What its presence establishes |
+The native application owns presentation and in-window drafts. The Python Hub
+owns service state, authorization, storage, task verification, scheduling and
+model execution. Closing the window leaves the Hub running. Reads do not start
+the Hub; Start, Stop and Restart are explicit lifecycle operations.
+
+| Component | Responsibility and boundary |
+| --- | --- |
+| [Shell](../desktop/src/shell.rs), [navigation](../desktop/src/navigation.rs) and [views](../desktop/src/views.rs) | Native controls, project selection, view history, scoped drafts and explicit operation review. There is no embedded browser engine or resident Python GUI. |
+| [Transport](../desktop/src/transport.rs) | One-shot child processes receive bounded JSON through stdin and return bounded JSON through stdout. Worker execution, deadlines, stderr progress and output draining keep process work outside the UI render path. No extra listener or persistent bridge service is opened. |
+| [Adapter](../tools/desktop.py) and [dispatch](../tools/desktop_dispatch.py) | Named, allowlisted operations select one handler. Domain modules own activity, coordination, observability, models and state. Requests use the selected installation, configuration and repository root. |
+| [Operator catalog](../tools/desktop_operator.py) | Administrative operations have declared fields, types, bounds and mutation confirmation. The desktop does not accept arbitrary shell commands, executables or HTTP routes. |
+| [Task contracts](../tools/desktop_contracts.py) and [plan drafts](../desktop/src/plan_draft.rs) | Typed acceptance criteria produce the Agent OS verified execution contract. Plan binding carries the saved graph, exact task/session identity and observed revision. |
+| [Launcher](../tools/hubctl.py), [installer](../tools/install_desktop.py) and [release verifier](../tools/verify_desktop_release.py) | Select a verified, versioned native installation. Hub and Python installation remain explicit. A missing binary produces an error instead of choosing an unversioned executable. |
+
+The normal entry point is `python tools/hubctl.py desktop`. Development and
+installation selection use `LOCAL_AI_HUB_ROOT`, `LOCAL_AI_DESKTOP_PYTHON` and
+`LOCAL_AI_CONFIG`, or the installation chooser. The adapter runs trusted code
+from that selected checkout. The Hub retains its HTTP and MCP APIs; removed web
+UI routes do not provide another operator interface.
+
+## Shared interaction and data contracts
+
+These requirements apply to every capability in the matrix below.
+
+| Contract | Required behavior |
+| --- | --- |
+| Scope and ordering | Requests retain installation, project, selected record and revision context. Late responses cannot replace a newer scope or grant authority to an edited draft. Task operations require an explicit repository root and reject global aliases. |
+| Draft preservation | Navigation, refresh and failed writes preserve changed forms. Success clears only the exact submitted draft; edits made after submission stay unsaved. Project/installation changes and close offer review, keep-working and explicit discard. Drafts live in the current window and do not promise crash recovery. |
+| Mutation review | Confirmations show the target and relevant inputs/revisions. Escape cancels. Revision conflicts require a fresh observation. Unknown outcomes require inspection, not automatic replay. Busy lifecycle/transfer mutations cannot be silently abandoned by closing the window. |
+| Results and history | Activity distinguishes successful, failed, unknown and unreported outcomes. Batch dismissal applies only to explicit successes. Navigation restores filters, records and drafts without replaying writes. Exact task/trace links override unrelated inventory filters. |
+| Bounded work | Inventory pages, cursor reads, process output and inspector rendering are bounded. The generic inspector caps flattened fields at 12,000 and adapter responses at 8 MiB. Missing collections are distinguished from empty collections. |
+| Freshness and visibility | The focused health cycle is lightweight and runs at 30-second intervals. Per-view refresh and F5 coalesce work for the active scope. Opt-in following pauses when hidden; background rendering does not create unrestricted polling. |
+| Honest telemetry | Missing, unavailable, stale, estimated and measured values remain distinct. Charts retain gaps instead of substituting zero. Loaded-page counts, sampled requests and recorded outcome events are identified as such. Credentials and sensitive fields remain redacted. |
+| Native usability | Ctrl/Cmd+K searches views; Ctrl/Cmd+L selects a project; Ctrl/Cmd+F focuses search; Back/Forward and Alt+Left/Right restore navigation. Narrow/wide layouts, light/dark/system appearance, keyboard focus and text labels remain usable without relying on color alone. |
+
+## Capability and acceptance matrix
+
+Each row describes a current implementation contract. The automated evidence
+map below identifies its tests. Implementation and headless coverage do not
+replace the platform checks in **Remaining release acceptance**.
+
+| Capability | Native surface | Required behavior and acceptance boundary |
 | --- | --- | --- |
-| Native navigation and forms | [navigation.rs](../desktop/src/navigation.rs), [views](../desktop/src/views/) | Implemented destinations, fields and interaction logic. |
-| Native transport | [transport.rs](../desktop/src/transport.rs) | JSON request/result limits, process deadlines and failure handling. |
-| Local bridge | [desktop.py](../tools/desktop.py), [desktop_dispatch.py](../tools/desktop_dispatch.py) and its domain dispatch modules | Named operations and server calls; reads use `HubClient(auto_start=False)`. |
-| Approved CLI operations | [desktop_operator.py](../tools/desktop_operator.py) | Fixed operation names, typed fields, required repository roots and mutation confirmations. |
-| CLI entrypoints and flags | [hubctl.py](../tools/hubctl.py) | Parser/dispatch contract; the inventory below does not certify every path as working. |
-| Runtime settings | [operator_settings_contracts.py](../src/local_ai_hub/operator_settings_contracts.py) | Editable setting allowlist and typed provenance; other configuration remains outside the Preferences form. |
-| Build and distribution | [Cargo.toml](../desktop/Cargo.toml), [desktop CI](../.github/workflows/desktop.yml), [installer](../tools/install_desktop.py) | Declared toolchain, platform jobs and installation checks; actual results belong to a tested revision/artifact. |
+| Connection and lifecycle | Home, toolbar, Service health | Show online, offline, warming and stale states. Explicit start is idempotent; restart/stop use verified process ownership. Never kill an unrelated listener. Hub lifetime is independent of window lifetime. |
+| Workload overview | Home → Performance & health | Distinguish sampled active requests from total counts. Show queued/running scheduler, async job and work-order observations, failures, rates, latency and queue wait when reported. Duration ranges and drilldowns retain scope. |
+| Host resources | Hardware and Accelerators | Show reported CPU/GPU/NPU and RAM values with measurement/estimate basis. Global GPU reservations show owner, generation, expiry and unknown/reaped states; inspection provides no operator release shortcut. |
+| Request history | Requests | Server-side action/status/time filters, search, sorting and before/after paging remain independent. HTTP status, operation outcome and unreported result are separate. Trace navigation uses the exact selected request. |
+| Request traces | Request traces and Activity | Index filters apply before paging. Opt-in recorded input, thinking and output are distinct and recursively redacted. Cursor streaming handles deduplication, gaps and reset; follow/pause is focused. Export uses bounded redacted data. Missing retention is not an empty trace. |
+| Endpoint measurements | Endpoint analytics and Telemetry history | Preserve process/window and optional project scope, filters, traffic/latency charts and bidirectional pages. Reset/purge confirms the exact project or explicit global target. Scoped reset leaves other projects intact. |
+| Async jobs | Async jobs | Bounded metadata inventory supports action/state/time filters, sorting, attempts, progress, errors and exact task links. Inspect result or cancel by exact ID. Retry is limited to known-safe reviewed cases; unknown outcomes require inspection. Inventory excludes request/result payloads. |
+| Work orders and recovery | Work orders and Recovery journal | Root-scoped state inventory, task links, exact status, cancellation and confirmed continuation answers. Recovery pages expose bounded metadata/outcome, exclude their own read event and do not leak request/response payloads. |
+| Task contracts | Tasks and Work Center | Create/edit canonical goal, description, criteria, non-goals, constraints, risk, SLO, root and session with ownership/revision checks. Criteria require `source_review:`, `test:` or `benchmark:` evidence. Completion requires current Agent OS receipts; declared status is not verification. |
+| Plan execution binding | Plans → Create execution task | Carry saved criteria and the full verified execution graph into the task draft, preserving dependencies and metadata. Bind only the exact created task/session to the observed plan revision. Dirty drafts cannot authorize binding; backend contract equality is authoritative. |
+| Verified execution | Work Center, Plan execution and Knowledge | Page obligations and newest-first receipts separately; retain stale/failed/superseded evidence and retention gaps. Independent critic identity and task binding gate completion. Steering and problem defer/reject/resume/publish retain spec/plan revisions. See [Verified execution](VERIFIED_EXECUTION.md). |
+| Plans and board | Plans and Plan board | Search/filter tasks, compact Kanban, declared versus verified progress, create/edit/archive, task create/edit/delete/move, dependencies and specification references. Revision checks preserve omitted graph/JSON metadata. Editing a title cannot imply completion. |
+| Agent coordination | Session briefing, Semaphores, Leases and Worktrees | Show partial-data/plan warnings. Semaphores retain exact owner/name/capacity/TTL; release uses observed ownership. Worktree inspection/release/prune is scoped and reviewed. No implicit destructive cleanup or force release. |
+| Projects | Project inventory and Indexing controls | Register/reindex/pause/resume/unregister and purge use explicit targets. Global preprocessing/cleanup confirms broader scope. Show phases, progress, counts, hashes, age and errors; search/filter/sort pages of at most 100 entries. Group Git worktrees without dropping entries. |
+| Project configuration | Projects → Settings | Edit typed scope/model/context/file handling, including entry points and pinned context. Relative paths reject traversal and invalid absolute/glob input where forbidden. Raw-file SHA revisions protect saves and preserve unrelated TOML fields/comments. |
+| Memory and incidents | Memory, Incidents and Knowledge | Agent OS memory uses permitted explicit identities/scopes with list/find/get/record/delete and confirmed compaction. Repository facts and negative knowledge use versioned Knowledge preview/save. Incidents use root-scoped query/status; retired direct repository writes are rejected. |
+| Repository knowledge | Knowledge workspace | Catalog, query, diff, impact, schema validation, reviewed preview/save, batches and remediation retain exact revision/digest authority. Published problem decisions and portable handoffs preserve ancestry and immutable receipts. Changed inputs invalidate publication; duplicate labels retain scope context. |
+| Git changes and commits | Changes & commits | Bounded summary/details/delta preserve observation and continuation revisions. Exact-hunk staging, verification manifests, reviewed sequences and publication retain preview digests, exact trees and receipts. Recovery cannot invent successful publication. Release/PR drafts are read-only. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md). |
+| Approved commands | Commands and Approved actions | Show observed running/recent status and block reasons. The fixed catalog provides typed fields and native path pickers. Supervisor state comes from the live catalog. No free-form shell or arbitrary command passthrough. |
+| Models and routing | Models overview and model workspaces | Distinguish configured, installed, resident, routed and available models. Pull is opt-in; deletion requires a fresh nonresident observation. Role defaults, embedding/reranker/provider/vision preferences and execution profiles use validated redacted configuration. |
+| Retrieval indexes | RAG index review | Bounded 100-record pages distinguish available, missing, unverified and unknown indexes. Stale offsets are recoverable and search describes the loaded page. Inspection does not imply destructive cleanup. |
+| Benchmarks and evaluation | Benchmarks, Evaluation and drift reports | Hardware benchmark, suite/prompt evaluation, reports and same-prompt auto/high comparison review exact inputs and inference/telemetry effects. Stored results are distinct from live values. Synthetic tests do not certify real model quality, capacity or performance. |
+| Vision input | Vision workspace | Native PNG/JPEG selection inspects decoded format, dimensions, byte size and hash. Before confirmed transmission, re-read and validate the exact bytes; changed input fails review. Bounded results link to the exact request trace. |
+| Operational logs | Diagnostics → Service logs | Fixed sources expose Hub, stderr, supervisor, llama.cpp and configured agent JSONL. Authenticated reads use source IDs, never arbitrary paths. Pages are at most 512 KiB with 100/250/500 physical lines; cursor identity detects rotation/truncation. Copy preserves original text/multiline context. |
+| Agent and process inspection | Task blackboard, Managed processes and Agent swarms | Exact task links retain owner/version context. Managed output is bounded to the latest 30 lines/8 KiB. Process/swarm lists have 100-record pages, bounded offsets and explicit roots. Returning to inventory restores filters/page. |
+| Diagnostic interpretation | Observability, Workflow usage, Repair priorities and Hub capabilities | Link state, circuit breakers, errors, recording availability, audit and recovery. Seven-day workflow values count outcomes, not unique tasks. Repair evidence includes confidence/source coverage. Configured capabilities differ from runtime health; Laya displays reported runtime/capture state. |
+| Operator settings | Settings | Canonical allowlisted hardware, preprocessing and feature settings show default/effective/source. Save changed fields with the observed revision; reset is confirmed. Credentials, arbitrary paths and internal tuning are excluded. Telemetry off/minimal/full has separate review and retention disclosure. |
+| Activity mode | Settings → Activity mode | Display observed mode separately from the proposal. Applying active, gaming, maintenance or preprocessing requires review. Maintenance gates agent work before Agent OS database access; operator health/mode/app controls remain available. |
+| Instructions and client setup | Instruction compression and Client integrations | Stage the configured model or override for one root or explicit all-agent scope. Reuse staging directory across review/apply/restore; manifest review binds exact bytes/SHA. Client status/detect/preview/inject/remove/config and agent generate/deploy use the typed catalog. |
+| Transfers and maintenance | Export & restore and Maintenance | Bounded ZIP transfer uses exact roots, native pickers and progress. Encrypted diagnostic export keeps its password out of generic results, requires reveal/copy and clears on navigation. Named DB optimization, expired-data purge, agent cleanup, trace purge, stats reset and build-cache cleanup review exact effects. |
+| Updates and installation | Settings → Updates | Check the current candidate; install only an eligible observed version/revision after confirmation. Desktop-local identity controls updates. Versioned installation, checksums, atomic receipts, rollback and one-time migration remain transactional. Native launchers and explicit headless opt-out survive upgrade. |
 
-The renderer is Rust/egui. A short-lived Python bridge performs named operations
-against the existing service or fixed local CLI catalog. Closing the native
-window leaves the Hub running. Lifecycle changes use explicit controls;
-project selection does not start a service or change a repository implicitly.
+### Observability source limits
 
-## Workflow coverage
+Logs expose retained sources available to the configured Hub. The catalog caps
+numbered Hub archives at 64 and stderr/supervisor archives at three each; larger
+configured/observed retention is reported explicitly. Archives are separate
+sources, not a fabricated continuous stream. Follow refreshes the latest bounded
+page every five seconds while focused, and pauses on older pages, navigation or
+read failure.
 
-Use [Desktop](DESKTOP.md) for the actual navigation and form behavior. This
-matrix groups the journeys that must be checked together; it does not label
-them verified merely because the components exist.
-
-| Workflow | Native surface | Acceptance focus |
-| --- | --- | --- |
-| Connect and choose a project | Home, project chooser, Projects | Offline/online startup, correct installation/root, long paths, reconnect and error recovery. |
-| Plan, run and verify work | Plans, plan board, Tasks, Work Center, runs | Exact plan/task/session identity, typed criteria, steering, stale revisions, completion gates and real evidence. |
-| Continue unfinished work | Draft cards, per-view workspace state, Activity | Preserve drafts across navigation, scope-change/close decisions, late results and unknown write outcomes. |
-| Manage knowledge | Search, declarations, handoffs and approved operations | Current source/freshness, review before mutation, revision conflicts and portable handoff provenance. |
-| Inspect activity | Requests, traces, logs, observability and task inspection | Recording/retention limits, missing versus empty data, paging, follow/pause, scope fencing and original captured content. |
-| Review local changes | Changes & commits | Complete observation, exact selected paths/hunks, staged trees, preview digests, fresh verification and recovery. |
-| Operate models and configuration | Models, hardware, Preferences and activity mode | Configured versus installed/loaded models, explicit costly actions, typed settings and restart requirements. |
-| Maintain an installation | Diagnostics, Updates and client integrations | Independent service/desktop results, ownership, update/rollback, headless preference and platform launchers. |
+Agent telemetry reads the Hub-configured recorder path. Off/minimal mode may
+still have retained events; minimal counters belong to the producing process.
+Other MCP/hook processes may have another recorder. The app does not search
+unrelated directories. Audit reads separate SQLite events. OS service logs,
+unrelated provider installations and independently managed Ollama logs are
+outside this catalog. Unrecorded/expired events cannot be reconstructed from
+current counters.
 
 ## CLI entrypoint inventory
 
-The parser and bridge remain authoritative. Native counterparts below identify
-the intended operation, not permission to dispatch arbitrary CLI arguments.
-Commands with several subcommands require their own end-to-end checks.
+Supported actions are checked against the current `tools/hubctl.py` parser by
+[CLI contract tests](../tests/test_desktop_cli_contract.py). Dedicated pages
+cover common workflows; the bounded typed catalog covers administrative
+operations. Acceptance requirements apply to both. Retired aliases have no
+compatibility path.
 
-| CLI action | Native counterpart | Contract boundary |
+| CLI command | Native surface | Contract |
 | --- | --- | --- |
-| `status` | Home, Runtime health and Observability | Read reported availability; unavailable measurements remain unknown. |
-| `start` | Start Hub | Explicit lifecycle operation for the selected installation. |
-| `stop` | Stop Hub | Service lifecycle is independent of closing the window. |
-| `restart` | Restart Hub | Preserve errors from stop/start rather than assuming success. |
-| `watch` | Focused refresh and optional live follow | Native cadence replaces the terminal presentation loop. |
-| `desktop` | Native executable or platform launcher | Requires an installed versioned binary or release build under the Hub root. |
-| `service-status` | Service status / Supervisor status | Read the selected installation's reported supervisor state. |
-| `agent-state` | Approved action: Agent storage inventory | Bounded storage inventory; not a complete backup. |
-| `cleanup` | Maintenance / approved cleanup actions | Confirmation for cleanup; offline requirements for database optimization. |
-| `clean` | Approved action: Clean build/cache files | Named cleanup scope; not arbitrary file deletion. |
-| `generate` | Generate agent artifacts | Deployment to configured clients is a separate selected field. |
-| `tasks` | Tasks and task detail | Preserve root, task, revision, state-transition and completion evidence checks. |
-| `plans` | Plans and plan board | Use canonical plan interfaces and observed revisions. |
-| `memory` | Memory and approved compaction | Agent OS memory and repository knowledge have different contracts. |
-| `doctor` | Diagnostics | Installation/dependency checks do not establish full runtime acceptance. |
-| `logs` | Service logs | Follow, source/cursor identity and retention remain explicit. |
-| `pause` | Activity mode | Explicit mode change with operation-specific effects. |
-| `resume` | Activity mode | Return to the selected active mode explicitly. |
-| `mode` | Activity mode selector | Report entry/drain errors separately from the selected mode. |
-| `compress-instructions` | Instruction compression | Stage, review, digest-bound apply and restore; no direct apply during inference. |
-| `caveman-compress` | Unsupported parser remnant | Still accepted by this consolidated parser. Use `compress-instructions`; removal is an unresolved consolidation defect, not a supported compatibility path. |
-| `client` | Client integrations and approved actions | Detect/preview and confirmed inject/remove/config operations. |
-| `knowledge` | Knowledge and approved operations | Typed records, batch review, remediation and task handoffs. |
-| `changes` | Changes & commits | Bounded summaries, staging, ordered sequence verification/publication and recovery; no remote push. |
-| `execution` | Work Center and plan execution | Canonical task/plan verification projections and critic checks. |
+| `status` | Home, toolbar and Service health | Report connection and observed state. |
+| `start` | Start Hub | Explicit, owned, idempotent lifecycle request. |
+| `stop` | Stop Hub | Confirmed stop of the selected owned installation. |
+| `restart` | Restart Hub | Confirmed owned stop/start with bounded outcome. |
+| `watch` | Activity and focused health updates | Structured status/events, optional focused following and manual replay; JSON-lines is a CLI display format. |
+| `desktop` | Native launcher | Launch a verified versioned binary; report missing installation. |
+| `service-status` | Service health | Read-only selected service/supervisor state. |
+| `agent-state` | Tasks, Memory, Incidents and storage inventory | Scoped canonical records and administrative inventory. |
+| `cleanup` | Maintenance | Named agent cleanup, port inspection and offline DB optimization. |
+| `clean` | Maintenance | Reviewed build/cache cleanup. |
+| `generate` | Settings → Agent setup | Review generated configuration before optional deployment. |
+| `tasks` | Tasks | Scoped paged inventory and canonical mutation/verification rules. |
+| `plans` | Plans and Plan board | Revision-aware operations; explicit config selects installation. |
+| `memory` | Memory and Knowledge | Permitted Agent OS scopes and compaction; repository records use Knowledge preview/save. |
+| `doctor` | Diagnostics | Named diagnostic operation with retained results. |
+| `logs` | Service logs | Bounded sources, history and focused follow. |
+| `pause` | Activity mode | Reviewed mode transition. |
+| `resume` | Activity mode | Reviewed mode transition. |
+| `mode` | Activity mode | Separate observed and proposed mode. |
+| `compress-instructions` | Instruction compression | Stage, review, digest-bound apply/restore with one staging root. |
+| `caveman-compress` | Retired alias | Parser rejection is tested; no compatibility path. |
+| `client` | Client integrations | Status/detect/preview and reviewed inject/remove/config. |
+| `knowledge` | Knowledge | Typed queries, reviewed changes, batches, remediation and handoffs. |
+| `changes` | Changes & commits | Snapshot cursors, exact trees, verification receipts and reviewed publication. |
+| `execution` | Work Center and Plan execution | Obligations, receipts, critic review and problem disposition. |
 
 ## CLI option contract crosswalk
 
-This crosswalk accounts for the current parser options without promising that
-every CLI flag is an editable native field. Where the desktop deliberately
-uses a narrower typed contract, the distinction is part of its coverage.
+This table covers every current argparse option. CLI display formats become
+native structured results. The desktop does not expose unrestricted CLI input.
 
-| CLI options | Native representation or limit |
+| CLI options | Native counterpart | Contract |
+| --- | --- | --- |
+| positional `action`, `sub_arg` | Dedicated pages and fixed catalog | Only named operations and declared fields. |
+| `--root`, `--config` | Project/installation selection | Bind requests, drafts and revisions to scope. |
+| `--client`, `--dry-run`, `--apply` | Client integrations and Knowledge | Separate preview from reviewed write. |
+| `--install` | Agent setup deployment choice | Explicit boolean after generation/review. |
+| `--all-agents`, `--model`, `--staging-dir` | Instruction compression | Review broader scope; preserve model/staging choice through lifecycle. |
+| `--manifest`, `--manifest-sha256` | Native manifest picker/review | Bind apply/restore to exact reviewed bytes. |
+| `--task-id`, `--status`, `--complete`, `--fail`, `--reason` | Tasks and Work Center | Exact scoped identity, canonical transitions and receipt-gated completion. |
+| `--critic-review`, `--problem-id` | Work Center and Knowledge | Preserve critic/task and selected problem identity. |
+| `--verification-file`, `--rerun-checks`, `--hunk-id`, `--allow-mixed-staged`, `--expected-tree` | Changes & commits | Review checks, exact hunks, mixed staging choice and tree identity. |
+| `--change-limit`, `--change-offset`, `--continuation-revision`, `--current-observation-revision`, `--continuation-token` | Git snapshot pages | Preserve cursor/revision pairs; edits invalidate old authority. |
+| `--scope`, `--key`, `--compact` | Memory and Approved actions | Explicit identity and bounded reviewed compaction. |
+| `--query`, `--record-file`, `--expected-revision`, `--operation-id`, `--project-id`, `--knowledge-mode`, `--preview-digest`, `--include-historical-verification`, `--handoff-id`, `--base`, `--head`, `--changed-path`, `--finding-id`, `--subject-digest`, `--decision` | Knowledge and typed operations | Preserve schema, revisions, independent mutation IDs, handoff ancestry and reviewed decisions. |
+| `--limit` | Bounded page sizes | Honor server bounds and disclose loaded-page limits. |
+| `--vacuum`, `--ports` | Maintenance | Reviewed offline optimization and read-only listener inspection. |
+| `-f`, `--follow` | Logs and event following | Opt-in, bounded and paused while hidden. |
+| `--json` | Typed records and inspector | Preserve fields within transport/render limits. |
+| `--no-auto-start` | Desktop read policy | No implicit start; explicit lifecycle controls. |
+
+## Automated evidence map
+
+Use current-candidate CI and the canonical audit for pass/fail results. This map
+identifies what each layer establishes without copying run logs into this file.
+
+| Layer | Source | What it proves |
+| --- | --- | --- |
+| Native unit/headless interaction | [Rust tests](../desktop/src/tests.rs) and modules alongside views; `cargo test --locked` | Request construction, scope/revision fences, drafts, navigation, bounded data, validation and simulated interaction. Does not exercise every OS dialog or assistive technology. |
+| Rust quality/dependencies | [Desktop workflow](../.github/workflows/desktop.yml): formatting, Clippy with denied warnings, build and RustSec audit | Reproducible compilation and configured static/dependency checks. Build success does not prove a rendered workflow. |
+| Bridge/operator contracts | [Control](../tests/test_desktop_control.py), [CLI](../tests/test_desktop_cli_contract.py), [catalog](../tests/test_desktop_operator_catalog.py), [updates](../tests/test_desktop_updates.py) | Named dispatch, exact payloads, revisions, confirmations, identity and argument bounds. |
+| Real loopback acceptance | [HTTP acceptance](../tests/test_desktop_http_acceptance.py) | Actual JSON bridge subprocess against an isolated Hub HTTP server, typed plan/task binding, scoped reset and offline behavior. Model startup is disabled. |
+| Observability/logs | [Observability](../tests/test_desktop_observability.py) and [operational logs](../tests/test_operational_logs.py) | Source allowlist, authentication, redaction, bounded pages/cursors, missing data and presentation contracts. |
+| Managed lifecycle | Opt-in lifecycle case in [HTTP acceptance](../tests/test_desktop_http_acceptance.py) | Real detached supervisor start, idempotence, restart, stop, ownership and closed-port outcome; separate from graphical smoke. |
+| Native process/window | [Smoke runner](../tools/desktop_smoke.py) and [smoke tests](../tests/test_desktop_smoke.py) | Real window/process readiness, focus/refresh, service independence and resource samples where the runner supports them. Inspect receipts for incomplete phases. |
+| Install/update/distribution | [Install](../tests/test_desktop_install.py), [release](../tests/test_desktop_release.py), [source distribution](../tests/test_desktop_source_distribution.py) and [cutover guard](../tools/check_desktop_cutover.py) | Asset selection, launchers, transaction recovery, package contents and removal of retired UI assets. Real installed journeys remain separate. |
+| Backend contracts | [Main CI](../.github/workflows/ci.yml), [Verified execution](VERIFIED_EXECUTION.md), [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md) | The client does not bypass storage, scheduler, task completion, publication or authorization invariants. |
+
+Desktop CI has Linux (`ubuntu-22.04`), Windows (`windows-latest`), macOS ARM
+(`macos-latest`) and macOS Intel (`macos-15-intel`) jobs. Its release path packages
+verified assets, binds platform SBOM/checksum evidence and requires Windows
+signing and macOS signing/notarization for version tags. Workflow definitions
+specify required checks; completed current-candidate runs establish outcomes.
+
+## Remaining release acceptance
+
+The current audit includes a real Linux debug-build window review under Xvfb:
+visibility/focus, bridge readiness, F5 producing an HTTP status request and the
+Hub remaining alive after the window exits. That run used software rendering.
+Its minimize phase was blocked by unavailable window-manager/Xfconf/DBus
+integration. It does not establish release performance, hardware rendering,
+full graphical acceptance or current Windows/macOS results.
+
+Before treating a candidate as a desktop production release, retain evidence
+for these distinct requirements:
+
+| Requirement | Acceptance evidence |
 | --- | --- |
-| `--root`, `--config` | Selected repository and installation/configuration; preserve their scope on every operation. |
-| `--client`, `--dry-run`, `--apply` | Client detection, preview and confirmed named mutations; no free-form CLI input. |
-| `--install` | Selected deployment for generated agent artifacts. |
-| `--all-agents`, `--model`, `--staging-dir` | Instruction compression scope, model and staging-directory controls. |
-| `--manifest`, `--manifest-sha256` | Reviewed instruction manifest and exact digest for apply/restore. |
-| `--task-id`, `--status`, `--complete`, `--fail`, `--reason` | Task selection/filtering and explicit transitions with the backend completion gate. |
-| `--critic-review` | Independent critic action in Work Center; a model response alone is not verification. |
-| `--scope`, `--key`, `--compact` | Memory selection and bounded approved compaction. |
-| `--query`, `--limit` | Surface-specific server searches and page limits; loaded-page filtering is separate. |
-| `--record-file`, `--operation-id`, `--project-id`, `--knowledge-mode` | Typed Knowledge forms and fixed catalog operations with exact identities. |
-| `--expected-revision`, `--preview-digest` | Observed revision and reviewed preview; re-observe after relevant changes. |
-| `--include-historical-verification`, `--handoff-id` | Scoped handoff preview/publication/resumption; historical evidence does not complete a new task. |
-| `--base`, `--head`, `--changed-path` | Knowledge/Changes comparisons and path impact; explicit selected revisions and paths. |
-| `--finding-id`, `--subject-digest`, `--decision` | Knowledge finding review/remediation with the current subject. |
-| `--problem-id` | Execution CLI problem selection; consult the execution surface for its supported scoped projections rather than assuming a generic problem editor exists. |
-| `--verification-file` | Native structured verification manifest. The desktop runs only configured `git_commit` policy commands; CLI supports operator-defined checks. |
-| `--rerun-checks` | CLI option for fresh verification. The desktop's typed request does not expose a matching force-rerun field. |
-| `--hunk-id`, `--allow-mixed-staged`, `--expected-tree` | Exact hunk/path selection, explicit mixed-staged choice and observed Git tree. |
-| `--change-limit`, `--change-offset`, `--continuation-revision`, `--current-observation-revision`, `--continuation-token` | Bounded Changes pages tied to the observed snapshot; preserve returned continuation values. |
-| `--vacuum`, `--ports` | Approved database optimization and listener inspection; port inspection does not signal a process. |
-| `-f`, `--follow` | Explicit focused log/event following with pause and cursor limits. |
-| `--json` | Typed native results and an explicit raw inspector; not terminal output embedded in the UI. |
-| `--no-auto-start` | Desktop bridge reads use `auto_start=False`; approved CLI operations append this option. Lifecycle buttons remain explicit. |
+| Current candidate CI | Required main/desktop workflows pass for the exact revision. Earlier branch/PR runs and local totals do not substitute. |
+| Native operator journeys | Each supported platform: project/installation selection, task/plan creation and binding, editing conflicts, Knowledge preview/apply, logs/traces, model management, transfers, lifecycle and update recovery. Include offline/error/unknown outcomes and dirty drafts. |
+| Accessibility/layout | Keyboard-only use, real AccessKit screen readers, native file/folder dialogs, narrow/wide windows, light/dark/system appearance, DPI/font scaling, long paths and localization-length text. Headless accessibility trees supply only part of this evidence. |
+| Runtime resources | Release binaries, at least three offline and three online cold/warm starts per platform, first-ready time and at least 60-second active/idle/minimized CPU/RSS samples. Record renderer, hardware, Hub state and bridge-child usage separately; missing phases remain unverified. |
+| Real model behavior | Physical supported GPU/CPU execution, model load/unload/availability, fresh VRAM admission, gaming/maintenance cancellation and driver recovery. Synthetic capacity fixtures do not measure quality or actual memory usage. |
+| Installed delivery | Clean install, supported upgrade, failed-update rollback, headless opt-out, native launchers and ownership-safe uninstall. Verify delivered binary, checksum, SBOM and required signing/notarization receipts. |
+| Operational limits | Retention, disabled recording, unavailable dependencies and permission failures remain visible and bounded. Long-running follow and large paged inventories preserve scope/responsiveness without invented data. |
 
-## Verification
-
-Run the relevant bounded checks from [Testing](TESTING.md#native-desktop).
-Source/CLI inventory checks, Rust interaction tests, real HTTP/bridge tests,
-native window smoke and installed acceptance answer different questions.
-Record the exact revision, platform, command, result and any skipped cases.
-
-The [native workflow](../.github/workflows/desktop.yml) defines Linux, Windows,
-macOS Intel and macOS Apple Silicon builds and bridge jobs. Its window tests
-record repeated offline/online idle, active and minimized samples. Linux CI
-uses a virtual display/software rendering; Windows smoke also uses a separate
-pinned software-rendering runtime. Neither establishes physical GPU behavior.
-Old green jobs and build-only results do not validate later source changes.
-
-## Remaining acceptance gates
-
-| Gate | Required evidence |
-| --- | --- |
-| Source and contract consistency | Current CLI inventory, cutover guard, bridge contracts and relevant Python/Rust checks pass together. |
-| Native workflows | Actual navigation, keyboard use, compact/large layouts, drafts, pagination, errors and confirmation journeys on supported platforms. |
-| Accessibility | Real platform screen-reader and focus behavior; widget labels or AccessKit tests alone are insufficient. |
-| Installed lifecycle | Clean install, service start/stop/restart, update, recovery, disabled service and headless behavior for the tested payload. |
-| Models and resources | Real selected backend/model/hardware evidence plus measured latency, memory and CPU; keep desktop and service measurements separate. |
-| Distribution | Exact tested binary/archive, checksums, launchers, required Windows signing and macOS signing/notarization, and fresh release CI. |
-
-## Current cutover blockers
-
-At the documentation baseline, consolidation reintroduced retired UI sources,
-and Python compilation/collection has known errors. The CLI also retains the
-unsupported `caveman-compress` remnant noted above, while its retirement test
-requires rejection. Preserve these checks and repair their implementation;
-do not rewrite a historical result into a current pass.
-
-See [the baseline record](history/2026-12-01-documentation-baseline.md) and
-[PR #13](https://github.com/Harfusha/local-ai-hub/pull/13). Reassess the gates on
-the integrated repair revision. This guide is neither a live task board nor
-authority to merge a PR or publish a release.
+Unverified platform requirements stay explicit in the canonical audit. Neither
+this matrix nor the presence of a button is a completion receipt.

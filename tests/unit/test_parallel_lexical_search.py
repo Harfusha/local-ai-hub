@@ -86,7 +86,7 @@ def test_search_reads_candidate_files_concurrently_and_keeps_results(
         monkeypatch.setattr(
             tools,
             "_ripgrep_candidates",
-            lambda _base, _terms, _limit, candidate_paths=None: (
+            lambda _base, _terms, _limit, candidate_paths=None, *, scope_path=None, **_kwargs: (
                 (None, False) if fallback else (candidates, False)
             ),
         )

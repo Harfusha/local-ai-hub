@@ -185,7 +185,7 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
     assert handler.response[0] == 200
     assert service.scheduled_models == [expected_model]
     assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
-def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch):
+def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
@@ -203,11 +203,15 @@ def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monke
     class Handler(HTTPPostRoutesMixin):
         response = None
 
+        def _bind_repository_root_payload(self, payload):
+            return payload.get("root") == str(tmp_path)
+
         def _send(self, status, body, **_kwargs):
             self.response = (status, body)
 
     handler = Handler()
     handler._handle_post_opencode_gateway({
+        "root": str(tmp_path),
         "model": "auto",
         "messages": [{"role": "user", "content": "Use only installed local models."}],
     })
@@ -219,7 +223,7 @@ def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monke
     assert dispatched == []
 
 
-def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable(monkeypatch):
+def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
@@ -240,11 +244,15 @@ def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable
     class Handler(HTTPPostRoutesMixin):
         response = None
 
+        def _bind_repository_root_payload(self, payload):
+            return payload.get("root") == str(tmp_path)
+
         def _send(self, status, body, **_kwargs):
             self.response = (status, body)
 
     handler = Handler()
     handler._handle_post_opencode_gateway({
+        "root": str(tmp_path),
         "model": "auto",
         "messages": [{"role": "user", "content": "Inventory must be known."}],
     })
@@ -425,6 +433,22 @@ def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):
 
     assert http_server.APP is original
     assert services_module.APP is original
+
+
+def test_http_server_proxy_patch_restores_canonical_namespace(monkeypatch):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_server_proxy import services_module
+
+    original = http_server.APP
+    with monkeypatch.context() as patch:
+        patch.setattr(services_module, "APP", object())
+        patch.setattr(services_module, "_proxy_test_temporary", object(), raising=False)
+        assert services_module.APP is http_server.APP
+        assert services_module.APP is not original
+        assert hasattr(http_server, "_proxy_test_temporary")
+
+    assert http_server.APP is original
+    assert not hasattr(http_server, "_proxy_test_temporary")
 
 
 @pytest.mark.parametrize("payload", [

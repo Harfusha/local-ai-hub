@@ -8,13 +8,14 @@ from types import SimpleNamespace
 import pytest
 import local_ai_hub.process_utils as process_utils
 from local_ai_hub import git_worktrees
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStatus, TaskStore
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.app import LocalAIApp
-from local_ai_hub.project_identity import persist_git_project_id
 from local_ai_hub.command_broker import CommandBroker
 
 
@@ -43,6 +44,7 @@ def _create_repo_and_worktree(tmp_path):
 def _create_owned_task(tmp_path):
     repo = tmp_path / "task-repo"
     repo.mkdir()
+    bootstrap_project(repo, "00000000-0000-0000-0000-000000000001")
     subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
     subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
@@ -51,10 +53,9 @@ def _create_owned_task(tmp_path):
         "def test_lifecycle_contract():\n    assert 'Test' in open('README.md', encoding='utf-8').read()\n",
         encoding="utf-8",
     )
-    subprocess.run(["git", "add", "README.md", "test_lifecycle.py"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "README.md", "test_lifecycle.py", ".local-ai-hub/project.json", ".local-ai-hub/.gitignore"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
-    persist_git_project_id(repo, "00000000-0000-0000-0000-000000000001")
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite", enabled=True))
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite", enabled=True))
     task = tasks.create(
         GoalContract(
             "finish task",
@@ -94,7 +95,7 @@ def _verify_owned_task(tasks, task):
     assert result.get("success") is True, result
     receipt = result.get("verification_receipt")
     assert isinstance(receipt, dict) and receipt.get("command_id"), result
-    current = tasks.get(task.task_id)
+    current = tasks.get(task.task_id, repo_root=task.checkpoint.state_data["_agent_task_scope"]["repo_root"])
     assert current is not None
     state_data = dict(current.checkpoint.state_data)
     state_data["repository_revision"] = str(receipt["repository_revision"])

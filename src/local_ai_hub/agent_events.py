@@ -28,6 +28,11 @@ from .sqlite_support import (
     retry_busy,
     write_transaction,
 )
+from .state_lifecycle import (
+    AGENT_STATE_FILENAME_MIGRATION_ID,
+    AGENT_STATE_FILENAME_RECEIPT,
+    AGENT_STATE_FILENAME_RECEIPT_SQL,
+)
 
 _MAX_EVENT_GAP_RANGES = 128
 logger = logging.getLogger(__name__)
@@ -201,7 +206,8 @@ class AgentStateStore:
     _append_publish_locks: dict[str, Any] = {}
     _schema_init_locks: dict[str, Any] = {}
     # PRAGMA user_version belongs to the canonical database-wide core schema.
-    # Runtime does not accept retired migration/version bookkeeping tables.
+    # Only the updater's exact filename provenance receipt is accepted alongside
+    # the runtime tables; unknown migration/version bookkeeping is rejected.
     _SCHEMA_VERSION = 1
     _SCHEMA_PREFLIGHT_TIMEOUT_SECONDS = 5.0
     _SCHEMA_OBJECT_SQL_MAX_BYTES = 8192
@@ -211,6 +217,9 @@ class AgentStateStore:
     ]
     _SNAPSHOT_COLUMNS = ["snapshot_id", "stream_id", "seq", "state", "created_at"]
     _EXPECTED_OBJECT_SQL_HASHES = {
+        ("table", "_hub_agent_state_filename_migration", "_hub_agent_state_filename_migration"): hashlib.sha256(
+            " ".join(AGENT_STATE_FILENAME_RECEIPT_SQL.split()).casefold().encode("utf-8")
+        ).hexdigest(),
         ("table", "agent_questions", "agent_questions"): "6e32f781ef50c6664ce70e93dbb767a6889d1cffc80f766a83548209eaebd19c",
         ("index", "idx_agent_questions_session", "agent_questions"): "895948e4ff978d089295a00870cb4109bc3b86498d592e089e5bdd16073ca6cd",
         ('index', 'idx_lease_waits_owner', 'lease_waits'): '94c3e39e5224c63a4a855ea3843bd86cb490af2c1e993d567af26dc5ba9bc851',
@@ -612,6 +621,15 @@ class AgentStateStore:
             objects.append((str(object_type), str(name), str(table), normalized_sql))
         objects = tuple(objects)
         tables = {name for kind, name, _table, _sql in objects if kind == "table"}
+
+        if AGENT_STATE_FILENAME_RECEIPT in tables:
+            receipts = con.execute(
+                f'SELECT migration_id,source_sha256 FROM "{AGENT_STATE_FILENAME_RECEIPT}" LIMIT 2'
+            ).fetchall()
+            if (len(receipts) != 1 or receipts[0][0] != AGENT_STATE_FILENAME_MIGRATION_ID
+                    or not isinstance(receipts[0][1], str) or len(receipts[0][1]) != 64
+                    or set(receipts[0][1]) - set("0123456789abcdef")):
+                raise RuntimeError("unsupported agent_state filename migration receipt")
 
         core_columns_present = bool(event_columns or snapshot_columns or cursor_columns)
         if core_columns_present:

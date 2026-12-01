@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope
@@ -9,6 +10,7 @@ from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStore
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.services import is_retryable_local_backend_error
+from task_memory_support import publish_project_memory
 
 
 def test_memory_http_contract_can_round_trip_repository_identity(tmp_path: Path) -> None:
@@ -22,8 +24,10 @@ def test_memory_http_contract_can_round_trip_repository_identity(tmp_path: Path)
         value="kept",
         provenance={"root": str(root), "repository_id": "repo-1"},
     )
-    saved = store.record(record)
-    loaded = store.get(saved.record_id, root=str(root),  repository_id="repo-1")
+    with pytest.raises(ValueError, match="canonical Git knowledge"):
+        store.record(record)
+    project_id = publish_project_memory(root, record)
+    loaded = store.get(record.record_id, scope=AgentScope.REPOSITORY, root=str(root), repository_id=project_id)
     assert loaded is not None
     assert loaded.value == "kept"
 
@@ -32,7 +36,7 @@ def test_memory_record_find_delete_and_restart_round_trip(tmp_path: Path) -> Non
     db_path = tmp_path / "state.db"
     first = MemoryStore(AgentStateStore(db_path, enabled=True))
     saved = first.record(MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         scope_id="repo-restart",
         key="restart-fact",

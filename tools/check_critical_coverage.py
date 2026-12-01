@@ -10,7 +10,7 @@ import sys
 
 CRITICAL = (
     "agent_policy", "async_jobs", "file_locks", "http_transport",
-    "context_delivery", "command_batches", "settings_contracts", "operator_settings", "shutdown",
+    "context_delivery", "command_batches", "operator_settings_contracts", "shutdown",
     "owned_model", "model_lifecycle", "semantic_quality",
     "agent_identity", "agent_memory", "command_broker", "command_run", "http_api_auth", "http_server",
 )
@@ -38,6 +38,14 @@ MODULE_RELOCATIONS = {
     "src/local_ai_hub/commands.py": COMMAND_BROKER_IMPLEMENTATION,
     # Keep the measured baseline identity while sourcing coverage from its domain name.
     "src/local_ai_hub/dashboard_contracts.py": (
+        "src/local_ai_hub/operator_settings_contracts.py",
+    ),
+    # The retired duplicate validators share one current implementation. Keep
+    # every historical threshold and measure the canonical module for each.
+    "src/local_ai_hub/operator_settings.py": (
+        "src/local_ai_hub/operator_settings_contracts.py",
+    ),
+    "src/local_ai_hub/settings_contracts.py": (
         "src/local_ai_hub/operator_settings_contracts.py",
     ),
 }
@@ -176,7 +184,13 @@ def check_report(report, baseline, *, required_modules=None, required_functions=
     if not isinstance(modules, dict) or not modules:
         return {"success": False, "errors": [*errors, "critical modules missing"]}
     for path in required_modules or ():
-        if path not in modules:
+        # A one-to-one relocation retains the original measured threshold.
+        # Aggregate split-module baselines do not replace a per-module gate.
+        present = path in modules or any(
+            targets == (path,) and historical in modules
+            for historical, targets in MODULE_RELOCATIONS.items()
+        )
+        if not present:
             errors.append(f"required critical module missing from baseline: {path}")
     _compare_metrics(report, modules, _counts, "branch coverage", errors)
 

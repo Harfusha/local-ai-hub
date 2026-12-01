@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskStore
@@ -50,6 +52,7 @@ class _TaskStore:
 def _project(tmp_path: Path) -> tuple[Path, Path]:
     root = tmp_path / "repo"
     root.mkdir()
+    bootstrap_project(root)
     (root / ".local-ai.toml").write_text(
         '[commands]\ncheck = "python -m pytest -q"\n'
         '[verification_rules]\nrequired_commands = ["check"]\n',
@@ -190,7 +193,10 @@ def test_completion_handler_does_not_mutate_task_when_receipts_fail(tmp_path: Pa
 
 
 def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_path: Path) -> None:
+    from local_ai_hub.agent_task_models import TaskScopeSnapshot
+
     root, state_dir = _project(tmp_path)
+    snapshot = TaskScopeSnapshot.capture(str(root))
     state_dir.mkdir()
     coordination_id = resolve_project_context(root, state_dir).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
@@ -229,16 +235,19 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
             )],
         )
 
-        def get(self, _task_id: str) -> object:
+        def get(self, _task_id: str, *, repo_root: str | None = None) -> object:
             return SimpleNamespace(
                 task_id="task-1",
                 owner="agent",
                 verification_receipts={},
-                context=SimpleNamespace(repository_id=coordination_id, session_id="default"),
+                context=SimpleNamespace(repository_id=coordination_id, session_id=""),
                 checkpoint=SimpleNamespace(state_data={
                     "repo_root": str(root.resolve()),
                     "_agent_task_scope": {
-                        "version": 2,
+                        "version": 4,
+                        "project_id": snapshot.project_id,
+                        "worktree_id": snapshot.worktree_id,
+                        "snapshot_id": snapshot.snapshot_id,
                         "repo_root": str(root.resolve()),
                     },
                     "repository_revision": "rev-1",
@@ -387,8 +396,21 @@ def test_mcp_task_completion_enforces_project_verification_rules(
 
     monkeypatch.setattr(mcp_server, "CLIENT", Client())
 
+    from local_ai_hub.http_post_tasks import _attempt_fence_payload
+    from local_ai_hub.work_fencing import FencingLeaseStore
+
+    task_store.fencing_store = FencingLeaseStore(state_dir / "work_fencing.sqlite3")
+    attempt_fence = _attempt_fence_payload(task_store.fencing_store.claim_attempt(
+        state_store.db_path, "task-mcp", "agent:fixture", coordination_id=session_id, ttl_seconds=300,
+    ))
+    binding = {
+        "expected_binding": {"goal": "verify configured rule", "session_id": session_id},
+        "expected_root": str(root), "expected_criteria": ["test", "required_commands"],
+        "attempt_fence": attempt_fence, "idempotency_key": "complete-project-rule-fixture",
+    }
+
     blocked = mcp_server.local_ai_coord(
-        action="task_complete", task_id="task-mcp", root=str(root), reason="done"
+        action="task_complete", task_id="task-mcp", root=str(root), reason="done", **binding,
     )
     assert blocked["success"] is False
     assert "required_commands" in blocked["error"]
@@ -414,7 +436,7 @@ def test_mcp_task_completion_enforces_project_verification_rules(
             )
         )
     first_completion_attempt = mcp_server.local_ai_coord(
-        action="task_complete", task_id="task-mcp", root=str(root), reason="done"
+        action="task_complete", task_id="task-mcp", root=str(root), reason="done", **binding,
     )
     assert first_completion_attempt["success"] is False
     assert task_store.get("task-mcp").status.value == "planned"
@@ -423,6 +445,7 @@ def test_mcp_task_completion_enforces_project_verification_rules(
 def test_invalid_project_configuration_blocks_completion(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
+    bootstrap_project(root)
     state_dir = tmp_path / "state"
     coordination_id = resolve_project_context(root, state_dir).coordination_id
     assert isinstance(coordination_id, str) and coordination_id

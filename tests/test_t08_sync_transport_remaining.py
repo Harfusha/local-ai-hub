@@ -7,6 +7,7 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_memory import AgentScope, MemoryRecord
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
+from tests.agent_fixture_support import bootstrap_project
 
 
 def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_path: Path):
@@ -19,7 +20,7 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
     from local_ai_hub import http_server, mcp_server
 
     root = str(tmp_path.resolve())
-    session_id = "session-t08-route"
+    project_id = bootstrap_project(root)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
@@ -38,9 +39,8 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
             }}},
         ),
         ScopeContext(
-            repository_id=mcp_server.canonical_workspace_id(root),
+            repository_id=project_id,
             task_id="route-task",
-            session_id=session_id,
         ),
         task_id="route-task",
         actor="route-agent",

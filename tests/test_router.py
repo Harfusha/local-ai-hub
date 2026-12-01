@@ -212,13 +212,15 @@ def test_repository_context_does_not_fake_a_semantic_user_intent():
     assert route["semantic_required"] is False
 
 
-def test_low_profile_raises_only_reasoning_model_tier_over_cpu():
+def test_low_and_cpu_profiles_keep_foreground_quality_targets():
     from local_ai_hub.hardware import PROFILE_OVERRIDES
 
     cpu_models = PROFILE_OVERRIDES["cpu"]["models"]
     low_models = PROFILE_OVERRIDES["low"]["models"]
-    assert {**cpu_models, "reasoning": low_models["reasoning"]} == low_models
-    assert low_models["reasoning"] == "qwen2.5-coder:7b"
+    assert cpu_models == low_models
+    assert low_models["fast_code"] == "qwen2.5-coder:3b"
+    assert low_models["heavy_code"] == "qwen2.5-coder:7b"
+    assert low_models["reasoning"] == "qwen3.5:9b"
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])

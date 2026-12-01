@@ -10,7 +10,8 @@ from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_incidents import IncidentStore
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
-from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
+from local_ai_hub.agent_tasks import TaskStatus, TaskStore
+from tests.agent_fixture_support import task_contract
 
 
 def _record(
@@ -223,7 +224,7 @@ def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tm
 
     with pytest.raises(ValueError, match="stable project identity"):
         tasks.create(
-            GoalContract(goal="Use current repository and owner-global facts"),
+            task_contract("Use current repository and owner-global facts"),
             ScopeContext(repository_id="repo-id", branch="main", task_id="memory-task"),
             task_id="memory-task",
             repo_root=str(root),
@@ -269,7 +270,7 @@ def test_task_create_and_resume_keep_owner_global_memory_without_sqlite_project_
 
     task_id = "memory-task"
     task = tasks.create(
-        GoalContract(goal="Use current repository and owner-global facts"),
+        task_contract("Use current repository and owner-global facts"),
         ScopeContext(repository_id=project_id, branch="main", task_id=task_id),
         task_id=task_id,
         repo_root=str(root),

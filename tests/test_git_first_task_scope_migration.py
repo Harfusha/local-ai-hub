@@ -7,11 +7,37 @@ from contextlib import closing
 from pathlib import Path
 import pytest
 
-from local_ai_hub.state_lifecycle import read_state_version, write_state_version
+from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+from local_ai_hub.agent_tasks import TaskCheckpoint, TaskStore
+from local_ai_hub.state_lifecycle import (
+    CURRENT_STATE_VERSION, ensure_state_version, read_state_version, write_state_version,
+)
 from local_ai_hub.project_identity import repository_snapshot_id, worktree_scope_id
 from tools.state_migrations import StateMigrationError, run_state_migrations
+from tests.agent_fixture_support import task_contract
 
-from local_ai_hub.project_identity import repository_snapshot_id, unavailable_task_scope, worktree_scope_id
+
+def _seed_old_scope(state: Path, task_id: str, checkpoint: dict) -> Path:
+    """Preserve real SQLite/event schemas while seeding the historical scope payload."""
+    normalized = TaskCheckpoint.from_dict(checkpoint).to_dict()
+    checkpoint.clear()
+    checkpoint.update(normalized)
+    db = state / "agent_state.sqlite"
+    tasks = TaskStore(AgentStateStore(db))
+    tasks.create(
+        task_contract("Preserve task across update", evidence_type="source_review"),
+        ScopeContext(task_id=task_id), task_id=task_id,
+    )
+    with closing(sqlite3.connect(db)) as con:
+        con.execute(
+            "UPDATE agent_tasks_projection SET status='active',checkpoint=?,lease_id='old-lease',"
+            "heartbeat_expires_at=9999999999 WHERE task_id=?",
+            (json.dumps(checkpoint), task_id),
+        )
+        con.commit()
+    return db
 
 
 def test_update_migrates_path_scoped_runtime_task_once(tmp_path: Path):
@@ -30,24 +56,17 @@ def test_update_migrates_path_scoped_runtime_task_once(tmp_path: Path):
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
     subprocess.run(["git", "-C", str(repo), "add", ".local-ai-hub/project.json"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-m", "project identity"], check=True, capture_output=True)
-    db = state / "agent_state.sqlite"
     checkpoint = {"phase": "working", "blockers": [], "state_data": {"_agent_task_scope": {
         "version": 2, "repo_root": str(repo),
     }}}
-    with closing(sqlite3.connect(db)) as con:
-        con.execute("BEGIN")
-        con.execute("CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, checkpoint TEXT NOT NULL, lease_id TEXT NOT NULL DEFAULT '', heartbeat_expires_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)")
-        con.execute("INSERT INTO agent_tasks_projection VALUES (?, 'active', ?, 'old-lease', 9999999999, 1)", (
-            "legacy-task", json.dumps(checkpoint),
-        ))
-        con.commit()
+    db = _seed_old_scope(state, "legacy-task", checkpoint)
 
     first = run_state_migrations(state, create_backup=False)
     second = run_state_migrations(state, create_backup=False)
 
-    assert first["version"] == 14
+    assert first["version"] == CURRENT_STATE_VERSION
     assert second["status"] == "current"
-    assert read_state_version(state) == 14
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(db)) as con:
         status, lease_id, heartbeat, raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='legacy-task'"
@@ -69,30 +88,24 @@ def test_update_migrates_path_scoped_runtime_task_once(tmp_path: Path):
 def test_scope_cutover_failure_keeps_state_and_verified_backup(tmp_path: Path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=12)
-    db = state / "agent_state.sqlite"
+    write_state_version(state, version=11)
     checkpoint = {"state_data": {"_agent_task_scope": {"version": 99, "repo_root": "unknown"}}}
-    with closing(sqlite3.connect(db)) as con:
-        con.execute("CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, checkpoint TEXT NOT NULL, lease_id TEXT NOT NULL DEFAULT '', heartbeat_expires_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)")
-        con.execute("INSERT INTO agent_tasks_projection VALUES ('unsupported','active',?,'lease',9999999999,1)", (json.dumps(checkpoint),))
-        con.commit()
+    db = _seed_old_scope(state, "unsupported", checkpoint)
     original = db.read_bytes()
 
     with pytest.raises(StateMigrationError) as error:
         run_state_migrations(state)
 
     assert error.value.backup_path.is_dir()
-    assert read_state_version(state) == 12
+    assert read_state_version(state) == 11
     assert db.read_bytes() == original
     with closing(sqlite3.connect(error.value.backup_path / "agent_state.sqlite")) as con:
         assert json.loads(con.execute("SELECT checkpoint FROM agent_tasks_projection").fetchone()[0]) == checkpoint
 
 
-def test_missing_task_checkout_is_quarantined_during_scope_cutover(tmp_path: Path):
+def test_missing_task_checkout_blocks_cutover_without_replacing_its_identity(tmp_path: Path):
     state = tmp_path / "state"
-    state.mkdir()
-    write_state_version(state, version=12)
-    db = state / "agent_state.sqlite"
+    ensure_state_version(state, target_version=12)
     missing_root = tmp_path / "unresolved-owner-checkout"
     checkpoint = {"state_data": {"_agent_task_scope": {
         "version": 3,
@@ -100,22 +113,23 @@ def test_missing_task_checkout_is_quarantined_during_scope_cutover(tmp_path: Pat
         "worktree_id": "existing-worktree-identity",
         "repo_root": str(missing_root),
     }}}
-    with closing(sqlite3.connect(db)) as con:
-        con.execute("CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, checkpoint TEXT NOT NULL, lease_id TEXT NOT NULL DEFAULT '', heartbeat_expires_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)")
-        con.execute("INSERT INTO agent_tasks_projection VALUES ('task-owner-unknown','active',?,'owner-lease',9999999999,1)", (json.dumps(checkpoint),))
-        con.commit()
-    result = run_state_migrations(state)
+    db = _seed_old_scope(state, "task-owner-unknown", checkpoint)
+    original = db.read_bytes()
+    result = migrate_runtime_task_scopes_on_update(state)
 
-    assert result["version"] == 13
-    assert read_state_version(state) == 13
+    assert result["status"] == "blocked"
+    assert result["blocked_task_ids"] == ["task-owner-unknown"]
+    assert db.read_bytes() == original
+    with pytest.raises(FileNotFoundError, match="unresolved-owner-checkout"):
+        run_state_migrations(state)
+    assert read_state_version(state) == 12
+    assert db.read_bytes() == original
+    assert not (state / "agent_task_scope_v4_migration.json").exists()
     with closing(sqlite3.connect(db)) as con:
         status, lease, heartbeat, raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='task-owner-unknown'"
         ).fetchone()
     migrated = json.loads(raw)
-    assert status == "blocked"
-    assert not lease and heartbeat == 0
-    assert migrated["state_data"]["_agent_task_scope"] == unavailable_task_scope(missing_root)
-    assert migrated["blockers"][-1] == (
-        "Historical checkout unavailable; task quarantined and cannot resume."
-    )
+    assert status == "active"
+    assert lease == "old-lease" and heartbeat == 9999999999
+    assert migrated == checkpoint

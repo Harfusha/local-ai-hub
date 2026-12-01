@@ -12,6 +12,7 @@ from local_ai_hub import http_server
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
 from local_ai_hub.app import LocalAIApp
+from tests.agent_fixture_support import bootstrap_project
 
 
 @pytest.mark.parametrize("revision", [True, 7, None, "   ", " x", "x ", "x" * 257])
@@ -65,11 +66,14 @@ def test_completion_revision_pin_http_contract(
     state_dir.mkdir()
     project_root = tmp_path / "repo"
     project_root.mkdir()
+    project_id = bootstrap_project(project_root)
     config = tmp_path / "config.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{state_dir.as_posix()}"\n'
-        "[agent_state]\nenabled = true\n[prewarm]\nenabled = false\n",
+        "[agent_state]\nenabled = true\n[prewarm]\nenabled = false\n"
+        "[code_intelligence]\nenabled = false\n"
+        "[setup]\ninstall_optional_tools = false\n",
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
@@ -83,12 +87,12 @@ def test_completion_revision_pin_http_contract(
                 "test": {"evidence_type": "test"},
             }}},
         ),
-        ScopeContext(repository_id=str(project_root), task_id=task_id, session_id=session_id),
+        ScopeContext(repository_id=project_id, task_id=task_id, session_id=session_id),
         task_id=task_id,
         actor="operator",
         repo_root=str(project_root),
     )
-    task_before = app.agent_tasks.get(task_id)
+    task_before = app.agent_tasks.get(task_id, repo_root=str(project_root))
     verifier_calls = []
     def completion(*args, **kwargs):
         verifier_calls.append((args, kwargs))
@@ -146,7 +150,7 @@ def test_completion_revision_pin_http_contract(
             assert verifier_calls[0][1]["current_revision"] == "opaque-current-id"
             assert verifier_calls[0][1]["obligation_offset"] == 24
             assert verifier_calls[0][1]["obligation_limit"] == 12
-        assert app.agent_tasks.get(task_id) == task_before
+        assert app.agent_tasks.get(task_id, repo_root=str(project_root)) == task_before
     finally:
         server.shutdown()
         server.server_close()

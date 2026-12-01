@@ -162,6 +162,8 @@ impl State {
         }
         if value["cursor_reset"] == true {
             self.events.clear();
+            self.gaps.clear();
+            self.dropped_events = 0;
             self.cursor = 0;
         }
         if let Some(events) = value["events"].as_array() {
@@ -177,7 +179,14 @@ impl State {
             }
             let mut bytes = 0;
             let mut kept = Vec::new();
-            for (_, event) in merged.into_iter().rev() {
+            // Retain the requested end of history. Keeping the newest events
+            // while paging backward would silently discard every older page
+            // as soon as the desktop buffer filled up.
+            let mut candidates: Vec<_> = merged.into_values().collect();
+            if !self.backward_page {
+                candidates.reverse();
+            }
+            for event in candidates {
                 let size = event.to_string().len();
                 if kept.len() >= MAX_EVENTS || bytes + size > MAX_EVENT_BYTES {
                     self.dropped_events += 1;
@@ -186,7 +195,9 @@ impl State {
                     kept.push(event);
                 }
             }
-            kept.reverse();
+            if !self.backward_page {
+                kept.reverse();
+            }
             self.events = kept;
         }
         if let Some(cursor) = value["next_seq"].as_i64() {
@@ -917,6 +928,67 @@ mod tests {
         );
         snapshot["has_more"] = json!(false);
         assert!(next_page_request("trace_a", &snapshot, true).is_none());
+    }
+
+    #[test]
+    fn backward_pages_remain_visible_when_the_event_buffer_is_full() {
+        let mut state = State::default();
+        state.record_request(1, 0, &detail_request("trace_a", 0));
+        let first = state.take_request(1).unwrap();
+        let mut latest = page("trace_a", "done", 600);
+        latest["events"] = json!((101..=600)
+            .map(|seq| json!({"seq":seq,"payload":{"text":"recent"}}))
+            .collect::<Vec<_>>());
+        state.observe(&first, &latest);
+        assert_eq!(state.events.len(), MAX_EVENTS);
+
+        let payload = request(
+            "trace_detail",
+            json!({"id":"trace_a","after":0,"before":101}),
+        );
+        state.record_request(2, 0, &payload);
+        let older = state.take_request(2).unwrap();
+        let mut history = page("trace_a", "done", 100);
+        history["events"] = json!((1..=100)
+            .map(|seq| json!({"seq":seq,"payload":{"text":"older"}}))
+            .collect::<Vec<_>>());
+        state.observe(&older, &history);
+        assert_eq!(state.events.len(), MAX_EVENTS);
+        assert_eq!(state.events.first().unwrap()["seq"], 1);
+        assert_eq!(state.events.last().unwrap()["seq"], 500);
+        assert_eq!(state.dropped_events, 100);
+        assert_eq!(
+            state.cursor, 600,
+            "the live high-water mark remains separate"
+        );
+        assert!(!state.follow);
+
+        state.record_request(3, 0, &detail_request("trace_a", 600));
+        let newer = state.take_request(3).unwrap();
+        state.observe(&newer, &page("trace_a", "running", 601));
+        assert_eq!(state.events.len(), MAX_EVENTS);
+        assert_eq!(state.events.first().unwrap()["seq"], 2);
+        assert_eq!(state.events.last().unwrap()["seq"], 601);
+    }
+
+    #[test]
+    fn cursor_reset_discards_old_retention_gaps_and_eviction_counts() {
+        let mut state = State::default();
+        state.record_request(1, 0, &detail_request("trace_a", 0));
+        let first = state.take_request(1).unwrap();
+        let mut initial = page("trace_a", "running", 20);
+        initial["gap_ranges"] = json!([{"from_seq":1,"to_seq":19}]);
+        state.observe(&first, &initial);
+        state.dropped_events = 50;
+        state.record_request(2, 0, &detail_request("trace_a", 20));
+        let reset_read = state.take_request(2).unwrap();
+        let mut reset = page("trace_a", "running", 1);
+        reset["cursor_reset"] = json!(true);
+        state.observe(&reset_read, &reset);
+        assert_eq!(state.cursor, 1);
+        assert!(state.gaps.is_empty());
+        assert_eq!(state.dropped_events, 0);
+        assert_eq!(state.events.len(), 1);
     }
 
     #[test]

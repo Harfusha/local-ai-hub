@@ -58,8 +58,8 @@ def test_project_completion_rejects_skipped_memory_without_not_used_reason(
             "record_id": "mem-stale-project-memory",
             "kind": "fact",
             "scope": "project",
-            "key": "stale-project-memory",
-            "value": "stale evidence",
+            "key": "configured_receipts",
+            "value": "Configured receipts require review against current project sources",
             "evidence": [{
                 "schema_version": 1,
                 "path": "review/reviewed.py",

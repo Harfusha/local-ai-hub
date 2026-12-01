@@ -8,6 +8,7 @@ from pathlib import Path
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from local_ai_hub.token_accounting import json_tokens
 
 
 def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_path):
@@ -36,11 +37,15 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
                     "action": "compress", "task": "preserve facts", "input": "source",
                     "response_profile": "minimal", "max_response_tokens": 256,
                 })
-                return json.loads(result.content[0].text)
+                return result
 
-    payload = anyio.run(call)
+    result = anyio.run(call)
+    payload = json.loads(result.content[0].text)
     assert payload["success"] is False
     assert payload["status_code"] == 400
     assert payload["terminal"] is True and payload["retryable"] is False
     assert "input" in payload["error"] and "text" in payload["error"]
-    assert payload["response_budget"]["returned_tokens"] <= 256
+    assert json_tokens({
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in result.content],
+        "structuredContent": result.structuredContent, "isError": result.isError,
+    }) <= 256

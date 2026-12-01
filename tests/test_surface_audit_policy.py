@@ -327,7 +327,8 @@ def test_internal_wire_budget_detail_is_hidden_when_diagnostics_are_disabled():
 
     result = {"response_budget": {"requested_tokens": 500, "returned_tokens": 100,
                                   "original_tokens": 2000, "truncated": True}}
-    normal = project_agent_response(result, enabled=False)
+    assert "response_budget" not in project_agent_response(result, enabled=False)
+    normal = project_agent_response(result, enabled=False, extra_fields=["response_budget"])
     assert normal["response_budget"] == {
         "requested_tokens": 500,
         "returned_tokens": 100,
@@ -469,3 +470,13 @@ def test_inventory_retains_real_get_output_despite_preflight_comparisons():
     facts = collect_surface(Path(__file__).resolve().parents[1])["GET /api/telemetry/timeline"]
     assert "APP.telemetry.get_timeline_page" in facts["response_producers"]
     assert "success" in facts["literal_response_fields"]
+
+
+def test_inventory_includes_delegated_operator_get_contracts():
+    from tools.audit_agent_surface import collect_surface
+
+    surface = collect_surface(Path(__file__).resolve().parents[1])
+    assert "settings_provenance" in surface["GET /api/config"]["literal_response_fields"]
+    assert "list_log_sources" in surface["GET /api/logs/sources"]["response_producers"]
+    assert "read_log_tail" in surface["GET /api/logs/tail"]["response_producers"]
+    assert "error" in surface["GET /api/maintenance/optimize_db"]["literal_response_fields"]

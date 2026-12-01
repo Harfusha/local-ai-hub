@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import agent_tasks as agent_tasks_module
+from tests.agent_fixture_support import bootstrap_project, task_contract
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import (
@@ -21,6 +23,9 @@ from local_ai_hub.agent_tasks import (
     TaskWorktreeError,
 )
 import uuid
+
+
+_CLEANUP_WAIVER = {"consent": True, "reason": "Exercise cleanup scheduling without claiming verification"}
 
 
 def _activate_coord(monkeypatch):
@@ -65,7 +70,8 @@ def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> 
 
 
 def _store(tmp_path) -> TaskStore:
-    return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
+    bootstrap_project(tmp_path)
+    return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
 
 
 def _mock_auto_worktree(monkeypatch, tmp_path):
@@ -252,7 +258,7 @@ def test_registered_mcp_task_list_sanitizes_private_state_without_memory(tmp_pat
         assert set(checkpoint["state_data_omitted"]) == {"_pending_fenced_work", "memory_audit_history"}
 
 
-def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_tasks(tmp_path, monkeypatch):
+def test_registered_mcp_task_list_summarizes_bulky_metadata_without_dropping_tasks(tmp_path, monkeypatch):
     from local_ai_hub import mcp_server
 
     _activate_coord(monkeypatch)
@@ -276,8 +282,10 @@ def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_task
     visible = json.loads(next(item.text for item in contents if item.type == "text"))
     structured = result[1] if isinstance(result, tuple) else visible
     for response in (visible, structured):
-        assert response["success"] is False
-        assert response.get("error")
+        assert response["success"] is True
+        assert [task["task_id"] for task in response["tasks"]] == ["large-task"]
+        assert response["has_more"] is True and response["next_offset"] == 1
+        assert response["response_budget"]["returned_tokens"] <= 512
 
 
 def test_task_without_memory_context_still_preflights_full_response_budget(tmp_path, monkeypatch):
@@ -440,11 +448,10 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
         _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-    _record_completion_receipt(store, created)
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
-    completed = store.complete(created.task_id, actor=created.owner)
+    completed = store.complete(created.task_id, actor=created.owner, operator_waiver=_CLEANUP_WAIVER)
 
     assert completed.status is TaskStatus.COMPLETED
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
@@ -460,7 +467,6 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
         _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-    _record_completion_receipt(store, created)
     active = store.transition(
         created.task_id, TaskStatus.ACTIVE, reason="activate", actor=created.owner,
         idempotency_key="activate-transition-cleanup",
@@ -473,6 +479,12 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
     completed = store.transition(
         created.task_id, TaskStatus.COMPLETED, reason="complete", actor=created.owner,
         idempotency_key="complete-transition-cleanup",
+        checkpoint=replace(verifying.checkpoint, state_data={
+            **verifying.checkpoint.state_data,
+            "completion_waiver": {"reason": _CLEANUP_WAIVER["reason"],
+                                  "unverified_criteria": list(created.contract.acceptance_criteria)},
+        }),
+        _operator_waiver=_CLEANUP_WAIVER,
     )
 
     assert active.status is TaskStatus.ACTIVE
@@ -492,8 +504,7 @@ def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypa
         _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-    _record_completion_receipt(store, created)
-    completed = store.complete(created.task_id, actor=created.owner)
+    completed = store.complete(created.task_id, actor=created.owner, operator_waiver=_CLEANUP_WAIVER)
     monkeypatch.setattr(
         process_utils,
         "process_owner_state",
@@ -554,7 +565,7 @@ def test_goal_contract_rejects_non_string_goal(goal):
 def test_http_task_create_requires_canonical_contract(alias):
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="contract fields only inside contract|requires contract.goal"):
         _task_create_contract({alias: "legacy task text"})
 
     object_contract = _task_create_contract({"contract": {"goal": "canonical goal"}})
@@ -694,12 +705,17 @@ def test_sdk_mutation_coord_only_sends_budget_when_supplied(monkeypatch, action)
     client = HubClient(auto_start=False)
     sent = []
     monkeypatch.setattr(client, "post", lambda path, payload, **kwargs: sent.append(dict(payload)) or {"success": True})
+    fields = {"task_id": "sdk-task"}
+    if action == "ask":
+        fields = {"root": str(Path.cwd()), "session_id": "sdk-session", "question": "Question?"}
+    elif action == "answer":
+        fields = {"root": str(Path.cwd()), "question_id": "sdk-question", "answer": "Answer."}
 
-    client.coord(action=(action if action in {"ask", "answer"} else f"task_{action}"), task_id="sdk-task")
+    client.coord(action=(action if action in {"ask", "answer"} else f"task_{action}"), **fields)
     assert "response_budget_tokens" not in sent[-1]
     client.coord(
         action=(action if action in {"ask", "answer"} else f"task_{action}"),
-        task_id="sdk-task", response_budget_tokens=320,
+        **fields, response_budget_tokens=320,
     )
     assert sent[-1]["response_budget_tokens"] == 320
 
@@ -798,13 +814,13 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
     assert rejected_512_structured["operation_not_started"] is True
 
     rejected, rejected_structured = invoke(128)
-    assert client.requests[-1]["response_budget_tokens"] == 128
+    assert len(client.requests) == 1  # Transport is never called below the mutation floor.
     assert rejected_structured.get("mutation_applied") is False, {
         key: rejected_structured.get(key)
         for key in ("error", "status_code", "request_id", "mutation_applied", "operation_not_started", "task_id", "context_id")
     }
     assert rejected_structured["operation_not_started"] is True
-    assert rejected_structured["request_id"] == "request-wire"
+    assert rejected_structured["next_action"] == "request_larger_response_budget"
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
@@ -1041,13 +1057,12 @@ def test_mcp_forwards_response_budget_for_question_mutations(monkeypatch, action
     request = {
         "action": action,
         "root": str(Path.cwd()),
-        "task_id": "budget-forwarding",
         "max_response_tokens": 512,
         "response_profile": "minimal",
     }
     if action == "ask":
         request.update(
-            question_id="question-budget", question="Question?", session_id="session-budget",
+            question="Question?", session_id="session-budget",
         )
     else:
         request.update(question_id="question-budget", answer="Answer.")
@@ -1164,6 +1179,7 @@ def test_http_mutations_map_preflight_errors(monkeypatch, action, failure, expec
 
     task_store = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
+        get=lambda _task_id: SimpleNamespace(owner="agent"),
         rollback=reject_budget,
         resume=reject_budget,
         heartbeat=reject_budget,
@@ -1268,8 +1284,6 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     )
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
-    monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}
@@ -1283,8 +1297,9 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     handler._bind_task_payload = lambda _payload: True
     handler._validate_payload = lambda *_args, **_kwargs: None
     handler._read_json = lambda: {
-        "action": action, "root": str(tmp_path), "question_id": "question-budget-http",
-        "session_id": "session-budget-http", "question": "Question?", "answer": "Answer.",
+        "action": action, "root": str(tmp_path),
+        **({"session_id": "session-budget-http", "question": "Question?"} if action == "ask" else
+           {"question_id": "question-budget-http", "answer": "Answer."}),
         "response_budget_tokens": 128,
     }
     responses = []
@@ -1324,16 +1339,7 @@ def test_remaining_task_mutations_reject_noncanonical_budgets(tmp_path, action, 
     assert store.state_store.event_page(f"task:{task.task_id}")["last_seq"] == before_seq
 
 
-def _record_completion_receipt(store: TaskStore, task) -> None:
-    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
-
-    receipt = VerificationReceipt.create(
-        task.task_id, "preflight check", owner=task.owner,
-        evidence_id="fixture-source-review", evidence_type="source_review",
-    )
-    VerificationStore(store.state_store, task_store=store).record(receipt)
-
-
+@pytest.mark.parametrize("field", ["title", "goal", "description", "objective", "task", "criteria", "acceptance_criteria"])
 def test_http_task_create_rejects_flat_contract_fields(field):
     from local_ai_hub.http_server import _task_create_contract
 
@@ -1435,7 +1441,7 @@ def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidatio
 
     store = _store(tmp_path)
     task = store.create(
-        GoalContract(goal="Revise safely", acceptance_criteria=("old criterion",)),
+        task_contract(goal="Revise safely", acceptance_criteria=("old criterion",)),
         ScopeContext(repository_id=str(tmp_path.resolve()), session_id="session-1"),
         actor="owner", task_id="task-revise-real",
     )
@@ -1452,9 +1458,9 @@ def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidatio
     handle_agent_state_tasks(handler, {
         "action": "revise", "task_id": task.task_id, "contract": {
             "goal": "Updated safely", "description": "New details",
-            "acceptance_criteria": ["new criterion"], "scope": "repository",
+            "acceptance_criteria": ["old criterion"], "scope": "repository",
             "non_goals": ["unrelated"], "constraints": ["stay local"],
-            "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+            "risk_profile": "high", "slo_profile": {**task.contract.slo_profile, "max_runtime_seconds": 30},
         }, "context": {"session_id": "session-2"},
         "reason": "requirements clarified", "expected_revision": 1,
     })
@@ -1463,9 +1469,9 @@ def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidatio
     assert responses[-1][0] == 200
     assert revised.contract.to_dict() == {
         "goal": "Updated safely", "description": "New details",
-        "acceptance_criteria": ["new criterion"], "scope": "repository",
+        "acceptance_criteria": ["old criterion"], "scope": "repository",
         "non_goals": ["unrelated"], "constraints": ["stay local"],
-        "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+        "risk_profile": "high", "slo_profile": {**task.contract.slo_profile, "max_runtime_seconds": 30},
     }
     assert revised.context.session_id == "session-2"
     assert revised.context.repository_id == str(tmp_path.resolve())

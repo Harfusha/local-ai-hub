@@ -81,8 +81,21 @@ def test_low_budget_batch_exposes_recovery_id_through_mcp_wire(tmp_path, monkeyp
     assert json_tokens(wire) <= 128
     recovered = json.loads(service.artifacts.get(artifact_id, max_chars=50000)["text"])
     assert [(item["id"], item["success"]) for item in recovered["results"]] == [("ok", True), ("bad", False)]
-    page = mcp_server.local_ai_artifact(action="get", artifact_id=artifact_id, max_response_tokens=4096)
-    assert json.loads(page["text"]) == recovered
+    pages = []
+    offset = 0
+    for _ in range(20):
+        page = mcp_server.local_ai_artifact(
+            action="get", artifact_id=artifact_id, offset=offset, max_response_tokens=4096,
+        )
+        assert page["success"] is True
+        pages.append(page["text"])
+        if not page["truncated"]:
+            break
+        assert page["next_offset"] > offset
+        offset = page["next_offset"]
+    else:
+        pytest.fail("bounded artifact pages never reached the end")
+    assert json.loads("".join(pages)) == recovered
 
 
 def test_artifact_failure_does_not_replace_real_batch_result(tmp_path):

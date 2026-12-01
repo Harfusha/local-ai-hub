@@ -319,7 +319,7 @@ struct RunningOperation {
 }
 fn request_operation_key(payload: &Value) -> (String, bool) {
     let operation = payload["op"].as_str().unwrap_or("unknown");
-    let mutating = !matches!(
+    let read = matches!(
         operation,
         "read"
             | "probe"
@@ -334,10 +334,45 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "swarm_detail"
             | "task_blackboard"
             | "daemon_status"
+            | "timeline_page"
+            | "activity_page"
+            | "trace_page"
+            | "trace_detail"
+            | "trace_content"
+            | "trace_metrics"
+            | "task_page"
+            | "event_page"
+            | "operator_catalog"
+            | "memory_find"
+            | "memory_get"
+            | "task_gate"
+            | "incident_record_preview"
+            | "incident_list"
+            | "incident_find"
+            | "session_briefing"
+            | "plans"
+            | "plan_board"
+            | "plan_detail"
+            | "plan_validate"
+            | "worktrees"
+            | "project_config"
+            | "semaphores"
+            | "update_status"
+            | "vision_inspect"
+            | "recovery_journal_inventory"
+            | "evaluation_report"
+    ) || matches!(
+        (operation, payload["args"]["action"].as_str()),
+        ("task", Some("get"))
+            | ("async_job", Some("inventory" | "status" | "result"))
+            | ("work_order", Some("inventory" | "status" | "get"))
+            | ("instruction_manifest", Some("inspect"))
+            | ("execution_knowledge_publication", Some("preview"))
     );
-    let key = if operation == "change_transaction" {
+    let mutating = !read;
+    let key = if operation == "change_transaction" && mutating {
         "mutation:git_transaction".into()
-    } else if operation == "task" {
+    } else if operation == "task" && mutating {
         "mutation:agent_task".into()
     } else if operation.starts_with("execution_") && mutating {
         "mutation:execution".into()
@@ -587,6 +622,7 @@ struct Desktop {
     view_cache: VecDeque<(u64, String, CachedView)>,
     evicted_views: VecDeque<(u64, String)>,
     operation_views: BTreeMap<u64, u64>,
+    latest_view_read: Option<(u64, u64, u64)>,
     status: String,
     transfer_progress: Arc<Mutex<BTreeMap<u64, TransferProgress>>>,
     service: Option<bool>,
@@ -828,6 +864,7 @@ impl Desktop {
             view_cache: VecDeque::new(),
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
+            latest_view_read: None,
             status: "Desktop ready. Check the Hub installation and service.".into(),
             transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
             service: None,
@@ -1118,6 +1155,18 @@ impl Desktop {
         self.remember_draft_submission(request_id, &payload);
         let scope_id = self.scope_id;
         let view_id = self.view_id;
+        // Filters and page cursors can change without navigation. A later
+        // read owns the primary result area even if an earlier read finishes
+        // last. Auxiliary reads populate independent state and must not
+        // supersede the selected page.
+        if !mutating
+            && !matches!(
+                payload["op"].as_str(),
+                Some("probe" | "log_sources" | "operator_catalog")
+            )
+        {
+            self.latest_view_read = Some((scope_id, view_id, request_id));
+        }
         self.trace_workspace
             .record_request(request_id, scope_id, &payload);
         self.logs.record_request(request_id, scope_id, &payload);
@@ -1316,6 +1365,19 @@ impl Desktop {
             self.status = retained_result_status(&done.label, outcome, false);
             return;
         }
+        if !operation.mutating
+            && !done.probe
+            && !operation.key.starts_with("log_sources:")
+            && !operation.key.starts_with("operator_catalog:")
+            && self.latest_view_read.is_some_and(|(scope, view, request)| {
+                scope == done.scope_id && view == done.view_id && request > done.request_id
+            })
+        {
+            // Preserve a receipt for inspection without replacing a newer
+            // response, clearing its error, or advancing its cursor.
+            self.retain_background_result(done);
+            return;
+        }
         if let Some(read) = &log_read {
             match self.logs.observe(read, self.scope_id, &done.result) {
                 log_workspace::Receipt::Sources => {
@@ -1469,10 +1531,12 @@ impl Desktop {
                         value["desktop_event_buffer_limit"] = json!(500);
                     }
                 }
-                if self
-                    .execution
-                    .reject_changed_page(&done.label, self.snapshot.as_ref(), &value)
-                {
+                if self.execution.reject_changed_page(
+                    &done.label,
+                    &self.snapshot_view,
+                    self.snapshot.as_ref(),
+                    &value,
+                ) {
                     self.snapshot = None;
                     self.snapshot_view.clear();
                     self.rows.clear();
@@ -1482,7 +1546,7 @@ impl Desktop {
                     } else {
                         "Work changed while paging. Refresh to restart at the first page.".into()
                     };
-                    continue;
+                    return;
                 }
                 self.rows.clear();
                 self.reveal_trace = false;
@@ -1607,7 +1671,7 @@ impl Desktop {
                 self.changes.observe(&done.label, &value);
                 self.execution.observe(&done.label, &value);
                 self.snapshot = Some(value);
-                self.snapshot_view = done.label.clone();
+                self.snapshot_view = views::execution::result_view(&done.label).to_owned();
                 self.refilter();
                 self.status = format!(
                     "{}: {}{}",
@@ -2356,6 +2420,8 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+#[cfg(test)]
+mod read_order_tests;
 #[cfg(test)]
 mod request_history_tests;
 #[cfg(test)]

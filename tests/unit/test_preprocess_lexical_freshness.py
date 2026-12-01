@@ -111,7 +111,8 @@ def test_ranked_lexical_readers_filter_stale_paths_before_the_limit(tmp_path):
         con.commit()
 
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
-    pre._connect = lambda: sqlite3.connect(db)
+    pre._connect = lambda *, read_only=False: sqlite3.connect(db)
+    pre._sqlite_busy_seconds = 1.0
     pre._db_lock = threading.RLock()
     pre.repo_tools = RepositoryTools({})
     pre.state_dir = tmp_path / "state"

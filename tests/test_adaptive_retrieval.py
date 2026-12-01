@@ -1226,7 +1226,7 @@ def test_ignored_directory_is_filtered_from_accelerated_search(monkeypatch, tmp_
     monkeypatch.setattr(
         tools,
         "_ripgrep_candidates",
-        lambda _base, _terms, _limit: ([("node_modules/private.py", 1)], False),
+        lambda _base, _terms, _limit, *, scope_path=None: ([("node_modules/private.py", 1)], False),
     )
 
     result = tools.search(str(tmp_path), "unique_secret_marker")
@@ -1245,7 +1245,7 @@ def test_accelerated_search_rejects_candidates_outside_repository(monkeypatch, t
     monkeypatch.setattr(
         tools,
         "_ripgrep_candidates",
-        lambda _base, _terms, _limit: ([("../private.py", 1)], False),
+        lambda _base, _terms, _limit, *, scope_path=None: ([("../private.py", 1)], False),
     )
 
     result = tools.search(str(root), "unique_secret_marker")

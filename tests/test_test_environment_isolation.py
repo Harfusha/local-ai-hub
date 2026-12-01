@@ -11,10 +11,19 @@ from pathlib import Path
 from local_ai_hub.operational_mode import set_operational_mode
 
 
+def _copy_test_configuration(destination: Path) -> None:
+    source = Path(__file__).parent
+    shutil.copyfile(source / "conftest.py", destination / "conftest.py")
+    package = destination / "tests"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    shutil.copyfile(source / "offline_support.py", package / "offline_support.py")
+
+
 def test_critical_selection_ignores_parent_directory_name(tmp_path: Path) -> None:
     child_dir = tmp_path / "critical-host"
     child_dir.mkdir()
-    shutil.copyfile(Path(__file__).with_name("conftest.py"), child_dir / "conftest.py")
+    _copy_test_configuration(child_dir)
     (child_dir / "test_probe.py").write_text(
         "def test_security_probe(): pass\ndef test_plain_probe(): pass\n",
         encoding="utf-8",
@@ -54,7 +63,7 @@ def test_pytest_collection_ignores_inherited_operator_gaming(tmp_path: Path) -> 
 
     child_dir = tmp_path / "isolated-pytest"
     child_dir.mkdir()
-    shutil.copyfile(root / "tests" / "conftest.py", child_dir / "conftest.py")
+    _copy_test_configuration(child_dir)
     (child_dir / "test_probe.py").write_text(
         textwrap.dedent(
             '''
@@ -200,6 +209,8 @@ def test_test_result_cache_invalidation_and_guards(tmp_path: Path) -> None:
 
     # Copy real conftest.py
     shutil.copyfile(root / "tests" / "conftest.py", tests_dir / "conftest.py")
+    shutil.copyfile(root / "tests" / "offline_support.py", tests_dir / "offline_support.py")
+    (tests_dir / "__init__.py").write_text("", encoding="utf-8")
     (child_dir / "pyproject.toml").write_text("[project]\nname='test'\nversion='1.0'\n", encoding="utf-8")
     (src_dir / "__init__.py").write_text("", encoding="utf-8")
     (src_dir / "shared_feature.py").write_text("VALUE = 10\n", encoding="utf-8")

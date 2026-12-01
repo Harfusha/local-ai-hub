@@ -73,6 +73,10 @@ The current source declares state version **20** in [`state_lifecycle.py`](../sr
 
 The table summarizes registered intent; inspect the actual error and validator for a concrete source layout. It does not authorize skipping a step or stamping a version manually. Only recognized historical/unversioned signatures can enter the registered chain. Preserve verified migration backup paths from `backups` and `migration.backups` in reports; an empty list is not evidence of a backup.
 
+Before restore, the updater verifies the complete backup inventory, file sizes and SHA-256 digests. Missing, extra or changed files stop recovery. Keep state writers stopped during migration and restoration. Forward embedding invalidation affects the new state, while rollback restores the original vectors with the matching code and configuration.
+
+The consolidated state migration moves a retired `agent_state.sqlite3` into `archives/agent-state-filename-v1/` only if the database is empty or matches the updater’s one-time receipt in the canonical database. A changed source, an unproven collision or an existing archive blocks conversion. Preserve the reported backup and both histories in that case.
+
 Configuration migration is separate: unversioned user/runtime TOML must be converted by the supported updater, with adjacent recovery copies, before runtime accepts it. Deprecated `[debug_traces]`, old telemetry settings and the former dashboard flag are not current configuration instructions.
 
 Project intelligence also has repository-backed canonical records. Preserve `.local-ai-hub/` in affected projects as well as the complete installation state; see [storage ownership](OPERATIONS.md#storage-ownership-and-backups). A migration of local databases does not replace a backup of uncommitted project records.
