@@ -2,29 +2,42 @@
 
 ## Supported version
 
-Security fixes target the current 8.x release.
+Security fixes target the current 8.x release line identified by
+[RELEASE.json](RELEASE.json). Version metadata is not a claim that an arbitrary
+`master` checkout has passed release acceptance.
 
 ## Reporting
 
-Do not publish suspected vulnerabilities, secrets, or private repository content in a public issue. Use the repository owner's private security-reporting channel when one is configured on the hosting platform.
+Do not include secrets or private repository content in a public issue. Use the
+repository owner's private vulnerability-reporting channel when one is
+configured on the hosting platform.
 
-## Deployment guidance
+## Deployment boundary
 
-- Keep the Hub bound to `127.0.0.1`; remote peers and non-loopback binds are rejected.
-- The single-owner loopback service has no Hub API token. Protect the OS account and machine.
-- Preserve command authorization, capability policy, root confinement, approvals, leases, rate limits, and audit records.
-- Review `[commands]` before enabling mutating or unknown commands.
-- Serena and Ollama are Hub-managed local subprocesses/services with access to repositories you point them at; apply normal local-machine trust controls. CodeGraphContext is standalone external CLI/MCP tooling and follows its own process controls.
-- Telemetry is designed to exclude prompts/source/model output, but repository indexes and RAG state contain derived local code data and should be protected like source code.
+Local AI Hub is a single-owner application on one machine. The HTTP service
+accepts loopback peers and has no Hub API token, authenticated user accounts or
+tenant namespaces. Protect the host OS account, local processes and state files.
+Loopback access is not isolation between mutually untrusted local users or
+agents. Do not expose the port through a reverse proxy, tunnel or port forward.
 
-## Identity and shared coordination
+Root confinement, task/session fencing, writer leases, explicit mutation
+confirmations and signed reviewer decisions serve their respective operation
+contracts. They do not turn the service into a multi-user security boundary.
+Caller-provided actor or tenant labels do not create authority; retired fields
+are rejected.
 
-The supported trust boundary is a trusted local OS account on one machine. The Hub accepts loopback peers only and does not authenticate them with API tokens. Retired tenant headers and selectors are rejected; they cannot establish caller identity or authority.
+## Local data
 
-Workspace memos are intentionally shared by workspace and key. A later write replaces an earlier value, and reads report scope: "workspace-shared" plus the latest writer label. A delete with a different label does not remove that row, but the label remains metadata rather than proof of identity. Repository memory IDs require the matching repository root. Global memory becomes shared only after an explicit approval marker; the memory store records that marker but cannot authenticate the human approver.
+Repository indexes, RAG state, artifacts, canonical project records and migration
+backups may contain source-derived or private content. Detailed debug traces can
+include prompts, model output and tool payloads even though ordinary request
+telemetry is metadata-oriented. Diagnostic exports may contain sensitive state;
+review the capture and export settings before sharing an archive.
 
-Leases are shared coordination records. Conflicts expose the recorded tenant label, lease ID, and held path so agents can coordinate. Labels such as admin, system, http-default, or * do not grant privileged release or renewal rights. Tenant labels still do not authenticate ordinary callers, so this behavior assumes the trusted-local deployment boundary.
+Hub-managed model and analysis runtimes operate with the local process's access.
+The internal command broker applies operation policy; it is not a general shell
+sandbox. Preserve the host's command authorization and the Hub's scoped
+mutation/verification rules.
 
-Artifact lookup through HTTP uses the request tenant label as a namespace filter. Direct in-process calls may use the store's unscoped access, which is also trusted-local behavior. Active artifact rows store a hash of the tenant label. The one-time tenant migration writes a verified pre-migration database backup beside the database; that backup can contain the original labels and binary payloads, so protect it like the local state database.
-
-Any future private multi-tenant scope must derive identity from an authenticated principal, not a request label. Include that verified identity in primary and cache keys and in every SQL read, write, and delete.
+The detailed source contracts and their limits are in the
+[security model](docs/SECURITY_MODEL.md).

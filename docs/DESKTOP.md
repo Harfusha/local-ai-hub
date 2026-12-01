@@ -1,17 +1,23 @@
 # Native Local AI Hub desktop
 
+[Documentation index](README.md) · [Installation](INSTALLATION.md) · [Parity and acceptance](DESKTOP_PARITY.md)
+
+This guide describes the native application's checked-in UI and operation contracts. The consolidated development checkout has runtime/build defects tracked in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13); these descriptions are not a passing end-to-end receipt for that checkout. Use the exact revision's build, bridge and installed-runtime results before deploying it.
+
 The Rust/egui desktop is a separate local operator application. The Hub continues to provide the existing Python service, HTTP and MCP APIs. Closing the desktop does not stop the Hub; use explicit Start, Stop or Restart controls. Reads never start the Hub implicitly.
 
 ## Build and launch
 
-Install stable Rust and the platform OpenGL development/runtime libraries. On Ubuntu 22.04 CI installs libgl1-mesa-dev, libxkbcommon-dev, libxkbcommon-x11-0, libxkbcommon-x11-dev, libwayland-dev, libx11-dev, libxi-dev, libxcursor-dev and libxrandr-dev. Linux X11 installations also require the XKB X11 runtime (`libxkbcommon-x11-0` on Debian/Ubuntu) and working OpenGL/EGL drivers. Windows and macOS use the native platform renderer.
+Install a stable Rust toolchain satisfying the minimum declared in [Cargo.toml](../desktop/Cargo.toml), currently Rust 1.95, and the platform OpenGL development/runtime libraries. On Ubuntu 22.04 CI installs libgl1-mesa-dev, libxkbcommon-dev, libxkbcommon-x11-0, libxkbcommon-x11-dev, libwayland-dev, libx11-dev, libxi-dev, libxcursor-dev and libxrandr-dev. Linux X11 installations also require the XKB X11 runtime (`libxkbcommon-x11-0` on Debian/Ubuntu) and working OpenGL/EGL drivers. The configured Glow renderer also needs a working platform graphics runtime on Windows and macOS; CI software-rendering smoke does not prove physical GPU behavior.
 
 ```sh
 cargo build --manifest-path desktop/Cargo.toml --release --locked
 python tools/hubctl.py desktop
 ```
 
-Only the `desktop` CLI command launches this application. There is no web fallback. The wider Hub control surface also includes CLI and MCP. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
+The `desktop` CLI command launches the application, as do an installed platform launcher or the native binary itself. There is no web fallback. The wider Hub control surface also includes CLI and MCP. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable. The CLI searches `bin/desktop/<package-version>/local-ai-hub-desktop` (with `.exe` on Windows), then `desktop/target/release/` under its own Hub root. It does not find a binary built in an unrelated checkout. `pip install` alone does not supply the desktop.
+
+For a local verified binary, `tools/install_desktop.py` requires the binary path, its SHA-256 and matching `--version`; official release installation instead requires `--from-release`, exact `--version` and `--revision`. Inspect `python tools/install_desktop.py --help` before selecting either route. Setup's `--skip-desktop` option is available through `tools/setup.py`; not every bootstrap wrapper forwards it.
 
 ## Find your work
 
@@ -136,11 +142,11 @@ Select a repository root and open **Changes & commits** for summary, details, lo
 
 See [architecture and acceptance](DESKTOP_PARITY.md) for capability coverage and platform requirements, and the [current audit](audits/2026-12-01-public-master-audit.md) for observed findings and verification results. Release acceptance requires supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
 
-The native desktop bridge CI exercises a real loopback Hub HTTP server in an isolated temporary installation, with local model startup disabled. It runs the actual one-shot JSON bridge subprocess and checks scoped statistics, reset isolation, and offline behavior after shutting down the server. It does not claim graphical interaction or managed service startup.
+The native desktop workflow defines bridge tests against a real loopback HTTP server in an isolated installation with model startup disabled, including one-shot bridge dispatch, scoped statistics and offline behavior. Their presence is not a passing result on the current commit. Graphical interaction, managed service startup, model inference and signed release acceptance require their own evidence.
 
 ### Reviewed Git transactions
 
-**Changes & commits** exposes local staging preview, confirmed staging apply, confirmed exact staged-tree commit, and recovery list/inspection. Supply explicit paths, hunk IDs when needed, the observed revision and preview tree, then re-observe after staging. The sequence workspace also reviews ordered commits, resolves the configured verification policy, edits its bounded verification manifest, checks receipts and publishes the exact verified sequence without pushing. Changed inputs invalidate the earlier preview. Reconciliation inspects an already-published operation instead of retrying Git writes. The bridge carries typed operations; verification commands remain subject to backend policy. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md).
+**Changes & commits** exposes staging preview/apply and an **Ordered staged commit sequence** panel. Supply explicit paths, the observed revision and exact staged tree; re-observe after staging. The panel can suggest a sequence, preview it, inspect receipt status, run the configured `git_commit` verification policy and confirm a matching verified sequence. Other exact-tree verification commands use `hubctl changes sequence-verify`. There is no standalone single-commit bypass: publication requires current receipts and the matching preview digest. Recovery list/inspection/reconciliation remains explicit. These are local Git operations; they do not authorize a remote push. The bridge accepts typed operations, not an arbitrary shell command.
 
 ## Verified execution
 

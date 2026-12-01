@@ -97,12 +97,16 @@ class TestSkillGeneration:
         assert "Local advisory subagents" in skill
 
     def test_checkpoint_example_contains_complete_canonical_payload(self):
+        from local_ai_hub.operation_contracts import validate_operation_call
+
         skill = generate_skill_markdown({"ollama": {"enabled": True}})
         line = next(line for line in skill.splitlines() if 'local_ai_coord(action="task_checkpoint"' in line)
         call = ast.parse(line.strip().strip("`"), mode="eval").body
-        checkpoint = ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "checkpoint"))
+        arguments = {arg.arg: ast.literal_eval(arg.value) for arg in call.keywords}
+        assert validate_operation_call("local_ai_coord", arguments) is None
+        checkpoint = arguments["checkpoint"]
         assert set(checkpoint) == {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}
-        assert ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "root"))
+        assert arguments["root"]
         assert checkpoint["state_data"]["memory_audit"]["not_used_reason"]
 
     def test_skill_without_rag(self):
@@ -215,6 +219,7 @@ class TestSkillReferences:
         for generated in (skill, refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
             assert "required semantic second pass" in normalized
+            assert "semantic output is advisory" in normalized
             assert "state the concrete gate" in normalized
             assert "local_ai_status" not in generated
         assert "local_ai_status" not in policy
@@ -292,14 +297,9 @@ class TestGlobalPolicyGeneration:
     def test_canonical_prompts_share_hardware_tier_policy(self):
         install = (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
         update = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
-        section_title = "## Hardware-tiered local-model capabilities"
-
-        assert section_title in install and section_title in update
-        install_section = install.split(section_title, 1)[1].split("\n## ", 1)[0]
-        update_section = update.split(section_title, 1)[1].split("\n## ", 1)[0]
-        assert install_section == update_section
-        assert "features.search_summaries=true" in install_section
-        assert 'mode="bounded"' in install_section
+        assert "(MODEL_CAPABILITIES.md)" in install and "(MODEL_CAPABILITIES.md)" in update
+        assert install.split("## Agent instructions", 1)[1] == update.split("## Agent instructions", 1)[1]
+        assert "Do not copy a static catalog or a hardware-profile model table" in install
 
     def test_tiered_instructions_promote_only_exposed_actions(self):
         low = generate_skill_markdown({"hardware": {"profile": "low"}})
@@ -526,6 +526,7 @@ class TestMcpSchemasGeneration:
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
             assert "required semantic second pass" in normalized
+            assert "semantic output is advisory" in normalized
             assert "state the concrete gate" in normalized
 
     def test_schema_handoff_contract_respects_status_gate(self):
@@ -548,7 +549,7 @@ class TestMcpSchemasGeneration:
 
         normalized = schemas["local_ai_repo"]["description"].lower()
         assert "deterministic/indexed evidence only" in normalized
-        assert "semantic delegation is on-demand" not in normalized
+        assert "required semantic second pass" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
 

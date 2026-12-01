@@ -1,5 +1,13 @@
 # PR #9: stav při přerušení
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 ## Rozšířené předání podle původního V4
 
 Zdroje: úplná specifikace `docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md` (§24–26 a §28–40), její implementační plán `docs/superpowers/plans/2026-11-25-git-first-unified-project-intelligence-v4.md` a praktická specifikace `docs/superpowers/specs/2026-11-26-pr9-practical-business-acceptance.md`. Požadavek uživatele na odstranění runtime legacy má přednost před staršími návrhy postupného souběhu. Následující body jsou zbývající požadavky nebo neuzavřené důkazy; jejich uvedení samo o sobě nedokazuje nepřítomnost každé dílčí implementace.

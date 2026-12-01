@@ -127,7 +127,8 @@ def test_token_economy_policy_generation(generated_policies: Path):
     install_prompt = (Path(__file__).resolve().parents[1] / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
     update_prompt = (Path(__file__).resolve().parents[1] / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
     agents_file = (generated_policies / "token-economy-policy.md").read_text(encoding="utf-8")
-    assert all(trigger in instructions for instructions in (install_prompt, update_prompt, agents_file))
+    assert trigger in agents_file
+    assert all("(MCP_AND_AGENTS.md)" in prompt for prompt in (install_prompt, update_prompt))
 
 
 def test_response_budget_and_fallback_contracts_match_all_agent_instructions(generated_policies: Path):
@@ -150,7 +151,8 @@ def test_response_budget_and_fallback_contracts_match_all_agent_instructions(gen
     )
     from local_ai_hub.generator import generate_global_policy
 
-    global_instructions = (generate_global_policy({}), instructions[3], instructions[4])
+    global_instructions = (generate_global_policy({}),)
+    assert all("(MCP_AND_AGENTS.md)" in prompt for prompt in (instructions[3], instructions[4]))
     compact_fallback = (
         "Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, "
         "fallback requires explicit `terminal=true` and `retryable=false`. Full routing and scope rules are in `local-ai-orchestrator`."

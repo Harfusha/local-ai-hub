@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "case_set": "agent-search-manual-2026-11-13-v3",
+  "case_set": "agent-search-manual-2026-12-01-v4",
   "labeling": "Expected paths are manually judged relevant targets, not exhaustive corpus truth. Source anchors verify labels against this checkout.",
   "cases": [
     {
@@ -94,7 +94,7 @@
       "language": "symbol",
       "expected_paths": [
         "src/local_ai_hub/repo_tools_workspace.py",
-        "docs/INSTALL_PROMPT.md"
+        "docs/CODE_INDEX.md"
       ],
       "negative": false,
       "evidence": [
@@ -103,7 +103,7 @@
           "anchor": "\".cpp\": \"C++\""
         },
         {
-          "path": "docs/INSTALL_PROMPT.md",
+          "path": "docs/CODE_INDEX.md",
           "anchor": "C++"
         }
       ]
@@ -124,7 +124,7 @@
         },
         {
           "path": "CONTRIBUTING.md",
-          "anchor": "## Getting started"
+          "anchor": "## Development environment"
         }
       ]
     },
@@ -194,7 +194,7 @@
       "evidence": [
         {
           "path": "docs/INSTALLATION.md",
-          "anchor": "do not install or start Ollama"
+          "anchor": "Default; the Hub does not install/start Ollama"
         }
       ]
     },
@@ -209,7 +209,7 @@
       "evidence": [
         {
           "path": "docs/INSTALLATION.md",
-          "anchor": "Bootstrap & One-Command Setup"
+          "anchor": "## Choose the source revision"
         }
       ]
     },
@@ -224,7 +224,7 @@
       "evidence": [
         {
           "path": "docs/INSTALLATION.md",
-          "anchor": "Bootstrap & One-Command Setup"
+          "anchor": "## Choose the source revision"
         }
       ]
     },
@@ -292,7 +292,7 @@
       "evidence": [
         {
           "path": "docs/INSTALLATION.md",
-          "anchor": "Bootstrap & One-Command Setup"
+          "anchor": "## Choose the source revision"
         }
       ]
     },

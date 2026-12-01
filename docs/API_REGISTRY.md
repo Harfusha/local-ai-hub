@@ -32,3 +32,12 @@ python tools/surface_inventory.py --check
 ## Parity checks
 
 `tests/test_operation_contracts.py` checks action schemas against runtime validation and MCP tool registration. `tests/test_http_route_operation_acceptance.py` exercises HTTP behavior; `tests/unit/test_canonical_http_routes.py` rejects retired aliases and checks route uniqueness. `tests/test_api_registry_documentation.py` checks that the generated catalog covers every registered MCP action and canonical POST route.
+
+## Reviewed response-policy ledger
+
+`docs/agent-surface-audit.json` is separate from the generated API catalog. Its
+review dispositions must match actual handler behavior; do not regenerate them
+blindly. Run `python tools/audit_agent_surface.py` to identify changed or
+unclassified contracts. The [documentation baseline](history/2026-12-01-documentation-baseline.md)
+records the pre-existing ledger drift on the refresh base. Static registration
+coverage does not resolve that policy review or establish installed acceptance.

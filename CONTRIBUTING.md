@@ -1,80 +1,93 @@
 # Contributing to Local AI Hub
 
-Local AI Hub 4.0 is the sole supported application contract. Prefer one direct implementation over parallel aliases or alternate historical paths.
+Start with the [documentation index](docs/README.md), [architecture](docs/ARCHITECTURE.md)
+and [repository instructions](AGENTS.md). The supported version and release state
+come from [RELEASE.json](RELEASE.json); a version number is not evidence that a
+particular checkout passed its release gates.
 
-## Getting started
+## Development environment
+
+Use Python 3.11 or later. CI's interpreter and operating-system matrix is defined
+in [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ```bash
-git clone https://github.com/local-ai-hub/local-ai-hub.git
+git clone https://github.com/Harfusha/local-ai-hub.git
 cd local-ai-hub
 python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS / Linux
-source .venv/bin/activate
-
-pip install -r requirements-core.txt
-pip install -e ".[dev]"
 ```
 
-## Before submitting a change
-
-Run the full validation suite locally before opening a PR:
+Activate that environment with `source .venv/bin/activate` on Linux/macOS or
+`.venv\Scripts\Activate.ps1` in PowerShell, then install the development extra:
 
 ```bash
-python -m compileall -q src tools tests
-python -m pytest -q
-python tools/selftest.py
-python tools/hubctl.py generate
+python -m pip install -e ".[dev]"
 ```
 
-All commands must pass with no errors.
+This prepares a source checkout. Installing the managed Hub, registering client
+configuration and downloading optional models are separate operations described
+in [installation](docs/INSTALLATION.md). Native desktop work also needs the Rust
+toolchain and platform dependencies listed in [desktop setup](docs/DESKTOP.md).
 
-## Design principles
+## Make a focused change
 
-- Keep the **eight-tool MCP surface compact**. `local_ai_work` is the deliberate high-level whole-task boundary; do not expose planner/executor internals as additional top-level tools. New lower-level repository capabilities should normally extend existing actions.
-- Keep **all waits bounded** — every subprocess, network call and model call must have a finite deadline. No `time.sleep` in hot paths without a bounded loop.
-- Preserve **loopback-first security** — the server must bind to 127.0.0.1 by default. Remote exposure is opt-in and requires an API token.
-- **Optional Hub-managed tooling must fail soft** — Serena, Ollama and other supported backend absence, crash or timeout must degrade cleanly to built-in indexes, never block a request handler. CodeGraphContext is independent standalone tooling, not a Hub backend.
-- **One current state contract** — derived SQLite state is disposable and is rebuilt when it does not match the current schema.
+Inspect the working tree and preserve existing work. Follow the requested branch
+and PR scope and [worktree integration workflow](docs/WORKTREE_INTEGRATION.md).
+When a running Hub is available, use its supported planner interface for durable
+task state; do not edit plan JSON directly or invent execution receipts. The
+repository remains inspectable with ordinary source and Git tools when Hub tools
+are not exposed. See [AGENTS.md](AGENTS.md) for that distinction.
 
-## Commit messages
+Keep one implementation of each current contract. Historical inputs belong in
+explicit update migrations, not runtime aliases or parallel read/write paths.
+Durable Git records and disposable projections have different ownership and
+recovery rules; consult [the storage ADR](docs/adr/0001-canonical-git-first-ownership.md)
+before changing either.
 
-Use the imperative mood, present tense:
+The public MCP interface has seven tool families. Extend their action contracts
+and feature gates in [operation_contracts.py](src/local_ai_hub/operation_contracts.py)
+instead of duplicating schemas. Preserve bounded execution, cancellation,
+repository/task scope and meaningful incomplete or unavailable results. An
+optional backend's failure must not turn into fabricated successful output.
 
-```text
-Add bounded retry for external MCP responses
-Fix SQLite busy handling in semantic cache
-Improve hardware detection for AMD GPUs
+The supported access model is one local owner over loopback, without Hub API
+tokens or tenant partitions. Do not add a remote-access example or token setting
+that the runtime rejects. See [the security model](docs/SECURITY_MODEL.md).
+
+## Validate the changed behavior
+
+Select tests for the affected behavior and record the actual command and result.
+For example, changes to Git snapshot/commit handling can use:
+
+```bash
+python -m pytest --no-cache -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
 ```
 
-Keep the subject line under 72 characters. Optionally add a body after a blank line for context.
+The repository deliberately rejects unselected `pytest` runs. A full run is an
+explicit release/integration activity, not a prerequisite for every prose edit.
+[Testing](docs/TESTING.md) describes selectors, fresh execution, native desktop
+checks and the release sequence.
 
-## Pull request checklist
+For documentation and generated instructions, run the focused checks in
+[documentation maintenance](docs/DOCUMENTATION.md). Update the canonical generator
+before regenerating provider copies. Do not run setup against a live installation
+just to validate prose.
 
-- [ ] python -m compileall -q src tools tests passes
-- [ ] python -m pytest -q passes
-- [ ] python tools/selftest.py passes
-- [ ] python tools/hubctl.py generate passes
-- [ ] No new top-level MCP tool schemas added without a documented surface/agent-token justification
-- [ ] All subprocess/network calls have timeouts
-- [ ] Optional Hub backends degrade gracefully (no hard failures when Serena or another supported backend is missing)
-- [ ] Updated CHANGELOG.md with a brief entry if user-visible
-- [ ] Maintained/synced agent prompts in `docs/INSTALL_PROMPT.md` and `docs/UPDATE_PROMPT.md` for any policy, tool, or behavior updates
+## Submit the pull request
 
-## Reporting bugs
+Explain the concrete problem, the resulting behavior, and the validation that
+supports it. Identify pre-existing failures and checks that could not run; keep
+those separate from passing results. Add a changelog entry for user-visible
+behavior changes. For documentation corrections, describe the corrected
+contracts in the PR instead of creating another release-completion report.
 
-Open a GitHub issue using the **Bug report** template. Include:
-- OS and Python version
-- Hub version (python tools/hubctl.py status)
-- Minimal reproduction steps
-- Relevant log excerpts (redact paths/source if needed)
+Use an imperative commit subject, for example `Fix scoped task recovery` or
+`Align installation instructions with managed setup`. Include the affected docs
+and generated contracts in the same PR as a behavior change.
 
-## Security vulnerabilities
+## Report bugs or security issues
 
-Do **not** open a public issue. Use GitHub's private security advisory feature instead.
-See SECURITY.md for details.
+Use the repository's Bug report issue template and include the OS, Python and Hub
+versions, reproduction steps, and relevant logs. Review logs before publishing
+them. Follow [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
-## License
-
-By contributing, you agree your changes will be released under the project's MIT license.
+Contributions are released under the [MIT license](LICENSE).

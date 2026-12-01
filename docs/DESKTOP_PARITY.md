@@ -1,5 +1,7 @@
 # Native desktop architecture and acceptance
 
+[Documentation index](README.md) · [Test selection](TESTING.md) · [Historical desktop report](history/2026-12-01-desktop-parity.md)
+
 This document defines current desktop boundaries, capability coverage and
 release acceptance requirements. The [operator guide](DESKTOP.md) explains the
 interface. The [current repository audit](audits/2026-12-01-public-master-audit.md)

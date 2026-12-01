@@ -245,7 +245,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     if "memory_find" in coord_actions or "memory_record" in coord_actions:
         coord_items.append('- **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.')
     if "negative_knowledge_find" in coord_actions:
-        coord_items.append('- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", query=...)`')
+        coord_items.append('- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`')
 
     if coord_items:
         lines.extend(["### 5. Planning & Agent OS Coordination (`local_ai_coord`)", *coord_items, ""])
@@ -266,7 +266,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     if fs.artifacts:
         lines.extend([
             "### 7. Exact Slices & Artifacts (`local_ai_artifact`)",
-            '- **Bounded File Slice**: Read source line ranges -> `local_ai_artifact(action="source", root=ABS_ROOT, path="<relpath>", line_start=N, line_end=M)`; source roots are never inferred.',
+            '- **Bounded File Slice**: Read source line ranges -> `local_ai_artifact(action="source", path="<relpath>", line_start=N, line_end=M, root=ABS_ROOT)`; source roots are never inferred.',
             '- **Artifact Slices**: Use `action="slice"` with the returned `artifact_id`, `offset` and `max_chars`; repository paths are read through `action="source"`.',
             "",
         ])
@@ -285,7 +285,7 @@ def context_pack_guidance() -> str:
         "Send task/context, not grep terms. Reuse candidates first, then carry forward evidence IDs and artifact slices; cite every factual claim. Deterministic/indexed evidence is authoritative; models only rank, select or compress structured evidence. "
         "Guarded scope or drift overrides require an explicit `override_reason` and approval when requested. "
         "Omit raw model/debug fields unless explicitly requested through `extra_fields`; responses remain compact; "
-        "aggregate response budget defaults to approximately 3200 tokens. The canonical adaptive context pack is the default."
+        "the aggregate response budget follows `[mcp.response_budget]` and any explicit `max_response_tokens`, independently of the context-content budget. The canonical adaptive context pack is the default."
     )
 
 
@@ -312,7 +312,7 @@ def context_economy_contract(cfg: dict[str, Any] | None = None) -> str:
 - Broad native shell reads are guarded by the optional host hook; use bounded limits or Hub repository tools for discovery.
 - Commands return status, summary, changed paths, and failures; full stdout/stderr is retrievable only when `output_artifact_id` is returned.
 - Reuse fresh sufficient repository evidence; use bounded indexed/source lookup for exact facts. Do not preprocess or compile adaptive context first.
-- Do not bypass the budget with native broad reads unless Hub has one bounded terminal failure."""
+- Do not bypass the budget with native broad reads; apply the same schema-availability and explicit terminal/non-retryable fallback rules."""
 
 
 def generate_skill_markdown(cfg: dict[str, Any]) -> str:
@@ -356,7 +356,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         + " impact, diff/security review"
         + (", safe commands" if fs.commands else "")
         + (", compression, local-model synthesis and second opinions." if (fs.tasks and fs.has_any_model()) else " and targeted checks."),
-        "- **Native Codex subagents:** use only for genuinely independent bounded implementation or explicit user requests; never delegate audits or relay work.",
+        "- **Native subagents:** use the host's advertised tools only for independent bounded implementation or explicit user requests; never delegate audits or relay work.",
     ]
     if fs.tasks and fs.has_any_model():
         model_config = cfg.get("models", {}) if isinstance(cfg.get("models", {}), dict) else {}
@@ -556,7 +556,7 @@ The basic lifecycle examples below omit session credentials for sessionless task
 - **Create a task contract before edits:**
   `local_ai_coord(action="task_create", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", contract={{"goal": "Implement feature", "acceptance_criteria": ["targeted regression passes"], "slo_profile": {{"verified_execution": {{"version": 1, "units": {{"targeted regression passes": {{"evidence_type": "test"}}}}}}}}}})`
   Use an explicitly bootstrapped project identity. Replace the example criterion with concrete obligations and declare one typed verified-execution unit per criterion; missing graph declarations are rejected. Task creation does not bootstrap a project or manufacture verification evidence.
-- Codex controls subagent permissions per task, including `allow_write`, workspace/worktree, timeout, cancellation, sandbox, and integration.
+- Use the host's advertised native subagent tools and permissions. Apply the workspace/worktree, timeout, cancellation and sandbox controls that the host exposes; preserve the task's authorized scope and approval boundaries.
 - **Checkpoint progress before context truncation:**
   `local_ai_coord(action="task_checkpoint", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", checkpoint={{"phase": "testing", "next_action": "run integration tests", "affected_paths": ["src/main.py"], "evidence_ids": [], "blockers": [], "state_data": {{"memory_audit": {{"not_used_reason": "No supplied memory was relevant."}}}}}})`
   Replace the root, task ID and example memory audit with the actual task values; never invent evidence or memory IDs.
@@ -628,6 +628,7 @@ Use `local_ai_repo(action="batch_replace", edits=[...], dry_run=true)` for previ
         git_change_section = """
 ## Git Change Intelligence
 
+- Inspect only Git actions exposed by the live schema. Keep unrelated or untracked changes outside the selected scope until inspected. Use detail pages from the same snapshot and reobserve after edits.
 - Start change review with `local_ai_repo(action="split_changes", root="ABSOLUTE_REPOSITORY_ROOT", mode="summary")`. Retain its `observed_change_set_id`; inspect completeness and unresolved scopes before selecting a commit boundary. Git snapshots define change identity; advisory grouping does not authorize writes or prove dependency completeness.
 - Fetch bounded `details` or `semantic` views for the selected `changed_paths`. For `mode="preflight"`, supply those exact paths and `expected_revision` from a complete current summary. A preflight never stages or commits files.
 - After changes, take a fresh summary. Request `mode="delta"` with the prior `expected_revision` and new `current_observed_change_set_id`; follow only the returned continuation fields. A stale or incomplete observation is not a verification baseline.
@@ -643,6 +644,8 @@ description: Use when repository work, provider setup, or troubleshooting involv
 ---
 
 # Local AI Hub routing
+
+This document is generated by `src/local_ai_hub/generator.py`. Bundled copies are configuration snapshots; setup generates instructions for the effective installed configuration. Load the skill through the host's available skill mechanism; it is not automatically present in every contributor session.
 
 Trigger map:
 {trigger_lines}
@@ -663,8 +666,8 @@ Recommended Hub routes (apply the matching route by default):
 Direct ownership is the default. Do not delegate audits, inventory, status checks, or routine work. Use subagents only for independent bounded implementation that materially shortens the critical path, or on explicit request; see the simplified workflow spec.
 {delegation_task}
 {work_delegation}
-- Use native Codex subagents only for independent bounded implementation or an explicit user request. Never spawn them for audits or to relay results as a handoff.
-- Native `multi_agent_v1__spawn_agent` is used only for useful independent bounded work or an explicit request. Codex controls subagent permissions per task, including `allow_write`, workspace/worktree, timeout, cancellation, sandbox, and integration.
+- Use native subagents only for independent bounded implementation or an explicit user request. Never spawn them for audits or to relay results as a handoff.
+- Use the host's advertised native subagent tools and permissions; do not assume a tool name or parameter signature. Bound each task's scope, write access and isolation with controls the host exposes, preserving existing user authorization and approval boundaries.
 - Keep write scopes disjoint. The primary agent reviews and integrates directly; no ZIPs, custom owner packets, or fingerprint/hash cascades.
 - Do not duplicate tasks or chats. Check the existing plan first and update its existing item.
 
@@ -673,6 +676,8 @@ Direct ownership is the default. Do not delegate audits, inventory, status check
 {SINGLE_OWNER_CONTRACT}
 {batch_replacement_contract}
 {git_change_section}
+
+For a Hub-managed commit sequence, preview exact paths or hunk identities and the prospective trees, verify each tree with authentic candidate-bound receipts, then publish only the approved sequence. Follow the project's publication gates; never auto-push. Reconcile an unknown publication outcome through the durable journal before another mutation. See the repository's `docs/GIT_CHANGE_INTELLIGENCE.md` for the operator CLI and API workflow.
 
 ## Ownership and tiering
 
@@ -688,7 +693,7 @@ Direct ownership is the default. Do not delegate audits, inventory, status check
 - Before native discovery or validation, retain the preceding Hub result with action, absolute root, status, cache/in_progress state, and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly without calling Hub. Hub-unknown commands require broker `native_fallback_allowed=true` and native-tool authorization. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
 {audit_fallback}
 - A Hub-classified unknown command requires `native_fallback_allowed=true` plus native-tool authorization for the exact command and scope. `native_fallback_allowed=false`, a dangerous command, or a policy denial blocks fallback; this rule does not apply when the live schema has no action.
-- Codex controls subagent permissions per task. Native Codex subagents may write only when Codex explicitly enables it, and write work stays in the assigned workspace/worktree. Codex remains integrator.
+- The host controls native subagent permissions per task. Subagents may write only when the host explicitly enables it within the authorized scope, and write work stays in the assigned workspace/worktree. The primary agent remains integrator.
 - Do not run parallel duplicate commands or scopes. Tool labels are not evidence; preserve exact action, arguments, result, and ownership in the audit record.
 
 ## Mandatory repository gate
@@ -721,7 +726,7 @@ Stop escalating when evidence is sufficient; reuse cached results and bounded ev
 - `degraded`/`stale`: verify only the affected slice.
 - If the live schema has no action for an operation, use the authorized native tool directly. After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`. A transport failure without those fields does not authorize fallback. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
 
-Do not fan out overlapping retrieval layers. Stop escalating when evidence is sufficient. Local AI Hub handles its own bounded work; Codex handles native-subagent design and integration.
+Do not fan out overlapping retrieval layers. Stop escalating when evidence is sufficient. Local AI Hub handles its own bounded work; the primary agent handles native subagent scope, review and integration.
 {subagents_section}{agent_os_section}
 
 ## Project-config and PathHint status
@@ -780,8 +785,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
     if fs.coord:
         tool_bullets.append("- `local_ai_coord`: edit leases" + (", Agent OS task lifecycle, scoped memory/relations, context, verification, negative knowledge, and coordination primitives" if fs.agent_os else "") + ".")
     if fs.status:
-        status_detail_note = ", Agent OS task/incident state" if fs.agent_os else ""
-        tool_bullets.append(f"- `local_ai_status`: bounded health/cache/telemetry/debug-trace{status_detail_note} inspection; no polling loops.")
+        tool_bullets.append("- `local_ai_status`: compact Hub/model readiness with `detail=\"brief\"`; use the operator desktop/API for detailed telemetry and traces. No polling loops.")
     if local_semantic_enabled:
         tool_bullets.append(f"- {semantic_handoff}")
     else:
@@ -902,7 +906,7 @@ This profile exposes `local_ai_task` actions: {task_action_list}. Use only expos
         whole_task = """
 ## Whole-task handoff
 
-Only when the user explicitly requests closed delegation, profile `high` is active, and task/model quality has been evaluated, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Select work by measured quality and task risk; keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
+Only when the user explicitly requests closed delegation, profile `high` or `max` is active, `features.bounded_local_work=true`, and task/model quality has been evaluated, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Select work by measured quality and task risk; keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
 
 On Windows, bounded patch parent directories must already exist; a missing or unpinnable parent fails visibly. A patch targeting mixed LF and CRLF within a single file fails visibly. The Windows pin does not prove non-Windows race safety.
 For an order owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative and another process may not observe the deadline.
@@ -1103,7 +1107,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
                 "> - **Semantic Compression**: Use `local_ai_task(action=\"compress\")` to condense evidence after deterministic/indexed retrieval."
             )
     prioritization_bullets.append(
-        '> - **Antigravity lazy tools**: When tools appear under `Lazy`, use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`; this is the plugin-namespaced server alias.'
+        '> - **Antigravity lazy tools**: For the native Hub plugin route, the wrapper may use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For a setup-managed standalone route, use the alias advertised by that host. Inspect the live surface before calling; never assume the plugin namespace applies to every installation.'
     )
     prioritization_bullets.append(
         "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`. Full routing and scope rules are in `local-ai-orchestrator`."
@@ -1126,13 +1130,13 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         'Only on the user\'s explicit task instruction, `task_complete` accepts `operator_waiver={"consent":true,"reason":"..."}`. It records unverified completion, not passing receipts; ownership, repository scope, mutation fences and safety checks remain. Retain the instruction; never invent consent.\n\n'
         "Keep Agent OS tasks/counters. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
         "Explicit approval: `task_repair_session` repairs only unbound tasks via write-authorized broker; require absolute root, task/session IDs and audit reason; bind same task/session to plan.\n\n"
-        "Load the always-loaded `local-ai-orchestrator` skill and follow its **Single-owner and repository scope contract**.\n\n"
+        "Load the installed `local-ai-orchestrator` skill when available and follow its **Single-owner and repository scope contract**. A checked-out repository does not by itself install a skill or connect MCP tools.\n\n"
         f"Trigger map:\n{trigger_lines}\n\n"
         f"Recommended Hub routes (apply the matching route by default):\n{recipe_lines}\n\n"
         "Direct ownership is the default. Do not delegate audits, inventory, status checks or routine work; see the simplified workflow spec.\n"
         f"{task_delegation}\n"
-        "- Use native Codex subagents only for independent bounded implementation or an explicit user request.\n"
-        "- Native `multi_agent_v1__spawn_agent` is used only for useful independent bounded work or an explicit request. Codex controls each subagent's scope, `allow_write`, workspace/worktree, timeout, cancellation, sandbox, and integration.\n"
+        "- Use native subagents only for independent bounded implementation or an explicit user request.\n"
+        "- Use the host's advertised native subagent tools and permissions; do not assume a tool name or parameter signature. Bound each task's scope, write access and isolation with controls the host exposes, preserving existing user authorization and approval boundaries.\n"
         "- Keep write scopes disjoint. The primary agent reviews and integrates directly; no ZIPs, custom owner packets, or fingerprint/hash cascades.\n"
         "- Do not duplicate tasks or chats. Check the existing plan first and update its existing item.\n\n"
         "The main agent owns planning, implementation and integration.\n\n"
@@ -1222,15 +1226,43 @@ and scoped indexed search. Use `tokcount` to measure actual token use and
 - `local_ai_rag`: retrieve cross-file semantic context when lexical navigation is
   insufficient, while checking document freshness.
 - `local_ai_coord`: record checkpoints and verification receipts; do not write
-  the Hub's internal task database directly.
+  canonical Git task/receipt records or disposable database projections directly.
 
 Do not claim that a task or test passed based on cached narrative alone.
 Do not enable an autonomous workflow or download a model without permission.
 """
 
 
+OPERATOR_PROMPT_BEGIN = "<!-- BEGIN LOCAL AI HUB OPERATOR REFERENCES -->"
+OPERATOR_PROMPT_END = "<!-- END LOCAL AI HUB OPERATOR REFERENCES -->"
+
+
+def generate_operator_prompt_guidance() -> str:
+    """Concise shared install/update guidance; runtime policy stays in its own sources."""
+    return f"""{OPERATOR_PROMPT_BEGIN}
+## Agent instructions
+
+Provider selection uses `llama_cpp.mode = "on"` for managed provisioning, `"auto"` for an existing eligible endpoint and `"off"` to disable it; Ollama remains an explicit opt-in. See [Installation](INSTALLATION.md#backend-and-model-choices).
+
+The active MCP `tools/list` is authoritative for enabled tools, actions and input shapes. Setup generates `local-ai-orchestrator`, host policy blocks, manifests and tool schemas from the active configuration. Refresh them through the supported installer or `python tools/hubctl.py generate --install`; preserve unrelated host instructions and review any reported conflict. Do not copy a static catalog or a hardware-profile model table into project instructions.
+
+Load the installed `local-ai-orchestrator` skill when available. If a host has no Hub tool or skill, state that limitation and use its authorized native tools for the requested installation work. Never claim that an unavailable tool ran, fabricate a task/receipt, or weaken a host permission to make setup pass.
+
+Use these current references instead of a second embedded policy manual:
+
+- [MCP and agents](MCP_AND_AGENTS.md): live schema, routing, lifecycle, evidence and recovery.
+- [Model capabilities](MODEL_CAPABILITIES.md): hardware profiles, model roles and availability/quality limits.
+- [Project configuration](PROJECT_CONFIGURATION.md): explicit repository roots and project/worktree settings.
+- [Verified execution](VERIFIED_EXECUTION.md): task contracts, checkpoints and authentic verification receipts.
+- [Operations](OPERATIONS.md): one shared service, activity modes, state ownership and rollback.
+- [Provider integration matrix](PROVIDER_INTEGRATION_MATRIX.md): host-specific integration routes and generated artifacts.
+
+A generated configuration is setup evidence, not proof of host connection, installed-model readiness, physical GPU execution or successful task completion. Report each check separately.
+{OPERATOR_PROMPT_END}"""
+
+
 def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
-    """Generate the compact global policy; the always-loaded skill holds details."""
+    """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
         "- Before repository work, load `local-ai-orchestrator` and `token-economizer` when installed; the orchestrator skill is the full reference for scope, ownership, evidence, routing, and lifecycle.\n"
@@ -1252,7 +1284,7 @@ def generate_autosetup_policy(skills_dir: Path) -> str:
         "## Local AI Hub, plan-led work, and Token-economizer automatic setup\n\n"
         f"- For every coding or repository task, load and follow `{orch_skill}` to orchestrate Local AI Hub tools before repository discovery, even when the user does not name the skill.\n"
         f"- Load and follow `{tok_skill}` before repository discovery for bounded output limits.\n"
-        f"- For substantial multi-step work, load and follow `{plan_skill}`: use Superpowers for specifications; use Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing(root=<absolute repository path>)` for resumption, and authentic receipts for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. Report `Done / Next / Blocked` updates at milestones.\n"
+        f"- For substantial multi-step work, load and follow `{plan_skill}`: use the available specification workflow (Superpowers when installed); use Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing(root=<absolute repository path>)` for resumption, and authentic receipts for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. Report `Done / Next / Blocked` updates at milestones.\n"
         "- Use tools already available in the environment; missing optional setup helpers do not block repository discovery or validation.\n"
         f"{AUTOSETUP_POLICY_END}"
     )
@@ -1264,7 +1296,7 @@ def generate_antigravity_skill_policy() -> str:
         ANTIGRAVITY_POLICY_BEGIN,
         "## Antigravity automatic skill activation",
         "",
-        "At the start of each conversation, read `~/.gemini/skills/using-superpowers/SKILL.md` and follow the applicable Superpowers workflow. For coding and repository tasks, read `~/.gemini/skills/local-ai-orchestrator/SKILL.md` and use available Local AI Hub MCP tools. If Antigravity shows the server tools under `Lazy`, invoke them through `call_mcp_tool(ServerName=\"local-ai-hub_local-ai\", ToolName=\"local_ai_repo\", Arguments={\"action\":\"search\",\"query\":\"<task-specific query>\",\"root\":\"<absolute workspace root>\"})`; replace the tool and arguments with the matching live-schema operation. This plugin-scoped name combines plugin ID `local-ai-hub` and server key `local-ai`. Do this before repository reads or shell exploration for every non-trivial repository task. Do not assume `force_all_tools_eager` changes Antigravity behavior. Call applicable endpoints from the main agent; native subagents do not replace Hub retrieval, artifact, or coordination calls. For exact source after locating it, use `local_ai_artifact`; use `local_ai_coord` for durable task/verification state, memory, or shared edits; use `local_ai_rag` when indexed retrieval cannot answer. After deterministic/indexed evidence, call one matching exposed `local_ai_task` semantic action for every independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask before finalizing or handing off; review material changes after edits. Use action-specific inputs from the live schema (`reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`). Skip only for trivial/deterministic work, sensitive input that cannot be safely minimized, unavailable actions, or a concrete authorization/backend/quality gate; state that gate. Output is advisory and cannot replace deterministic facts, tests, permissions, approval, or model capability limits. Consider `local_ai_work` only for explicitly requested closed delegation that passes quality and permission checks. Keep tests/builds on the host-native command tool. Read `~/.gemini/skills/caveman/SKILL.md` and use its ultra mode while preserving technical facts and clarity. For substantial multi-step work, read `~/.gemini/skills/plan-led-work/SKILL.md`: use Superpowers for specifications; use Local AI Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing` for resumption, and the receipt gate for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. If the user says `normal mode` or `stop caveman`, stop Caveman style for the rest of the conversation unless they explicitly re-enable it.",
+        "At the start of each conversation, load the applicable Superpowers workflow when installed (`~/.gemini/skills/using-superpowers/SKILL.md` in the default setup). For coding and repository tasks, load the installed or bundled `local-ai-orchestrator` skill (`~/.gemini/skills/local-ai-orchestrator/SKILL.md` in the default setup) and use available Local AI Hub MCP tools. If Antigravity shows the server tools under `Lazy`, invoke them through `call_mcp_tool(ServerName=\"local-ai-hub_local-ai\", ToolName=\"local_ai_repo\", Arguments={\"action\":\"search\",\"query\":\"<task-specific query>\",\"root\":\"<absolute workspace root>\"})`; replace the tool and arguments with the matching live-schema operation. This plugin-scoped name combines plugin ID `local-ai-hub` and server key `local-ai`. Do this before repository reads or shell exploration for every non-trivial repository task. Do not assume `force_all_tools_eager` changes Antigravity behavior. Call applicable endpoints from the main agent; native subagents do not replace Hub retrieval, artifact, or coordination calls. For exact source after locating it, use `local_ai_artifact`; use `local_ai_coord` for durable task/verification state, memory, or shared edits; use `local_ai_rag` when indexed retrieval cannot answer. After deterministic/indexed evidence, call one matching exposed `local_ai_task` semantic action for every independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask before finalizing or handing off; review material changes after edits. Use action-specific inputs from the live schema (`reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`). Skip only for trivial/deterministic work, sensitive input that cannot be safely minimized, unavailable actions, or a concrete authorization/backend/quality gate; state that gate. Output is advisory and cannot replace deterministic facts, tests, permissions, approval, or model capability limits. Consider `local_ai_work` only for explicitly requested closed delegation that passes quality and permission checks. Keep tests/builds on the host-native command tool. When installed, read `~/.gemini/skills/caveman/SKILL.md` and use its ultra mode while preserving technical facts and clarity. For substantial multi-step work, read `~/.gemini/skills/plan-led-work/SKILL.md`: use the available specification workflow (Superpowers when installed); use Local AI Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing` for resumption, and the receipt gate for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. If the user says `normal mode` or `stop caveman`, stop Caveman style for the rest of the conversation unless they explicitly re-enable it.",
         "If any required skill or the Hub is unavailable, report the precise limitation and use the allowed fallback; do not claim activation from installation alone.",
         ANTIGRAVITY_POLICY_END,
     ))

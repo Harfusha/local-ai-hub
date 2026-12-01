@@ -31,4 +31,4 @@ body:
       options:
         - label: The feature keeps the 7-tool MCP surface compact
         - label: All new waits/calls are bounded (no indefinite blocks)
-        - label: Optional external tooling (Serena/CodeGraph) can be absent without breaking this feature
+        - label: Optional integrations report unavailability accurately; required capabilities fail visibly

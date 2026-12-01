@@ -1,193 +1,130 @@
-# Token Economy & Optimization Guide
+# Token economy and bounded context
 
-Local AI Hub is engineered around **token-first economy**: maximizing the signal-to-noise ratio in model context windows, eliminating redundant file dumps, preventing terminal pollution, and offloading microtasks to free, local Ollama models.
+Use the smallest source and output slices that answer the current question,
+then measure whether this reduced the cost of the complete task. Indexes,
+local models, compact replies and cached context have overhead; none implies a
+general token, latency or monetary saving.
 
----
+Installation belongs in [installation](INSTALLATION.md), model selection in
+[model capabilities](MODEL_CAPABILITIES.md), and host integration policy in
+[MCP and agents](MCP_AND_AGENTS.md). This guide covers the token tools and their
+measurement limits rather than duplicating generated agent instructions.
 
-## 1. Why Token Economics Matters
+## Bundled tools
 
-Every token sent to a cloud frontier model (GPT-4o, Claude 3.5 Sonnet, Gemini 1.5 Pro) carries three distinct costs:
-1. **Financial Cost**: API pricing scales linearly with prompt input tokens and output tokens.
-2. **Latency**: Time-to-first-token (TTFT) and throughput degrade as context grows into tens of thousands of tokens.
-3. **Attention Degradation (Lost in the Middle)**: LLMs degrade in reasoning accuracy, instruction adherence, and hallucination rate when overloaded with full-file dumps and verbose compiler output.
+The entry points are declared in [pyproject.toml](../pyproject.toml) and implemented
+in [token_economy.py](../src/local_ai_hub/token_economy.py).
 
-Local AI Hub's deterministic index and the **Token Economy Suite** can reduce the context sent to cloud agents. Actual token use and elapsed time depend on the task and must be measured against a comparable baseline. The 2026-11-09 P1-5 pair used a 306-file runtime snapshot; Hub used 23,089 more input tokens and 11,375 ms more elapsed time. Final pytest outputs reported 22 Native versus 23 Hub passes, but suites differed, so this does not prove equivalent quality. The run-bound environment fingerprint remains incomplete; this single task supports no general savings claim. See [the snapshot-bound report](agent-evaluation/p1-5-ab-snapshot-2026-11-09.md).
+| Tool | Purpose | Limitation |
+|---|---|---|
+| `tokcount` | Counts lines, words, characters and tokens for named `o200k_base` / `cl100k_base` encodings. Accepts paths or stdin. | Exact only when the verified tokenizer data is available locally. JSON output reports per-encoding provenance; otherwise counts are estimates. It does not count a provider's entire serialized request or bill. |
+| `trim-run` | Strips ANSI codes and emits bounded head/tail output. Can filter stdin or run a restricted read-only command allowlist. | Truncation removes output. It is not a general shell, test runner or execution sandbox. |
+| `repo-map` | Produces a bounded source outline, using available syntax support and fallback scanners. | An outline is not complete semantic coverage or a substitute for the relevant source body. Default output limit is 250 lines. |
+| `local_ai_artifact` | Fetches bounded source/artifact slices through MCP when connected. | The requested slice and response envelope still consume tokens. |
+| `local_ai_repo` | Returns indexed repository evidence and bounded context. | Read coverage, freshness, truncation and continuation fields before relying on a result. |
 
----
+Optional tools such as `rg`, `fd`, `jq`, `grep-ast`, `ast-grep`, `repomix` and
+`files-to-prompt` can help with targeted discovery or formatting. Availability
+depends on the installation; they are not all bundled Python entry points.
+Packing a repository does not by itself make the resulting context smaller.
 
-## 2. The One-Command Experience: "Install Local AI Hub"
+## Measure with provenance
 
-Any user can clone or download Local AI Hub and either run a single command in terminal or simply tell their AI coding assistant:
-
-> **"Install Local AI Hub"** *(or "Nainstaluj local ai hub")*
-
-The automated setup runner (`install.ps1` / `install.sh` / `python tools/setup.py`):
-1. **Bootstraps Python 3.11+ & Virtual Environment** (`.venv`).
-2. **Installs Core & Token Economy Dependencies**:
-   - `mcp`, `watchdog`
-   - `tiktoken` (exact o200k/cl100k token computation)
-   - `files-to-prompt` (structured XML file packing)
-   - `grep-ast` (syntax-aware AST search)
-3. **Deploys CLI Executables & Wrappers**:
-   - `tokcount` (exact token counter)
-   - `trim-run` (ANSI stripper & head/tail output truncator)
-   - `repo-map` (multi-language AST codebase mapper)
-4. **Probes & Auto-Installs External CLI Tools**:
-   - `ripgrep` (`rg`): Fast regex search via `winget` / `brew` / `apt`.
-   - `fd` / `fd-find`: Lightning-fast file indexing via `winget` / `brew` / `apt`.
-   - `ast-grep` (`sg`): Structural AST pattern matcher via `npm`.
-   - `repomix`: Repository context compactor via `npm`.
-   - `jq`: High-speed JSON stream processor and projection filter via `winget` / `brew` / `apt`.
-5. **Configures Optional Local Model Runtime & Models**:
-   - Uses an already configured llama.cpp endpoint when the active Intel hardware/profile requires it; the Hub never installs or starts a runtime automatically.
-   - Ollama is disabled by default and is never installed, started, or pulled unless all explicit Ollama opt-ins are enabled.
-   - Uses profile-aware model tiers only when a healthy local backend is available. In role order `background_code/fast_code/heavy_code/reasoning/general/vision`, cpu/integrated/low use `3B/3B/7B/9B/7B/Qwen3-VL 4B`; balanced uses `3B/3B/7B/9B/7B/9B`; high uses `3B/3B/7B/9B/9B/9B`; max uses `3B/3B/9B/9B/9B/9B`. Preprocessing uses `qwen2.5-coder:1.5b`. Ordinary reasoning routes to `heavy_code`; heavy reasoning routes to `reasoning`. Otherwise deterministic/indexed Hub paths remain active.
-- `cpu` and `low` reuse the integrated model role map while keeping profile-specific scheduler settings. Explicit model overrides and runtime fallbacks preserve the routed request's minimum tier; do not lower its quality floor for latency.
-6. **Auto-Wires MCP Hosts & Skills**:
-   - Configures MCP endpoints into **Codex**, **Claude Desktop**, **Gemini**, **Cursor**, **Windsurf**, and **VS Code / GitHub Copilot**.
-   - Installs companion skills: `token-economizer`, `caveman`, `tool-orchestration`, `ollama-quality-routing`.
-   - Injects the `LOCAL AI HUB TOOL POLICY` and `TOKEN ECONOMY POLICY` into global agent configuration files (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`).
-7. **Starts Local AI Hub Daemon** & executes self-testing diagnostics.
-
----
-
-## 3. Tool Inventory
-
-| Tool | Source / Install | Purpose | Token effect / evidence |
-| :--- | :--- | :--- | :--- |
-| **`tokcount`** | Built-in CLI | Exact token measurement for files, dirs, or stdin (`o200k_base`, `cl100k_base`) | Measures input; does not reduce it by itself |
-| **`trim-run`** | Built-in CLI | Runs bundled token tools and read-only search CLIs from a safe allowlist, or truncates stdin pipelines to first/last $N$ lines | Limits emitted output; measure the selected output against its baseline |
-| **`repo-map`** | Built-in CLI | AST structural outline of classes, methods, and functions across 12 languages | Bounded structural view; savings depend on the repository and selected limits |
-| **`rg`** (`ripgrep`) | `winget` / `brew` / `apt` | Fast bounded regex search (`-m <N>`, `--max-columns <N>`) | Bounded matches; compare returned tokens with the task-specific baseline |
-| **`fd`** (`fd-find`) | `winget` / `brew` / `apt` | Lightning-fast file/directory discovery (`-d <depth>`) | Bounded-depth inventory; output depends on the selected tree |
-| **`jq`** | `winget` / `brew` / `apt` | JSON projection: extract only relevant keys from API and CLI outputs | Omits unselected fields; savings depend on the input and projection |
-| **`grep-ast`** | PyPI (`grep-ast`) | Syntax-aware search: returns matching lines with enclosing function/class definitions | Focused syntax matches; compare with the same task's full-file input |
-| **`ast-grep` (`sg`)** | npm (`@ast-grep/cli`) | Fast structural AST pattern searching and linting across codebases | Focused structural matches; no universal reduction is established |
-| **`repomix`** | npm (`repomix`) | Packs repos with comment stripping, empty line removal, and token counts | Packing changes representation; measure each configuration against its baseline |
-| **`files-to-prompt`** | PyPI (`files-to-prompt`) | Formats files into clean XML prompt structures without shell overhead | Formats input; no token reduction is guaranteed |
-| **`local_ai_artifact`** | Local AI Hub MCP | Fetches exact line slices (`slice`) or evidence fragments | Bounded result size depends on requested ranges and response envelope |
-| **`local_ai_task`** | Local AI Hub MCP | Profile-aware role routing; see the model map above | Local routing does not guarantee zero cloud tokens or zero cost |
-| **`local_ai_coord`** | Local AI Hub MCP | Agent OS task contracts, durable memory, and verification receipts | Tracks work and reuses state; savings require task-specific measurement |
-
-Do not treat these tool descriptions as benchmarked savings. Report a percentage only with a measured baseline, matched task and environment, and recorded token counts. The single-task Hub comparison in [the P1-5 evaluation](agent-evaluation/p1-5-ab-2026-11-08.md) measured higher input, output, and completion time with Hub; it does not support a general savings percentage.
-
----
-
-## 4. Usage Examples & Recipes
-
-### A. Measuring Token Impact Before Loading Context
 ```bash
-# Count tokens in a file
-tokcount src/main.py
+# Inspect counts and tokenizer provenance for a specific source file.
+tokcount --json src/local_ai_hub/config.py
 
-# Measure git diff size before review
-git diff | tokcount
-
-# Check entire directory with quiet token count
-tokcount src/ -q
+# Measure the current diff; the JSON provenance still matters.
+git diff -- src/local_ai_hub/config.py | tokcount --json
 ```
 
-### B. Bounded Command & Test Execution
+Token counting does not implicitly download tokenizer files. Read
+`token_count_provenance.exact` and `by_encoding` in JSON output before reporting
+an exact count. `tokcount -q` emits a number without that provenance; retain the
+JSON output for comparisons. A sum of separately tokenized files is not
+necessarily identical to tokenizing one concatenated prompt with separators.
+
+## Bound discovery and command output
+
 ```bash
-# Pipe a test log into the stdin filter; run bounded native tests
-pytest -q --tb=short | trim-run -n 40
+# Find relevant definitions without opening every source file.
+rg -n -m 5 'def load_config' src/local_ai_hub/config.py
 
-# Truncate verbose git log or build output via pipe
-git log --oneline -n 100 | trim-run -n 30
+# Obtain a bounded structural overview before choosing exact source slices.
+repo-map src/local_ai_hub --max-lines 120
+
+# Filter existing output; trim-run does not launch this git command.
+git log --oneline -n 30 | trim-run -n 12
 ```
 
-### C. High-Density Codebase Mapping
+`rg -m` limits matches per file, not the total output across a tree. Narrow the
+path or symbol first and use the agent host's output budget. Structural
+`ast-grep` searches use `sg run --pattern ...`, for example on a JavaScript
+project with that CLI installed:
+
 ```bash
-# Map entire codebase (default 250 lines)
-repo-map .
-
-# Map specific subdirectory with higher line limit
-repo-map src/local_ai_hub --max-lines 500
+sg run --lang javascript --pattern 'useEffect($$$)' src/
 ```
 
-### D. Structural AST Code Search
+Run bounded tests with the native command tool and preserve the test exit code.
+For Bash, `pipefail` prevents an output filter from hiding pytest failure:
+
 ```bash
-# Search for all async function definitions
-sg scan --pattern 'async function $NAME($$$) { $$$ }'
-
-# Search for React hooks
-sg scan --pattern 'useEffect($$$)'
+set -o pipefail
+python -m pytest -q tests/test_test_environment_isolation.py --tb=short 2>&1 | trim-run -n 40
 ```
 
-### E. Bounded Text & File Search (`rg` & `fd`)
+This is an example of an explicit test selection, not the right validation for
+every change. Keep the full output in a command artifact when a reviewer or
+receipt needs it. A truncated display is not proof of a successful test.
+
+## MCP response budgets and reuse
+
+The configured MCP default aggregate response budget is 8192 tokens, with
+per-tool limits in [defaults.toml](../src/local_ai_hub/defaults.toml), including
+2000 for status and 6000 for RAG. An action can impose a minimum response budget
+or reject an undersized request; inspect its live schema rather than assuming
+all tools accept the same controls.
+
+Use compact profiles, valid reuse keys and delta responses where exposed. Reuse
+unchanged evidence; request artifact details only for unresolved questions.
+Follow returned continuation cursors for incomplete results. A response within
+a token budget does not imply that it covers the full repository or task.
+
+The context and telemetry ledgers distinguish raw and projected estimates,
+operation categories, cache outcomes and budget reasons. Those estimates help
+compare runs, but do not replace a matched end-to-end measurement of input,
+output, local inference, elapsed time and result quality.
+
+## Concise model output and instruction compaction
+
+`token_saving.concise_local_output` and `token_saving.compress_local_input` both
+default to `true`. They request concise local output and apply supported input
+compaction; a configured flag does not prove that every backend or payload took
+that path. Preserve constraints, code, citations and evidence when reviewing any
+compressed result.
+
+Instruction compression stages candidates for review before applying them:
+
 ```bash
-# Search for patterns with bounded matches (avoid massive output)
-rg -n -m 5 "def load_config" src/
-
-# Find files matching pattern within 3 directory levels
-fd -e py -d 3 config
+python tools/hubctl.py compress-instructions --root .
+python tools/hubctl.py compress-instructions review-staged --root . --manifest PATH_TO_MANIFEST
+python tools/hubctl.py compress-instructions apply-staged --root . --manifest PATH_TO_MANIFEST --manifest-sha256 REVIEWED_DIGEST
 ```
 
-### F. JSON Filtering with `jq`
-```bash
-# Extract only relevant fields from API or CLI responses
-curl -s http://127.0.0.1:11435/api/live/status | jq '{version, hub_online, active_model}'
+Replace the manifest path and reviewed digest with the values from that run.
+For profile-wide staging, `--all-agents` selects the supported installed agent
+files; review each manifest with its containing repository root. Apply and
+restore use reviewed bytes and the manifest digest rather than generating a new
+candidate. Backups and deterministic protected-token checks help detect changes;
+a model's semantic-equivalence verdict is advisory and cannot guarantee that no
+condition, negation or meaning was lost. Review the actual diff.
 
-# Filter complex JSON arrays to minimal identifier tuples
-cat data.json | jq '[.items[] | {id: .id, name: .name}]'
-```
+## Interpreting earlier measurements
 
-### G. Compact Git Hygiene
-```bash
-# Compact git inspection
-git status -s
-git diff --stat
-git log -n 5 --oneline
-```
-
----
-
-## 5. Agent Rules of Engagement (Token Economy Policy)
-
-When paired with an AI coding agent, the following rules are permanently active in `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`:
-
-```markdown
-<!-- BEGIN TOKEN ECONOMY POLICY -->
-- Zero full-file dumping: Never read files >80 lines in their entirety. Use `repo-map` for high-level structure, `grep-ast <pattern> <file>`, targeted line slices, or `local_ai_artifact(action="slice")`.
-- Fast code search: Use `rg` (`ripgrep`) with `-m 5` / bounded matches and `fd` for file finding before opening files.
-- AST & structural code search: Use `ast-grep` (`sg`), Serena LSP (`find_symbol`, `find_referencing_symbols`), or `local_ai_repo(action="code_index")` before opening files.
-- Context compression & token measurement: Use `repomix --compress` or `files-to-prompt -c` for repo snapshots. Use `tokcount` to measure exact tokens.
-- Bounded command outputs: Run tests and builds with the agent host native command tool; use `trim-run` only with bundled `tokcount`/`repo-map`, read-only `rg`/`fd`/`grep-ast`, or stdin pipelines such as `git log | trim-run`. Use `jq` for JSON.
-- Surgical edits: Prefer targeted block replacements over rewriting entire files.
-- Local model delegation: Route routine microtasks, reviews, and second opinions to local models via `local_ai_task(action="review"|"second_opinion")`.
-<!-- END TOKEN ECONOMY POLICY -->
-```
-## MCP response economy
-
-The MCP boundary enforces an aggregate response budget, not only per-field truncation. Agents should use compact/minimal profiles, stable `reuse_key` values, `response_profile="delta"` for repeated changing queries, cached result reuse, and artifact slices for exact detail. Independent local tasks should use the existing batch action. Command responses keep status, summary, changed paths, and failures inline; full stdout/stderr remains artifact-backed.
-
----
-
-## 6. Caveman Ultra & Instruction File Compaction
-
-Local AI Hub ships with Caveman Ultra mode enabled by default on all endpoints:
-
-1. **Endpoint Level**:
-   - `[token_saving].concise_local_output = true` (default in `defaults.toml`): every local model invocation automatically receives Caveman Ultra system instructions ("answer directly, payload only, grammar stripped, no filler, preserve all technical facts").
-   - `[token_saving].compress_local_input = true` (default): safe whitespace compaction for plain text inputs.
-
-2. **Automated File Compression (`hubctl compress-instructions`)**:
-   Stage project-level `AGENTS.md` and installed skills/rules for review before apply:
-   ```bash
-   # Stage a candidate for the current project
-   python tools/hubctl.py compress-instructions --root .
-
-   # Review the exact candidate manifest
-   python tools/hubctl.py compress-instructions review-staged --root . --manifest PATH_TO_MANIFEST
-
-   # Apply only the reviewed bytes using the returned digest
-   python tools/hubctl.py compress-instructions apply-staged --root . --manifest PATH_TO_MANIFEST --manifest-sha256 REVIEWED_DIGEST
-   ```
-   For a profile-wide stage, add `--all-agents` to the first command. Review each emitted manifest separately with its containing repository root, then apply or restore only with the digest returned by that review.
-   Safety guarantees:
-   - Full byte-for-byte SHA-256 backup before any candidate is generated.
-   - Deterministic verification: code fences, backticks, URLs, file paths, and version numbers must match.
-   - Model semantic equivalence review: local LLM verifies no meaning, condition, or negation is weakened or missing.
-   - Apply and restore use the reviewed manifest and exact digest; they do not regenerate candidate text.
-
-The telemetry ledger separates raw response estimate, projected response estimate, saved estimate, operation category, cache outcome, and budget reason. The bounded context ledger adds recent metadata-only pressure and cache summaries. This enables before/after analysis of Hub, search, command, validation, edit, artifact, and coordination context without persisting prompts or source content.
+The [2026-11-09 snapshot-bound comparison](agent-evaluation/p1-5-ab-snapshot-2026-11-09.md)
+reported higher input tokens and elapsed time with Hub for that task; its test
+suites differed and its environment fingerprint was incomplete. It establishes
+no general savings or equivalent-quality result. Record a matched task, source
+revision, environment, tokenizer provenance and quality check before publishing
+a new percentage.

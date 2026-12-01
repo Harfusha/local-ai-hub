@@ -20,7 +20,7 @@ def _store(tmp_path: Path):
 
 def test_checkpoint_capture_uses_repository_relative_paths_from_another_cwd(tmp_path, monkeypatch):
     root, store, task = _store(tmp_path)
-    (root / "module.py").write_text("source = 1\n", encoding="utf-8")
+    (root / "module.py").write_text("source = 1\n", encoding="utf-8", newline="\n")
     (tmp_path / "module.py").write_text("unrelated = 2\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 

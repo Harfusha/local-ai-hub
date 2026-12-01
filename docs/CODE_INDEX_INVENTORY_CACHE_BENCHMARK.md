@@ -1,5 +1,13 @@
 # Code-index inventory cache
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 `ProjectPreprocessor._step_code_index` validates the current `file_refs` inventory before selecting demand-seeded files and their direct local dependencies. When a large project needs several bounded batches, rebuilding that same allowed-path map on every batch repeats path-policy and filesystem checks.
 
 The preprocessor now reuses the map for the same repository root, preprocessing generation, `file_refs` revision, and project settings. Inserts, deletes, path, content-hash, size, mtime, and `needs_hash` changes advance the revision. A different generation or settings object invalidates the cache and reruns pruning, so changed path permissions remove newly disallowed rows. The cache holds at most four roots and skips inventories larger than 50,000 allowed paths. If revision tracking is unavailable, indexing falls back to the uncached full scan.

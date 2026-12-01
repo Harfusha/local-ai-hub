@@ -51,7 +51,9 @@ Configured extension-origin permissions for the old capture bridge are separate.
 
 ## Current-tab capture privacy
 
-The current-tab extension asks before each capture. Its default mode is
+The current-tab extension captures only after the user clicks Capture. The
+general local-storage notice is remembered; full capture requires a separate
+acknowledgement each time. Its default mode is
 `privacy_redacted`; `screenshot_only` omits DOM, accessibility, styles and
 resource references. `full_local_capture` stores unredacted page evidence and
 requires a separate confirmation on every capture. The popup explains local
@@ -84,8 +86,9 @@ independent and may run concurrently within `max_sessions`.
 Create an Agent OS task for an explicit authorized repository root first. Use the
 existing tool `local_ai_task(action="automation", root=..., task_id=...,
 automation={...})`. HTTP uses POST `/api/task/automation` with the same three
-fields and ordinary Hub API authorization. Read-only credentials cannot operate
-the UI. The server checks the actual task's repository and active status.
+fields and ordinary Hub API authorization. The endpoint checks loopback write authorization and the actual task's
+repository and active status. There are no separate read-only Hub tokens or
+tenant identities; see [the security model](SECURITY_MODEL.md).
 
 Open:
 

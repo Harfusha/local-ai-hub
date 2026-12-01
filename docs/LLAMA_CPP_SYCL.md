@@ -1,5 +1,10 @@
 # llama.cpp SYCL on Intel GPUs
 
+This guide describes the managed runtime in
+[llama_cpp_runtime.py](../src/local_ai_hub/llama_cpp_runtime.py) and the external
+router configuration accepted by this checkout. Model roles are configured
+separately; see [model capabilities](MODEL_CAPABILITIES.md).
+
 Use `llama_cpp.mode = "on"` when Local AI Hub should use managed llama.cpp. Setup downloads a pinned llama.cpp build and the default Qwen 1.5B GGUF into `server.state_dir`, verifies both SHA-256 digests, and supervises a loopback router. On Windows x64 with Intel graphics it tries SYCL0 for up to 180 seconds (or the smaller configured startup timeout), then retries once with CPU if GPU initialization fails. First-time Intel GPU model loading can take over a minute while SYCL initializes and uploads model data. Supported CPU packages cover Windows x64/ARM64, macOS x64/ARM64, and Ubuntu x64/ARM64. `mode = "auto"` only checks a pre-existing loopback server; it never downloads. With Ollama enabled, managed provisioning requires the explicit mixed CUDA configuration below.
 
 Other supported platforms use the pinned CPU runtime unless the operator configures an external endpoint. Official llama.cpp SYCL support targets Intel GPUs; other-vendor GPUs are not supported by this backend. [SYCL backend support](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/SYCL.md)
@@ -14,13 +19,13 @@ For CUDA routing, set the selected model route's `context_length` to at least th
 
 ## Managed setup
 
-Set `ollama.enabled = false` and `llama_cpp.mode = "on"`, then run setup or restart the Hub. The installer selects the pinned platform build; on Windows Intel it uses the official SYCL bundle, which includes the SYCL runtime DLLs. The default GGUF is Qwen2.5-Coder 1.5B Q4_K_M. No model is downloaded while mode is `auto` or `off`. [Official releases](https://github.com/ggml-org/llama.cpp/releases) · [Windows SYCL instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/SYCL.md#option-1-download-the-binary-package-directly)
+Set `ollama.enabled = false` and `llama_cpp.mode = "on"`, then run setup or restart the Hub. The installer selects the pinned platform build; on Windows Intel it uses the official SYCL bundle, which includes the SYCL runtime DLLs. The default GGUF is Qwen2.5-Coder 1.5B Q4_K_M. Neither `auto` nor `off` provisions a managed llama.cpp runtime/GGUF. Embedding, reranker and Laya downloads have separate policies. [Official releases](https://github.com/ggml-org/llama.cpp/releases) · [Windows SYCL instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/SYCL.md#option-1-download-the-binary-package-directly)
 
 The managed Intel SYCL process disables Level Zero virtual memory (`GGML_SYCL_ENABLE_VMM=0`) to avoid startup failures in the VMM allocator on affected Windows drivers. If SYCL initialization still fails, the managed server retries on CPU and status reports `device: none`. To use a manually managed server, leave mode at `auto` and point the configured model routes at its loopback URL.
 
 ## Advanced: external Windows router
 
-1. Download the current `Windows x64 (SYCL)` archive from the [official llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) and extract it, for example to `$env:LOCALAPPDATA\llama.cpp-sycl`. Keep the extracted DLLs beside `llama-server.exe`.
+1. Select a compatible `Windows x64 (SYCL)` build from the [official llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases); the managed runtime pins its tested build in `llama_cpp_runtime.py`. Download that explicitly selected archive and extract it, for example to `$env:LOCALAPPDATA\llama.cpp-sycl`. Keep the extracted DLLs beside `llama-server.exe`.
 2. Make a persistent model directory and obtain trusted GGUF weight files from the model publisher. Do not install Ollama or use an Ollama cache as an implicit prerequisite:
 
    ```powershell
@@ -28,7 +33,7 @@ The managed Intel SYCL process disables Level Zero virtual memory (`GGML_SYCL_EN
    New-Item -ItemType Directory -Path $modelDir -Force | Out-Null
    ```
 
-   Place the four `qwen2.5-coder-*.gguf` files plus `qwen3-vl-4b-q4_k_m.gguf` and `qwen3-vl-4b-mmproj-q8_0.gguf` in that directory when vision is enabled. If a required file is unavailable, stop and report it; do not install a second model runtime just to obtain weights.
+   The example below serves four Qwen2.5-Coder aliases and an optional vision model. Supply only the models you intentionally configure and remove unused preset entries. If vision is enabled, provide both its GGUF and matching projector. This example does not provide every current role: for a selected Qwen3.5 or Gemma route, add its own verified files, preset alias and Hub mapping. If a required file is unavailable, report it rather than silently routing the role to another model.
 3. Create `models.ini` in the extracted llama.cpp directory. Stable internal aliases avoid model-tag punctuation being rewritten by the router; the Hub maps its own model tags to these aliases. The preset caps residency at one model to match the Hub scheduler:
 
    ```ini
@@ -101,17 +106,19 @@ The managed Intel SYCL process disables Level Zero virtual memory (`GGML_SYCL_EN
    fallback_to_ollama = false
    ```
 
-   On a hybrid system where automatic detection cannot see the Intel device, set `mode = "on"` only after confirming this local server is the SYCL build. Keep `fallback_to_ollama = false` unless Ollama is separately and explicitly approved.
-6. Verify the router before restarting the Hub:
+   Keep `mode = "auto"` for this externally managed server, including on hybrid GPU systems. `mode = "on"` selects Hub-managed provisioning; it is not a hardware-detection override for an external process. Keep `fallback_to_ollama = false` unless Ollama is separately enabled and intended.
+6. Leave the router running and open a separate PowerShell terminal. Verify it, then restart the actual Hub installation (replace the default installation path if yours differs):
 
    ```powershell
    Invoke-RestMethod http://127.0.0.1:12438/health
    (Invoke-RestMethod http://127.0.0.1:12438/models).data | Select-Object id, status
-   python tools/hubctl.py restart
-   python tools/doctor.py
+   $lahInstall = Join-Path $env:USERPROFILE '.local-ai-hub'
+   Set-Location $lahInstall
+   & (Join-Path $lahInstall '.venv/Scripts/python.exe') (Join-Path $lahInstall 'tools/hubctl.py') restart
+   & (Join-Path $lahInstall '.venv/Scripts/python.exe') (Join-Path $lahInstall 'tools/doctor.py')
    ```
 
-   `/models` must list `hub-qwen-05`, `hub-qwen-15`, `hub-qwen-3`, and `hub-qwen-7`. Hub background preprocessing uses 0.5B (`hub-qwen-05`), quick requests use 1.5B (`hub-qwen-15`), complex requests use 3B, and the hardest reasoning uses 7B. Per-model context is controlled by the preset, so do not override it with a global `-c` command-line argument. The router loads the requested model on demand and unloads others because `--models-max 1` is set. The Hub only sends inference to loopback URLs validated by config.
+   `/models` must list each `served_model` alias used by your effective Hub routes. The four aliases above do not change role selection: shipped baseline routes use 3B for background/fast work, 7B for general/heavy work and Qwen3.5 9B for reasoning, with hardware-profile and explicit overrides. Check actual profile settings and add missing router models before requesting those roles. Keep each Hub `context_length` aligned with its preset and execution requirements. `--models-max 1` bounds router residency; it does not prove free VRAM or qualify a model. The Hub only sends inference to loopback URLs validated by config.
 
 ## Advanced: external Linux SYCL router
 
@@ -119,4 +126,4 @@ Managed Linux setup currently provisions the pinned Ubuntu CPU bundle. For Intel
 
 ## Rollback and other GPUs
 
-Set `llama_cpp.mode = "off"` to stop managed llama.cpp. `mode = "auto"` continues to use only a configured external endpoint. When mode is off and Ollama is disabled, model requests report the selected backend as disabled/unavailable. NVIDIA/AMD systems use the verified CPU bundle unless an external endpoint is selected.
+Set `llama_cpp.mode = "off"` and apply the required Hub restart to disable managed llama.cpp. `mode = "auto"` continues to use only a configured external endpoint. When mode is off and Ollama is disabled, model requests report the selected backend as disabled/unavailable. Automatic managed selection uses the CPU bundle outside supported Intel SYCL detection. The explicit Windows x64 NVIDIA CUDA path described above is a separate option; other GPU acceleration requires a compatible externally managed endpoint.

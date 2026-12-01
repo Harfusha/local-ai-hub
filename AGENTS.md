@@ -1,96 +1,84 @@
 # Local AI Hub — contributor and agent guide
 
-## Simplified development and integration process
+## Start with the checked-out source
 
-Follow [`docs/WORKTREE_INTEGRATION.md`](docs/WORKTREE_INTEGRATION.md). It supersedes older instructions below that imply routine delegation, handoff packets, fingerprint manifests, or keeping work in stale branches. Main agent owns audits and integration; default to the current `master` checkout; use only necessary branches/worktrees; integrate bounded units promptly; preserve and classify every leftover before recoverable archival.
+This file governs work **on this repository**. Instructions generated for a
+running Hub govern use of that installation. A clone does not imply that
+`local_ai_*` tools, Superpowers, or `local-ai-orchestrator` are loaded in the
+current agent host.
 
-## Architecture and repository scope
+1. Read the user's task, inspect the current branch and worktree, and preserve
+   unrelated edits. Use a branch when a PR is requested; do not merge or publish
+   a release merely because a local unit is complete.
+2. Follow [the integration workflow](docs/WORKTREE_INTEGRATION.md) and
+   [contributor setup](CONTRIBUTING.md). The primary agent owns the scope,
+   review, validation and final integration. Parallel implementation should
+   have bounded, disjoint write scopes.
+3. Read [the documentation index](docs/README.md) for current guides. Dated
+   plans, audits and completion reports describe their recorded revisions;
+   they do not establish the current checkout's acceptance status.
 
-Load the always-loaded `local-ai-orchestrator` skill for the complete Hub ownership, scope, MCP contract, lifecycle, memory, budget, GPU, and receipt rules. The skill contains the detailed architecture and Agent Operating System rules formerly listed here. Follow `docs/WORKTREE_INTEGRATION.md`; the repository-specific validation, contributor, and model rules below remain in force.
+## When a Hub is connected
 
-## Local AI Hub tool contract
+Load the installed `local-ai-orchestrator` skill when available for complete
+Hub ownership, scope, MCP contract, lifecycle, memory, budget, GPU, and receipt
+rules. The active MCP `tools/list` schema is authoritative; bundled action lists
+are snapshots and vary with hardware profile and feature configuration.
 
-- Use `local_ai_repo` for indexed repository evidence and exact source lookup; use `local_ai_artifact` for bounded slices and stored evidence.
-- Use `local_ai_coord` for plan/task state, leases, checkpoints and completion receipts. Keep the active project plan authoritative.
-- Use `local_ai_work` only for explicitly requested bounded delegation. The primary agent owns audits, implementation and integration.
-- Run bounded validation with the host's native command tool. Do not treat plan or semantic review as a test receipt.
-- For Git changes, inspect the current snapshot, preview exact staging, then use the ordered sequence preview, exact-tree verification receipts and matching digest before publication. No implicit staging, single-commit bypass or push.
-- Foreground local model targets: `qwen2.5-coder:3b` for quick work, `qwen2.5-coder:7b` for ordinary/involved work, and `qwen3.5:9b` for hardest reasoning. Installed availability must be checked before inference; model pulls remain opt-in.
+- Prefer indexed `local_ai_repo` evidence and exact `local_ai_artifact` source
+  or artifact slices. Reuse fresh evidence; do not repeat broad discovery.
+- Use exposed `local_ai_coord` actions for the current plan, task state,
+  checkpoints, leases and authentic verification receipts. Read the existing
+  plan before creating another task. Keep task and plan revisions current.
+- `local_ai_work` submission depends on the active profile, feature gates,
+  qualified model, explicit bounded delegation and operation permissions.
+  A visible tool name does not imply that `submit` is available.
+- Use native commands for bounded tests, lint and builds. A plan validation,
+  source review or model response is not a test receipt.
+- For a Hub-managed Git sequence, follow the Changes preview, exact-tree
+  verification and approved-publication workflow in
+  [Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md). Native repository
+  work still follows its actual authorization and project publication gates.
 
-For any multi-step or non-trivial task, the active Hub plan is the mandatory first entrypoint before touching files or running discovery:
-- Call `local_ai_coord(action="plan_list", root=ABS_ROOT)` or `local_ai_coord(action="plan_board_view", plan_id=..., root=ABS_ROOT)` on the first turn to inspect what is completed, in progress, or blocked.
-- Maintain bidirectional references in `spec_refs` pointing to Superpowers specifications (`docs/superpowers/specs/...`) and implementation plans (`docs/superpowers/plans/...`).
-- Keep task state strictly up to date: transition to `work_status="in_progress"` upon starting, and immediately to `work_status="completed"` upon passing verification. Do not leave completed tasks in `in_progress`.
-- Edit tasks with `plan_task_edit` using the current `expected_revision`.
+If the live schema has no action for an operation, use the authorized native
+tool directly. If a called Hub action fails, preserve its actual result:
+native fallback requires explicit `terminal=true` and `retryable=false`.
+Do not reinterpret a denial, timeout, `outcome_unknown`, or `in_progress` as
+permission to repeat or bypass an operation. A missing Hub integration does
+not authorize inventing plan updates, receipts, claims, or model results.
 
-GPU release is fail-closed: `gpu_reservation_status` takes no root; `gpu_reservation_release` requires `consent=true`, a generation, and expiry or confirmed owner death. Use `gpu_reservation_release_authorized` only with explicit consent and audit reason. `gpu_capacity_lease_release` requires its exact lease identity and confirmed owner absence; malformed metadata remains fail-closed.
+Local model policy: Model routing follows the active hardware profile and user overrides; consult `docs/MODEL_CAPABILITIES.md` for foreground role targets. Routing targets do not prove installed-model availability; check the effective backend and installed models before inference.
 
-## Validation
+GPU recovery retains its action-specific consent, generation, lease identity,
+owner-absence and audit requirements. Use the live schema; do not release a
+reservation merely because a workload appears idle.
 
-Working-checkout release checks ignore generated Python/pytest caches covered by
-`.gitignore`. Use `--allow-installed` for a live checkout with managed environments
-and state. Use `--strict-tree` when validating a clean release tree; it cannot be
-combined with `--post-test` or `--allow-installed`.
+## Validation and documentation changes
 
-From the repository root:
+Use [TESTING.md](docs/TESTING.md) for the current commands and test selection.
+Prefer the smallest relevant test files or markers; unconstrained full-suite
+execution requires explicit opt-in. Test-result caching is opt-in and must not
+stand in for fresh release, coverage, regression or packaging evidence.
 
-```bash
-python tools/release_check.py
-python -m compileall -q src tools tests
-# Targeted test validation (unconstrained bare pytest across 17,500+ tests is blocked):
-python -m pytest tests/test_test_environment_isolation.py -q
-# Or run by category: python -m pytest -m "critical" -q
-# Full suite only when explicitly requested: python -m pytest --run-all -q
-python tools/selftest.py
-```
-
-### Test categorization and execution policy
-
-Running all 17,500+ tests without a selector is blocked in `tests/conftest.py` to prevent freezing development sessions.
-Tests are multi-tagged dynamically in `pytest_collection_modifyitems`:
-- **Domain topics:** `-m rag`, `-m preprocess`, `-m models`, `-m training`, `-m mcp`, `-m http`, `-m agent`, `-m repo`, `-m automation`, `-m security`, `-m artifacts`, `-m storage`, `-m token_economy`, `-m process`
-- **Execution speed/layer:** `-m fast`, `-m slow`, `-m critical`, `-m unit`, `-m integration`, `-m acceptance`
-
-Combine tags: `pytest -m "rag and fast"`, `pytest -m "agent and critical and not slow"`. Explicit file/directory targets (e.g. `pytest tests/unit/test_rag_*.py`) are always permitted directly. Use `pytest --run-all` or `RUN_ALL_TESTS=1` when an unconstrained run is explicitly required.
-
-### Local test-result caching (explicit opt-in)
-
-**Default is fresh test execution.** No test is skipped based on a previous success.
-For interactive development, `pytest -m fast --test-result-cache` may reuse
-previously passed outcomes, with conservative project-wide source and fixture
-fingerprinting. Avoid this opt-in when checking regressions, coverage, security,
-packaging or release readiness; it is automatically disabled under CI and
-coverage.
-
-For authoritative verification, use `pytest -m critical --no-cache` or
-`pytest --run-all --no-cache` and preserve actual JUnit/coverage artifacts.
-Set `NO_TEST_CACHE=1` to disable result caching regardless of flags.
-
-For an installed instance:
-
-```bash
-python tools/doctor.py
-python tools/hubctl.py status
-```
-
-## Agent Operating System
-
-Follow the always-loaded `local-ai-orchestrator` skill for Agent OS task, plan, checkpoint, memory, GPU authorization, and receipt contracts. Use only actions advertised by the active MCP schema; preserve exact scope and never invent evidence.
-
-Local model policy: Model routing follows the active hardware profile and user overrides; consult `docs/MODEL_CAPABILITIES.md` for foreground role targets. Routing targets do not prove installed-model availability; model pulls remain opt-in.
-
-- `qwen2.5-coder:3b` handles preprocessing and quick/simple tasks; `qwen2.5-coder:7b` handles ordinary and involved tasks; `qwen3.5:9b` handles the hardest reasoning.
-- Resolve routes from active configuration and user overrides. Routing targets do not prove a model is installed; model pulls remain opt-in.
+For changes to this guide, provider instructions, generated skills or API
+examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit
+canonical instruction templates in `src/local_ai_hub/generator.py` or
+`src/local_ai_hub/repo_plan/host_adapters.py`, then regenerate snapshots. Do not
+hand-edit every provider copy or copy an installed machine's generated output
+into the repository. Include the actual validation result and any baseline
+runtime blocker in the PR.
 
 <!-- BEGIN LOCAL AI HUB PLANNER -->
 ## LOCAL AI HUB FILE-BACKED PROJECT PLANNER & AGENT WORKFLOW
-- **Authoritative Plans**: All project goals, tasks, dependencies, and deliverables are stored in `.local-ai-hub/plans/<plan-id>.plan.json`.
-- **Single Source of Truth**: NEVER create secondary or competing Markdown plans (e.g., `PLAN.md`, `TODO.md`, `tasks.md`) for repository work. Always use the file-backed planner via `local_ai_coord(action="plan_*")`.
-- **Pre-execution Resolution**: Always resolve the repository root before starting work. Adopt or reuse an existing plan and task rather than duplicating goals.
-- **Contract & Clarifications**: Create or update the specification through Superpowers. For changed requirements, record the clarification on the task and call `plan_reconcile_steering` with a stable steering ID, current plan revision, current spec revision, spec path/content, summary, and acceptance criteria before dependent edits when exposed by the active MCP schema. If unavailable, use the Hub's supported project-plan interface or report the precise blocker; never edit plan storage directly.
+- **Authoritative Plans**: Hub-managed project goals, tasks, dependencies, and deliverables are stored in `.local-ai-hub/plans/<plan-id>.plan.json`.
+- **Single Source of Truth**: Use the supported file-backed planner via `local_ai_coord(action="plan_*")`; do not maintain a competing Markdown task board. Specifications and dated evidence reports may explain a plan, but do not replace its current task state.
+- **Availability**: Inspect the host's actual MCP schema before calling a plan action. A source checkout does not connect a Hub. If the required plan interface is unavailable, report that limitation, preserve existing state, and do not edit plan JSON or invent successful synchronization. Follow the contributor workflow for authorized work outside an installed Hub.
+- **Pre-execution Resolution**: Resolve the repository root, then inspect `plan_list` or `plan_board_view` through the available plan interface. Adopt or reuse an existing plan and task rather than duplicating goals.
+- **Contract & Clarifications**: Create or update the specification through the available specification workflow (Superpowers when installed). For changed requirements, record the clarification on the task and call `plan_reconcile_steering` with a stable steering ID, current plan revision, current spec revision, spec path/content, summary, and acceptance criteria before dependent edits when exposed by the active MCP schema. If unavailable, use the Hub's supported project-plan interface or report the precise blocker; never edit plan storage directly.
 - **Agent OS Checkpoint Sync**: Checkpoint progress through `local_ai_coord(action="task_checkpoint")`. Bound tasks automatically synchronize progress, phase, next action, and blockers to the plan file.
 - **Checkpoint Recovery**: If a checkpoint persisted but plan sync failed, resolve the error, reread the plan revision, and call `plan_bind_task` again with the same task and session. `checkpoint_sync="reconciled"` confirms the pending projection was applied; `not_pending` does not prove the task and plan agree. Do not overwrite conflicting plan edits or repeat the persisted task mutation.
-- **Kanban & Briefings**: Board views (`board_summary`, `board_item_list`) and `session_briefing` reflect the authoritative plan files.
+- **Kanban & Briefings**: `plan_board_view(root=<absolute repository path>)` and `session_briefing(root=<absolute repository path>)` read the authoritative plan files.
 - **Authentic Verification**: Use `plan_validate` for plan validity; it does not replace authentic per-criterion command receipts. Complete bound tasks through the receipt-gated Agent OS workflow.
+- **Commit Planning**: Before committing, use `local_ai_repo(action="split_changes", root=<absolute repository path>)` when exposed. Read compact groups first, request a specific path or details only for unresolved changes, and use semantic mode for advisory local grouping and commit messages. For a reviewed explicit selection use preflight with the complete observed change-set ID; inspect blockers and recheck the actual staged scope. Review unowned or uncovered changes and validate required checks for the actual commit scope. A summary or cache hit is not a receipt or authorization to stage or commit. Never blanket-stage an unrelated dirty worktree.
 - **Interruption & Resumption**: On interruption, preserve explicit blockers and next actions in the checkpoint rather than restarting with a blank plan.
 <!-- END LOCAL AI HUB PLANNER -->

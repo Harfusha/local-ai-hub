@@ -1,5 +1,13 @@
 # Předávka práce – Local AI Hub
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 Stav: uživatel práci pozastavil. Tento soubor zachycuje ověřený stav a otevřené kroky. Po jeho vytvoření se v práci nepokračuje.
 
 ## Dokončeno

@@ -664,24 +664,14 @@ def test_coord_description_and_prompts_expose_plan_workflow() -> None:
     assert "plan_task_edit" in description
     assert "current expected_revision" in description
 
-    expected_prompt = "For an existing project plan, list/get/view it with those read actions; edit a task with `plan_task_edit` and the current `expected_revision`."
-    prompt_paths = [ROOT / "docs" / name for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md")]
-    prompt_paths.append(ROOT / "AGENTS.md")
-    for path in prompt_paths[:2]:
-        content = path.read_text(encoding="utf-8")
-        assert expected_prompt in content
-        assert "gpu_reservation_release_authorized" in content
-        assert "gpu_capacity_lease_release" in content
-    agent_instructions = prompt_paths[2].read_text(encoding="utf-8")
+    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
+        prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert "(MCP_AND_AGENTS.md)" in prompt
+        assert "(VERIFIED_EXECUTION.md)" in prompt
+    agent_instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "plan_list" in agent_instructions
     assert "plan_task_edit" in agent_instructions
     assert "expected_revision" in agent_instructions
-    for path in prompt_paths[:2]:
-        prompt = path.read_text(encoding="utf-8")
-        assert "gpu_reservation_status" in prompt
-        assert "gpu_reservation_release" in prompt
-        assert "consent=true" in prompt
-        assert "confirmed gone" in prompt
 
 
 def test_public_action_parameters_are_explicit_literals() -> None:

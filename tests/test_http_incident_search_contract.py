@@ -18,4 +18,3 @@ def test_incident_search_accepts_an_explicit_nonempty_query():
     Handler._validate_payload("/api/agent-state/incidents", {
         "action": "find", "root": "C:/repository", "query": "timeout", "limit": 100,
     })
-

@@ -7,9 +7,11 @@ import subprocess
 from pathlib import Path
 import re
 import sys
+import tomllib
 
 import pytest
 from local_ai_hub.client_adapters.registry import detect_client, get_adapter
+from local_ai_hub.generator import generate_skill_markdown
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ("codex", "antigravity", "claude", "copilot", "cursor", "gemini", "devin")
 SKILL_SOURCE = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills"
@@ -56,16 +58,18 @@ def _assert_shared_skills(plugin: Path) -> None:
         source_root = SKILL_SOURCE / skill
         for source in source_root.rglob("*"):
             if source.is_file():
-                if skill == "local-ai-orchestrator" and source.name == "workflows.md":
-                    continue  # Provider bundles carry different live action snapshots.
                 packaged = plugin / "skills" / skill / source.relative_to(source_root)
                 assert packaged.read_bytes() == source.read_bytes(), packaged
 
 
 def test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority():
     skills = {
-        (ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
-        for provider in PROVIDERS
+        generate_skill_markdown(tomllib.loads((ROOT / "defaults.toml").read_text(encoding="utf-8"))),
+        (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+        *(
+            (ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+            for provider in PROVIDERS
+        ),
     }
     for skill in skills:
         assert "The connected MCP server's current `tools/list` schema is authoritative" in skill
@@ -74,8 +78,12 @@ def test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority():
 
 def test_orchestrator_skill_teaches_active_laya_context_source_flow():
     skills = {
-        (ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
-        for provider in PROVIDERS
+        generate_skill_markdown(tomllib.loads((ROOT / "defaults.toml").read_text(encoding="utf-8"))),
+        (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+        *(
+            (ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+            for provider in PROVIDERS
+        ),
     }
     for skill in skills:
         assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill

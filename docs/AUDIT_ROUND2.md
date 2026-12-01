@@ -1,5 +1,13 @@
 # Local AI Hub — Druhé kolo hloubkového auditu
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 **Datum:** 8. listopadu 2026  
 **Cílový commit:** `2176b0e`  
 **Oblast:** Implementační chyby, chybové scénáře, datová konzistence, souběžnost a vnitřní výkon subsystémů.

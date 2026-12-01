@@ -12,7 +12,7 @@
 
 ## Integration Cadence
 
-- **Prompt bounded integration:** Integrate each completed, bounded unit into the current `master` promptly, before starting dependent work. Keep the number of long-lived branches small; do not wait for a large batch of tasks before integrating.
+- **Prompt bounded integration:** Review and integrate each completed, bounded unit promptly within the authorized workflow. When the user requests a PR, prepare that PR against current `master`; do not merge it automatically. Keep the number of long-lived branches small; do not wait for a large batch of tasks before integrating.
 - **Pre-synchronization inspection:** Before synchronizing a dirty branch, inspect `git status`, its diff, and its commits. Preserve the overlay; commit it before merge/rebase when safe. Resolve overlaps by understanding both sides, not by choosing one side wholesale.
 - **Post-integration validation:** After integration, run the narrow relevant tests on the resulting `master`, update the plan item with the actual outcome, and make `master` the current base for any necessary remaining work.
 - **Periodic branch reconciliation:** Periodically reconcile all active branches/worktrees against `master`. Synchronize means preserve and integrate relevant work, classify unresolved work, and refresh the active base; it does not mean blindly merging every ref.
@@ -41,4 +41,4 @@
 
 - **Direct audit ownership:** The primary agent performs audits and owns final implementation and integration directly. Do not create agent chats for audits, inventory, status gathering, or to relay work back to the primary agent.
 - **Bounded subagent delegation:** Use a subagent only for genuinely independent, bounded implementation that materially shortens the critical path, or when explicitly requested. Its write scope must not overlap another worker. Integrate the result directly after reviewing the diff and running its tests; do not require custom packaging.
-- **Local AI Hub tooling:** Local AI Hub retrieval and command tools remain prioritized when available. If Hub transport fails, make only the already-bounded attempt allowed by repository instructions, then use direct local tools without retry loops.
+- **Local AI Hub tooling:** Local AI Hub retrieval and command tools remain prioritized when available. If the live schema has no matching action, use the authorized native tool directly. After an advertised Hub action fails, preserve the response and follow the explicit `terminal=true` and `retryable=false` fallback rule; a transport error alone does not satisfy it. Do not retry in loops.

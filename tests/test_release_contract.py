@@ -35,7 +35,7 @@ def test_release_uses_only_current_local_ai_hub_contracts():
         for path in base.rglob("*"):
             if path.is_file() and path.suffix in {".py", ".md", ".toml", ".yml", ".yaml"}:
                 relative = path.relative_to(ROOT)
-                if relative.parts[:2] in {("docs", "superpowers"), ("docs", "audits")} or relative in {
+                if relative.parts[:2] in {("docs", "superpowers"), ("docs", "audits"), ("docs", "history")} or relative in {
                     Path("docs/agent-evaluation/results.md"),
                     Path("docs/agent-evaluation/evaluation-key.md"),
                     Path("docs/agent-evaluation/preprocessing-card-benchmark-v1.json"),
@@ -122,43 +122,28 @@ def test_release_has_compact_mcp_surface_and_tool_first_policy(tmp_path: Path):
     assert "CodeGraphContext" in skill and "optional standalone CLI/MCP" in skill
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
     assert "## Optional standalone tool: CodeGraphContext" in installation
-    assert "CodeGraphContext and KuzuDB are not Hub dependencies or backends" in installation
-    assert "install it directly in the target repository or environment" in installation
-    assert "This connects an agent directly to CodeGraphContext; it does not configure Local AI Hub" in installation
+    assert "CodeGraphContext is not a Hub dependency or analysis backend" in installation
+    assert "Configure it directly with the agent that should use it" in installation
+    assert "not part of the Hub's `local-ai` MCP entry" in installation
 
 
 def test_canonical_prompts_share_profile_and_installation_docs_own_standalone_setup():
-    install = (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
-    update = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
-    installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
-    install_routing = next(
-        line for line in install.splitlines()
-        if line.startswith("Local model routing starts")
-    )
-    update_routing = next(
-        line for line in update.splitlines()
-        if line.startswith("Local model routing starts")
-    )
-    assert install_routing == update_routing
-    for profile in ("integrated", "balanced", "high", "max"):
-        models = profile_overrides(profile)["models"]
-        route_keys = ("background_code", "fast_code", "general", "heavy_code", "reasoning", "vision")
-        assert all(models[key] in install_routing for key in route_keys), profile
-    assert "CodeGraphContext/KuzuDB was removed from Local AI Hub." in install + update
-    assert "optional standalone CLI/MCP" in install + update
-    assert "It is not a Hub dependency, runtime, backend, or MCP integration." in install + update
-    assert "## Optional standalone tool: CodeGraphContext" in installation
-    assert "CodeGraphContext and KuzuDB are not Hub dependencies or backends" in installation
-    assert "install it directly in the target repository or environment" in installation
-    assert "T10 owns broader runtime" not in install + update
+    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
+        prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert "(MODEL_CAPABILITIES.md)" in prompt
+        assert "(MCP_AND_AGENTS.md)" in prompt
+        assert "INSTALLATION.md" in prompt
+        assert "Local model routing starts" not in prompt
+    installation = (ROOT / "docs/INSTALLATION.md").read_text(encoding="utf-8")
+    assert "CodeGraphContext" in installation
+    assert "not a Hub dependency or analysis backend" in installation
 
 
-def test_active_docs_do_not_claim_codegraph_as_hub_backend():
-    architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    desktop = (ROOT / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8")
-    mcp = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
+def test_optional_codegraph_boundary_lives_in_installation_guide():
+    installation = (ROOT / "docs/INSTALLATION.md").read_text(encoding="utf-8")
     assert not (ROOT / "docs" / "DASHBOARD.md").exists()
-    assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + desktop + mcp
+    assert "## Optional standalone tool: CodeGraphContext" in installation
+    assert "CodeGraphContext is not a Hub dependency or analysis backend" in installation
 
 
 def test_python_sdk_documents_seven_common_workflows():
@@ -216,7 +201,8 @@ def test_guarded_context_release_contract_documents_default_flow_and_fallbacks()
         "stale",
         "requires_approval",
         "Deterministic/indexed evidence is authoritative",
-        "adaptive-only context contract",
+        "`adaptive`",
+        "`fast`",
     )
     assert all(term in combined for term in required)
 
@@ -260,10 +246,13 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
     assert "max_event_bytes = 65536" not in configuration
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "BAAI/bge-small-en-v1.5" in readme
-    assert "bge-m3" not in readme
-    assert "NPU hardware is detected" in readme
-    assert "Intel GPU is detected with the `integrated` profile" in readme
+    assert "(docs/MODEL_CAPABILITIES.md)" in readme
+    capabilities = (ROOT / "docs/MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
+    for role in ("embedding", "reranker"):
+        assert f'`{defaults["models"][role]}`' in capabilities
+    assert "## Placement and fallback" in capabilities
+    assert "before claiming GPU/NPU use" in capabilities
+    assert "### Shared-memory iGPU and Intel NPU" in configuration
 
     testing = (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8")
     for step in ("release_check.py", "release_check.py --post-test", "separate clean release checkout", "desktop cutover gate"):
@@ -300,7 +289,7 @@ def test_no_personal_paths_or_runtime_payloads_in_tracked_release_sources():
         ):
             continue
         # MANIFEST.in excludes release-plan and audit docs from the source distribution.
-        if path.relative_to(ROOT).parts[:2] in {("docs", "superpowers"), ("docs", "audits")}:
+        if path.relative_to(ROOT).parts[:2] in {("docs", "superpowers"), ("docs", "audits"), ("docs", "history")}:
             continue
         if (
             path.suffix in {".pyc", ".sqlite3", ".db", ".zip", ".pkl"}
@@ -366,7 +355,7 @@ def test_agent_policy_and_packaging_hardening_contracts(tmp_path: Path):
     skill = (tmp_path / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
     assert "reuse fresh sufficient repository evidence" in skill.lower()
     assert "in_progress=true" in skill and "never poll" in skill
-    for phrase in ("READ-ONLY AUDIT CONTRACT", "git worktree add", "terminal=true", "allow_write", "Codex controls subagent permissions per task"):
+    for phrase in ("READ-ONLY AUDIT CONTRACT", "git worktree add", "terminal=true", "host's advertised native subagent tools and permissions", "approval boundaries"):
         assert phrase in skill
     setup_source = (ROOT / "tools" / "setup.py").read_text(encoding="utf-8")
     assert "extra_mcp_json_paths" in setup_source and "extra_vscode_mcp_paths" in setup_source
@@ -378,12 +367,14 @@ def test_agent_policy_and_packaging_hardening_contracts(tmp_path: Path):
     assert "Python314" in install_ps1
 
 
-def test_agent_prompts_require_durable_task_checkpoints_and_one_bounded_wait():
+def test_agent_prompts_link_durable_task_and_async_lifecycle():
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
         prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
-        assert "task_create" in prompt
-        assert "task_checkpoint" in prompt
-        assert "one bounded wait" in prompt
+        assert "(MCP_AND_AGENTS.md)" in prompt
+        assert "(VERIFIED_EXECUTION.md)" in prompt
+    contract = (ROOT / "docs/MCP_AND_AGENTS.md").read_text(encoding="utf-8")
+    assert "task_create" in contract and "task_checkpoint" in contract
+    assert "bounded `wait`" in contract and "Do not poll in loops" in contract
 
 
 def test_generated_skills_are_ignored_in_source_tree():
@@ -396,12 +387,14 @@ def test_generated_skills_are_ignored_in_source_tree():
         assert pattern in gitignore
 
 
-def test_update_prompt_uses_branch_safe_pull_and_generated_artifact_wording():
+def test_update_prompt_preserves_exact_revision_and_generated_artifact_safety():
     prompt = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
     assert "git pull --ff-only origin main" not in prompt
-    assert "pull --ff-only" in prompt
+    assert "verified release or exact" in prompt and "revision I selected" in prompt
+    assert "Never turn a dirty source checkout into an update target by reset or deletion" in prompt
     assert "checked-in/generated schemas" not in prompt
-    assert "generated schemas" in prompt
+    assert "generated skills, global instructions and MCP manifests" in prompt
+    assert "tools/hubctl.py generate --install" in prompt
 
 
 def test_public_contract_notes_match_install_update_and_generated_skill(tmp_path: Path):
@@ -451,8 +444,8 @@ def test_public_contract_notes_match_install_update_and_generated_skill(tmp_path
         *synthesis_notes,
     )
 
+    assert all("(MCP_AND_AGENTS.md)" in prompt for prompt in prompts)
     for note in notes:
-        assert all(note in prompt for prompt in prompts)
         if note.startswith('`image_path`'):
             assert (
                 '`image_path` must resolve to an existing `.png`, `.jpg`, `.jpeg`, '
@@ -461,29 +454,14 @@ def test_public_contract_notes_match_install_update_and_generated_skill(tmp_path
             ) in generated
         else:
             assert note in generated
-    assert all('`local_ai_rag(action="ingest_document")`' in prompt for prompt in prompts)
-    assert '`local_ai_rag(action="ingest_document")`' in mcp_docs
-    assert all(note in mcp_docs for note in (*ingest_notes, *synthesis_notes))
+    assert "(HTTP_API.md)" in mcp_docs
+    assert "(MODEL_CAPABILITIES.md)" in mcp_docs
+    assert all(note in generated for note in synthesis_notes)
 
 
 def test_install_and_update_prompts_share_profile_aware_model_routing():
-    install = (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
-    update = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
-    routing_line = next(
-        line for line in update.splitlines()
-        if line.startswith("Local model routing starts from ")
-    )
-
-    assert routing_line in install.splitlines()
-    stale_install_policies = (
-        "qwen2.5-coder:1.5b` only for quick/simple tasks",
-        "qwen2.5-coder:1.5b` for bounded extraction/simple work",
-        "qwen2.5-coder:1.5b` only for quick/simple microtasks",
-        "qwen2.5-coder:3b` for ordinary and more involved work",
-        "qwen2.5-coder:3b` for ordinary bounded reasoning",
-        "qwen2.5-coder:0.5b` only for preprocessing",
-        "qwen3.5:9b` for extreme reasoning in the balanced profile",
-    )
-    assert all(policy not in install for policy in stale_install_policies)
-    assert "high uses 1.5b/3b/7b/9b" not in update
-    assert "max uses 1.5b/3b/9b for heavy routes" not in update
+    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
+        prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert "[Model capabilities](MODEL_CAPABILITIES.md)" in prompt
+        assert "from the active configuration" in prompt
+        assert "Do not copy a static catalog or a hardware-profile model table" in prompt
