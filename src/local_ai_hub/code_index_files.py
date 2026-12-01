@@ -694,33 +694,6 @@ class CodeIndexFileMixin:
         closing = pairs.get(opening)
         return (closing + 1) if closing is not None else start_index + 1
 
-    @staticmethod
-    def _call_owners_by_line(symbols: list[dict[str, Any]], line_count: int) -> list[str]:
-        """Map source lines to the narrowest enclosing fallback function symbol."""
-        function_kinds = {"function", "method", "constructor", "func", "fn"}
-        starts: dict[int, list[dict[str, Any]]] = {}
-        for symbol in symbols:
-            start = int(symbol.get("line", 0))
-            end = int(symbol.get("end_line", 0))
-            if str(symbol.get("kind", "")).lower() in function_kinds and 1 <= start <= end <= line_count:
-                starts.setdefault(start, []).append(symbol)
-
-        owners = ["<module>"] * (line_count + 1)
-        active: list[dict[str, Any]] = []
-        for line in range(1, line_count + 1):
-            active = [symbol for symbol in active if int(symbol.get("end_line", 0)) >= line]
-            active.extend(starts.get(line, ()))
-            if active:
-                owner = min(
-                    active,
-                    key=lambda symbol: (
-                        int(symbol.get("end_line", 0)) - int(symbol.get("line", 0)),
-                        -int(symbol.get("line", 0)),
-                    ),
-                )
-                owners[line] = str(owner.get("name_path") or owner.get("name") or "<module>")
-        return owners
-
     def _parse_csharp(self, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         syms: list[dict[str, Any]] = []
         refs: list[dict[str, Any]] = []
@@ -1140,10 +1113,6 @@ class CodeIndexFileMixin:
             symbols, refs, edges, diagnostic = self._parse_file_content_report(text, lang)
         self._parse_diagnostic.value = diagnostic
         return symbols, refs, edges
-
-    def _parse_blob_get(self, content_hash: str, language: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]] | None:
-        cached = self._parse_blob_get_with_report(content_hash, language)
-        return cached[0] if cached is not None else None
 
     def _parse_blob_get_with_report(
         self, content_hash: str, language: str

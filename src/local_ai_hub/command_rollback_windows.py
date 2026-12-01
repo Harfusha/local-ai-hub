@@ -519,24 +519,3 @@ def _open_rollback_snapshot_file(root_handle: int, name: str) -> int | None:
     except BaseException:
         _close_rollback_root(raw_handle)
         raise
-
-
-def _restore_windows_atime(fd: int, atime_ns: int) -> None:
-    """Restore access time through the already pinned snapshot handle."""
-    import msvcrt
-
-    class _FileTime(ctypes.Structure):
-        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.SetFileTime.argtypes = [
-        wintypes.HANDLE, ctypes.POINTER(_FileTime), ctypes.POINTER(_FileTime), ctypes.POINTER(_FileTime),
-    ]
-    kernel32.SetFileTime.restype = wintypes.BOOL
-    windows_epoch_ns = 11644473600 * 1_000_000_000
-    filetime_value = (int(atime_ns) + windows_epoch_ns) // 100
-    access_time = _FileTime(filetime_value & 0xFFFFFFFF, filetime_value >> 32)
-    if not kernel32.SetFileTime(msvcrt.get_osfhandle(fd), None, ctypes.byref(access_time), None):
-        raise OSError(ctypes.get_last_error(), "cannot restore rollback target access time")
-
-

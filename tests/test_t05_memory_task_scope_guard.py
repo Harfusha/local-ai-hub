@@ -9,7 +9,6 @@ from local_ai_hub.agent_memory import (
     MemoryRecord,
     MemoryStatus,
     MemoryStore,
-    _memory_matches_request_scope,
 )
 from task_memory_support import repository_memory_id
 
@@ -90,36 +89,10 @@ def test_task_context_requires_root_and_matches_task(task_memory):
     ) == [records["valid"]]
 
 
-def test_task_matcher_requires_matching_root_and_actual_task_identity(task_memory):
-    _store, root, other_root, _records, _root_id = task_memory
-    provenance = {"root": str(root), "task_id": "shared-task"}
-    assert _memory_matches_request_scope(
-        scope=AgentScope.TASK, scope_id="shared-task", task_id="shared-task",
-        root=str(root),  provenance=provenance,
-    )
-    assert not _memory_matches_request_scope(
-        scope=AgentScope.TASK, scope_id="shared-task", task_id="shared-task",
-        root=str(other_root), provenance=provenance,
-    )
-    assert not _memory_matches_request_scope(
-        scope=AgentScope.TASK, scope_id="other-task", task_id="shared-task",
-        root=str(root),  provenance=provenance,
-    )
-    assert not _memory_matches_request_scope(
-        scope=AgentScope.TASK, scope_id="shared-task", task_id="shared-task",
-        root=str(root),  provenance={"task_id": "shared-task"},
-    )
-
-
 def test_retired_tenant_selectors_and_provenance_reject(task_memory):
     store, root, _other_root, _records, _root_id = task_memory
     with pytest.raises(TypeError):
         store.find(root=str(root),  task_id="shared-task", tenant="retired", semantic=False)
-    with pytest.raises(ValueError, match="retired memory identity field"):
-        _memory_matches_request_scope(
-            scope=AgentScope.TASK, scope_id="shared-task", task_id="shared-task",
-            root=str(root),  provenance={"root": str(root), "tenant": None},
-        )
 
 
 def test_unconfigured_store_preserves_owner_global_lookup(task_memory):

@@ -13,7 +13,6 @@ from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
 from .context_phases import CONTEXT_PHASES
-from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 
 REPO_PHASES = ("", *CONTEXT_PHASES)
 SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
@@ -420,7 +419,6 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
 }
 _ACTION_SCOPED_FIELDS = {
     "local_ai_status": {},
-    "local_ai_rag": {"limit": frozenset({"list"}), "offset": frozenset({"list"})},
     "local_ai_artifact": {
         "path": frozenset({"source"}),
         "root": frozenset({"source"}),
@@ -951,7 +949,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         non_empty={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         allowed={
             "docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k"),
-            "list": ("limit", "offset"),
+            "list": (),
         },
         properties={
             "action": {"type": "string"},
@@ -964,8 +962,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "metadata": {"type": "object"},
             "image_path": {"type": "string", "default": ""},
             "caption": {"type": "string", "default": ""},
-            "limit": {"type": "integer", "minimum": 1, "maximum": RAG_WORKSPACE_MAX_LIMIT, "default": RAG_WORKSPACE_DEFAULT_LIMIT},
-            "offset": {"type": "integer", "minimum": 0, "maximum": RAG_WORKSPACE_MAX_OFFSET, "default": 0},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
         },
     ),

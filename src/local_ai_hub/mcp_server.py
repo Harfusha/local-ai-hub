@@ -193,7 +193,6 @@ from local_ai_hub.mcp_response_budget import (
     _relation_page_with_prefix as _relation_page_with_prefix,  # noqa: F401
     _relation_prefix_fitting as _relation_prefix_fitting,  # noqa: F401
     _response_budget as _response_budget,  # noqa: F401
-    _reuse_only as _reuse_only,  # noqa: F401
     _reuse_state as _reuse_state,  # noqa: F401
     _search_page_with_prefix as _search_page_with_prefix,  # noqa: F401
     _search_prefix_fitting as _search_prefix_fitting,  # noqa: F401
@@ -1241,7 +1240,6 @@ __all__ = [
     '_repo_pipeline_step_contract',
     '_repo_validation_arguments',
     '_response_budget',
-    '_reuse_only',
     '_reuse_state',
     '_safe_error_metadata',
     '_sanitize_telemetry_payload',

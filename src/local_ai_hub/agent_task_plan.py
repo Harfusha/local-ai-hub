@@ -241,58 +241,6 @@ class TaskPlanSyncMixin:
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return {"success": False, "restored": False, "reason": "storage_write_failed", "task_id": task_id}
 
-    def _save_projection(self, state: TaskState) -> None:
-        if not self._db_path_available():
-            return
-        self._init_projection_table()
-
-        def _do_save() -> None:
-            con = connect_sqlite(self.state_store.db_path, isolation_level=None)
-            try:
-                with write_transaction(con, rollback_label="Agent task projection"):
-                    con.execute(
-                        """
-                        INSERT INTO agent_tasks_projection (
-                            task_id, status, owner, lease_id, contract, context, checkpoint, receipts,
-                            heartbeat_expires_at, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(task_id) DO UPDATE SET
-                            status = excluded.status,
-                            owner = excluded.owner,
-                            lease_id = excluded.lease_id,
-                            contract = excluded.contract,
-                            context = excluded.context,
-                            checkpoint = excluded.checkpoint,
-                            receipts = excluded.receipts,
-                            heartbeat_expires_at = excluded.heartbeat_expires_at,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            state.task_id,
-                            state.status.value,
-                            state.owner,
-                            state.lease_id,
-                            json_dumps(state.contract.to_dict()),
-                            json_dumps({
-                                "repository_id": state.context.repository_id,
-                                "clone_id": state.context.clone_id,
-                                "worktree_id": state.context.worktree_id,
-                                "branch": state.context.branch,
-                                "task_id": state.context.task_id,
-                                "session_id": state.context.session_id,
-                            }),
-                            json_dumps(state.checkpoint.to_dict()),
-                            json_dumps(state.verification_receipts),
-                            state.heartbeat_expires_at,
-                            state.created_at,
-                            state.updated_at,
-                        ),
-                    )
-                    self._refresh_task_search_index(con, state.task_id)
-            finally:
-                con.close()
-
-        retry_busy(_do_save, retries=5, base_delay_seconds=0.02)
 
     def _plan_sync_paths(self, task_id: str) -> tuple[Path, Path]:
         import hashlib

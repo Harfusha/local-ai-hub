@@ -89,9 +89,6 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
         requested = max(requested, int(services_module.RESPONSE_DEFAULT_TOKENS * 2))
     return max(128, requested), profile, str(options.get("reuse_key") or "")[:160], services_module.RESPONSE_BUDGET_ENABLED
 
-def _reuse_only(key: str, value: Any) -> bool:
-    services_module = get_mcp_server_module()
-    return services_module._reuse_state(key, value)[0]
 
 def _reuse_state(key: str, value: Any) -> tuple[bool, Any]:
     services_module = get_mcp_server_module()

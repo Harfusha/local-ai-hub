@@ -200,23 +200,6 @@ def test_task_update_rolls_back_when_transaction_budget_expires(tmp_path, monkey
     assert not any(event.kind == "task.status_changed" for event in events)
 
 
-def test_projection_save_rolls_back_when_transaction_budget_expires(tmp_path, monkeypatch, expired_sqlite_transaction):
-    state_store = AgentStateStore(tmp_path / "state.sqlite3")
-    store = TaskStore(state_store)
-    task_id = "task-projection-rollback"
-    current = store.create(
-        _contract("Save safely"),
-        ScopeContext(repository_id="repo-1", task_id=task_id),
-        task_id=task_id,
-    )
-
-    monkeypatch.setattr(agent_tasks, "write_transaction", expired_sqlite_transaction, raising=False)
-    with pytest.raises(TimeoutError, match="duration budget"):
-        store._save_projection(replace(current, status=agent_tasks.TaskStatus.ACTIVE))
-
-    persisted = store.get(task_id)
-    assert persisted is not None
-    assert persisted.status is agent_tasks.TaskStatus.PLANNED
 
 
 def test_same_transition_replay_aborts_when_transaction_budget_expires(tmp_path, monkeypatch, expired_sqlite_transaction):

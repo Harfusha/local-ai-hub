@@ -2075,6 +2075,38 @@ impl Desktop {
         );
         true
     }
+    fn open_linked_trace_content(&mut self, id: String, field: &'static str) -> bool {
+        if !self.can_edit_context()
+            || id.trim().is_empty()
+            || !matches!(field, "request" | "output")
+        {
+            return false;
+        }
+        let (page, view) = view_destination("Trace index").expect("Trace index view");
+        if !self.navigate(page, view) {
+            return false;
+        }
+        self.entity = id;
+        self.trace_cursor = 0;
+        self.trace_before = 0;
+        self.trace_content_field = field.into();
+        self.trace_content_offset = 0;
+        self.trace_offset = 0;
+        self.filter.clear();
+        let label = if field == "request" {
+            "Read locally retained task input"
+        } else {
+            "Read locally retained task output"
+        };
+        self.confirm(
+            label,
+            request(
+                "trace_content",
+                json!({"id": self.entity, "field": field, "offset": 0, "confirmed": true}),
+            ),
+        );
+        true
+    }
     fn open_request_trace_search(&mut self, ctx: &egui::Context, request_id: String) -> bool {
         if !self.can_navigate() || request_id.trim().is_empty() {
             return false;

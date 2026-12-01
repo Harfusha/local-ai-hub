@@ -136,7 +136,7 @@ def test_file_card_store_uses_single_writer(tmp_path, monkeypatch):
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
         assert prep._step_inventory(dict(prep._project_row(str(root)))) is True
-        item = prep._find_next_file(str(root))
+        item = prep._find_next_files(str(root), 1)[0]
         assert item is not None
         source_hash = str(item["content_hash"])
 
@@ -174,7 +174,7 @@ def test_file_card_cache_updates_use_single_writer(tmp_path, monkeypatch):
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
         assert prep._step_inventory(dict(prep._project_row(str(root)))) is True
-        item = prep._find_next_file(str(root))
+        item = prep._find_next_files(str(root), 1)[0]
         assert item is not None
         card_key = prep._content_card_key(str(item["content_hash"]))
         assert prep._store_file_card(
