@@ -1250,7 +1250,10 @@ mod task_link_tests {
             assert_eq!(app.operations[0].label, "Inspect task contract");
             assert_eq!(
                 app.operations[0].key,
-                format!("task:{}", json!({"action":"get","id":"task_linked","root":"/repo"})),
+                format!(
+                    "task:{}",
+                    json!({"action":"get","id":"task_linked","root":"/repo"})
+                ),
                 "The link must read the exact task, not search through a filtered list"
             );
             assert!(!app.operations[0].mutating);

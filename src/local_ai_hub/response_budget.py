@@ -436,6 +436,10 @@ def _with_budget_meta(
     profile: str = "compact",
     truncated: bool = True,
 ) -> dict[str, Any]:
+    previous_budget = value.get("response_budget")
+    previous_original = previous_budget.get("original_tokens") if isinstance(previous_budget, dict) else None
+    if type(previous_original) is int and previous_original > original:
+        original = previous_original
     if profile == "dense":
         value.pop("token_efficiency", None)
         value.pop("path_hint_usage", None)
@@ -593,6 +597,10 @@ def _budget_rejection(
 ) -> dict[str, Any]:
     """Return bounded deterministic error when required metadata cannot fit."""
     preserved = source if isinstance(source, dict) else {}
+    previous_budget = preserved.get("response_budget")
+    previous_original = previous_budget.get("original_tokens") if isinstance(previous_budget, dict) else None
+    if type(previous_original) is int and previous_original > original:
+        original = previous_original
     original_error = preserved.get("error")
     error = str(original_error) if original_error else "max_response_tokens too small"
     if not original_error:
@@ -657,71 +665,72 @@ def _budget_rejection(
     for error_chars in (512, 256, 128, 64, 32, 16):
         if error_chars < min(64, len(error)):
             continue
-        # Keep complete accounting whenever any compact projection fits.
-        for budget_metadata in metadata_variants:
-            # Keep at least one exact evidence ID before retaining decisions or
-            # revision duplicated inside the context pack. Top-level decision
-            # fields remain in the envelope and are authoritative.
-            for evidence_count in (8, 4, 2, 1, 0):
-                for include_context_decisions, include_context_revision in context_variants:
-                    value: dict[str, Any] = {
-                        "success": False,
-                        "error": _bounded_string(error, error_chars),
-                    }
-                    if budget_metadata:
-                        value["response_budget"] = dict(budget_metadata)
-                    accounting = preserved.get("token_efficiency")
-                    if requested >= 128 and isinstance(accounting, dict):
-                        value["token_efficiency"] = {"avoided_payload_tokens_est": 0}
-                    for key in protected_keys:
-                        if key not in preserved or key in base_keys:
-                            continue
-                        item = preserved[key]
-                        if key in {"adaptive_context_pack", "context_pack"}:
-                            value[key] = _bounded_context_pack(
-                                item,
-                                budget_chars=error_chars,
-                                include_decisions=include_context_decisions,
-                                include_revision=include_context_revision and "repo_revision" not in preserved,
-                                include_context_id="context_id" not in preserved,
-                            )
-                        elif key == "evidence_ids" and isinstance(item, (list, tuple)):
-                            # Preserve whole IDs and bound only the number emitted.
-                            value[key] = [str(item[index])[:160] for index in range(min(evidence_count, len(item)))]
-                        elif key == "evidence_id":
-                            value[key] = str(item)[:160]
-                        elif key == "summary" and command_failure and isinstance(item, str):
-                            # Keep the failure class even when the protected
-                            # artifact inventory leaves only a tiny envelope.
-                            # Bulk summary detail is expendable; classification
-                            # is useful to callers deciding whether to retry.
-                            value[key] = _bounded_string(item, 24)
-                        elif key in _IDENTIFIER_KEYS:
-                            value[key] = _bounded_string(str(item), 160)
-                        else:
-                            value[key] = _bounded_pointer_item(item, budget_chars=error_chars)
+        # Keep at least one exact evidence ID before optional accounting;
+        # extra citations may yield to a complete measurement envelope.
+        evidence_variants = (
+            (count, metadata) for counts in ((8, 4, 2, 1), (0,))
+            for metadata in metadata_variants for count in counts
+        )
+        for evidence_count, budget_metadata in evidence_variants:
+            for include_context_decisions, include_context_revision in context_variants:
+                value: dict[str, Any] = {
+                    "success": False,
+                    "error": _bounded_string(error, error_chars),
+                }
+                if budget_metadata:
+                    value["response_budget"] = dict(budget_metadata)
+                accounting = preserved.get("token_efficiency")
+                if requested >= 128 and isinstance(accounting, dict):
+                    value["token_efficiency"] = {"avoided_payload_tokens_est": 0}
+                for key in protected_keys:
+                    if key not in preserved or key in base_keys:
+                        continue
+                    item = preserved[key]
+                    if key in {"adaptive_context_pack", "context_pack"}:
+                        value[key] = _bounded_context_pack(
+                            item,
+                            budget_chars=error_chars,
+                            include_decisions=include_context_decisions,
+                            include_revision=include_context_revision and "repo_revision" not in preserved,
+                            include_context_id="context_id" not in preserved,
+                        )
+                    elif key == "evidence_ids" and isinstance(item, (list, tuple)):
+                        # Preserve whole IDs and bound only the number emitted.
+                        value[key] = [str(item[index])[:160] for index in range(min(evidence_count, len(item)))]
+                    elif key == "evidence_id":
+                        value[key] = str(item)[:160]
+                    elif key == "summary" and command_failure and isinstance(item, str):
+                        # Keep the failure class even when the protected
+                        # artifact inventory leaves only a tiny envelope.
+                        # Bulk summary detail is expendable; classification
+                        # is useful to callers deciding whether to retry.
+                        value[key] = _bounded_string(item, 24)
+                    elif key in _IDENTIFIER_KEYS:
+                        value[key] = _bounded_string(str(item), 160)
+                    else:
+                        value[key] = _bounded_pointer_item(item, budget_chars=error_chars)
 
-                    # Retain protocol outcome fields when supplied, but give evidence
-                    # and the diagnostic precedence when the requested cap is tiny.
-                    for key in (
-                        "status", "status_code", "terminal", "retryable",
-                        "mutation_applied", "operation_not_started", "next_action",
-                        "request_id", "execution_id", "reused", "reuse_key",
-                    ):
-                        if key in preserved and key not in value:
-                            value[key] = _bounded_pointer_item(preserved[key], budget_chars=error_chars)
+                # Retain protocol outcome fields when supplied, but give evidence
+                # and the diagnostic precedence when the requested cap is tiny.
+                for key in (
+                    "status", "status_code", "terminal", "retryable",
+                    "mutation_applied", "operation_not_started", "next_action",
+                    "request_id", "execution_id", "reused", "reuse_key",
+                ):
+                    if key in preserved and key not in value:
+                        value[key] = _bounded_pointer_item(preserved[key], budget_chars=error_chars)
 
-                    if json_tokens(value) <= requested:
-                        stable = "response_budget" not in value or "returned_tokens" not in value["response_budget"]
-                        if "response_budget" in value and "returned_tokens" in value["response_budget"]:
-                            for _ in range(16):
-                                returned = json_tokens(value)
-                                value["response_budget"]["returned_tokens"] = returned
-                                if json_tokens(value) == returned:
-                                    stable = True
-                                    break
-                        if stable and json_tokens(value) <= requested:
-                            return value
+                if json_tokens(value) <= requested:
+                    stable = "response_budget" not in value or "returned_tokens" not in value["response_budget"]
+                    if "response_budget" in value and "returned_tokens" in value["response_budget"]:
+                        for _ in range(16):
+                            returned = json_tokens(value)
+                            value["response_budget"]["returned_tokens"] = returned
+                            if json_tokens(value) == returned:
+                                stable = True
+                                break
+                    if stable and json_tokens(value) <= requested:
+                        return value
 
     # At the minimum public budget, even protocol metadata may not fit beside
     # unusually large protected fields. Keep the diagnostic keys and evidence
@@ -792,6 +801,8 @@ def _budget_rejection(
             if key == "evidence_ids" and isinstance(item, (list, tuple))
             else str(item)[:160]
         )
+    if command_failure and isinstance(preserved.get("summary"), str):
+        protocol["summary"] = _bounded_string(preserved["summary"], 24)
     # Protected payloads can be too large even after compaction. Retain the
     # diagnostic and protocol outcome, then spend the remaining cap on error.
     metadata_variants = (
@@ -818,7 +829,11 @@ def _budget_rejection(
         protocol_variants.append(decisions_only)
 
     def candidate_for(error_chars: int, fields: dict[str, Any]) -> dict[str, Any] | None:
-        critical = {"success": False, "error": _bounded_string(error, error_chars), **fields}
+        critical = {"success": False, **fields}
+        # A failed command already has a meaningful diagnostic in its summary;
+        # a manufactured budget error would obscure its actual outcome.
+        if original_error is not None or not fields.get("summary"):
+            critical["error"] = _bounded_string(error, error_chars)
         for metadata in metadata_variants:
             candidate = dict(critical)
             candidate["response_budget"] = dict(metadata)
@@ -846,7 +861,7 @@ def _budget_rejection(
                 best = candidate
                 low = middle + 1
         # Keep optional protocol detail when it still leaves a readable error.
-        if best is not None and len(str(best.get("error", ""))) >= 12:
+        if best is not None and len(str(best.get("error") or best.get("summary", ""))) >= 12:
             return best
         if best is not None and (
             fallback_best is None

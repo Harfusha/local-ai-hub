@@ -581,20 +581,6 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
         '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
         encoding="utf-8",
     )
-    project_dir = root / ".local-ai-hub"
-    project_dir.mkdir()
-    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
-    (project_dir / "project.json").write_text(
-        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
-        encoding="utf-8",
-    )
-    project_dir = root / ".local-ai-hub"
-    project_dir.mkdir()
-    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
-    (project_dir / "project.json").write_text(
-        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
-        encoding="utf-8",
-    )
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
@@ -621,50 +607,11 @@ def bootstrap_shared_task_project(root: Path) -> None:
                    check=True, capture_output=True)
 
 
-def record_test_receipt(
-    store: TaskStore,
-    task: TaskState,
-    *,
-    criterion: str = "tests",
-    repository_revision: str = "rev-1",
-    mutation_generation: int = 0,
-    artifact_store: ArtifactStore | None = None,
-) -> ArtifactStore:
-    artifacts = artifact_store or ArtifactStore(store.state_store.db_path.parent / "artifacts")
-    command_id = f"cmd-{task.task_id}-{criterion}"
-    proof = {
-        "kind": "work_command_verification",
-        "passed": True,
-        "task_id": task.task_id,
-        "owner": task.owner,
-        "criterion": criterion,
-        "command_id": command_id,
-        "exit_code": 0,
-        "repository_revision": repository_revision,
-        "mutation_generation": mutation_generation,
-        "result": {"success": True, "exit_code": 0},
-    }
-    evidence_id = artifacts.put_json(proof, kind="command_verification")
-    VerificationStore(
-        store.state_store, task_store=store, artifact_store=artifacts
-    ).record(
-        VerificationReceipt.create(
-            task.task_id,
-            criterion,
-            evidence_id=evidence_id,
-            command_id=command_id,
-            owner=task.owner,
-            repository_revision=repository_revision,
-            mutation_generation=mutation_generation,
-            evidence_type="test",
-        )
-    )
-    return artifacts
-
-
 def record_command_test_receipt(
     store: TaskStore,
     task: TaskState,
+    *,
+    criterion: str = "tests: test_smoke.py",
 ) -> tuple[ArtifactStore, CommandBroker]:
     artifacts = ArtifactStore(store.state_store.db_path.parent / "artifacts")
     verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
@@ -681,7 +628,7 @@ def record_command_test_receipt(
     project = resolve_project_context(root, str(store.state_store.db_path.parent / "command-broker"))
     command = subprocess.list2cmdline(list(project.settings.commands["test"].argv))
     result = broker.run(
-        command, root, task_id=task.task_id, criterion="tests: test_smoke.py", timeout=30,
+        command, root, task_id=task.task_id, criterion=criterion, timeout=30,
         force=True, bypass_cache=True,
     )
     assert result.get("success") is True, result
@@ -690,6 +637,15 @@ def record_command_test_receipt(
         key: result.get(key)
         for key in ("error", "exit_code", "success", "verification_error", "verification_receipt", "stderr", "stdout")
     }
+    current = store.get(task.task_id)
+    assert current is not None
+    # The broker verifies the current workspace fingerprint, which is not the
+    # Git commit ID used to bootstrap the fixture's initial task revision.
+    store.checkpoint(task.task_id, replace(current.checkpoint, state_data={
+        **current.checkpoint.state_data,
+        "repository_revision": receipt["repository_revision"],
+        "mutation_generation": receipt["mutation_generation"],
+    }), actor=current.owner, idempotency_key=f"verified-revision-{receipt['command_id']}")
     return artifacts, broker
 
 
@@ -718,13 +674,11 @@ def prepare_project_rule_completion(
         contract,
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-1"),
         repo_root=str(repo_root),
-        repository_revision=revision if with_revision else "",
+        repository_revision=revision,
     )
     store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
     store.transition(task.task_id, TaskStatus.VERIFYING, reason="ready", actor="agent", idempotency_key="v")
-    state_data = {"mutation_generation": 0}
-    if with_revision:
-        state_data["repository_revision"] = revision
+    state_data = {"mutation_generation": 0, "repository_revision": revision}
     store.checkpoint(
         task.task_id,
         TaskCheckpoint(state_data=state_data),
@@ -732,7 +686,12 @@ def prepare_project_rule_completion(
         idempotency_key="project-root",
     )
     if with_receipt:
-        record_test_receipt(store, task)
+        record_command_test_receipt(store, task)
+    if not with_revision:
+        store.checkpoint(
+            task.task_id, TaskCheckpoint(state_data={"mutation_generation": 0}),
+            actor="agent", idempotency_key="missing-trusted-revision",
+        )
     from local_ai_hub.project_config import resolve_project_context
 
     actual_config = resolve_project_context(str(repo_root), str(store.state_store.db_path.parent))
@@ -750,7 +709,7 @@ def prepare_project_rule_completion(
 
 
 def test_goal_contract_requires_nonempty_goal():
-    with pytest.raises(ValueError, match="requires goal"):
+    with pytest.raises(ValueError, match=r"requires a non-empty contract\.goal"):
         GoalContract(goal=" ")
 
 
@@ -771,7 +730,7 @@ def test_persisted_empty_goal_is_rejected_without_legacy_fallback(store: TaskSto
     finally:
         con.close()
 
-    with pytest.raises(ValueError, match="requires goal"):
+    with pytest.raises(ValueError, match=r"requires a non-empty contract\.goal"):
         store.get(task.task_id)
 
 
@@ -1035,7 +994,7 @@ def test_completed_requires_all_criteria_to_have_fresh_receipts(store: TaskStore
 
 
 def test_completed_succeeds_when_verified(
-    store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store: TaskStore, tmp_path: Path,
 ):
     repo_root, revision = make_trusted_repository(tmp_path)
     contract = replace(
@@ -1057,42 +1016,12 @@ def test_completed_succeeds_when_verified(
         actor="agent",
         idempotency_key="verify-revision",
     )
-    artifact_store = ArtifactStore(store.state_store.db_path.parent / "artifacts")
-    command_id = "cmd-tests"
-    proof = {
-        "kind": "work_command_verification",
-        "passed": True,
-        "task_id": task.task_id,
-        "owner": task.owner,
-        "criterion": "tests",
-        "command_id": command_id,
-        "exit_code": 0,
-        "repository_revision": revision,
-        "mutation_generation": 0,
-        "result": {"success": True, "exit_code": 0},
-    }
-    evidence_id = artifact_store.put_json(proof, kind="command_verification")
-    VerificationStore(
-        store.state_store, task_store=store, artifact_store=artifact_store
-    ).record(
-        VerificationReceipt.create(
-            task.task_id, "tests", evidence_id=evidence_id, command_id=command_id,
-            owner=task.owner, repository_revision=revision, mutation_generation=0,
-            evidence_type="test",
-        )
-    )
-
-    project_config = ModuleType("local_ai_hub.project_config")
-    project_config.ProjectSettings = SimpleNamespace
-    project_config.resolve_project_context = lambda root, state_dir: SimpleNamespace(
-        config_digest="",
-        settings=SimpleNamespace(verification_rules={}, commands={})
-    )
-    monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
+    artifact_store, broker = record_command_test_receipt(store, task, criterion="tests")
 
     class CurrentVerifierAdapter(VerificationStore):
         def __init__(self):
             super().__init__(store.state_store, task_store=store, artifact_store=artifact_store)
+            self.set_command_execution_record_lookup(broker.get_command_execution_record)
 
         def completion(
             self,
@@ -1108,8 +1037,14 @@ def test_completed_succeeds_when_verified(
             project_root,
         ):
             assert verification_rules == {}
-            assert configured_criteria == ()
-            return super().completion(task_id, current_revision=current_revision)
+            assert configured_criteria == ("test",)
+            return super().completion(
+                task_id, current_revision=current_revision,
+                current_mutation_generation=current_mutation_generation,
+                verification_rules=verification_rules, configured_criteria=configured_criteria,
+                configured_commands=configured_commands, project_config_digest=project_config_digest,
+                configured_environment_sha256=configured_environment_sha256, project_root=project_root,
+            )
 
     store.set_verification_store(CurrentVerifierAdapter())
     completed = store.transition(task.task_id, TaskStatus.COMPLETED, reason="all passed", actor="agent", idempotency_key="c")
@@ -1173,11 +1108,13 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
 
 
 def test_repeated_complete_revalidates_completed_task_with_trusted_project_evaluator(
-    store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store: TaskStore, tmp_path: Path,
 ):
     repo_root, revision = make_trusted_repository(tmp_path)
     task = store.create(
-        contract_with_criteria("tests"),
+        replace(contract_with_criteria("tests"), slo_profile={"verified_execution": {
+            "version": 1, "units": {"tests": {"evidence_type": "test"}},
+        }}),
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="revalidate-complete"),
         repo_root=str(repo_root),
         repository_revision=revision,
@@ -1190,18 +1127,12 @@ def test_repeated_complete_revalidates_completed_task_with_trusted_project_evalu
         actor="agent",
         idempotency_key="verify-revision",
     )
-    artifact_store = record_test_receipt(store, task, repository_revision=revision)
-    project_config = ModuleType("local_ai_hub.project_config")
-    project_config.ProjectSettings = SimpleNamespace
-    project_config.resolve_project_context = lambda root, state_dir: SimpleNamespace(
-        config_digest="trusted-project-config",
-        settings=SimpleNamespace(verification_rules={}, commands={})
-    )
-    monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
+    artifact_store, broker = record_command_test_receipt(store, task, criterion="tests")
 
     class ChangingVerifier(VerificationStore):
         def __init__(self):
             super().__init__(store.state_store, task_store=store, artifact_store=artifact_store)
+            self.set_command_execution_record_lookup(broker.get_command_execution_record)
             self.calls = 0
 
         def completion(
@@ -1221,8 +1152,8 @@ def test_repeated_complete_revalidates_completed_task_with_trusted_project_evalu
             assert task_id == task.task_id
             assert current_revision
             assert verification_rules == {}
-            assert configured_criteria == ()
-            assert configured_commands == {}
+            assert configured_criteria == ("test",)
+            assert "test" in configured_commands
             assert project_root == repo_root
             if self.calls == 1:
                 return super().completion(
@@ -2451,10 +2382,10 @@ def test_resume_refreshes_server_memory_and_starts_a_fresh_audit(store: TaskStor
     resumed = store.resume(task.task_id)
 
     assert resumed.checkpoint.state_data["memory_context"] == memory_context
-    assert resumed.checkpoint.state_data["memory_audit"] == {
-        "used_ids": [],
-        "not_used_reason": "Refreshed memory context has not yet been reviewed or used by the resumed task.",
-    }
+    assert "memory_audit" not in resumed.checkpoint.state_data
+    assert resumed.checkpoint.state_data["memory_audit_pending"] is True
+    with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
+        store.validate_completion(task.task_id)
 
 
 def test_commit_update_only_refreshes_search_index_when_indexed_fields_change(

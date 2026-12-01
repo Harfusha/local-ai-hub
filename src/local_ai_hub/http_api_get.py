@@ -268,7 +268,7 @@ class HttpGetMixin:
             if not self._bind_swarm_query(query):
                 return
         root_scoped_repo_get_paths = {
-            "/api/git/status", "/api/git/diff", "/api/git/history_search", "/api/git/synthesize_commit",
+            "/api/git/status", "/api/git/diff", "/api/git/history_search",
             "/api/hotspots", "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
             "/api/resolve_imports", "/api/security_audit", "/api/search",
             "/api/preprocess", "/api/preprocess/status", "/api/coord/worktrees", "/api/project/config",

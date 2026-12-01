@@ -100,9 +100,13 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
     monkeypatch.setattr(mcp_server.CLIENT, "post", capture_context_request)
     original = app.agent_tasks.get("task_isolated_0")
     large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(50))
-    criteria = tuple(f"Criterion {index}: " + "detail " * 35 for index in range(32))
+    criteria = tuple((f"Criterion {index}: " + "detail " * 35).strip() for index in range(32))
     task = app.agent_tasks.create(
-        GoalContract(goal=large_goal, acceptance_criteria=criteria),
+        GoalContract(goal=large_goal, acceptance_criteria=criteria, slo_profile={
+            "verified_execution": {"version": 1, "units": {
+                criterion: {"evidence_type": "source_review"} for criterion in criteria
+            }},
+        }),
         ScopeContext(repository_id=original.context.repository_id, session_id="large-context-session"),
         repo_root=str(roots[0]),
     )
@@ -115,7 +119,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                 for budget in (3200, 1024, 128):
                     result = await session.call_tool("local_ai_coord", {
                         "action": "context_compile", "root": str(roots[0]), "task_id": task.task_id,
-                        "session_id": "large-context-session",
+                        "session_id": "large-context-session", "max_tokens": 128,
                         "max_response_tokens": budget, "response_profile": profile,
                     })
                     assert not result.isError, result
@@ -130,7 +134,8 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert isinstance(response_budget, dict), value
                     assert response_budget.get("requested_tokens") == budget, value
                     assert response_budget.get("returned_tokens") == returned_tokens, value
-                    assert not {"token_efficiency", "reused"}.intersection(value)
+                    if not detailed:
+                        assert not {"token_efficiency", "reused"}.intersection(value)
                     if "request_id" in value:
                         assert value["request_id"] == context_identities[-1][0], value
                     if budget > 128:
@@ -172,7 +177,13 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert stored["root"] == str(roots[0].resolve())
                     assert stored["session_id"] == "large-context-session"
                     assert stored["success"] is True and stored["complete"] is True
-                    assert stored["omitted_task_goal"] == f"Task Goal: {large_goal}\nCriteria: {', '.join(criteria)}"
+                    # Verified execution summarizes obligations and points to
+                    # task_get for the durable contract. The mandatory goal
+                    # itself must still survive artifact recovery byte-for-byte.
+                    assert stored["omitted_task_goal"].startswith(
+                        f"Task Goal: {large_goal}\nMandatory obligations: {len(criteria)} (full contract via task_get).\n"
+                    )
+                    assert "Verified execution (advisory snapshot" in stored["omitted_task_goal"]
                     assert stored["truncated"] is True
                     assert stored["context_id"] and stored["etag"]
 

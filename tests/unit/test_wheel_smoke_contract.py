@@ -147,11 +147,14 @@ def test_local_wheel_provenance_returns_canonical_archive_identity(monkeypatch) 
 
 
 def test_smoke_configuration_is_temporary_and_disables_background_startup(tmp_path: Path) -> None:
+    from local_ai_hub.config import load_config
+
     config_path = wheel_smoke._write_smoke_config(tmp_path, port=54321)
     with config_path.open("rb") as handle:
         config = tomllib.load(handle)
 
     assert config_path.parent == tmp_path
+    assert load_config(str(config_path))["local_ai_hub"]["config_schema_version"] == 1
     assert Path(config["server"]["state_dir"]).parent == tmp_path
     assert config["server"]["bind"] == "127.0.0.1"
     assert config["server"]["port"] == 54321
@@ -162,6 +165,7 @@ def test_smoke_configuration_is_temporary_and_disables_background_startup(tmp_pa
     assert config["preprocessing"]["enabled"] is False
     assert config["preprocessing"]["task_context_warmup"] is False
     assert config["prewarm"]["enabled"] is False
+    assert config["code_intelligence"]["enabled"] is False
     assert config["resilience"]["watchdog_enabled"] is False
     assert config["ollama"]["enabled"] is False
     assert config["llama_cpp"]["mode"] == "off"

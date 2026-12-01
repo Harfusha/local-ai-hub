@@ -1415,6 +1415,9 @@ impl Desktop {
             )
             .labelled_by(label.id);
         }
+        if self.task_contract_revision.is_empty() {
+            ui.small("For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types.");
+        }
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(
@@ -1659,6 +1662,7 @@ impl Desktop {
                 if let Some(lists) = lists.as_ref() {
                     apply_task_contract_lists(&mut payload, &lists.values())?;
                 }
+                prepare_verified_task_creation(&mut payload)?;
                 Ok(payload)
             }) {
                 Ok(payload) => {

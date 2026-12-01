@@ -69,7 +69,7 @@ impl Default for State {
 impl State {
     pub(crate) fn has_draft(&self) -> bool {
         self.change_mode != "summary"
-            || self.change_base != ""
+            || !self.change_base.is_empty()
             || self.change_head != "HEAD"
             || self.change_mixed
             || !self.change_operation.is_empty()
@@ -178,8 +178,14 @@ impl State {
         } else if label == "Stage preview" && value["success"] == true {
             self.change_tree = value["prospective_tree_oid"].as_str().unwrap_or("").into();
         }
-        if let Some(digest) = value["preview_digest"].as_str() {
-            self.change_preview_digest = digest.into();
+        if matches!(label, "Sequence preview" | "Verification receipt status")
+            && value["success"] == true
+        {
+            if let Some(digest) = value["preview_digest"].as_str().filter(|digest| {
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }) {
+                self.change_preview_digest = digest.into();
+            }
         }
     }
 
@@ -332,6 +338,36 @@ fn build_verification_manifest(environment_id: &str, commands: &[Vec<String>]) -
     }
     Some(json!({"environment_id": environment_id, "commands": commands}))
 }
+fn verification_command_editor(ui: &mut egui::Ui, command: &mut Vec<String>) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (index, argument) in command.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            changed |= labelled_input(
+                ui,
+                if index == 0 { "Executable" } else { "Argument" },
+                argument,
+            )
+            .changed();
+            if index > 0 && ui.button(format!("Remove argument {index}")).clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove {
+        command.remove(index);
+        changed = true;
+    }
+    if ui
+        .add_enabled(command.len() < 32, egui::Button::new("Add argument"))
+        .clicked()
+    {
+        command.push(String::new());
+        changed = true;
+    }
+    changed
+}
+
 fn verification_commands(value: &Value) -> Vec<Vec<String>> {
     value["commands"]
         .as_array()
@@ -412,6 +448,11 @@ fn invalidate_commit_preview_for_operation(preview_digest: &mut String, label: &
 }
 
 impl Desktop {
+    fn invalidate_change_preview(&mut self) {
+        self.changes.change_preview_digest.clear();
+        self.view_id = self.view_id.wrapping_add(1);
+    }
+
     pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label("Commit planning and explicitly approved local Git transactions.");
         ui.horizontal_wrapped(|ui| {
@@ -431,22 +472,32 @@ impl Desktop {
             {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
+                self.invalidate_change_preview();
                 self.clear_response();
             }
             if labelled_input(ui, "Base (optional)", &mut self.changes.change_base).changed() {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
+                self.invalidate_change_preview();
                 self.clear_response();
             }
             if labelled_input(ui, "Head", &mut self.changes.change_head).changed() {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
+                self.invalidate_change_preview();
                 self.clear_response();
             }
         });
-        if labelled_input(ui, "Optional repository-relative file (details)", &mut self.entity).changed() {
+        if labelled_input(
+            ui,
+            "Optional repository-relative file (details)",
+            &mut self.entity,
+        )
+        .changed()
+        {
             self.changes.change_offset = 0;
             self.changes.change_expected.clear();
+            self.invalidate_change_preview();
             self.clear_response();
         }
         ui.horizontal_wrapped(|ui| {
@@ -542,7 +593,7 @@ impl Desktop {
             }
             if selection_changed {
                 self.changes.change_sequence_steps.clear();
-                self.changes.change_preview_digest.clear();
+                self.invalidate_change_preview();
                 self.changes.change_tree.clear();
             }
             ui.horizontal_wrapped(|ui| {
@@ -554,7 +605,7 @@ impl Desktop {
                 ui.monospace(if self.changes.change_tree.is_empty() { "unknown" } else { &self.changes.change_tree });
             });
             if ui.checkbox(&mut self.changes.change_mixed, "Explicitly leave remaining hunks unstaged").changed() {
-                self.changes.change_preview_digest.clear();
+                self.invalidate_change_preview();
             }
             let hunks = selected_stage_hunks(
                 &self.changes.selected_change_paths,
@@ -636,7 +687,7 @@ impl Desktop {
                         self.changes.selected_change_paths = paths.iter().filter_map(Value::as_str).map(str::to_owned).collect();
                         self.changes.change_revision = revision.into();
                         self.changes.change_tree = tree.into();
-                        self.changes.change_preview_digest.clear();
+                        self.invalidate_change_preview();
                     }
                 }
             }
@@ -759,7 +810,7 @@ impl Desktop {
                 sequence_changed = true;
             }
             if sequence_changed {
-                self.changes.change_preview_digest.clear();
+                self.invalidate_change_preview();
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Reviewed preview digest");
@@ -774,12 +825,12 @@ impl Desktop {
                 if let Some(value) = self.snapshot.as_ref().and_then(|v| v.get("verification_manifest")) {
                     self.changes.change_verification_commands = verification_commands(value);
                     self.changes.change_verification_environment = value["environment_id"].as_str().unwrap_or("").into();
-                    self.changes.change_preview_digest.clear();
+                    self.invalidate_change_preview();
                 }
             }
             ui.small("Supply the actual environment capsule SHA-256; the template never generates or certifies it.");
             if labelled_input(ui, "Environment capsule SHA-256", &mut self.changes.change_verification_environment).changed() {
-                self.changes.change_preview_digest.clear();
+                self.invalidate_change_preview();
             }
             let mut manifest_changed = false;
             if ui.add_enabled(self.changes.change_verification_commands.len() < 4,
@@ -796,24 +847,9 @@ impl Desktop {
                             remove_command = Some(command_index);
                         }
                     });
-                    for argument_index in 0..self.changes.change_verification_commands[command_index].len() {
-                        let mut argument = self.changes.change_verification_commands[command_index][argument_index].clone();
-                        ui.horizontal(|ui| {
-                            if labelled_input(ui, if argument_index == 0 { "Executable" } else { "Argument" }, &mut argument).changed() {
-                                self.changes.change_verification_commands[command_index][argument_index] = argument;
-                                manifest_changed = true;
-                            }
-                            if argument_index > 0 && ui.button("Remove").clicked() {
-                                self.changes.change_verification_commands[command_index].remove(argument_index);
-                                manifest_changed = true;
-                            }
-                        });
-                    }
-                    if ui.add_enabled(self.changes.change_verification_commands[command_index].len() < 32,
-                        egui::Button::new("Add argument")).clicked() {
-                        self.changes.change_verification_commands[command_index].push(String::new());
-                        manifest_changed = true;
-                    }
+                    manifest_changed |= verification_command_editor(
+                        ui, &mut self.changes.change_verification_commands[command_index],
+                    );
                 });
             }
             if let Some(index) = remove_command {
@@ -821,7 +857,7 @@ impl Desktop {
                 manifest_changed = true;
             }
             if manifest_changed {
-                self.changes.change_preview_digest.clear();
+                self.invalidate_change_preview();
             }
             let sequence = json!(self.changes.change_sequence_steps.iter().map(|step| json!({
                 "paths": step.paths, "hunks": step.hunks, "message": step.message
@@ -895,5 +931,108 @@ impl Desktop {
             }
             ui.small("Reconciliation changes only the local journal, and only when inspection shows that exact candidate is already the branch tip.");
         });
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use crate::read_order_tests::{begin_read, finish_read};
+
+    #[test]
+    fn editing_a_sequence_fences_an_already_running_preview() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let pending = begin_read(
+            &mut app,
+            "Sequence preview",
+            request(
+                "change_transaction",
+                json!({"root":"/repo","action":"sequence-preview"}),
+            ),
+        );
+        app.invalidate_change_preview();
+        finish_read(
+            &mut app,
+            &pending,
+            Ok(json!({"success":true,"preview_digest":"a".repeat(64)})),
+        );
+        assert!(app.changes.change_preview_digest.is_empty());
+        assert!(app.background_results.contains_key(&pending.0));
+    }
+
+    #[test]
+    fn unrelated_preview_cannot_replace_the_reviewed_git_digest() {
+        let mut state = State::default();
+        state.observe(
+            "Sequence preview",
+            &json!({"success":true,"preview_digest":"a".repeat(64)}),
+        );
+        state.observe(
+            "Knowledge publication preview",
+            &json!({"success":true,"preview_digest":"b".repeat(64)}),
+        );
+        state.observe(
+            "Sequence preview",
+            &json!({"success":false,"preview_digest":"c".repeat(64)}),
+        );
+        assert_eq!(state.change_preview_digest, "a".repeat(64));
+    }
+
+    #[test]
+    fn removing_a_middle_verification_argument_keeps_later_arguments_and_does_not_panic() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut command = vec![
+            "/usr/bin/python".into(),
+            "-m".into(),
+            "pytest".into(),
+            "-q".into(),
+        ];
+        let frame = |command: &mut Vec<String>, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    verification_command_editor(ui, command);
+                },
+            )
+        };
+        let output = frame(&mut command, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some("Remove argument 1"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("remove argument control");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut command,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(command, ["/usr/bin/python", "pytest", "-q"]);
     }
 }

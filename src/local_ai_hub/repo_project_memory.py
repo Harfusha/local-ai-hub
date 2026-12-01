@@ -14,7 +14,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from .repo_knowledge import RepoKnowledgeStore, _identifier, _text, validate_knowledge_file
+from .repo_knowledge import RepoKnowledgeStore, _identifier, _text
 from .evidence import _valid_portable_locator
 from .repo_knowledge_privacy import contains_private_project_data
 from .repo_plan.schema_validation import RepoPlanValidationError
@@ -184,18 +184,11 @@ def memory_file_path(repo_root: Path | str, record_id: str) -> Path:
 
 
 def load_project_memory(repo_root: Path | str, record_id: str) -> dict[str, Any]:
-    """Load canonical project memory from disk and validate schema."""
-    path = memory_file_path(repo_root, record_id)
-    if not path.is_file():
-        raise FileNotFoundError(f"Canonical memory record '{record_id}' not found at {path}")
-    data = path.read_bytes()
-    rel_path = f".local-ai-hub/agent-os/memory/{record_id}.json"
-    record = validate_knowledge_file(rel_path, data)
-    return record
+    """Read bounded canonical memory with project and filesystem identity checks."""
+    return RepoKnowledgeStore(repo_root).get("memory", record_id, verify_sources=False)["record"]
 
 
-def list_project_memory(repo_root: Path | str, *, kind: str = "") -> list[dict[str, Any]]:
-    """Enumerate canonical memory; reject an incomplete or unsafe inventory."""
+def _project_memory_files(repo_root: Path | str) -> list[Path]:
     mem_dir = Path(repo_root) / ".local-ai-hub" / "agent-os" / "memory"
     if mem_dir.is_symlink() or getattr(mem_dir, "is_junction", lambda: False)():
         raise _reject("Canonical memory directory cannot be a link")
@@ -206,14 +199,39 @@ def list_project_memory(repo_root: Path | str, *, kind: str = "") -> list[dict[s
     entries = list(islice(mem_dir.iterdir(), _MAX_PROJECT_MEMORY_RECORDS + 1))
     if len(entries) > _MAX_PROJECT_MEMORY_RECORDS:
         raise _reject("Canonical memory inventory exceeds the record limit")
-    records = []
-    for file in sorted(entry for entry in entries if entry.suffix == ".json"):
+    files = sorted(entry for entry in entries if entry.suffix == ".json")
+    for file in files:
         if file.is_symlink() or getattr(file, "is_junction", lambda: False)() or not file.is_file():
             raise _reject("Canonical memory record is unavailable")
         record_id = file.stem
         if not _identifier(record_id):
             raise _reject("Canonical memory filename has an invalid identifier")
-        rec = load_project_memory(repo_root, record_id)
+    return files
+
+
+def list_project_memory(repo_root: Path | str, *, kind: str = "") -> list[dict[str, Any]]:
+    """Enumerate canonical memory; reject an incomplete or unsafe inventory."""
+    records = []
+    for file in _project_memory_files(repo_root):
+        rec = load_project_memory(repo_root, file.stem)
         if not kind or rec.get("payload", {}).get("kind") == kind:
             records.append(rec)
     return records
+
+
+def scan_project_memory_candidates(
+    store: RepoKnowledgeStore, *, max_records: int = 128,
+) -> dict[str, Any]:
+    """Read a bounded context sample, explicitly reporting an incomplete scan.
+
+    Complete authoritative reads continue to use ``list_project_memory``.
+    The context sample uses the knowledge reader's byte, path and revision fences.
+    """
+    if type(max_records) is not int or not 1 <= max_records <= 1000:
+        raise ValueError("canonical memory candidate limit must be between 1 and 1000")
+    epoch = store.read_epoch()
+    files = _project_memory_files(store.root)
+    records = [store.get("memory", file.stem, verify_sources=False) for file in files[:max_records]]
+    store.require_read_epoch(epoch)
+    return {"records": records, "complete": len(files) <= max_records,
+            "scanned_records": len(records), "total_records": len(files)}

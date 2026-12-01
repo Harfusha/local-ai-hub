@@ -61,6 +61,37 @@ def test_project_memory_inventory_fails_closed_on_invalid_json(tmp_path: Path):
         list_project_memory(store.root)
 
 
+def test_memory_loader_rejects_a_foreign_project_record(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    record = build_project_memory_record(store, {
+        "record_id": "mem-foreign", "kind": "fact", "scope": "project",
+        "key": "deployment_target", "value": "cloud-run",
+    })
+    record["project_id"] = "12d26d91-7769-429b-8033-4f4a8f431412"
+    (store.root / ".local-ai-hub/agent-os/memory/mem-foreign.json").write_text(
+        json.dumps(record), encoding="utf-8",
+    )
+
+    with pytest.raises(RepoPlanValidationError):
+        load_project_memory(store.root, "mem-foreign")
+
+
+def test_memory_loader_rejects_oversized_file_before_unbounded_read(tmp_path: Path, monkeypatch):
+    store = _setup_repo(tmp_path)
+    path = store.root / ".local-ai-hub/agent-os/memory/mem-oversized.json"
+    path.write_bytes(b" " * 10001)
+    original = Path.read_bytes
+
+    def reject_memory_read(candidate):
+        if candidate == path:
+            pytest.fail("Memory size must be checked before an unbounded read")
+        return original(candidate)
+
+    monkeypatch.setattr(Path, "read_bytes", reject_memory_read)
+    with pytest.raises(RepoPlanValidationError):
+        load_project_memory(store.root, "mem-oversized")
+
+
 def test_memory_rejects_credentials_and_session_tokens(tmp_path: Path):
     store = _setup_repo(tmp_path)
     leaky_input = {

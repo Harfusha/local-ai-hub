@@ -30,7 +30,8 @@ from local_ai_hub.sqlite_support import (
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.swarm import SwarmCoordinator, SwarmState
 from local_ai_hub.leases import ScopeLeaseStore
-import local_ai_hub.sqlite_support as sqlite_support
+
+
 def _contract(goal: str) -> GoalContract:
     return GoalContract(
         goal=goal,
@@ -1406,8 +1407,8 @@ def test_compaction_event_failure_rolls_back_digest_sources_and_relations(tmp_pa
         saved = memory.record(
             MemoryRecord.create(
                 kind=MemoryKind.FACT,
-                scope=AgentScope.TASK,
-                scope_id="task-atomic-compact",
+                scope=AgentScope.SESSION,
+                scope_id="session-atomic-compact",
                 key=f"fact-{index}",
                 value={"index": index},
             )

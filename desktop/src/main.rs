@@ -335,6 +335,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "task_blackboard"
             | "daemon_status"
             | "timeline_page"
+            | "activity_page"
             | "trace_page"
             | "trace_detail"
             | "trace_content"
@@ -366,6 +367,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | ("async_job", Some("inventory" | "status" | "result"))
             | ("work_order", Some("inventory" | "status" | "get"))
             | ("instruction_manifest", Some("inspect"))
+            | ("execution_knowledge_publication", Some("preview"))
     );
     let mutating = !read;
     let key = if operation == "change_transaction" && mutating {
@@ -1158,7 +1160,10 @@ impl Desktop {
         // last. Auxiliary reads populate independent state and must not
         // supersede the selected page.
         if !mutating
-            && !matches!(payload["op"].as_str(), Some("probe" | "log_sources" | "operator_catalog"))
+            && !matches!(
+                payload["op"].as_str(),
+                Some("probe" | "log_sources" | "operator_catalog")
+            )
         {
             self.latest_view_read = Some((scope_id, view_id, request_id));
         }
@@ -1526,10 +1531,12 @@ impl Desktop {
                         value["desktop_event_buffer_limit"] = json!(500);
                     }
                 }
-                if self
-                    .execution
-                    .reject_changed_page(&done.label, &self.snapshot_view, self.snapshot.as_ref(), &value)
-                {
+                if self.execution.reject_changed_page(
+                    &done.label,
+                    &self.snapshot_view,
+                    self.snapshot.as_ref(),
+                    &value,
+                ) {
                     self.snapshot = None;
                     self.snapshot_view.clear();
                     self.rows.clear();
@@ -1664,7 +1671,7 @@ impl Desktop {
                 self.changes.observe(&done.label, &value);
                 self.execution.observe(&done.label, &value);
                 self.snapshot = Some(value);
-                self.snapshot_view = done.label.clone();
+                self.snapshot_view = views::execution::result_view(&done.label).to_owned();
                 self.refilter();
                 self.status = format!(
                     "{}: {}{}",
@@ -2414,9 +2421,9 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(test)]
-mod request_history_tests;
-#[cfg(test)]
 mod read_order_tests;
+#[cfg(test)]
+mod request_history_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

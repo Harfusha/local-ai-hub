@@ -1024,7 +1024,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
             + ". Use only live MCP action enums; runtime authorization and quality gates apply."
         )
     prioritization_bullets.append(
-        "> - **Git operations**: The live schema determines exposed Git actions: `git_status`/`git_diff` inspect; `synthesize_commit` drafts only; none commits or pushes. Follow explicit project gates for publication, including reviewed sequence, exact-tree verification receipts and matching digest. Hub prioritization adds no Git approval/receipt gate; it stops only a gated mutation that is unavailable."
+        "> - **Git operations**: Use only actions advertised by the live schema. `git_status`/`git_diff` inspect changes. Follow explicit project gates for publication, including reviewed sequence, exact-tree verification receipts and matching digest. Hub prioritization adds no Git approval/receipt gate; it stops only a gated mutation that is unavailable."
     )
     prioritization_bullets.append(
         "> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. Fallback rules apply only after an advertised Hub action fails terminally and non-retryably."

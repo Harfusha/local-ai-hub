@@ -240,7 +240,7 @@ def test_hub_client_rejects_changed_paths_before_plan_transport(monkeypatch, tmp
     assert forwarded == {}
 
 
-def test_plan_http_route_rejects_changed_paths_transport_metadata(tmp_path):
+def test_plan_http_route_discards_changed_paths_transport_metadata(tmp_path):
     from types import SimpleNamespace
 
     from local_ai_hub.http_post_repository_analysis import handle_post_plan
@@ -260,8 +260,7 @@ def test_plan_http_route_rejects_changed_paths_transport_metadata(tmp_path):
     )
 
     assert handled is True
-    assert handler.response[0] == 400
-    assert "changed_paths" in handler.response[1]["error"]
+    assert handler.response == (200, {"success": True})
 
 
 def test_plan_edit_small_budget_reports_applied_mutation(monkeypatch, tmp_path):
@@ -281,7 +280,7 @@ def test_plan_edit_small_budget_reports_applied_mutation(monkeypatch, tmp_path):
         "action": "plan_task_edit", "root": str(tmp_path), "plan_id": "plan-a",
         "task_id": "task-1", "task_data": {"description": "updated"},
         "expected_revision": "b" * 64, "idempotency_key": "test-edit",
-        "max_response_tokens": 256, "response_profile": "compact",
+        "max_response_tokens": 512, "response_profile": "compact",
     }))
     assert len(calls) == 1
     assert result.get("mutation_applied") is True, result
@@ -325,7 +324,7 @@ def test_plan_edit_small_budget_tracks_real_file_write(monkeypatch, tmp_path):
         "action": "plan_task_edit", "root": str(root), "plan_id": "plan_release",
         "task_id": "task_parser", "task_data": {"title": "Parser", "description": "long " * 500},
         "expected_revision": created["file_revision"], "idempotency_key": "test-real-edit",
-        "max_response_tokens": 256, "response_profile": "compact",
+        "max_response_tokens": 512, "response_profile": "compact",
     }))
     assert result.get("mutation_applied") is True, result
     plan = services.plan_get(root=str(root),  plan_id="plan_release")

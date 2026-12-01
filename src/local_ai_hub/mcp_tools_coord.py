@@ -65,7 +65,6 @@ def local_ai_coord(
     action: CoordAction,
     root: str = ".",
     paths: list[str] | None = None,
-    changed_paths: list[str] | None = None,
     id: str = "",
     lease_id: str = "",
     owner: str = "",
@@ -183,6 +182,8 @@ def local_ai_coord(
     spec_refs: list[dict[str, Any]] | None = None,
     accountable_role: str | None = None,
     tasks: dict[str, Any] | None = None,
+    task_offset: int = 0,
+    task_limit: int = 64,
     plan_task_id: str = "",
     steering_id: str = "",
     spec_rel_path: str = "",
@@ -262,6 +263,10 @@ def local_ai_coord(
                     "task_id": task_id,
                 }
         result = services_module.CLIENT.coord(action=action, **arguments)
+        if action == "plan_list" and isinstance(result, dict) and result.get("success") is True:
+            # The wire layer paginates the intact list against the final MCP
+            # envelope, preserving a cursor for the exact returned prefix.
+            return result
         if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive"} and isinstance(result, dict) and result.get("success") is True:
             no_op = result.get("no_op")
             if isinstance(no_op, bool):

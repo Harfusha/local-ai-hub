@@ -277,24 +277,47 @@ fn command_lines(snapshot: &Value) -> Vec<String> {
     };
     let mut lines = vec![format!(
         "Broker: {} · executed: {} · blocked: {}",
-        commands.get("enabled").and_then(Value::as_bool)
-            .map(|enabled| if enabled { "enabled" } else { "disabled" }).unwrap_or("unknown"),
-        commands.get("executed").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
-        commands.get("blocked").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
+        commands
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .map(|enabled| if enabled { "enabled" } else { "disabled" })
+            .unwrap_or("unknown"),
+        commands
+            .get("executed")
+            .map(crate::records::display)
+            .unwrap_or_else(|| "Unavailable".into()),
+        commands
+            .get("blocked")
+            .map(crate::records::display)
+            .unwrap_or_else(|| "Unavailable".into()),
     )];
     if let Some(active) = commands.get("active").and_then(Value::as_array) {
         lines.push(format!("Active executions: {}", active.len()));
         for item in active.iter().take(24) {
-            let id = item.get("execution_id").and_then(Value::as_str).unwrap_or("Unknown ID");
-            let class = item.get("class").and_then(Value::as_str).unwrap_or("Unknown class");
-            let age = item.get("age_ms").map(crate::records::display).unwrap_or_else(|| "Unknown age".into());
+            let id = item
+                .get("execution_id")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown ID");
+            let class = item
+                .get("class")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown class");
+            let age = item
+                .get("age_ms")
+                .map(crate::records::display)
+                .unwrap_or_else(|| "Unknown age".into());
             lines.push(format!("{id} · {class} · {age} ms"));
         }
     } else {
         lines.push("Active executions: Unavailable".into());
     }
     if let Some(blocked) = commands.get("blocked_by_reason").and_then(Value::as_object) {
-        lines.extend(blocked.iter().take(12).map(|(reason, count)| format!("Blocked · {reason}: {count}")));
+        lines.extend(
+            blocked
+                .iter()
+                .take(12)
+                .map(|(reason, count)| format!("Blocked · {reason}: {count}")),
+        );
     }
     lines
 }
@@ -3044,7 +3067,12 @@ mod tests {
         assert!(lines[1].contains("Active executions: 1"));
         assert!(lines[2].contains("e1 · test · 12 ms"));
         assert!(lines[3].contains("policy: 2"));
-        assert!(!lines.iter().any(|line| line.contains("secret") || line.contains("abc")));
-        assert_eq!(command_lines(&json!({})), vec!["Command broker details unavailable"]);
+        assert!(!lines
+            .iter()
+            .any(|line| line.contains("secret") || line.contains("abc")));
+        assert_eq!(
+            command_lines(&json!({})),
+            vec!["Command broker details unavailable"]
+        );
     }
 }

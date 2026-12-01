@@ -92,6 +92,7 @@ def test_automation_browser_script_is_packaged():
 
 def test_actual_http_task_root_binding_and_session_lifecycle(tmp_path):
     import json
+    import subprocess
     import threading
     import urllib.request
     import urllib.error
@@ -103,6 +104,19 @@ def test_actual_http_task_root_binding_and_session_lifecycle(tmp_path):
     state = tmp_path / "state"
     root = tmp_path / "repo"
     root.mkdir()
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, timeout=15)
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir="{state.as_posix()}"\n[hardware]\nprofile="high"\n[features]\nlocal_automation=true\n[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n[code_intelligence]\nenabled=false\n', encoding="utf-8")
     app = LocalAIApp(str(config))
     calls = []

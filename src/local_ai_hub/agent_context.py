@@ -374,19 +374,24 @@ def _memory_record_matches_context(record: Any, request: ContextRequest) -> bool
     return normalize_context_root(record_root) == normalize_context_root(request.root)
 
 
+_MAX_CANONICAL_MEMORY_SCAN = 128
+
+
 def _canonical_project_memory_records(
     request: ContextRequest,
     limit: int = 20,
     warnings: list[dict[str, Any]] | None = None,
+    *,
+    memory_store: MemoryStore | None = None,
 ) -> list[MemoryRecord]:
     if not request.root:
         return []
     from .repo_knowledge import RepoKnowledgeStore
-    from .repo_project_memory import list_project_memory
+    from .repo_project_memory import scan_project_memory_candidates
 
     try:
         store = RepoKnowledgeStore(request.root)
-        manifest, _ = store.manifest()
+        manifest, manifest_revision = store.manifest()
     except (OSError, ValueError):
         return []
     try:
@@ -395,7 +400,15 @@ def _canonical_project_memory_records(
         current_branch, _ = get_git_context(Path(request.root))
     except (OSError, ValueError, RuntimeError):
         current_branch = None
-    records = []
+    epoch = store.read_epoch()
+    inventory = scan_project_memory_candidates(store, max_records=_MAX_CANONICAL_MEMORY_SCAN)
+    if not inventory["complete"] and warnings is not None:
+        warnings.append({
+            "code": "memory_context_truncated", "message": "canonical memory candidate scan reached its limit",
+            "scan_limit": _MAX_CANONICAL_MEMORY_SCAN, "scanned_records": inventory["scanned_records"],
+            "total_records": inventory["total_records"],
+        })
+    candidates = []
     kind_map = {
         "concept": MemoryKind.FACT, "fact": MemoryKind.FACT, "pattern": MemoryKind.PLAYBOOK,
         "rule": MemoryKind.CONVENTION, "decision": MemoryKind.DECISION,
@@ -404,7 +417,9 @@ def _canonical_project_memory_records(
     include_kinds = {str(kind).strip().lower() for kind in request.include_kinds}
     now = time.time()
     stale_skipped = False
-    for item in list_project_memory(request.root):
+    scorer = getattr(memory_store, "scoped_task_relevance_score", None)
+    for candidate in inventory["records"]:
+        item = candidate["record"]
         payload = item.get("payload", {})
         if (
             item.get("project_id") != manifest.get("project_id")
@@ -443,11 +458,7 @@ def _canonical_project_memory_records(
             provenance["task_id"] = memory_scope_id
         elif memory_scope is AgentScope.BRANCH:
             provenance["branch"] = memory_scope_id
-        freshness = store.get("memory", str(item.get("id", ""))).get("freshness", "unknown")
-        if freshness == "stale":
-            stale_skipped = True
-            continue
-        records.append(MemoryRecord(
+        record = MemoryRecord(
             record_id=str(item.get("id", "")), kind=kind, scope=memory_scope,
             scope_id=memory_scope_id, key=str(payload.get("key", "")), value=payload.get("value"),
             confidence=float(payload.get("confidence", 1.0)), status=MemoryStatus.ACTIVE,
@@ -460,11 +471,35 @@ def _canonical_project_memory_records(
             created_at=float(payload.get("created_at", 0.0) or 0.0),
             updated_at=float(payload.get("updated_at", 0.0) or 0.0),
             expires_at=float(payload["expires_at"]) if payload.get("expires_at") is not None else None,
-        ))
-        if len(records) >= max(1, min(100, limit)):
+        )
+        score = scorer(record, root=request.root, task_id=request.task_id) if callable(scorer) else None
+        if score is not None and score <= 0:
+            continue
+        priority = score if score is not None else (400 if record.scope is AgentScope.TASK else
+                                                   1 if record.kind is MemoryKind.CONVENTION else 0)
+        candidates.append((priority, record, candidate["revision"]))
+    candidates.sort(key=lambda entry: (-entry[0], -entry[1].updated_at, entry[1].record_id))
+    records = []
+    selection_limit = max(1, min(100, limit))
+    for _, record, revision in candidates:
+        if len(records) >= selection_limit:
+            if warnings is not None:
+                warnings.append({"code": "memory_context_truncated",
+                                 "message": "canonical memory selection reached its limit",
+                                 "selection_limit": selection_limit})
             break
+        verified = store.get("memory", record.record_id)
+        if verified["revision"] != revision:
+            raise RepoPlanValidationError("Canonical memory changed during context selection")
+        if verified.get("freshness") == "stale":
+            stale_skipped = True
+            continue
+        records.append(record)
     if stale_skipped and warnings is not None:
         warnings.append({"code": "memory_stale_skipped", "message": "stale canonical project memory was skipped"})
+    if store.manifest()[1] != manifest_revision:
+        raise RepoPlanValidationError("Canonical project identity changed during context selection")
+    store.require_read_epoch(epoch)
     return records
 
 
@@ -983,7 +1018,7 @@ class ContextCompiler:
                     if memory_records is None:
                         memory_records = _canonical_project_memory_records(
                             replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)),
-                            max_memory, warnings,
+                            max_memory, warnings, memory_store=self.memory_store,
                         )
                     memory_records = [record for record in memory_records if (
                         record.kind.value in {str(kind) for kind in memory_kinds}
@@ -1305,7 +1340,9 @@ class ContextCompiler:
                 ))
 
         try:
-            canonical_project_memory = _canonical_project_memory_records(request, 20, warnings)
+            canonical_project_memory = _canonical_project_memory_records(
+                request, 20, warnings, memory_store=self.memory_store,
+            )
         except Exception as exc:
             canonical_project_memory = []
             warnings.append(self._warning(
@@ -1696,6 +1733,7 @@ class ContextCompiler:
                         memory_provenance.update({
                             "canonical_project_id": rec.provenance["canonical_project_id"],
                             "project_memory_kind": rec.provenance["project_memory_kind"],
+                            "project_memory_scope": rec.provenance["project_memory_scope"],
                             "scope_id": rec.scope_id,
                             "sensitivity": rec.sensitivity,
                             "expires_at": rec.expires_at,

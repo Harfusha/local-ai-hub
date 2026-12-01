@@ -531,7 +531,7 @@ def install_superpowers_skills(target: Path, manifest: Path | None = None) -> No
                         if total_bytes > 20_000_000:
                             raise ValueError("Superpowers source exceeds size limit")
                         with path.open("rb") as stream:
-                            result[path.relative_to(directory).as_posix()] = hashlib.sha256(stream.read().replace(b"\r\r\n", b"\r\n")).hexdigest()
+                            result[path.relative_to(directory).as_posix()] = hashlib.sha256(stream.read().replace(b"\r\n", b"\n")).hexdigest()
                 return result
             if not existing.is_dir() or inventory(existing) != inventory(stage):
                 raise ValueError("Existing Superpowers source differs from pinned archive; review required")
@@ -549,16 +549,16 @@ def merge_antigravity_skill_policy(path: Path, backup_enabled: bool) -> None:
     policy = generate_antigravity_skill_policy()
     path.parent.mkdir(parents=True, exist_ok=True)
     text = path.read_bytes().decode("utf-8") if path.exists() else ""
-    pattern = re.compile(re.escape(ANTIGRAVITY_POLICY_BEGIN) + r".*?" + re.escape(ANTIGRAVITY_POLICY_END) + r"(?:\r?\r\n)*", re.DOTALL)
+    pattern = re.compile(re.escape(ANTIGRAVITY_POLICY_BEGIN) + r".*?" + re.escape(ANTIGRAVITY_POLICY_END) + r"(?:\r?\n)*", re.DOTALL)
     matches = list(pattern.finditer(text))
     if len(matches) > 1:
         raise RuntimeError(f"multiple Antigravity policy blocks found in {path}")
-    preimage = matches[0].group(0).rstrip("\r\r\n") if matches else None
+    preimage = matches[0].group(0).rstrip("\r\n") if matches else None
     marker = {"begin": ANTIGRAVITY_POLICY_BEGIN, "end": ANTIGRAVITY_POLICY_END}
     unmanaged = pattern.sub("", text)
-    separator = "" if not unmanaged else "\r\n" if unmanaged.startswith("\r\n") else "\r\n\r\n"
+    separator = "" if not unmanaged else "\n" if unmanaged.startswith("\n") else "\n\n"
     updated = policy + separator + unmanaged
-    if updated == text or (preimage is not None and preimage.replace("\r\r\n", "\r\n") == policy):
+    if updated == text or (preimage is not None and preimage.replace("\r\n", "\n") == policy):
         return
     replace_edited = _assert_or_adopt_external_block(path, marker, preimage) if preimage is not None else False
     backup(path, backup_enabled or replace_edited)
@@ -583,9 +583,9 @@ def _remove_owned_text_block(path: Path, begin: str, end: str) -> bool:
         return False
     try:
         text = path.read_text(encoding="utf-8")
-        pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end) + r"(?:\r?\r\n)*", re.DOTALL)
+        pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end) + r"(?:\r?\n)*", re.DOTALL)
         if pattern.search(text):
-            new_text = pattern.sub("", text).rstrip("\r\r\n") + "\r\n"
+            new_text = pattern.sub("", text).rstrip("\r\n") + "\n"
             path.write_text(new_text, encoding="utf-8")
             return True
     except Exception:
@@ -656,7 +656,7 @@ def normalize_gemini_skill_registry(path: Path, home_dir: Path, backup_enabled: 
     if not changed:
         return False
     backup(path, backup_enabled)
-    newline = "\r\n" if raw_text.endswith(("\r\n", "\r")) else ""
+    newline = "\n" if raw_text.endswith(("\n", "\r")) else ""
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + newline, encoding="utf-8")
     log(f"Expanded home-relative skill paths in Gemini registry: {path}")
     return True
@@ -721,7 +721,7 @@ def json_server_merge(
         owned_writes.append((name, existing, entry))
     if _ACTIVE_INSTALL_ROOT is not None and not owned_writes and not created_containers:
         return
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         for name, preimage, postimage in owned_writes:
             record_external_json_key(
@@ -1115,7 +1115,7 @@ def sync_opencode_plugin_config(
             and default_agent_preimage is not None):
         return True
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if not path_existed:
             record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
@@ -1201,14 +1201,14 @@ def _load_opencode_config(path: Path) -> dict[str, Any]:
                 continue
             if text.startswith("//", index):
                 index += 2
-                while index < len(text) and text[index] not in "\r\r\n":
+                while index < len(text) and text[index] not in "\r\n":
                     index += 1
                 continue
             if text.startswith("/*", index):
                 end = text.find("*/", index + 2)
                 if end < 0:
                     raise ValueError("unterminated JSONC block comment")
-                cleaned.extend(char for char in text[index:end + 2] if char in "\r\r\n")
+                cleaned.extend(char for char in text[index:end + 2] if char in "\r\n")
                 index = end + 2
                 continue
             if char == ",":
@@ -1313,7 +1313,7 @@ def prune_direct_code_intelligence(
             removed = True
     if removed:
         backup(path, backup_enabled)
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         for name in expected:
             forget_external_record(
                 _ACTIVE_INSTALL_ROOT, path, kind="json_key",
@@ -1371,6 +1371,15 @@ def sync_antigravity_hooks_json(
 ) -> None:
     """Ensure Antigravity lifecycle hooks configure Local AI Hub enforcement."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    path_existed = path.exists()
+    record_config_file = not path_existed
+    if path_existed and _ACTIVE_INSTALL_ROOT is not None:
+        try:
+            assert_external_file_writable(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
+            record_config_file = True
+        except ValueError:
+            # Keep key-level ownership when users have added unrelated settings.
+            pass
     data: dict[str, Any] = {}
     if path.exists():
         backup(path, backup_enabled)
@@ -1388,29 +1397,29 @@ def sync_antigravity_hooks_json(
     if os.name == "nt":
         hook_script = path.parent / "local-ai-hook.cmd"
         batch_content = (
-            "@echo off\r\r\n"
-            f'"{python_exe}" -m local_ai_hub.antigravity_hook %*\r\r\n'
-            "if errorlevel 1 (\r\r\n"
-            '    if /I "%~1"=="PreToolUse" (\r\r\n'
-            '        echo {"decision": "allow"}\r\r\n'
-            "    ) else (\r\r\n"
-            "        echo {}\r\r\n"
-            "    )\r\r\n"
-            "    exit /b 0\r\r\n"
-            ")\r\r\n"
+            "@echo off\r\n"
+            f'"{python_exe}" -m local_ai_hub.antigravity_hook %*\r\n'
+            "if errorlevel 1 (\r\n"
+            '    if /I "%~1"=="PreToolUse" (\r\n'
+            '        echo {"decision": "allow"}\r\n'
+            "    ) else (\r\n"
+            "        echo {}\r\n"
+            "    )\r\n"
+            "    exit /b 0\r\n"
+            ")\r\n"
         )
         script_content = batch_content
     else:
         hook_script = path.parent / "local-ai-hook.sh"
         sh_content = (
-            "#!/bin/sh\r\n"
-            f'if ! "{python_exe}" -m local_ai_hub.antigravity_hook "$@"; then\r\n'
-            '    case "${1-}" in\r\n'
-            '        PreToolUse) printf \'{"decision":"allow"}\\r\n\' ;;\r\n'
-            "        *) printf '{}\\r\n' ;;\r\n"
-            "    esac\r\n"
-            "fi\r\n"
-            "exit 0\r\n"
+            "#!/bin/sh\n"
+            f'if ! "{python_exe}" -m local_ai_hub.antigravity_hook "$@"; then\n'
+            '    case "${1-}" in\n'
+            '        PreToolUse) printf \'{"decision":"allow"}\\n\' ;;\n'
+            "        *) printf '{}\\n' ;;\n"
+            "    esac\n"
+            "fi\n"
+            "exit 0\n"
         )
         script_content = sh_content
     current_script = None
@@ -1425,7 +1434,7 @@ def sync_antigravity_hooks_json(
             assert_external_file_writable(_ACTIVE_INSTALL_ROOT, hook_script, current_script)
             record_script = True
         except ValueError:
-            if current_script != script_content:
+            if current_script != script_content.encode("utf-8"):
                 lines = [line.strip().lower() for line in current_script.decode("utf-8", errors="replace").splitlines() if line.strip()]
                 if os.name == "nt":
                     legacy_runner = (
@@ -1466,8 +1475,8 @@ def sync_antigravity_hooks_json(
                         and lines[1].startswith("if ! ")
                         and "-m local_ai_hub.antigravity_hook \"$@\"" in lines[1]
                         and lines[2] == 'case "${1-}" in'
-                        and 'PreToolUse) printf \'{"decision":"allow"}\\r\n\' ;;' in lines[3]
-                        and "printf '{}'" in lines[4]
+                        and lines[3] == 'pretooluse) printf \'{"decision":"allow"}\\n\' ;;'
+                        and lines[4] == "*) printf '{}\\n' ;;"
                         and lines[5] == "esac"
                         and lines[6] == "fi"
                         and lines[7] == "exit 0"
@@ -1518,7 +1527,7 @@ def sync_antigravity_hooks_json(
             # so a later uninstall cannot remove a block that predated this run.
             record_hook_config = False
     data["local-ai-hub"] = hook_config
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if record_script:
             hook_script.write_bytes(script_content.encode("utf-8"))
@@ -1532,6 +1541,8 @@ def sync_antigravity_hooks_json(
                 _ACTIVE_INSTALL_ROOT, path, container="", key="local-ai-hub",
                 preimage=previous_hook, postimage=hook_config,
             )
+            if record_config_file:
+                record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
         if record_script:
             record_external_file(_ACTIVE_INSTALL_ROOT, hook_script, script_content)
     else:
@@ -1596,7 +1607,7 @@ def sync_claude_session_start_hook(
     else:
         hooks["SessionStart"] = [entry]
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             record_external_json_key(
@@ -1664,7 +1675,7 @@ def sync_claude_subagent_start_hook(
         preimage = json.loads(json.dumps(current))
     hooks[event] = [*(current or []), entry]
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             record_external_json_key(
@@ -1829,7 +1840,7 @@ def remove_managed_gemini_mcp_route(settings_path: Path, install_dir: Path, back
         return False
     backup(settings_path, backup_enabled)
     del servers["local-ai"]
-    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     forget_external_record(
         install_dir, settings_path, kind="json_key",
         owner_marker={"container": "mcpServers", "key": "local-ai"},
@@ -1911,7 +1922,7 @@ def remove_managed_gemini_hooks(settings_path: Path, install_dir: Path, backup_e
     if not updated_hooks:
         data.pop("hooks", None)
     backup(settings_path, backup_enabled)
-    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     for event in changed_events:
         forget_external_record(
             install_dir, settings_path, kind="json_key",
@@ -2076,7 +2087,7 @@ def ensure_gemini_cli_extension(
                         capture_output=True, text=True,
                     )
                     source_record = f"Source: {source} (Type: local)"
-                    listing_output = "\r\n".join((listed.stdout or "", listed.stderr or ""))
+                    listing_output = "\n".join((listed.stdout or "", listed.stderr or ""))
                     if listed.returncode != 0 or source_record.casefold() not in listing_output.casefold():
                         action = (
                             "Gemini CLI extension has a different or unverifiable source; "
@@ -2338,7 +2349,7 @@ def generate_provider_plugin_skills() -> None:
             continue
         manifest["version"] = version
         manifest_path.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\r\n",
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
     log(f"Generated shared provider plugin skills and synchronized manifest versions to {version}.")
@@ -2466,7 +2477,7 @@ def sync_antigravity_plugin_bundle(
                     env = server.setdefault("env", {})
                     if isinstance(env, dict):
                         env["LOCAL_AI_HUB_DIR"] = str((hub_dir or SOURCE_ROOT).resolve())
-                content = (json.dumps(plugin_config, ensure_ascii=False, indent=2) + "\r\n").encode("utf-8")
+                content = (json.dumps(plugin_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if target_file.is_file() and target_file.read_bytes() == content:
             continue
         backup(target_file, backup_enabled)
@@ -2495,7 +2506,7 @@ def sync_antigravity_mcp_schemas(schemas_dir: Path, target_dir: Path, backup_ena
         if not isinstance(schema, dict):
             raise RuntimeError(f"Generated MCP schema must be an object: {schema_path}")
         schema.pop("x-operation-contract", None)
-        content = json.dumps(schema, ensure_ascii=False, indent=2) + "\r\n"
+        content = json.dumps(schema, ensure_ascii=False, indent=2) + "\n"
         target_path = target_dir / schema_path.name
         if target_path.is_symlink():
             log(f"WARNING: preserving linked Antigravity MCP schema: {target_path}")
@@ -2533,7 +2544,7 @@ def _remove_duplicate_antigravity_mcp(path: Path, install_dir: Path, backup_enab
         return False
     backup(path, backup_enabled)
     servers.pop("local-ai", None)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     log(f"Removed duplicate standalone Antigravity Hub MCP route; native plugin remains active: {path}")
     return True
 
@@ -2573,7 +2584,7 @@ def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> boo
         return False
     backup(path, backup_enabled)
     data.pop("local-ai-hub", None)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     log(f"Removed duplicate standalone Antigravity Hub hooks; native plugin remains active: {path}")
     return True
 
@@ -2659,7 +2670,7 @@ def sync_claude_pre_tool_hook(
     preimage = json.loads(json.dumps(current)) if isinstance(current, list) else None
     hooks["PreToolUse"] = [*(current or []), entry]
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             record_external_json_key(
@@ -2722,7 +2733,7 @@ def sync_claude_permission_request_hook(
     preimage = json.loads(json.dumps(current)) if isinstance(current, list) else None
     hooks["PermissionRequest"] = [*(current or []), entry]
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             record_external_json_key(
@@ -2785,7 +2796,7 @@ def sync_claude_post_tool_hook(
     preimage = json.loads(json.dumps(current)) if isinstance(current, list) else None
     hooks["PostToolUse"] = [*(current or []), entry]
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             record_external_json_key(
@@ -2860,7 +2871,7 @@ def sync_gemini_cli_hooks(
     for event, (_preimage, postimage) in changes.items():
         hooks[event] = postimage
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             for event, (preimage, postimage) in changes.items():
@@ -2934,7 +2945,7 @@ def sync_cursor_session_start_hook(
         hooks["sessionStart"] = [entry]
     backup(path, backup_enabled)
     data["version"] = 1
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if path_existed:
             record_external_json_key(
@@ -3014,7 +3025,7 @@ def sync_cursor_before_shell_hook(
     hooks["beforeShellExecution"] = [*(current or []), entry]
     data["version"] = 1
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if existed:
             record_external_json_key(
@@ -3092,7 +3103,7 @@ def sync_cursor_after_file_edit_hook(
     hooks["afterFileEdit"] = [*(current or []), entry]
     data["version"] = 1
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if existed:
             record_external_json_key(
@@ -3174,7 +3185,7 @@ def sync_windsurf_policy_hooks(
     for event, (_preimage, postimage) in changes.items():
         hooks[event] = postimage
     backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\r\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if existed:
             for event, (preimage, postimage) in changes.items():
@@ -3223,7 +3234,7 @@ def sync_copilot_tool_hooks(
     if not configured_hooks:
         return True
     postimage = {"version": 1, "hooks": configured_hooks}
-    serialized = json.dumps(postimage, indent=2, ensure_ascii=False) + "\r\n"
+    serialized = json.dumps(postimage, indent=2, ensure_ascii=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
@@ -3320,7 +3331,7 @@ def _sync_devin_tool_hook(
     preimage = json.loads(json.dumps(current)) if current is not None else None
     hooks[event] = [*(current or []), entry]
     backup(path, backup_enabled)
-    serialized = json.dumps(data, indent=2, ensure_ascii=False) + "\r\n"
+    serialized = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     path.write_text(serialized, encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         if existed:
@@ -3630,7 +3641,7 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
                 existing_servers = parsed_servers
         except tomllib.TOMLDecodeError:
             pass
-    text = re.sub(rf"\r\n?{re.escape(MARKER_BEGIN)}.*?{re.escape(MARKER_END)}\r\n?", "\r\n", text, flags=re.DOTALL).rstrip() + "\r\n"
+    text = re.sub(rf"\n?{re.escape(MARKER_BEGIN)}.*?{re.escape(MARKER_END)}\n?", "\n", text, flags=re.DOTALL).rstrip() + "\n"
     blocks: list[str] = [MARKER_BEGIN]
     for name, entry in servers.items():
         entry = preserve_isolated_hub_args(name, existing_servers.get(name), entry)
@@ -3669,8 +3680,8 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
             blocks.extend(f"{key} = {toml_quote(value)}" for key, value in env.items())
         blocks.append("")
     blocks.append(MARKER_END)
-    written_block = "\r\n".join(blocks)
-    path.write_text(text + written_block + "\r\n", encoding="utf-8")
+    written_block = "\n".join(blocks)
+    path.write_text(text + written_block + "\n", encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         record_external_block(
             _ACTIVE_INSTALL_ROOT, path, kind="text_block", owner_marker=owner_marker,
@@ -3800,7 +3811,7 @@ def _merge_owned_text_block(path: Path, block: str, begin: str, end: str, backup
     marker = {"begin": begin, "end": end}
     replace_edited = _assert_or_adopt_external_block(path, marker, preimage) if preimage is not None else False
     updated = pattern.sub(lambda _match: block, text) if preimage is not None else (
-        text + ("" if not text or text.endswith("\r\n") else "\r\n") + "\r\n" + block + "\r\n"
+        text + ("" if not text or text.endswith("\n") else "\n") + "\n" + block + "\n"
     )
     if updated == text:
         return
@@ -3819,9 +3830,9 @@ def ensure_cursor_rule_frontmatter(path: Path, backup_enabled: bool) -> bool:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     if text and GLOBAL_POLICY_BEGIN not in text and TOKEN_ECONOMY_POLICY_BEGIN not in text:
         return False
-    match = re.match(r"\A---\r?\r\n(.*?)\r?\r\n---(?:\r?\r\n|$)", text, re.DOTALL)
-    owner_marker = {"begin": "---\r\n", "end": "\r\n---"}
-    preimage = match.group(0).rstrip("\r\r\n") if match else None
+    match = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, re.DOTALL)
+    owner_marker = {"begin": "---\n", "end": "\n---"}
+    preimage = match.group(0).rstrip("\r\n") if match else None
     if preimage is not None and _ACTIVE_INSTALL_ROOT is not None:
         try:
             assert_external_block_writable(_ACTIVE_INSTALL_ROOT, path, owner_marker=owner_marker, current_block=preimage)
@@ -3833,13 +3844,13 @@ def ensure_cursor_rule_frontmatter(path: Path, backup_enabled: bool) -> bool:
         if re.search(r"(?m)^alwaysApply\s*:", metadata):
             metadata = re.sub(r"(?m)^alwaysApply\s*:.*$", "alwaysApply: true", metadata)
         else:
-            metadata += "\r\nalwaysApply: true"
+            metadata += "\nalwaysApply: true"
         if not re.search(r"(?m)^description\s*:", metadata):
-            metadata += "\r\ndescription: Local AI Hub tool policy"
-        updated = f"---\r\n{metadata}\r\n---\r\n" + text[match.end():]
+            metadata += "\ndescription: Local AI Hub tool policy"
+        updated = f"---\n{metadata}\n---\n" + text[match.end():]
     else:
         updated = (
-            "---\r\ndescription: Local AI Hub tool policy\r\nalwaysApply: true\r\n---\r\n\r\n"
+            "---\ndescription: Local AI Hub tool policy\nalwaysApply: true\n---\n\n"
             + text
         )
     if updated != text:
@@ -3847,7 +3858,7 @@ def ensure_cursor_rule_frontmatter(path: Path, backup_enabled: bool) -> bool:
             backup(path, backup_enabled)
         path.write_text(updated, encoding="utf-8")
         if _ACTIVE_INSTALL_ROOT is not None:
-            updated_match = re.match(r"\A---\r?\r\n.*?\r?\r\n---", updated, re.DOTALL)
+            updated_match = re.match(r"\A---\r?\n.*?\r?\n---", updated, re.DOTALL)
             if updated_match is not None:
                 record_external_block(
                     _ACTIVE_INSTALL_ROOT, path, kind="text_block", owner_marker=owner_marker,
@@ -3862,11 +3873,11 @@ def merge_windsurf_global_policy(path: Path, install_dir: Path, backup_enabled: 
     begin = "<!-- BEGIN LOCAL AI HUB WINDSURF POLICY -->"
     end = "<!-- END LOCAL AI HUB WINDSURF POLICY -->"
     policy = (
-        f"{begin}\r\n# Local AI Hub\r\n"
+        f"{begin}\n# Local AI Hub\n"
         "Use the Local AI Hub MCP and `local-ai-orchestrator` skill for repository work. "
         "Use only actions exposed by the active MCP schema; deterministic/indexed evidence "
         "is authoritative for repository facts. Use native commands for builds and tests. "
-        f"Read `{(install_dir / 'generated' / 'agent-policy.md').as_posix()}` for the full configured policy.\r\n{end}"
+        f"Read `{(install_dir / 'generated' / 'agent-policy.md').as_posix()}` for the full configured policy.\n{end}"
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -3878,7 +3889,7 @@ def merge_windsurf_global_policy(path: Path, install_dir: Path, backup_enabled: 
     marker = {"begin": begin, "end": end}
     replace_edited = _assert_or_adopt_external_block(path, marker, preimage) if preimage is not None else False
     updated = pattern.sub(lambda _match: policy, text) if preimage is not None else (
-        text + ("" if not text or text.endswith("\r\n") else "\r\n") + "\r\n" + policy + "\r\n"
+        text + ("" if not text or text.endswith("\n") else "\n") + "\n" + policy + "\n"
     )
     if len(updated) > 6000:
         return (
@@ -3930,14 +3941,14 @@ def install_token_economy_suite(
     if scripts_dir.is_dir():
         py_exe = str(hub_python)
         if os.name == "nt":
-            (scripts_dir / "tokcount.cmd").write_text(f'@echo off\r\n"{py_exe}" -m local_ai_hub.token_economy tokcount %*\r\n', encoding="utf-8")
-            (scripts_dir / "trim-run.cmd").write_text(f'@echo off\r\n"{py_exe}" -m local_ai_hub.token_economy trim_run %*\r\n', encoding="utf-8")
-            (scripts_dir / "repo-map.cmd").write_text(f'@echo off\r\n"{py_exe}" -m local_ai_hub.token_economy repo_map %*\r\n', encoding="utf-8")
+            (scripts_dir / "tokcount.cmd").write_text(f'@echo off\n"{py_exe}" -m local_ai_hub.token_economy tokcount %*\n', encoding="utf-8")
+            (scripts_dir / "trim-run.cmd").write_text(f'@echo off\n"{py_exe}" -m local_ai_hub.token_economy trim_run %*\n', encoding="utf-8")
+            (scripts_dir / "repo-map.cmd").write_text(f'@echo off\n"{py_exe}" -m local_ai_hub.token_economy repo_map %*\n', encoding="utf-8")
         else:
             for tool_name in ["tokcount", "trim-run", "repo-map"]:
                 sh_file = scripts_dir / tool_name
                 subcmd = tool_name.replace("-", "_")
-                sh_file.write_text(f'#!/bin/sh\r\nexec "{py_exe}" -m local_ai_hub.token_economy {subcmd} "$@"\r\n', encoding="utf-8")
+                sh_file.write_text(f'#!/bin/sh\nexec "{py_exe}" -m local_ai_hub.token_economy {subcmd} "$@"\n', encoding="utf-8")
                 try:
                     sh_file.chmod(0o755)
                 except Exception:
@@ -4078,11 +4089,11 @@ def persist_token_economy_path(
 
     begin = "# BEGIN LOCAL AI HUB TOKEN TOOLS PATH"
     end = "# END LOCAL AI HUB TOKEN TOOLS PATH"
-    block = f"{begin}\r\n{line}\r\n{end}"
+    block = f"{begin}\n{line}\n{end}"
     profile.parent.mkdir(parents=True, exist_ok=True)
     current = profile.read_text(encoding="utf-8") if profile.exists() else ""
     pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end), re.DOTALL)
-    updated = pattern.sub(lambda _match: block, current) if pattern.search(current) else f"{current.rstrip()}\r\n\r\n{block}\r\n"
+    updated = pattern.sub(lambda _match: block, current) if pattern.search(current) else f"{current.rstrip()}\n\n{block}\n"
     if updated != current:
         profile.write_text(updated, encoding="utf-8")
     log(f"Token Economy CLI PATH registered in {profile} (open a new terminal)")
@@ -5259,10 +5270,10 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             if re.search(r"(?m)^profile\s*=", body):
                 body = re.sub(r'(?m)^profile\s*=.*$', f'profile = "{args.profile}"', body)
             else:
-                body = f'\r\nprofile = "{args.profile}"' + body
+                body = f'\nprofile = "{args.profile}"' + body
             text = text[:section.start(1)] + body + text[section.end(1):]
         else:
-            text = text.rstrip() + f'\r\n\r\n[hardware]\r\nprofile = "{args.profile}"\r\nauto_tune = true\r\n'
+            text = text.rstrip() + f'\n\n[hardware]\nprofile = "{args.profile}"\nauto_tune = true\n'
         installed_config.write_text(text, encoding="utf-8")
     cfg = load_hub_config(str(installed_config))
     apply_setup_choices(args, cfg, setup_choices)
@@ -5981,7 +5992,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     if getattr(args, "skip_desktop", False):
         try:
             with desktop_disabled.open("x", encoding="utf-8") as marker:
-                marker.write("Headless installation requested.\r\n")
+                marker.write("Headless installation requested.\n")
         except FileExistsError:
             pass
         except OSError as exc:

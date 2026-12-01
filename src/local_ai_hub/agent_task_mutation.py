@@ -736,7 +736,7 @@ class TaskMutationMixin:
             raise ValueError("task status or verification receipts prevent session repair")
         context = replace(current.context, session_id=session_id)
         state_data = dict(current.checkpoint.state_data)
-        previous_audit = state_data.get("memory_audit")
+        previous_audit = state_data.pop("memory_audit", None)
         if isinstance(previous_audit, Mapping):
             history = list(state_data.get("memory_audit_history", ()))
             history.append(dict(previous_audit))
@@ -744,10 +744,6 @@ class TaskMutationMixin:
         state_data["memory_context"] = self._task_memory_context(
             task_id, current.contract, context, root_override=_task_scope_root(current), previous=None
         )
-        state_data["memory_audit"] = {
-            "used_ids": [],
-            "not_used_reason": "Refreshed memory context has not yet been reviewed or used by the resumed task.",
-        }
         checkpoint = replace(current.checkpoint, state_data=state_data)
         updated = replace(current, context=context, checkpoint=checkpoint, updated_at=time.time())
         self._preflight_response_budget(updated, response_budget_tokens)
@@ -805,10 +801,6 @@ class TaskMutationMixin:
             # Explicit server refresh: omission would preserve the old snapshot
             # through the existing immutable-checkpoint merge.
             state_data["memory_context"] = None
-        state_data["memory_audit"] = {
-            "used_ids": [],
-            "not_used_reason": "Refreshed memory context has not yet been reviewed or used by the resumed task.",
-        }
         resumed_checkpoint = TaskCheckpoint(
             phase=current.checkpoint.phase,
             next_action=current.checkpoint.next_action,

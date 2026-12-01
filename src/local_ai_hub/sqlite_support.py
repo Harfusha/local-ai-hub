@@ -428,9 +428,13 @@ def readonly_sqlite_connection(
     path: Path | str,
     *,
     timeout_seconds: float = 0.5,
-    max_vm_steps: int = 250_000,
+    max_vm_steps: int | None = 250_000,
 ) -> Iterator[sqlite3.Connection]:
-    """Open SQLite read-only without creating WAL sidecars during bounded inspection."""
+    """Inspect SQLite without creating WAL sidecars.
+
+    The default VM-step budget bounds lightweight probes. Full database integrity
+    checks can explicitly pass ``None`` to inspect every page.
+    """
     database = Path(path)
     if not database.is_file():
         raise sqlite3.DatabaseError(f"not a regular SQLite file: {database}")
@@ -459,13 +463,14 @@ def readonly_sqlite_connection(
         timeout_seconds=max(0.01, float(timeout_seconds)),
         read_only=True,
     )
-    remaining_steps = [max(1, int(max_vm_steps))]
+    if max_vm_steps is not None:
+        remaining_steps = [max(1, int(max_vm_steps))]
 
-    def _limit_vm_steps() -> int:
-        remaining_steps[0] -= 1000
-        return int(remaining_steps[0] < 0)
+        def _limit_vm_steps() -> int:
+            remaining_steps[0] -= 1000
+            return int(remaining_steps[0] < 0)
 
-    connection.set_progress_handler(_limit_vm_steps, 1000)
+        connection.set_progress_handler(_limit_vm_steps, 1000)
     try:
         yield connection
     finally:

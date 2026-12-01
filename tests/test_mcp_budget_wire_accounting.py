@@ -114,7 +114,7 @@ def test_truncated_model_output_stays_failure_on_minimal_mcp_wire(monkeypatch):
     assert parsed["stop_reason"] == "length" and parsed["retryable"] is False
 
 
-def test_live_mcp_budget_measures_final_envelope_and_accounting(monkeypatch) -> None:
+def test_live_mcp_budget_measures_final_envelope_and_accounting(monkeypatch, mcp_diagnostics_enabled) -> None:
     events = []
     monkeypatch.setattr(mcp_server, "CLIENT", mcp_server.HubClient(auto_start=False))
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path, timeout=None: {
@@ -125,7 +125,7 @@ def test_live_mcp_budget_measures_final_envelope_and_accounting(monkeypatch) -> 
     requested = 512
 
     result = asyncio.run(mcp_server.mcp.call_tool(
-        "local_ai_status", {"detail": "brief", "max_response_tokens": requested},
+        "local_ai_status", {"detail": "brief", "max_response_tokens": requested, "response_profile": "debug"},
     ))
 
     wire_tokens, parsed, structured = _wire_measure(result)
@@ -146,14 +146,14 @@ def test_live_mcp_budget_measures_final_envelope_and_accounting(monkeypatch) -> 
     )
 
 
-def test_live_mcp_minimum_budget_measures_structured_content(monkeypatch) -> None:
+def test_live_mcp_minimum_budget_measures_structured_content(monkeypatch, mcp_diagnostics_enabled) -> None:
     monkeypatch.setattr(mcp_server, "CLIENT", mcp_server.HubClient(auto_start=False))
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path, timeout=None: {
         "hub_online": True, "scheduler": {}, "observability": {},
     })
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
     result = asyncio.run(mcp_server.mcp.call_tool(
-        "local_ai_status", {"detail": "brief", "max_response_tokens": 128},
+        "local_ai_status", {"detail": "brief", "max_response_tokens": 128, "response_profile": "debug"},
     ))
 
     wire_tokens, parsed, structured = _wire_measure(result)
@@ -163,12 +163,12 @@ def test_live_mcp_minimum_budget_measures_structured_content(monkeypatch) -> Non
     assert parsed["response_budget"]["returned_tokens"] == wire_tokens
 
 
-def test_wire_budget_preserves_error_and_evidence(monkeypatch) -> None:
+def test_wire_budget_preserves_error_and_evidence(monkeypatch, mcp_diagnostics_enabled) -> None:
     monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
     monkeypatch.setattr(mcp_server, "_REUSE_VALUES", mcp_server.OrderedDict())
     result = mcp_server._mcp_budget_payload(
         "local_ai_status",
-        {"max_response_tokens": 128},
+        {"max_response_tokens": 128, "response_profile": "debug"},
         {
             "success": False,
             "status_code": 500,

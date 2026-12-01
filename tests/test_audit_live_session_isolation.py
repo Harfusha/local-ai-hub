@@ -104,7 +104,15 @@ def isolated_hub(tmp_path, monkeypatch):
             pass
         time.sleep(0.01)
 
+    attempt_fences = {}
+
     def post(endpoint, payload):
+        # Behave like a bound client: retain the exact claim receipt and renew
+        # it from successful mutations, without weakening server-side fences.
+        task_id = payload.get("task_id")
+        if (endpoint == "/api/agent-state/tasks" and payload.get("action") == "transition"
+                and task_id in attempt_fences):
+            payload = {**payload, "attempt_fence": attempt_fences[task_id]}
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}{endpoint}",
             data=json.dumps(payload).encode(),
@@ -112,7 +120,10 @@ def isolated_hub(tmp_path, monkeypatch):
         )
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
-                return response.status, json.loads(response.read(256_001))
+                result = json.loads(response.read(256_001))
+                if isinstance(result.get("attempt_fence"), dict):
+                    attempt_fences[task_id] = result["attempt_fence"]
+                return response.status, result
         except urllib.error.HTTPError as error:
             with error:
                 return error.code, json.loads(error.read(256_001))
@@ -134,7 +145,14 @@ def isolated_hub(tmp_path, monkeypatch):
             status, created = post("/api/agent-state/tasks", payload)
             assert status == 200 and created["success"] is True, created
             status, active = post("/api/agent-state/tasks", {
+                "root": str(root), "action": "claim", "task_id": payload["task_id"],
+                "session_id": payload["context"]["session_id"],
+                "client_instance_id": f"isolated-client-{index}",
+            })
+            assert status == 200 and active["success"] is True, active
+            status, active = post("/api/agent-state/tasks", {
                 "root": str(root), "action": "transition", "task_id": payload["task_id"],
+                "session_id": payload["context"]["session_id"],
                 "status": "active", "reason": "isolated test start",
             })
             assert status == 200 and active["success"] is True, active
@@ -157,7 +175,7 @@ def test_invalid_project_task_contract_returns_validation_error(isolated_hub):
     })
 
     assert status == 400
-    assert result["error"] == "Task contract requires at least one acceptance criterion"
+    assert result["error"] == "new tasks require a nonempty verified_execution contract with explicit evidence types"
 
 
 def _assert_unbound(result, own_root, foreign_root):
@@ -243,11 +261,13 @@ def test_fresh_mcp_sessions_after_rejected_task_completion_keep_explicit_scope(i
     asyncio.run(parallel_sessions())
     status, verifying = post("/api/agent-state/tasks", {
         "root": str(roots[0]), "action": "transition", "task_id": "task_isolated_0",
+        "session_id": "isolated-chat-0",
         "status": "verifying", "reason": "isolated fixture work complete",
     })
     assert status == 200 and verifying["success"] is True, verifying
     status, completed = post("/api/agent-state/tasks", {
         "root": str(roots[0]), "action": "transition", "task_id": "task_isolated_0",
+        "session_id": "isolated-chat-0",
         "status": "completed", "reason": "isolated fixture work complete",
     })
     assert status == 400 and completed["success"] is False, completed
@@ -287,3 +307,32 @@ def test_repository_memory_direct_write_is_blocked_for_two_active_chats(isolated
         assert status == 200 and found["success"] is True, found
         assert found["records"] == []
         assert f"repository-{1 - index}-private-value" not in json.dumps(found)
+
+
+def test_repository_memory_find_returns_scoped_records_and_preserves_status(isolated_hub):
+    from local_ai_hub.repo_project_memory import build_project_memory_record
+
+    _app, roots, post, _retrievals = isolated_hub
+    store = RepoKnowledgeStore(roots[0])
+    for index, status in enumerate(("confirmed", "quarantined")):
+        record = build_project_memory_record(store, {
+            "record_id": f"memory-find-{index}", "kind": "fact", "scope": "project",
+            "key": f"memory-needle-{index}", "value": f"record {index}", "status": status,
+            **({"quarantine_reason": "Review required"} if status == "quarantined" else {}),
+        })
+        store.save(record, expected_revision="", owner="fixture",
+                   idempotency_key=f"memory-find-{index}", authorize_write=lambda: True)
+    request = {"action": "find", "scope": "repository", "query": "memory-needle", "limit": 10}
+
+    status, found = post("/api/agent-state/memory", {**request, "root": str(roots[0])})
+    assert status == 200 and found["success"] is True, found
+    assert {record["status"] for record in found["records"]} == {"confirmed", "quarantined"}
+    assert len(found["records"]) == 2
+    assert "record" not in found
+
+    status, selected = post("/api/agent-state/memory", {
+        **request, "root": str(roots[0]), "status": "confirmed",
+    })
+    assert status == 200 and [record["record_id"] for record in selected["records"]] == ["memory-find-0"]
+    status, foreign = post("/api/agent-state/memory", {**request, "root": str(roots[1])})
+    assert status == 200 and foreign["records"] == []

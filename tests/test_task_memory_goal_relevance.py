@@ -6,14 +6,17 @@ from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, Me
 from task_memory_support import repository_memory_id
 
 
-def record(memory, root, text, *, kind=MemoryKind.FACT, task_id=""):
+def record(memory, root, text, *, kind=MemoryKind.FINDING, task_id=""):
     root.mkdir(parents=True, exist_ok=True)
     coordination_id = repository_memory_id(root, memory.state_store)
+    # Durable project facts and rules are read from canonical Git by the context
+    # compiler. This cohort exercises the local SQL relevance/identity filter.
+    global_rule = kind is MemoryKind.CONVENTION
     return memory.record(MemoryRecord.create(
-        kind=kind, scope=AgentScope.TASK if task_id else AgentScope.REPOSITORY,
-        scope_id=task_id or coordination_id, key=text, value=text,
+        kind=kind, scope=AgentScope.GLOBAL if global_rule else AgentScope.TASK if task_id else AgentScope.REPOSITORY,
+        scope_id="" if global_rule else task_id or coordination_id, key=text, value=text,
         status=MemoryStatus.CONFIRMED, source="user",
-        provenance={"root": str(root), "repository_id": coordination_id},
+        provenance={} if global_rule else {"root": str(root), "repository_id": coordination_id},
     ), actor="user")
 
 
@@ -46,7 +49,7 @@ def test_goal_selection_finds_older_relevant_memory_before_recent_limit(tmp_path
     assert len(memory.find_for_context(root=str(root), coordination_id=repository_memory_id(root, memory.state_store))) == 20
 
 
-def test_goal_specific_fact_is_not_displaced_by_general_project_rules(tmp_path):
+def test_goal_specific_finding_is_not_displaced_by_owner_global_rules(tmp_path):
     memory = store(tmp_path)
     root = tmp_path / "repo"
     wanted = record(memory, root, "Renderer cache invalidation uses the theme revision")
@@ -57,7 +60,7 @@ def test_goal_specific_fact_is_not_displaced_by_general_project_rules(tmp_path):
     assert found[0].record_id == wanted.record_id
 
 
-def test_goal_selection_has_no_unrelated_noise_but_preserves_project_rules_and_task_state(tmp_path):
+def test_goal_selection_has_no_unrelated_noise_but_preserves_owner_rules_and_task_state(tmp_path):
     memory = store(tmp_path)
     root = tmp_path / "repo"
     record(memory, root, "Database backups run on Mondays")

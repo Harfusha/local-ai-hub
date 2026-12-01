@@ -76,7 +76,7 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
         "incident_id": direct_incident_id,
         "operation_class": "agent",
         "error_class": "PermissionError",
-        "signature_hash": "direct0123456789",
+        "signature_hash": hashlib.sha256(b"direct shared incident").hexdigest(),
         "resolved": True,
         "verified_fix": "Set umask and enforce safe directory permissions",
     })
@@ -269,8 +269,13 @@ def test_e2e_ups_01_real_clone_shares_business_records_plans_findings_and_tasks(
                  authorize_write=lambda: True)
     task = build_project_task_record(store_a, {
         "task_id": "task-paid-order-reschedule", "status": "planned",
-        "contract": {"goal": "Validate paid order policy", "acceptance_criteria": ["Run paid policy tests"],
-                     "non_goals": [], "constraints": [], "risk_profile": "high"},
+        "contract": GoalContract(
+            goal="Validate paid order policy", acceptance_criteria=("Run paid policy tests",),
+            risk_profile="high",
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "Run paid policy tests": {"evidence_type": "test"},
+            }}},
+        ).to_dict(),
         "checkpoint": {"phase": "planned", "next_action": "inspect billing.py", "blockers": [],
                        "affected_paths": ["billing.py"]},
     })
@@ -626,8 +631,13 @@ def test_e2e_ups_13_offline_clones_publish_and_later_detect_competing_attempts(t
     store_a = RepoKnowledgeStore(repo_a)
     parent = build_project_task_record(store_a, {
         "task_id": "task-parent", "status": "planned",
-        "contract": {"goal": "Check paid order policy", "acceptance_criteria": ["Preserve paid orders"],
-                     "non_goals": [], "constraints": [], "risk_profile": "high"},
+        "contract": GoalContract(
+            goal="Check paid order policy", acceptance_criteria=("Preserve paid orders",),
+            risk_profile="high",
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "Preserve paid orders": {"evidence_type": "source_review"},
+            }}},
+        ).to_dict(),
         "checkpoint": {"phase": "planned", "next_action": "inspect policy", "blockers": [],
                        "affected_paths": ["billing.py"]},
     })
@@ -635,7 +645,7 @@ def test_e2e_ups_13_offline_clones_publish_and_later_detect_competing_attempts(t
                  authorize_write=lambda: True)
     handoff = attach_source_dependencies(store_a, build_task_handoff(store_a, {
         "task_id": "task-parent", "repo_root": str(repo_a), "status": "blocked",
-        "contract": parent["payload"]["contract"],
+        "contract": GoalContract.from_dict(parent["payload"]["contract"]).to_dict(),
         "checkpoint": {"affected_paths": ["billing.py"]},
     }))
     store_a.save(handoff, expected_revision="", owner="origin", idempotency_key="ups13-handoff",

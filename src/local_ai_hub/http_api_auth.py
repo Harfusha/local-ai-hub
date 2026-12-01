@@ -20,7 +20,6 @@ _RETIRED_HTTP_FIELDS = {
     "/api/benchmark/run": {"task", "max_tokens"},
     "/api/refactor_impact": {"path"},
     "/api/resolve_imports": {"symbol"},
-    "/api/git/synthesize_commit": {"message"},
     "/api/code/ast_rename": {"path", "symbol", "replacement"},
     "/api/code/generate_mocks": {"path"},
     "/api/repo/affected_tests": {"changed_paths", "path"},

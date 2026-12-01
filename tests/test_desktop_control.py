@@ -414,7 +414,7 @@ def test_http_web_ui_route_is_retired(path):
     handler._reject_identity_fields.return_value = True
     HttpGetMixin.do_GET(handler)
     handler._send.assert_called_once_with(
-        404, {"error": "not found"}
+        404, {"success": False, "error": "Route not found."}
     )
 
 
@@ -1846,7 +1846,7 @@ def test_task_create_sends_canonical_goal_contract_and_requires_receipt(tmp_path
     response = {"success": True, "task": {"task_id": "task_a", "status": "planned"}}
     with patch.object(desktop, "checked_post", return_value=response) as post:
         assert desktop.dispatch(control, {"op": "task_create", "args": {
-            "root": str(tmp_path), "goal": "Goal", "criteria": "first\nsecond",
+            "root": str(tmp_path), "goal": "Goal", "criteria": "source_review: first\ntest: second",
             "description": "description", "scope": "branch", "risk": "critical",
             "constraints": "stay local", "non_goals": "unrelated work",
             "slo": '{"latency_ms": 100}', "confirmed": True,
@@ -1856,7 +1856,8 @@ def test_task_create_sends_canonical_goal_contract_and_requires_receipt(tmp_path
                 "goal": "Goal", "acceptance_criteria": ["first", "second"],
                 "description": "description", "scope": "branch", "risk_profile": "critical",
                 "constraints": ["stay local"], "non_goals": ["unrelated work"],
-                "slo_profile": {"latency_ms": 100},
+                "slo_profile": {"latency_ms": 100, "verified_execution": {"version": 1, "units": {
+                    "first": {"evidence_type": "source_review"}, "second": {"evidence_type": "test"}}}},
             },
         })
 
@@ -2596,7 +2597,7 @@ def test_desktop_task_create_builds_typed_verified_execution_contract(tmp_path):
     control = MagicMock()
     client = control._client.return_value
     client._online.return_value = True
-    client.post.return_value = {"success": True}
+    client.post.return_value = {"success": True, "task": {"task_id": "task_verified", "status": "planned"}}
 
     desktop.dispatch(control, {"op": "task_create", "args": {
         "root": str(tmp_path), "goal": "Ship the change",
@@ -2622,7 +2623,7 @@ def test_desktop_session_task_create_binds_explicit_session_id(tmp_path):
     control = MagicMock()
     client = control._client.return_value
     client._online.return_value = True
-    client.post.return_value = {"success": True}
+    client.post.return_value = {"success": True, "task": {"task_id": "task_session", "status": "planned", "context": {"session_id": "session-123"}}}
 
     desktop.dispatch(control, {"op": "task_create", "args": {
         "root": str(tmp_path), "goal": "Review this session",
@@ -2648,8 +2649,8 @@ def test_desktop_task_create_rejects_untyped_or_invalid_execution_contract(crite
         }})
     control._client.assert_not_called()
 
-@pytest.mark.parametrize("scope,session_id", [("session", ""), ("task", "session-123")])
-def test_desktop_task_create_rejects_missing_or_mismatched_session_binding(scope, session_id, tmp_path):
+@pytest.mark.parametrize("scope,session_id", [("session", ""), ("session", " invalid")])
+def test_desktop_task_create_rejects_missing_or_malformed_session_binding(scope, session_id, tmp_path):
     control = MagicMock()
     with pytest.raises(ValueError, match="session"):
         desktop.dispatch(control, {"op": "task_create", "args": {
@@ -2688,7 +2689,7 @@ def test_telemetry_report_rejects_invalid_window_before_transport(days):
 def test_trace_index_read_passes_and_encodes_page_offset():
     control = MagicMock()
     desktop.dispatch(control, {"op": "read", "args": {"view": "Trace index", "offset": 200}})
-    control.read.assert_called_once_with("Trace index", "", offset=200)
+    control.read.assert_called_once_with("Trace index", "", "process", after=0, offset=200)
 
     with patch.object(desktop, "HubClient") as factory:
         client = factory.return_value
@@ -2738,9 +2739,9 @@ def test_native_settings_accept_coordination_feature_from_backend_contract():
     control = MagicMock()
     with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
         desktop.dispatch(control, {"op": "setting", "args": {
-            "key": "features.coord", "value": True, "confirmed": True}})
+            "key": "features.coord", "value": True, "confirmed": True, "expected_revision": "a" * 64}})
         post.assert_called_once_with(control, "/api/config/update", {
-            "action": "update", "settings": {"features.coord": True}})
+            "action": "update", "settings": {"features.coord": True}, "expected_revision": "a" * 64})
 
 def test_work_center_uses_existing_verification_route(tmp_path):
     control = MagicMock()

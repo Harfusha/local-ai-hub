@@ -57,6 +57,30 @@ dependencies cannot silently turn the release check into an all-skipped success.
 Tests use small tensors, synthetic models, and generated in-memory images; no
 weights or GPU are needed.
 
+The strict CI selector collection check runs in this same dependency-complete
+job. Run `python tools/validate_ci_selectors.py` after installing the extra;
+`--no-collect` checks paths without importing optional test modules. Missing
+node IDs and empty `-k` filters remain errors in strict mode.
+
+## Offline provider and distribution checks
+
+`python tools/check_provider_assets.py` checks all seven portable provider
+bundles, their release versions, and the managed install/update prompt blocks
+against the source generators. It performs no installation or host configuration.
+Regenerate intentional changes with:
+
+```bash
+python tools/setup.py --config config.toml.example --generate-only --skip-agent-config --skip-companion-skills
+python tools/check_provider_assets.py
+```
+
+After building the wheel and source archive, run
+`python tools/check_package_artifacts.py dist`. It verifies their actual runtime,
+provider and desktop input bytes, including embedded fonts and their licenses,
+and rejects retired frontend payloads. CI and release publication both require
+this check before the installed-wheel MCP smoke. That smoke disables model,
+preprocessing and external code-intelligence startup explicitly.
+
 ## Performance probes
 
 Use the bounded probe for representative workloads. It reports wall-clock min/mean/P50/P95/P99/max and suppresses target stdout/stderr:

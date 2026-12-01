@@ -12,7 +12,10 @@ from typing import Any
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
-REPO_PHASES = ("", "plan", "edit", "review", "test", "handoff")
+from .context_phases import CONTEXT_PHASES
+
+REPO_PHASES = ("", *CONTEXT_PHASES)
+SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
@@ -77,6 +80,37 @@ def normalize_transport_error(status_code: int, payload: Any) -> dict[str, Any]:
 
 def contract_error(message: str, *, status_code: int = 400) -> dict[str, Any]:
     return normalize_transport_error(status_code, {"error": message[:500]})
+
+
+def split_changes_argument_error(arguments: dict[str, Any]) -> str | None:
+    mode = arguments.get("mode", "summary")
+    if not isinstance(mode, str) or mode not in SPLIT_CHANGE_MODES:
+        return f"mode must be one of {', '.join(SPLIT_CHANGE_MODES)} for action='split_changes'"
+    limit = arguments.get("limit", 8)
+    offset = arguments.get("offset", 0)
+    if type(limit) is not int or not 1 <= limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
+        return "split_changes limit must be 1 through 8 and offset 0 through 100000"
+    if mode == "delta":
+        if not isinstance(arguments.get("expected_revision"), str):
+            return "delta requires expected_revision from a prior summary"
+        if not isinstance(arguments.get("current_observed_change_set_id"), str):
+            return "delta requires current_observed_change_set_id from a completed summary"
+    if arguments.get("continuation_revision") is not None and mode != "delta":
+        return "continuation_revision requires delta mode"
+    current_id = arguments.get("current_observed_change_set_id")
+    if current_id is not None and (
+        mode != "delta" or not isinstance(current_id, str) or len(current_id) != 64
+        or any(char not in "0123456789abcdef" for char in current_id)
+    ):
+        return "current_observed_change_set_id requires a 64-character delta observation ID"
+    token = arguments.get("continuation_token")
+    if token is not None and (not isinstance(token, str) or not 32 <= len(token) <= 128):
+        return "continuation_token must be between 32 and 128 characters for action='split_changes'"
+    if token is not None and (
+        mode != "summary" or bool(arguments.get("changed_paths"))
+    ):
+        return "continuation_token requires an unscoped summary request"
+    return None
 
 
 def repo_pipeline_step_schema(repo_properties: dict[str, Any], repo_actions: Any) -> dict[str, Any]:
@@ -255,7 +289,7 @@ _REPO_ACTIONS = (
     "profile", "search", "map", "code_index", "deterministic", "context", "route", "delegate",
     "solve", "review_diff", "impact", "refactor_impact", "resolve_imports", "generate_tests",
     "validate_patch", "audit_dependencies", "ast_outline", "test_matrix", "security_audit",
-    "git_status", "repo_state", "synthesize_commit", "verify", "affected_tests", "topology",
+    "git_status", "repo_state", "verify", "affected_tests", "topology",
     "ast_refactor", "generate_mocks", "split_changes", "synthesize_rules", "code_invariants",
     "generate_dataset", "profile_digest", "callers", "callees", "implementations", "declaration", "dead_code", "secret_scan", "schema_inspect",
     "explain_query", "env_compat", "circular_dependencies", "generate_types", "complexity", "api_spec",
@@ -425,11 +459,14 @@ _ACTION_SCOPED_FIELDS = {
         "parent_root": frozenset({"preprocess"}),
         "path_hints": frozenset({"search", "context"}),
         "search_mode": frozenset({"search"}),
-        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query"}),
-        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search"}),
+        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query", "split_changes"}),
+        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes"}),
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
-        "expected_revision": frozenset({"structural_search"}),
+        "expected_revision": frozenset({"structural_search", "split_changes"}),
+        "current_observed_change_set_id": frozenset({"split_changes"}),
+        "continuation_revision": frozenset({"split_changes"}),
+        "continuation_token": frozenset({"split_changes"}),
         "directory_hints": frozenset({"context"}),
         "exclude_paths": frozenset({"context"}),
         "force_include_paths": frozenset({"context"}),
@@ -440,19 +477,19 @@ _ACTION_SCOPED_FIELDS = {
         "depth": frozenset({"call_graph"}),
         "rev1": frozenset({"git_diff"}),
         "rev2": frozenset({"git_diff"}),
-        "base": frozenset({"git_diff", "context", "solve"}),
-        "head": frozenset({"git_diff"}),
+        "base": frozenset({"git_diff", "context", "solve", "split_changes"}),
+        "head": frozenset({"git_diff", "split_changes"}),
         "start_line": frozenset({"source"}),
         "end_line": frozenset({"source"}),
         "line_start": frozenset({"source"}),
         "line_end": frozenset({"source"}),
         "max_chars": frozenset({"source"}),
         "language": frozenset({"circular_dependencies", "resolve_imports"}),
-        "changed_paths": frozenset({"context"}),
+        "changed_paths": frozenset({"context", "split_changes"}),
     },
     "local_ai_coord": {
         "contract": frozenset({"task_create", "task_update"}),
-        "expected_revision": frozenset({"task_checkpoint", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_reconcile_steering"}),
+        "expected_revision": frozenset({"task_checkpoint", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_bind_task", "plan_reconcile_steering"}),
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -461,7 +498,9 @@ _ACTION_SCOPED_FIELDS = {
         "stream_id": frozenset({"task_sync"}),
         "events": frozenset({"task_sync"}),
         "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "memory_find"}),
-        "offset": frozenset({"task_list"}),
+        "offset": frozenset({"task_list", "plan_list"}),
+        "task_offset": frozenset({"plan_validate"}),
+        "task_limit": frozenset({"plan_validate"}),
         "after_seq": frozenset({"task_sync", "pubsub_poll"}),
         "receipt": frozenset({"verify_receipt"}),
         "operator_waiver": frozenset({"task_complete"}),
@@ -554,7 +593,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "generate_types": ("path",),
             "declaration": ("query",),
             "ast_refactor": ("old_symbol", "new_symbol"),
-            "synthesize_commit": ("task_id",),
             "context": ("query",),
             "knowledge_query": ("root", "query"),
             "solve": ("task",),
@@ -609,7 +647,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "generate_tests": ("root", "query", "path"),
             "validate_patch": ("root", "query"),
             "generate_mocks": ("root", "query", "path"),
-            "synthesize_commit": ("root", "query", "task_id"),
             "cross_project_symbols": ("root", "query"),
             "cross_project_impact": ("root", "query"),
             "generate_dataset": ("root", "query", "max_tokens", "relation"),
@@ -628,7 +665,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "git_log": ("root", "query", "max_commits", "author", "since", "until", "path", "limit"),
             "mutation_test": ("root", "path", "diff"),
             "type_stubs": ("root", "path"),
-            "split_changes": ("root", "path"),
+            "split_changes": ("root", "mode", "limit", "offset", "base", "head", "task_id", "expected_revision", "current_observed_change_set_id", "continuation_revision", "continuation_token", "changed_paths"),
             "generate_tests_for_diff": ("root", "diff", "path"),
             "cross_repo_contract": ("root", "path"),
             "circular_dependencies": ("root", "language"),
@@ -680,6 +717,12 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "file_offset": {"type": ["integer", "null"], "minimum": 0, "maximum": 100_000, "default": None},
             "expected_revision": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
                                   "pattern": "^[0-9a-f]{64}$", "default": None},
+            "current_observed_change_set_id": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
+                                                "pattern": "^[0-9a-f]{64}$", "default": None},
+            "continuation_revision": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
+                                       "pattern": "^[0-9a-f]{64}$", "default": None},
+            "continuation_token": {"type": ["string", "null"], "minLength": 32, "maxLength": 128,
+                                   "default": None},
             "include_diagnostics": {"type": "boolean", "default": False},
             **{name: {"type": "string", "default": ""} for name in (
                 "clone_id", "worktree_id", "branch", "repository_id", "session_id", "repository_revision",
@@ -724,7 +767,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "approval": {"type": ["boolean", "string"], "default": ""},
             "override_reason": {"type": "string", "default": ""},
             "staged": {"type": "boolean", "default": False},
-            "mode": {"type": "string", "default": "adaptive"},
+            "mode": {"type": "string", "enum": ["adaptive", "fast", *SPLIT_CHANGE_MODES]},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
             "profile": {"type": "string", "default": ""},
@@ -913,7 +956,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         projection="coordination result", default_effect="coordination_state", read_only=(
             "gpu_reservation_status",
             "leases", "client_status", "task_get", "task_list", "memory_get", "memory_find",
-            "blackboard_get", "blackboard_list", "swarm_status", "swarm_list", "pubsub_poll", "verify_export",
+            "blackboard_get", "blackboard_list", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
             "wait_for_event", "semaphore_status", "session_briefing",
             "plan_list", "plan_get", "plan_validate", "plan_board_view",
         ),
@@ -984,13 +1027,13 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_list": ("root", "query", "status", "owner", "limit", "offset", "include_stale"),
             "record_native_receipt": ("root", "task_id", "criterion", "command_id"),
             "plan_init": ("root",),
-            "plan_list": ("root", "query", "lifecycle", "limit"),
+            "plan_list": ("root", "query", "lifecycle", "limit", "offset"),
             "plan_get": ("root", "plan_id"),
             "plan_create": ("root", "plan_id", "title", "description", "lifecycle", "default_target_ref", "spec_refs", "tasks", "accountable_role", "owner", "idempotency_key"),
             "plan_update": ("root", "plan_id", "expected_revision", "title", "description", "lifecycle", "default_target_ref", "spec_refs", "accountable_role", "owner", "idempotency_key"),
             "plan_task_edit": ("root", "plan_id", "expected_revision", "task_id", "task_data", "idempotency_key", "owner"),
             "plan_task_delete": ("root", "plan_id", "expected_revision", "task_id", "idempotency_key", "owner"),
-            "plan_validate": ("root", "plan_id"),
+            "plan_validate": ("root", "plan_id", "include", "task_offset", "task_limit"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
@@ -1097,7 +1140,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         action_effects={name: "coordination_state" for name in _COORD_ACTIONS if name not in {
             "leases", "task_get", "task_list", "memory_get", "memory_find",
-            "blackboard_get", "blackboard_list", "swarm_status", "swarm_list", "pubsub_poll", "verify_export",
+            "blackboard_get", "blackboard_list", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
             "wait_for_event", "semaphore_status", "session_briefing",
             "plan_list", "plan_get", "plan_validate", "plan_board_view",
         }},
@@ -1136,6 +1179,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "default_target_ref": {"type": ["string", "null"]},
             "spec_refs": {"type": "array", "items": {"type": "object"}},
             "task_data": {"type": "object"},
+            "task_offset": {"type": "integer", "minimum": 0, "default": 0},
+            "task_limit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64},
             "tasks": {"type": ["object", "null"]},
             "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": None},
             "output_summary": {"type": "string", "default": ""},
@@ -1211,7 +1256,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "contract": {"type": "object"},
             "checkpoint": {
                 "type": "object",
-                "description": "TaskCheckpoint. When server memory items or warnings exist, every checkpoint must include state_data.memory_audit; completion checks the same audit.",
+                "description": "TaskCheckpoint. Intermediate checkpoints may omit memory_audit. Supplied state_data.memory_audit declarations are validated against the current snapshot; task completion requires an audit when server memory items or warnings exist.",
                 "properties": {"state_data": {
                     "type": "object",
                     "properties": {"memory_audit": {
@@ -1476,6 +1521,8 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         }
     if tool == "local_ai_coord" and action == "task_list":
         schema["properties"]["limit"]["default"] = 20
+    if tool == "local_ai_coord" and action == "plan_list":
+        schema["properties"]["limit"]["default"] = 50
     if tool == "local_ai_repo" and action == "knowledge_query":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
@@ -1484,6 +1531,14 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
     if tool == "local_ai_repo" and action == "reachability_dead_code":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+        }
+    if tool == "local_ai_repo" and action == "context":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": ["adaptive", "fast"], "default": "adaptive",
+        }
+    if tool == "local_ai_repo" and action == "split_changes":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": list(SPLIT_CHANGE_MODES), "default": "summary",
         }
     action_contract = contract["actions"][action]
     required = [
@@ -2289,6 +2344,17 @@ def _cached_operation_parameters_schema(
                 },
             },
         })
+    if tool == "local_ai_repo":
+        parameters.setdefault("allOf", []).extend((
+            {
+                "if": {"properties": {selector_field: {"const": "context"}}, "required": [selector_field]},
+                "then": {"properties": {"mode": {"enum": ["adaptive", "fast"], "default": "adaptive"}}},
+            },
+            {
+                "if": {"properties": {selector_field: {"const": "split_changes"}}, "required": [selector_field]},
+                "then": {"properties": {"mode": {"enum": list(SPLIT_CHANGE_MODES), "default": "summary"}}},
+            },
+        ))
     if tool == "local_ai_artifact":
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2618,6 +2684,10 @@ def validate_operation_arguments(
             return "knowledge_query requires nonempty query of at most 2000 characters"
         if type(limit) is not int or not 1 <= limit <= 8:
             return "knowledge_query limit must be between 1 and 8"
+    if tool == "local_ai_repo" and action == "split_changes":
+        error = split_changes_argument_error(arguments)
+        if error:
+            return error
     if tool == "local_ai_repo" and action == "structural_search":
         revision = arguments.get("expected_revision")
         if revision is not None and (

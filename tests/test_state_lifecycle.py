@@ -114,18 +114,19 @@ def test_bootstrap_supervisor_files_allowed(tmp_path: Path):
     assert (state_dir / STATE_VERSION_FILE).is_file()
 
 
-def _initialize_state_version_in_process(state_dir: str, barrier, results) -> None:
+def _initialize_state_version_in_process(state_dir: str, version: int, barrier, results) -> None:
     barrier.wait(timeout=10)
-    results.put(ensure_state_version(state_dir, target_version=6)["status"])
+    results.put(ensure_state_version(state_dir, target_version=version)["status"])
 
 
-def test_concurrent_first_start_initializes_state_once(tmp_path: Path):
+@pytest.mark.parametrize("version", [6, CURRENT_STATE_VERSION])
+def test_concurrent_first_start_initializes_state_once(tmp_path: Path, version: int):
     state_dir = tmp_path / "concurrent_state"
     context = multiprocessing.get_context("spawn")
     barrier = context.Barrier(2)
     results = context.Queue()
     processes = [
-        context.Process(target=_initialize_state_version_in_process, args=(str(state_dir), barrier, results))
+        context.Process(target=_initialize_state_version_in_process, args=(str(state_dir), version, barrier, results))
         for _ in range(2)
     ]
     for process in processes:
@@ -135,11 +136,29 @@ def test_concurrent_first_start_initializes_state_once(tmp_path: Path):
     try:
         assert all(process.exitcode == 0 for process in processes)
         assert sorted(results.get(timeout=2) for _ in processes) == ["current", "initialized"]
-        assert read_state_version(state_dir) == 6
+        assert read_state_version(state_dir) == version
+        if version == CURRENT_STATE_VERSION:
+            from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
+
+            assert verify_schema(state_dir / DATABASE_NAME)
     finally:
         for process in processes:
             if process.is_alive():
                 process.terminate()
             process.join(timeout=2)
         results.close()
+
+
+def test_fresh_initialization_failure_does_not_publish_current_marker(tmp_path: Path, monkeypatch):
+    from local_ai_hub import change_snapshot_sessions
+
+    state = tmp_path / "state"
+
+    def fail_provisioning(_database):
+        raise OSError("injected disk write failure")
+
+    monkeypatch.setattr(change_snapshot_sessions, "create_schema", fail_provisioning)
+    with pytest.raises(OSError, match="injected disk write failure"):
+        ensure_state_version(state)
+    assert read_state_version(state) is None
 

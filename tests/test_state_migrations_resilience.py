@@ -226,7 +226,7 @@ def test_migrate_release_state_creates_backup_on_existing_state(tmp_path: Path):
     state = tmp_path / "state"
     _state_with_v6_agent_schema(state)
 
-    result = migrate_release_state(state)
+    result = migrate_release_state(state, config={})
 
     assert result["status"] == "migrated"
     assert len(result["backups"]) == 1
@@ -239,7 +239,7 @@ def test_migrate_release_state_always_backs_up_existing_state(tmp_path: Path):
     state = tmp_path / "state"
     _state_with_v6_agent_schema(state)
 
-    result = migrate_release_state(state)
+    result = migrate_release_state(state, config={})
 
     assert result["status"] == "migrated"
     assert len(result["backups"]) == 1

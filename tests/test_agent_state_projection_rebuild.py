@@ -819,7 +819,7 @@ def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkey
     subprocess.run(["git", "-C", str(repo), "add", "unrelated.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "advance snapshot"], check=True)
 
-    from local_ai_hub import http_api_identity
+    from local_ai_hub import http_api_identity, http_server
     from local_ai_hub.project_identity import repository_snapshot_id
 
     local_task = store.get(task.task_id)
@@ -828,7 +828,7 @@ def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkey
     assert local_scope["repo_root"] == str(repo)
     assert local_scope["snapshot_id"] != repository_snapshot_id(repo)
 
-    monkeypatch.setattr(http_api_identity.services_module, "APP", SimpleNamespace(
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         agent_tasks=store, _strict_root_path=lambda value: str(Path(value).resolve()),
     ))
     assert str(http_api_identity.services_module._strict_root_path(str(repo))) == local_scope["repo_root"]

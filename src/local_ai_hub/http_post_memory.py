@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from .repo_plan.schema_validation import RepoPlanValidationError
@@ -8,12 +9,13 @@ from .repo_plan.schema_validation import RepoPlanValidationError
 
 def _canonical_project_memory(
     root: str, *, record_id: str = "", key: str = "", query: str = "", limit: int = 100,
-    scope: str = "", scope_id: str = "",
+    scope: str = "", scope_id: str = "", status: str = "",
 ) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_memory import list_project_memory, load_project_memory
 
     store = RepoKnowledgeStore(root)
+    epoch = store.read_epoch()
     manifest, _ = store.manifest()
     if record_id:
         try:
@@ -38,13 +40,17 @@ def _canonical_project_memory(
             continue
         if query and query.casefold() not in f"{payload.get('key', '')} {rendered}".casefold():
             continue
-        status = "quarantined" if payload.get("quarantine_reason") else "active"
+        record_status = payload.get("status") or ("quarantined" if payload.get("quarantine_reason") else "active")
+        if status and status != record_status:
+            continue
+        if payload.get("expires_at") is not None and payload["expires_at"] <= time.time():
+            continue
         item = store.get("memory", str(record.get("id", "")))
         matches.append({
             "record_id": record.get("id"), "kind": payload.get("kind", "fact"),
             "scope": record_scope, "scope_id": record_scope_id,
             "key": payload.get("key", ""), "value": value,
-            "status": status, "confidence": payload.get("confidence", 1.0),
+            "status": record_status, "confidence": payload.get("confidence", 1.0),
             "source": payload.get("source", ""), "sensitivity": payload.get("sensitivity", "internal"),
             "provenance": record.get("provenance", {}),
             "evidence_ids": [ref.get("path", "") for ref in record.get("evidence", []) if isinstance(ref, dict)],
@@ -53,6 +59,7 @@ def _canonical_project_memory(
         })
         if len(matches) >= max(1, min(100, limit)):
             break
+    store.require_read_epoch(epoch)
     return matches
 
 
@@ -475,31 +482,31 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 records = _canonical_project_memory(
                     str(root_val), key=key_val or "", query=query_val or "", limit=limit_val,
                     scope=scope_val.value, scope_id=str(scope_id_val or ""),
+                    status=status_val.value if status_val is not None else "",
                 )
             except (OSError, ValueError, RepoPlanValidationError) as exc:
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-            if not records:
-                if scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH):
-                    task_scope_id = scope_id_val if scope_val is services_module.AgentScope.TASK else task_id_val
-                    rec = services_module.APP.agent_memory.get(
-                        str(payload.get("record_id", "")),
-                        scope=scope_val,
-                        scope_id=str(scope_id_val) if scope_id_val is not None else None,
-                        root=str(root_val),
-                        repository_id=str(repository_id_val) if repository_id_val else None,
-                        task_id=str(task_scope_id) if task_scope_id else None,
-                        clone_id=str(clone_id_val) if clone_id_val else None,
-                        worktree_id=str(worktree_id_val) if worktree_id_val else None,
-                        branch=str(branch_val) if branch_val else None,
-                    )
-                    if rec and rec.kind not in (
-                        services_module.MemoryKind.FACT, services_module.MemoryKind.DECISION,
-                        services_module.MemoryKind.CONVENTION, services_module.MemoryKind.GOTCHA,
-                        services_module.MemoryKind.PLAYBOOK,
-                    ):
-                        self._send(200, {"success": True, "record": rec.to_dict()}); return
-                self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
-            self._send(200, {"success": True, "record": records[0]}); return
+            if scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH):
+                local_records = services_module.APP.agent_memory.find(
+                    scope=scope_val, scope_id=str(scope_id_val or ""), root=str(root_val),
+                    repository_id=str(repository_id_val or ""),
+                    task_id=str(scope_id_val) if scope_val is services_module.AgentScope.TASK else task_id_val,
+                    session_id=session_id_val, clone_id=clone_id_val,
+                    worktree_id=worktree_id_val,
+                    branch=str(scope_id_val) if scope_val is services_module.AgentScope.BRANCH else branch_val,
+                    key=key_val, query=query_val, status=status_val, limit=limit_val,
+                )
+                durable_kinds = (
+                    services_module.MemoryKind.FACT, services_module.MemoryKind.DECISION,
+                    services_module.MemoryKind.CONVENTION, services_module.MemoryKind.GOTCHA,
+                    services_module.MemoryKind.PLAYBOOK,
+                )
+                canonical_ids = {record["record_id"] for record in records}
+                records.extend(
+                    record.to_dict() for record in local_records
+                    if record.kind not in durable_kinds and record.record_id not in canonical_ids
+                )
+            self._send(200, {"success": True, "records": records[:limit_val]}); return
         if scope_val is services_module.AgentScope.TASK:
             task_id_val = scope_id_val
         elif scope_val is services_module.AgentScope.SESSION:

@@ -30,26 +30,26 @@ MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_VISION_IMAGE_DIMENSION = 8192
 MAX_VISION_IMAGE_PIXELS = 16_000_000
 VIEWS = {
-    "Overview": "/api/live/status?light=1&scope=1h",
-    "Requests": "/api/live/status?light=1&scope=1h",
-    "Active requests": "/api/live/status?light=1&scope=1h",
-    "Scheduler queue": "/api/live/status?light=1&scope=1h",
-    "Scheduler running": "/api/live/status?light=1&scope=1h",
-    "Recovery journal": "/api/live/status?light=1&scope=1h",
-    "Async jobs": "/api/live/status?light=1&scope=1h",
-    "Work orders": "/api/live/status?light=1&scope=1h",
-    "Laya": "/api/live/status?light=1&scope=1h",
-    "Commands": "/api/live/status?light=1&scope=1h",
+    "Overview": "/api/live/status?light=1&scope=process",
+    "Requests": "/api/live/status?light=1&scope=process",
+    "Active requests": "/api/live/status?light=1&scope=process",
+    "Scheduler queue": "/api/live/status?light=1&scope=process",
+    "Scheduler running": "/api/live/status?light=1&scope=process",
+    "Recovery journal": "/api/live/status?light=1&scope=process",
+    "Async jobs": "/api/live/status?light=1&scope=process",
+    "Work orders": "/api/live/status?light=1&scope=process",
+    "Laya": "/api/live/status?light=1&scope=process",
+    "Commands": "/api/live/status?scope=process",
     "Process sessions": "/api/metrics?scope=process",
-    "Recent errors": "/api/live/status?light=1&scope=1h",
-    "Models & search": "/api/live/status?light=1&scope=1h",
-    "Model statistics": "/api/live/status?light=1&scope=1h",
-    "Execution profiles": "/api/live/status?light=1&scope=1h",
-    "Cache layers": "/api/live/status?light=1&scope=1h",
-    "Agent statistics": "/api/live/status?light=1&scope=1h",
-    "Execution routes": "/api/live/status?light=1&scope=1h",
-    "Laya capture": "/api/live/status?light=1&scope=1h",
-    "Runtime health": "/api/live/status?light=1&scope=1h",
+    "Recent errors": "/api/live/status?light=1&scope=process",
+    "Models & search": "/api/live/status?light=1&scope=process",
+    "Model statistics": "/api/live/status?light=1&scope=process",
+    "Execution profiles": "/api/live/status?light=1&scope=process",
+    "Cache layers": "/api/live/status?light=1&scope=process",
+    "Agent statistics": "/api/live/status?light=1&scope=process",
+    "Execution routes": "/api/live/status?light=1&scope=process",
+    "Laya capture": "/api/live/status?light=1&scope=process",
+    "Runtime health": "/api/live/status?light=1&scope=process",
     "Settings": "/api/config",
     "Trace index": "/api/debug-traces?limit=100",
     "Projects": "/api/live/status",
@@ -181,11 +181,7 @@ class HubControl:
                     raise ValueError("Invalid Search workspaces page")
                 path += "?" + urlencode({"limit": limit, "offset": offset})
             else:
-                raise ValueError("Paging is only supported for Search workspaces and Trace index")
-        elif view == "Trace index" and offset is not None:
-            if type(offset) is not int or not 0 <= offset < (1 << 63):
-                raise ValueError("Trace index offset is invalid")
-            path += "&offset=" + str(offset)
+                raise ValueError("Paging limit or offset is only supported for Search workspaces and Trace index")
         if period not in {"process", "window"}:
             raise ValueError("Invalid metrics period")
         if view == "Activity":
@@ -197,6 +193,8 @@ class HubControl:
             # the global operator inventory, including before a root is chosen.
             # Let the server choose its permitted detail level instead of
             # forcing diagnostics or discarding available indexing details.
+            path = "/api/live/status?" + urlencode({"scope": period})
+        elif view == "Commands":
             path = "/api/live/status?" + urlencode({"scope": period})
         elif path.startswith("/api/live/status?"):
             path = "/api/live/status?" + urlencode({"light": 1, "scope": period})

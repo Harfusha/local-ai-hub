@@ -851,7 +851,9 @@ class MemoryStore:
             self._auto_link_record(saved_record, actor=actor)
         return saved_record
 
-    def _publish_canonical_scoped_memory(self, record: MemoryRecord) -> str | None:
+    def _publish_canonical_scoped_memory(
+        self, record: MemoryRecord, *, allow_status_update: bool = False,
+    ) -> str | None:
         """Publish durable task/branch facts to Git before updating the local projection."""
         if record.scope not in (AgentScope.TASK, AgentScope.BRANCH) or record.status not in (
             MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED, MemoryStatus.QUARANTINED,
@@ -951,6 +953,20 @@ class MemoryStore:
             ):
                 raise ValueError("canonical memory record already exists with different content")
             if current == canonical:
+                return manifest["project_id"]
+            if not allow_status_update:
+                # Retrying record creation may refresh local timestamps, but
+                # must never undo a later quarantine, expiry or review decision.
+                stable_payload = {
+                    key: value for key, value in current["payload"].items()
+                    if key not in {"created_at", "updated_at"}
+                }
+                requested_payload = {
+                    key: value for key, value in canonical["payload"].items()
+                    if key not in {"created_at", "updated_at"}
+                }
+                if stable_payload != requested_payload:
+                    raise ValueError("canonical memory record already exists with different content")
                 return manifest["project_id"]
             repo.save(
                 canonical,
@@ -1225,11 +1241,13 @@ class MemoryStore:
         )
         if not current:
             raise KeyError(f"Memory record {record_id} not found")
+        if "_agent_project_scope" in current.provenance and target_scope is not current.scope:
+            raise ValueError("project memory must retain its canonical task or branch scope")
         if target_scope is AgentScope.REPOSITORY:
             raise ValueError("repository memory must be published through canonical Git knowledge")
 
         promoted = current.with_scope(target_scope, MemoryStatus.CONFIRMED)
-        project_id = self._publish_canonical_scoped_memory(promoted)
+        project_id = self._publish_canonical_scoped_memory(promoted, allow_status_update=True)
         if project_id:
             provenance = dict(promoted.provenance)
             provenance["_agent_project_scope"] = {
@@ -1279,11 +1297,11 @@ class MemoryStore:
             raise KeyError(f"Memory record {record_id} not found")
         if not self.state_store.enabled or not self.state_store.db_path.exists():
             quarantined = authorised.with_status(MemoryStatus.QUARANTINED, reason=reason)
-            self._publish_canonical_scoped_memory(quarantined)
+            self._publish_canonical_scoped_memory(quarantined, allow_status_update=True)
             return quarantined
         self._init_table()
         quarantined = authorised.with_status(MemoryStatus.QUARANTINED, reason=reason)
-        self._publish_canonical_scoped_memory(quarantined)
+        self._publish_canonical_scoped_memory(quarantined, allow_status_update=True)
 
         def _do_quarantine() -> tuple[MemoryRecord, AgentEvent | None]:
             con = connect_sqlite(self.state_store.db_path, isolation_level=None)
@@ -1637,8 +1655,6 @@ class MemoryStore:
         branch: str | None = None,
     ) -> MemoryRecord | None:
         requested_scope = AgentScope.parse(scope).value if scope is not None else ""
-        if not self.state_store.enabled:
-            return None
         if record_id and root and (
             task_id or branch or scope in (AgentScope.REPOSITORY, AgentScope.TASK, AgentScope.BRANCH)
         ):
@@ -1652,6 +1668,10 @@ class MemoryStore:
             )
             if records:
                 return records[0]
+        # Git remains the authority for project knowledge when the optional
+        # local runtime projection is disabled.
+        if not self.state_store.enabled:
+            return None
         if not self.state_store.db_path.exists():
             if not (root or repository_id or task_id or branch or scope in (AgentScope.REPOSITORY, AgentScope.TASK, AgentScope.BRANCH)):
                 return None
@@ -1775,6 +1795,7 @@ class MemoryStore:
         if not (project_root / ".local-ai-hub" / "project.json").is_file():
             return []
         repo = RepoKnowledgeStore(project_root)
+        epoch = repo.read_epoch()
         manifest, _ = repo.manifest()
         project_id = str(manifest["project_id"])
         if repository_id and repository_id != project_id:
@@ -1840,6 +1861,11 @@ class MemoryStore:
             memory_status = MemoryStatus(payload.get("status", MemoryStatus.ACTIVE.value))
             if wanted_status and memory_status.value != wanted_status:
                 continue
+            current = repo.get("memory", str(envelope["id"]))
+            if current["record"] != envelope:
+                raise ValueError("canonical memory changed during read")
+            if envelope.get("evidence") and current.get("freshness") != "matching_sources":
+                continue
             provenance = dict(envelope.get("provenance", {}))
             provenance.update({
                 "root": str(project_root),
@@ -1875,6 +1901,7 @@ class MemoryStore:
                 updated_at=payload.get("updated_at", 0.0),
                 expires_at=payload.get("expires_at"),
             ), reject_sensitive=False))
+        repo.require_read_epoch(epoch)
         return sorted(records, key=lambda item: (item.updated_at, item.record_id), reverse=True)[:limit]
 
     @contextmanager
@@ -1892,6 +1919,16 @@ class MemoryStore:
         return _task_memory_relevance(
             record.kind.value, record.scope.value, record.scope_id, record.key,
             json_dumps(record.value, ensure_ascii=False), _goal_words(goal), task_id,
+        )
+
+    def scoped_task_relevance_score(self, record: MemoryRecord, *, root: str, task_id: str) -> int | None:
+        """Score a canonical candidate only inside this request's retrieval scope."""
+        query = _TASK_MEMORY_QUERY.get()
+        if query is None or query[0] is not self or query[1] != (_normalise_scope_root(root), str(task_id).strip()):
+            return None
+        return _task_memory_relevance(
+            record.kind.value, record.scope.value, record.scope_id, record.key,
+            json_dumps(record.value, ensure_ascii=False), query[2], str(task_id).strip(),
         )
 
     def find_for_context(
@@ -2817,6 +2854,10 @@ class MemoryStore:
                             return False, None
                         if "tenant" in provenance or "tenant_key" in provenance:
                             raise RuntimeError("retired memory identity found; explicit offline data conversion is required")
+                        if "_agent_project_scope" in provenance:
+                            # A local cache deletion cannot delete the Git
+                            # record or truthfully report a knowledge deletion.
+                            return False, None
                         for identity_key, expected in identity_values.items():
                             if not expected or identity_key == scope_identity_key:
                                 continue
@@ -3061,7 +3102,7 @@ class MemoryStore:
 
             self._publish_canonical_scoped_memory(digest_record)
             for record in superseded_records:
-                self._publish_canonical_scoped_memory(record)
+                self._publish_canonical_scoped_memory(record, allow_status_update=True)
 
             def _commit_group(con: Any) -> list[AgentEvent]:
                 published: list[AgentEvent] = []

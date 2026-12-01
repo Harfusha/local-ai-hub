@@ -9,6 +9,15 @@ from urllib.parse import quote, urlencode
 
 
 def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], progress=None) -> Any:
+    if op == "activity_page":
+        after = args.get("after", 0)
+        before = args.get("before")
+        if type(after) is not int or not 0 <= after < (1 << 63):
+            raise ValueError("Invalid activity cursor")
+        if before is not None and (type(before) is not int or not 1 <= before < (1 << 63) or after != 0):
+            raise ValueError("Invalid activity cursor")
+        return control.activity_page(after=after, before=before)
+
     if op == "timeline_page":
         before = args.get("before", 0)
         limit = args.get("limit", 100)

@@ -21,6 +21,7 @@ def live_api(tmp_path, monkeypatch):
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'
+        '\n[code_intelligence]\nenabled = false\n'
         f'\n[security]\nallowed_roots = ["{tmp_path.as_posix()}"]\n',
         encoding="utf-8",
     )
@@ -124,7 +125,7 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
     assert seen[0][2] == "proxy:opencode"
 
 
-def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live_api, monkeypatch):
+def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live_api, monkeypatch, tmp_path):
     app, client = live_api
     model = "gemma4:12b-128k"
     app.config.setdefault("models", {})["opencode"] = model
@@ -144,9 +145,11 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
     monkeypatch.setattr(app.services.scheduler, "submit", submit)
 
     result = client.post("/api/chat/completions", {
-        "model": "auto", "messages": [{"role": "user", "content": "Use Hub scheduling."}],
+        "model": "auto", "root": str(tmp_path),
+        "messages": [{"role": "user", "content": "Use Hub scheduling."}],
     })
 
+    assert "choices" in result, result
     assert result["choices"][0]["message"]["content"] == "scheduled"
     assert scheduled == [(model, "proxy:opencode")]
 
@@ -307,8 +310,12 @@ def test_chat_completions_returns_400_for_non_object_messages(live_api, message)
 
 
 def test_task_list_query_filters_contract_and_checkpoint_before_limit(live_api, tmp_path):
+    from test_agent_tasks import bootstrap_shared_task_project
+
     app, client = live_api
-    root = str(tmp_path)
+    project = tmp_path / "project"
+    bootstrap_shared_task_project(project)
+    root = str(project)
 
     def contract(goal, criterion):
         return {

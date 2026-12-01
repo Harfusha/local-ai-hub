@@ -942,7 +942,10 @@ mod tests {
         state.observe(&first, &latest);
         assert_eq!(state.events.len(), MAX_EVENTS);
 
-        let payload = request("trace_detail", json!({"id":"trace_a","after":0,"before":101}));
+        let payload = request(
+            "trace_detail",
+            json!({"id":"trace_a","after":0,"before":101}),
+        );
         state.record_request(2, 0, &payload);
         let older = state.take_request(2).unwrap();
         let mut history = page("trace_a", "done", 100);
@@ -954,7 +957,10 @@ mod tests {
         assert_eq!(state.events.first().unwrap()["seq"], 1);
         assert_eq!(state.events.last().unwrap()["seq"], 500);
         assert_eq!(state.dropped_events, 100);
-        assert_eq!(state.cursor, 600, "the live high-water mark remains separate");
+        assert_eq!(
+            state.cursor, 600,
+            "the live high-water mark remains separate"
+        );
         assert!(!state.follow);
 
         state.record_request(3, 0, &detail_request("trace_a", 600));

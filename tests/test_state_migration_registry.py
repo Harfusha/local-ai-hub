@@ -478,8 +478,12 @@ def test_v12_to_v13_archives_unsigned_problem_decisions_in_projection_and_event_
     }}}
     checkpoint = json.dumps({"state_data": registry})
     with closing(sqlite3.connect(database)) as con:
-        con.execute("CREATE TABLE agent_tasks_projection(task_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL)")
-        con.execute("INSERT INTO agent_tasks_projection VALUES('task-1',?)", (checkpoint,))
+        con.execute("""CREATE TABLE agent_tasks_projection(
+            task_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'planned', lease_id TEXT NOT NULL DEFAULT '',
+            heartbeat_expires_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0
+        )""")
+        con.execute("INSERT INTO agent_tasks_projection(task_id,checkpoint) VALUES('task-1',?)", (checkpoint,))
         con.execute("CREATE TABLE agent_events(event_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         con.execute("INSERT INTO agent_events VALUES('event-1',?)", (json.dumps(registry),))
         con.execute("CREATE TABLE agent_snapshots(snapshot_id INTEGER PRIMARY KEY, state TEXT NOT NULL)")
@@ -614,7 +618,8 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 14}
     assert result["status"] == "migrated"
     assert read_state_version(state) == CURRENT_STATE_VERSION
-    assert not database.exists()
+    assert database.is_file()
+    assert state_migrations_module._verified_filename_migration(state / "agent_state.sqlite", database)
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -981,20 +986,31 @@ def test_runtime_fts_initialization_rejects_legacy_layout(tmp_path: Path):
 
 
 def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_path: Path):
-    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_events import AgentEvent, AgentStateStore
     from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskStore
     from local_ai_hub.agent_verification import VerificationStore
     from tools.state_migrations import run_state_migrations
 
     state = tmp_path / "state"
-    state.mkdir()
+    run_state_migrations(state, target_version=17)
     tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
     canonical = GoalContract("old task", acceptance_criteria=("review source",), slo_profile={
         "verified_execution": {"version": 1, "units": {"review source": {"evidence_type": "source_review"}}},
     })
     tasks.create(canonical,
                  ScopeContext(task_id="legacy-task"), task_id="legacy-task")
+    original_creation = tasks.state_store.event_page("task:legacy-task")["events"][0]["payload"]
     VerificationStore(tasks.state_store, task_store=tasks)
+    receipt_payload = {
+        "receipt_id": "legacy-receipt", "task_id": "legacy-task", "criterion": "review source",
+        "change_intent_id": "", "evidence_id": "old-evidence", "command_id": "",
+        "repository_revision": "old-revision", "observed_at": 1.0, "expires_at": 0.0,
+        "passed": True, "details": {},
+    }
+    tasks.state_store.append(AgentEvent.create(
+        stream_id="verification:legacy-task", kind="verification.receipt_recorded",
+        idempotency_key="rcpt_legacy-receipt", payload=receipt_payload,
+    ))
     legacy = GoalContract("old task", acceptance_criteria=("review source",)).to_dict()
     legacy.pop("description")
     legacy["title"] = legacy.pop("goal")
@@ -1043,6 +1059,11 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
     assert tasks.get("legacy-task").verification_receipts == {}
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         assert con.execute("SELECT COUNT(*) FROM agent_verification_receipts").fetchone() == (0,)
+        preserved = con.execute(
+            "SELECT payload FROM agent_events WHERE stream_id=? AND idempotency_key=?",
+            ("verification:legacy-task", "rcpt_legacy-receipt"),
+        ).fetchone()
+        assert json.loads(preserved[0]) == receipt_payload
 
     migrated = tasks.get("legacy-task")
     assert migrated is not None
@@ -1056,8 +1077,10 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
     assert "vee_migration_review_required" in migrated.checkpoint.blockers
     event_page = tasks.state_store.event_page("task:legacy-task", after_seq=0, limit=10)
     creation = next(event for event in event_page["events"] if event["kind"] == "task.created")
-    assert creation["payload"]["contract"]["slo_profile"]["verified_execution"] == config
-    assert creation["payload"]["checkpoint"]["state_data"]["vee_migration"]["requires_recontract"] is True
+    assert creation["payload"] == original_creation
+    migration_event = next(event for event in event_page["events"] if event["kind"] == "task.contract_revised")
+    assert migration_event["payload"]["contract"]["slo_profile"]["verified_execution"] == config
+    assert migration_event["payload"]["migration_review_required"] is True
     with pytest.raises(CompletionGateError, match="requires explicit evidence-type recontracting"):
         tasks.validate_completion("legacy-task")
     completion = VerificationStore(tasks.state_store, task_store=tasks).completion("legacy-task")
@@ -1084,9 +1107,12 @@ def test_vee_update_migration_keeps_empty_goal_uncompletable_until_recontracted(
     from tools.state_migrations import run_state_migrations
 
     state = tmp_path / "state"
-    state.mkdir()
+    run_state_migrations(state, target_version=17)
     repository = tmp_path / "repository"
     repository.mkdir()
+    from tests.test_agent_tasks import bootstrap_shared_task_project
+
+    bootstrap_shared_task_project(repository)
     tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
     created = tasks.create(
         GoalContract(
@@ -1138,7 +1164,7 @@ def test_vee_update_migration_restores_creation_only_task_projection(tmp_path: P
     from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStore
 
     state = tmp_path / "state"
-    state.mkdir()
+    run_state_migrations(state, target_version=17)
     tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
     contract = GoalContract("creation only", acceptance_criteria=("review source",), slo_profile={
         "verified_execution": {"version": 1, "units": {"review source": {"evidence_type": "source_review"}}},
@@ -1473,9 +1499,8 @@ def test_update_migrates_old_commit_journal_once_and_preserves_intents(tmp_path:
 
     result = run_state_migrations(state)
 
-    assert CURRENT_STATE_VERSION == 16
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 16
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     assert CommitJournal(state).current_tree_checks(
         root="/repo", tree="a" * 40, command_id="b" * 64, environment_id="c" * 64
     ) is None

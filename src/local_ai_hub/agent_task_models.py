@@ -591,6 +591,10 @@ def _preserve_checkpoint_memory_state(
         "_agent_task_scope",
         "repo_root",
     ):
+        if allow_server_memory_refresh and key in {"memory_audit", "memory_audit_pending"}:
+            # A declaration belongs to one memory snapshot. Its history survives
+            # refresh, but the next attempt must supply its own usage declaration.
+            continue
         if key not in merged_state_data and key in current_state_data:
             merged_state_data[key] = current_state_data[key]
     current_worktree = current_state_data.get("worktree")

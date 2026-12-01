@@ -9,28 +9,43 @@ fn count(value: &Value, key: &str) -> Option<u64> {
 fn progress(value: &Value) -> Option<(u64, u64)> {
     let total = count(value, "total")?;
     let verified = count(value, "verified")?;
-    if total == 0 || verified > total { return None; }
+    if total == 0 || verified > total {
+        return None;
+    }
     Some((verified, total))
 }
 
 fn label(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or("unknown").to_owned()
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 fn verification_cost_label(obligation: &Value) -> Option<String> {
     let cost = obligation.get("verification_cost")?.as_u64()?;
-    (1..=100).contains(&cost).then(|| format!("Declared verification cost estimate: {cost}/100"))
+    (1..=100)
+        .contains(&cost)
+        .then(|| format!("Declared verification cost estimate: {cost}/100"))
 }
 
 fn obligation_risk_label(obligation: &Value) -> Option<String> {
     let risk = obligation.get("risk")?.as_u64()?;
-    (1..=100).contains(&risk).then(|| format!("Declared risk score: {risk}/100"))
+    (1..=100)
+        .contains(&risk)
+        .then(|| format!("Declared risk score: {risk}/100"))
 }
 
 fn next_obligation_target_label(obligation: &Value) -> Option<String> {
     let resource = obligation.get("resource")?.as_str()?.trim();
-    if resource.is_empty() { return None; }
-    let check = obligation.get("check").and_then(Value::as_str).map(str::trim)
+    if resource.is_empty() {
+        return None;
+    }
+    let check = obligation
+        .get("check")
+        .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|value| !value.is_empty());
     Some(match check {
         Some(check) => format!("Target: {resource} · {check}"),
@@ -48,7 +63,10 @@ fn critic_review_lines(execution: &Value) -> Vec<String> {
         .filter(|value| value.is_object())
     else {
         return vec![if required {
-            format!("Required independent critic review: blocked · {}", label(execution, "critic_review_blocker"))
+            format!(
+                "Required independent critic review: blocked · {}",
+                label(execution, "critic_review_blocker")
+            )
         } else {
             "No independent critic result recorded.".into()
         }];
@@ -60,8 +78,16 @@ fn critic_review_lines(execution: &Value) -> Vec<String> {
         "Status: {} · identity verified: {verified}",
         label(review, "status")
     )];
-    if required && execution.get("ready_for_completion_attempt").and_then(Value::as_bool) == Some(false) {
-        lines.push(format!("Completion gate: blocked · {}", label(execution, "critic_review_blocker")));
+    if required
+        && execution
+            .get("ready_for_completion_attempt")
+            .and_then(Value::as_bool)
+            == Some(false)
+    {
+        lines.push(format!(
+            "Completion gate: blocked · {}",
+            label(execution, "critic_review_blocker")
+        ));
     }
     if let Some(identity) = review.get("reviewer_identity").and_then(Value::as_str) {
         lines.push(format!("Reviewer identity: {identity}"));
@@ -90,8 +116,11 @@ fn critic_review_lines(execution: &Value) -> Vec<String> {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            let criterion = finding.get("criterion").and_then(Value::as_str)
-                .filter(|value| !value.is_empty()).unwrap_or("unmapped");
+            let criterion = finding
+                .get("criterion")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("unmapped");
             lines.push(format!(
                 "Finding: {} · criterion: {} · evidence: {} · paths: {}",
                 label(finding, "claim"),
@@ -116,17 +145,32 @@ fn critic_review_lines(execution: &Value) -> Vec<String> {
 
 fn semantic_impact_lines(inventory: &Value) -> Vec<String> {
     let impact = &inventory["semantic_impact"];
-    if impact.is_null() { return Vec::new(); }
+    if impact.is_null() {
+        return Vec::new();
+    }
     let analysis = &impact["analysis"];
     let mut lines = vec![format!(
         "Indexed impact candidates (unverified; full repository remains required): {}",
-        count(impact, "candidate_count").map(|n| n.to_string()).unwrap_or_else(|| "unknown".into())
+        count(impact, "candidate_count")
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".into())
     )];
-    lines.push(format!("Analysis: {}; coverage complete: {}; dependency graph complete: {}; truncated: {}",
+    lines.push(format!(
+        "Analysis: {}; coverage complete: {}; dependency graph complete: {}; truncated: {}",
         label(analysis, "status"),
-        analysis["coverage_complete"].as_bool().map(|v| v.to_string()).unwrap_or_else(|| "unknown".into()),
-        analysis["dependency_graph_complete"].as_bool().map(|v| v.to_string()).unwrap_or_else(|| "unknown".into()),
-        analysis["truncated"].as_bool().map(|v| v.to_string()).unwrap_or_else(|| "unknown".into())));
+        analysis["coverage_complete"]
+            .as_bool()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "unknown".into()),
+        analysis["dependency_graph_complete"]
+            .as_bool()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "unknown".into()),
+        analysis["truncated"]
+            .as_bool()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "unknown".into())
+    ));
     let freshness = &analysis["freshness"];
     if !freshness.is_null() {
         lines.push(format!(
@@ -139,11 +183,23 @@ fn semantic_impact_lines(inventory: &Value) -> Vec<String> {
         ));
     }
     if let Some(links) = impact["candidate_links_preview"].as_array() {
-        lines.extend(links.iter().take(12).map(|link| format!("{} — {} · count={} · {}",
-            label(link, "path"), label(link, "relation"),
-            count(link, "count").map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()),
-            link["symbols"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                .collect::<Vec<_>>().join(", "))));
+        lines.extend(links.iter().take(12).map(|link| {
+            format!(
+                "{} — {} · count={} · {}",
+                label(link, "path"),
+                label(link, "relation"),
+                count(link, "count")
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+                link["symbols"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }));
     }
     if impact["preview_truncated"].as_bool() == Some(true) {
         lines.push("Additional impact candidates omitted from preview.".into());
@@ -163,16 +219,26 @@ fn progress_status_label(progress: &Value) -> Option<String> {
         "checkpoint_churn_without_evidence" => "Checkpoint churn without verified evidence",
         "completion_attempt_history_unavailable" => "Completion-attempt history unavailable",
         "repeated_failed_verification" => "Repeated failed verification of the next obligation",
-        "repeated_checkpoint_pattern" => "Repeated checkpoint pattern without new verified evidence",
+        "repeated_checkpoint_pattern" => {
+            "Repeated checkpoint pattern without new verified evidence"
+        }
         "no_recent_verified_evidence" => "No recent verified evidence",
-        "active_operation" => return Some(format!(
-            "Task-bound operations active: {}",
-            count(progress, "active_operation_count").map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()),
-        )),
-        "repeated_completion_attempts" => return Some(format!(
-            "Repeated completion attempts: {}",
-            count(progress, "repeated_completion_attempts").map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()),
-        )),
+        "active_operation" => {
+            return Some(format!(
+                "Task-bound operations active: {}",
+                count(progress, "active_operation_count")
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+            ))
+        }
+        "repeated_completion_attempts" => {
+            return Some(format!(
+                "Repeated completion attempts: {}",
+                count(progress, "repeated_completion_attempts")
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+            ))
+        }
         _ => return Some(format!("Additional progress status: {status}")),
     };
     Some(label.to_owned())
@@ -181,9 +247,14 @@ fn progress_status_label(progress: &Value) -> Option<String> {
 fn next_obligation_is_blocked(execution: &Value) -> bool {
     let problems = &execution["problems"];
     let preview = problems["open_preview"].as_array();
-    let has_blocking_problem = problems["blocking_open"].as_u64().is_some_and(|count| count > 0)
+    let has_blocking_problem = problems["blocking_open"]
+        .as_u64()
+        .is_some_and(|count| count > 0)
         || execution["progress"]["status"].as_str() == Some("open_blocking_problem")
-        || preview.is_some_and(|rows| rows.iter().any(|row| row["blocking"].as_bool() == Some(true)));
+        || preview.is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["blocking"].as_bool() == Some(true))
+        });
     if !has_blocking_problem {
         return false;
     }
@@ -202,7 +273,9 @@ fn next_obligation_is_blocked(execution: &Value) -> bool {
 
 fn migration_recovery_lines(execution: &Value) -> Vec<String> {
     let recovery = &execution["migration_recovery"];
-    if recovery["required"].as_bool() != Some(true) { return Vec::new(); }
+    if recovery["required"].as_bool() != Some(true) {
+        return Vec::new();
+    }
     vec![label(recovery, "reason"), label(recovery, "action")]
 }
 
@@ -212,16 +285,30 @@ fn scope_change_lines(scope: &Value) -> Vec<String> {
         ("added_count", "added_preview", "Added"),
         ("removed_count", "removed_preview", "Removed"),
     ] {
-        let Some(count) = scope.get(count_key).and_then(Value::as_u64) else { continue };
-        if count == 0 { continue; }
+        let Some(count) = scope.get(count_key).and_then(Value::as_u64) else {
+            continue;
+        };
+        if count == 0 {
+            continue;
+        }
         lines.push(format!("{label} resources: {count}"));
         let paths = scope.get(preview_key).and_then(Value::as_array);
         let mut shown = 0;
-        for path in paths.into_iter().flatten().filter_map(Value::as_str).take(12) {
+        for path in paths
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(12)
+        {
             lines.push(format!("{label}: {path}"));
             shown += 1;
         }
-        if count > shown { lines.push(format!("Additional {label} paths omitted: {}", count - shown)); }
+        if count > shown {
+            lines.push(format!(
+                "Additional {label} paths omitted: {}",
+                count - shown
+            ));
+        }
     }
     lines
 }
@@ -354,9 +441,14 @@ fn dependency_edges(tasks: &Value) -> Vec<String> {
     for task in tasks.as_array().into_iter().flatten() {
         let from = format!("{}/{}", label(task, "plan_id"), label(task, "plan_task_id"));
         for dependency in task["depends_on"].as_array().into_iter().flatten() {
-            if edges.len() == 256 { return edges; }
-            edges.push(format!("{from} depends on {}/{}",
-                label(dependency, "plan_id"), label(dependency, "task_id")));
+            if edges.len() == 256 {
+                return edges;
+            }
+            edges.push(format!(
+                "{from} depends on {}/{}",
+                label(dependency, "plan_id"),
+                label(dependency, "task_id")
+            ));
         }
     }
     edges
@@ -374,13 +466,18 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
     ui.label(format!("Profile: {}", label(execution, "profile")));
     let ready = completion["complete"].as_bool() == Some(true)
         && execution["ready_for_completion_attempt"].as_bool() == Some(true);
-    ui.label(if ready { "Ready for completion attempt — not a completed task." }
-        else { "Incomplete or blocked." });
+    ui.label(if ready {
+        "Ready for completion attempt — not a completed task."
+    } else {
+        "Incomplete or blocked."
+    });
     if execution["progress"]["status"].as_str() == Some("no_recent_verified_evidence") {
         ui.label("No recent verified evidence. Check for blocked or repetitive work.");
     }
     if execution["progress"]["status"].as_str() == Some("repeated_checkpoint_pattern") {
-        ui.label("Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off.");
+        ui.label(
+            "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off.",
+        );
     }
     if execution["progress"]["status"].as_str() == Some("checkpoint_cycle") {
         ui.label("Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker.");
@@ -398,40 +495,64 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
     if let Some((verified, total)) = progress(coverage) {
         ui.label(format!("{verified}/{total} verified obligations"));
         ui.add(egui::ProgressBar::new(verified as f32 / total as f32).show_percentage());
-    } else { ui.label("Coverage unavailable."); }
-    for key in ["unverified", "stale", "dependency_blocked"] {
-        if let Some(n) = count(coverage, key) { ui.label(format!("{key}: {n}")); }
+    } else {
+        ui.label("Coverage unavailable.");
     }
-    ui.label(format!("Checkpoint blockers: {}", count(execution, "checkpoint_blocker_count")
-        .map(|n| n.to_string()).unwrap_or_else(|| "unknown".into())));
+    for key in ["unverified", "stale", "dependency_blocked"] {
+        if let Some(n) = count(coverage, key) {
+            ui.label(format!("{key}: {n}"));
+        }
+    }
+    ui.label(format!(
+        "Checkpoint blockers: {}",
+        count(execution, "checkpoint_blocker_count")
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".into())
+    ));
     let migration_lines = migration_recovery_lines(execution);
     if !migration_lines.is_empty() {
         ui.heading("Update migration recovery");
-        for line in migration_lines { ui.label(line); }
+        for line in migration_lines {
+            ui.label(line);
+        }
     }
     if let Some(scope) = execution.get("scope_check") {
         ui.label(format!("Scope: {}", label(scope, "status")));
-        for line in scope_change_lines(scope) { ui.small(line); }
+        for line in scope_change_lines(scope) {
+            ui.small(line);
+        }
     }
     let inventory = &execution["inventory"];
     if let Some(excluded) = count(inventory, "excluded_count") {
         if excluded > 0 {
-            ui.label(format!("Explicit scope exclusions: {excluded} (not covered)"));
+            ui.label(format!(
+                "Explicit scope exclusions: {excluded} (not covered)"
+            ));
             if let Some(entries) = inventory["exclusions_preview"].as_array() {
                 for entry in entries.iter().take(12) {
-                    ui.small(format!("{} — {}", label(entry, "path"), label(entry, "reason")));
+                    ui.small(format!(
+                        "{} — {}",
+                        label(entry, "path"),
+                        label(entry, "reason")
+                    ));
                 }
             }
-            if excluded > 12 { ui.small("Additional exclusions: inspect the task contract."); }
+            if excluded > 12 {
+                ui.small("Additional exclusions: inspect the task contract.");
+            }
         }
     }
-    for line in semantic_impact_lines(inventory) { ui.small(line); }
+    for line in semantic_impact_lines(inventory) {
+        ui.small(line);
+    }
     if let Some(dimensions) = execution["dimensions"].as_object() {
         ui.heading("Coverage by dimension");
         for (name, counts) in dimensions.iter().take(512) {
             if let Some((verified, total)) = progress(counts) {
                 ui.label(format!("{name}: {verified}/{total}"));
-            } else { ui.label(format!("{name}: unavailable")); }
+            } else {
+                ui.label(format!("{name}: unavailable"));
+            }
         }
     }
     let withheld_next_obligation = next_obligation_is_blocked(execution);
@@ -439,13 +560,21 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
         ui.heading("Next obligation");
         let next = &execution["next_obligation"];
         ui.label(label(next, "criterion"));
-        if let Some(risk) = obligation_risk_label(next) { ui.small(risk); }
-        if let Some(cost) = verification_cost_label(next) { ui.small(cost); }
-        if let Some(target) = next_obligation_target_label(next) { ui.small(target); }
+        if let Some(risk) = obligation_risk_label(next) {
+            ui.small(risk);
+        }
+        if let Some(cost) = verification_cost_label(next) {
+            ui.small(cost);
+        }
+        if let Some(target) = next_obligation_target_label(next) {
+            ui.small(target);
+        }
         if let Some(parent) = next["parent"].as_str() {
             ui.small(format!("Parent obligation: {parent}"));
         }
-        if let Some(kind) = next["evidence_type"].as_str() { ui.small(format!("Required evidence: {kind}")); }
+        if let Some(kind) = next["evidence_type"].as_str() {
+            ui.small(format!("Required evidence: {kind}"));
+        }
         if let Some(superseded) = next["superseded_by"].as_array() {
             for prerequisite in superseded.iter().filter_map(Value::as_str).take(12) {
                 ui.small(format!("Reverify after prerequisite: {prerequisite}"));
@@ -459,16 +588,37 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
         let offset = page.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let limit = page.get("limit").and_then(Value::as_u64).unwrap_or(12);
         let total = page.get("total").and_then(Value::as_u64).unwrap_or(0);
-        ui.heading(format!("Obligations ({}–{} of {total})",
-            if total == 0 { 0 } else { offset + 1 }, (offset + limit).min(total)));
-        for row in execution["obligations_preview"].as_array().into_iter().flatten() {
-            ui.label(format!("{} — {}", label(row, "status"), label(row, "criterion")));
-            if let Some(value) = row["dimension"].as_str() { ui.small(format!("Dimension: {value}")); }
-            if let Some(value) = row["evidence_type"].as_str() { ui.small(format!("Required evidence: {value}")); }
-            if let Some(value) = row["parent"].as_str() { ui.small(format!("Parent: {value}")); }
+        ui.heading(format!(
+            "Obligations ({}–{} of {total})",
+            if total == 0 { 0 } else { offset + 1 },
+            (offset + limit).min(total)
+        ));
+        for row in execution["obligations_preview"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            ui.label(format!(
+                "{} — {}",
+                label(row, "status"),
+                label(row, "criterion")
+            ));
+            if let Some(value) = row["dimension"].as_str() {
+                ui.small(format!("Dimension: {value}"));
+            }
+            if let Some(value) = row["evidence_type"].as_str() {
+                ui.small(format!("Required evidence: {value}"));
+            }
+            if let Some(value) = row["parent"].as_str() {
+                ui.small(format!("Parent: {value}"));
+            }
             for key in ["depends_on", "waiting_on", "superseded_by"] {
                 if let Some(values) = row[key].as_array().filter(|values| !values.is_empty()) {
-                    let names = values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                    let names = values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     ui.small(format!("{key}: {names}"));
                 }
             }
@@ -477,12 +627,22 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             }
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(offset > 0, egui::Button::new("Previous 12")).clicked() {
-                requested_page.obligation_offset = obligation_page_target(page, false).map(|offset| offset as i64);
+            if ui
+                .add_enabled(offset > 0, egui::Button::new("Previous 12"))
+                .clicked()
+            {
+                requested_page.obligation_offset =
+                    obligation_page_target(page, false).map(|offset| offset as i64);
             }
-            if ui.add_enabled(page.get("has_more").and_then(Value::as_bool) == Some(true),
-                egui::Button::new("Next 12")).clicked() {
-                requested_page.obligation_offset = obligation_page_target(page, true).map(|offset| offset as i64);
+            if ui
+                .add_enabled(
+                    page.get("has_more").and_then(Value::as_bool) == Some(true),
+                    egui::Button::new("Next 12"),
+                )
+                .clicked()
+            {
+                requested_page.obligation_offset =
+                    obligation_page_target(page, true).map(|offset| offset as i64);
             }
         });
     }
@@ -500,19 +660,28 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             ui.small("Additional verified receipts are omitted from this bounded preview.");
         }
     }
-    if let Some(receipts) = completion["receipts"].as_array().filter(|rows| !rows.is_empty()) {
-        ui.collapsing(format!("Current receipt details ({})", receipts.len()), |ui| {
-            for receipt in receipts.iter().take(12) {
-                ui.group(|ui| {
-                    for line in receipt_detail_lines(receipt, completion) {
-                        ui.small(line);
-                    }
-                });
-            }
-            if receipts.len() > 12 {
-                ui.small(format!("{} additional receipt records omitted from this view.", receipts.len() - 12));
-            }
-        });
+    if let Some(receipts) = completion["receipts"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+    {
+        ui.collapsing(
+            format!("Current receipt details ({})", receipts.len()),
+            |ui| {
+                for receipt in receipts.iter().take(12) {
+                    ui.group(|ui| {
+                        for line in receipt_detail_lines(receipt, completion) {
+                            ui.small(line);
+                        }
+                    });
+                }
+                if receipts.len() > 12 {
+                    ui.small(format!(
+                        "{} additional receipt records omitted from this view.",
+                        receipts.len() - 12
+                    ));
+                }
+            },
+        );
     }
     let receipt_history = &snapshot["receipt_history"];
     if receipt_history["success"].as_bool() == Some(true) {
@@ -520,17 +689,31 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             let offset = page.get("offset").and_then(Value::as_u64).unwrap_or(0);
             let limit = page.get("limit").and_then(Value::as_u64).unwrap_or(12);
             let total = page.get("total").and_then(Value::as_u64).unwrap_or(0);
-            ui.heading(format!("Receipt history ({}–{} of {total})",
-                if total == 0 { 0 } else { offset + 1 }, (offset + limit).min(total)));
-            for receipt in receipt_history["receipts"].as_array().into_iter().flatten().take(12) {
+            ui.heading(format!(
+                "Receipt history ({}–{} of {total})",
+                if total == 0 { 0 } else { offset + 1 },
+                (offset + limit).min(total)
+            ));
+            for receipt in receipt_history["receipts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(12)
+            {
                 ui.group(|ui| {
-                    ui.label(format!("{} — {} — receipt {}",
+                    ui.label(format!(
+                        "{} — {} — receipt {}",
                         receipt_history_status(receipt, completion),
-                        label(receipt, "criterion"), label(receipt, "receipt_id")));
+                        label(receipt, "criterion"),
+                        label(receipt, "receipt_id")
+                    ));
                     for (key, title) in [
-                        ("evidence_type", "Evidence type"), ("evidence_id", "Evidence ID"),
-                        ("command_id", "Command ID"), ("repository_revision", "Repository revision"),
-                        ("observed_at", "Observed at"), ("expires_at", "Expires at"),
+                        ("evidence_type", "Evidence type"),
+                        ("evidence_id", "Evidence ID"),
+                        ("command_id", "Command ID"),
+                        ("repository_revision", "Repository revision"),
+                        ("observed_at", "Observed at"),
+                        ("expires_at", "Expires at"),
                     ] {
                         if let Some(value) = receipt.get(key).filter(|value| !value.is_null()) {
                             ui.small(format!("{title}: {value}"));
@@ -539,12 +722,20 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                 });
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(offset > 0, egui::Button::new("Previous receipts")).clicked() {
+                if ui
+                    .add_enabled(offset > 0, egui::Button::new("Previous receipts"))
+                    .clicked()
+                {
                     requested_page.receipt_history_offset =
                         receipt_history_page_target(page, false).map(|offset| offset as i64);
                 }
-                if ui.add_enabled(page.get("has_more").and_then(Value::as_bool) == Some(true),
-                    egui::Button::new("Next receipts")).clicked() {
+                if ui
+                    .add_enabled(
+                        page.get("has_more").and_then(Value::as_bool) == Some(true),
+                        egui::Button::new("Next receipts"),
+                    )
+                    .clicked()
+                {
                     requested_page.receipt_history_offset =
                         receipt_history_page_target(page, true).map(|offset| offset as i64);
                 }
@@ -556,11 +747,18 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
     let knowledge = &execution["knowledge_check"];
     if knowledge.is_object() {
         ui.heading("Repository knowledge consistency");
-        ui.label(format!("Status: {} · blocking findings: {}", label(knowledge, "status"),
-            count(knowledge, "blocking_count").unwrap_or(0)));
+        ui.label(format!(
+            "Status: {} · blocking findings: {}",
+            label(knowledge, "status"),
+            count(knowledge, "blocking_count").unwrap_or(0)
+        ));
         if let Some(findings) = knowledge["findings_preview"].as_array() {
             for finding in findings.iter().take(12) {
-                ui.small(format!("{} — {}", label(finding, "id"), label(finding, "type")));
+                ui.small(format!(
+                    "{} — {}",
+                    label(finding, "id"),
+                    label(finding, "type")
+                ));
             }
         }
     }
@@ -573,33 +771,54 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
     }
     let problems = &execution["problems"];
     ui.heading("Problem reports");
-    ui.label(format!("Open: {} · blocking: {} · resolved: {}",
+    ui.label(format!(
+        "Open: {} · blocking: {} · resolved: {}",
         count(problems, "open").map_or("unknown".into(), |n| n.to_string()),
         count(problems, "blocking_open").map_or("unknown".into(), |n| n.to_string()),
-        count(problems, "resolved").map_or("unknown".into(), |n| n.to_string())));
+        count(problems, "resolved").map_or("unknown".into(), |n| n.to_string())
+    ));
     if problems["dispositions_preview"].is_array() {
-        ui.small(format!("Deferred open: {} · verified rejections: {} · rejection awaiting evidence: {}",
+        ui.small(format!(
+            "Deferred open: {} · verified rejections: {} · rejection awaiting evidence: {}",
             count(problems, "deferred_open").unwrap_or(0),
             count(problems, "rejected_verified").unwrap_or(0),
-            count(problems, "rejection_pending_evidence").unwrap_or(0)));
+            count(problems, "rejection_pending_evidence").unwrap_or(0)
+        ));
         if let Some(decisions) = problems["dispositions_preview"].as_array() {
             for decision in decisions.iter().take(12) {
-                ui.small(format!("{}: {} by {} — {}", label(decision, "id"), label(decision, "action"),
-                    label(decision, "actor"), label(decision, "reason")));
+                ui.small(format!(
+                    "{}: {} by {} — {}",
+                    label(decision, "id"),
+                    label(decision, "action"),
+                    label(decision, "actor"),
+                    label(decision, "reason")
+                ));
             }
         }
     }
     if let Some(reports) = problems["open_preview"].as_array() {
         for report in reports.iter().take(12) {
-            ui.label(format!("{}: {}", label(report, "id"), label(report, "title")));
-            if report["blocking"].as_bool() == Some(true) { ui.small("Blocking"); }
+            ui.label(format!(
+                "{}: {}",
+                label(report, "id"),
+                label(report, "title")
+            ));
+            if report["blocking"].as_bool() == Some(true) {
+                ui.small("Blocking");
+            }
             if let Some(criterion) = report["resolution_criterion"].as_str() {
-                ui.small(format!("Confirmation: {criterion} — {}", label(report, "resolution_status")));
+                ui.small(format!(
+                    "Confirmation: {criterion} — {}",
+                    label(report, "resolution_status")
+                ));
             }
         }
     }
-    if problems["preview_truncated"].as_bool() == Some(true) { ui.label("Additional reports exist."); }
-    (requested_page.obligation_offset.is_some() || requested_page.receipt_history_offset.is_some()
+    if problems["preview_truncated"].as_bool() == Some(true) {
+        ui.label("Additional reports exist.");
+    }
+    (requested_page.obligation_offset.is_some()
+        || requested_page.receipt_history_offset.is_some()
         || requested_page.critic_review_requested)
         .then_some(requested_page)
 }
@@ -608,7 +827,8 @@ fn obligation_page_target(page: &serde_json::Map<String, Value>, next: bool) -> 
     let offset = page.get("offset")?.as_u64()?;
     let limit = page.get("limit")?.as_u64()?;
     if next {
-        (page.get("has_more")?.as_bool()? == true)
+        page.get("has_more")?
+            .as_bool()?
             .then(|| page.get("next_offset")?.as_u64())?
     } else if offset > 0 {
         Some(offset.saturating_sub(limit))
@@ -621,7 +841,8 @@ fn receipt_history_page_target(page: &serde_json::Map<String, Value>, next: bool
     let offset = page.get("offset")?.as_u64()?;
     let limit = page.get("limit")?.as_u64()?;
     if next {
-        (page.get("has_more")?.as_bool()? == true)
+        page.get("has_more")?
+            .as_bool()?
             .then(|| page.get("next_offset")?.as_u64())?
     } else if offset > 0 {
         Some(offset.saturating_sub(limit))
@@ -677,13 +898,22 @@ mod obligation_page_tests {
         let page = serde_json::json!({
             "offset": 12, "limit": 12, "total": 30, "has_more": true, "next_offset": 24
         });
-        assert_eq!(obligation_page_target(page.as_object().unwrap(), false), Some(0));
-        assert_eq!(obligation_page_target(page.as_object().unwrap(), true), Some(24));
+        assert_eq!(
+            obligation_page_target(page.as_object().unwrap(), false),
+            Some(0)
+        );
+        assert_eq!(
+            obligation_page_target(page.as_object().unwrap(), true),
+            Some(24)
+        );
 
         let last = serde_json::json!({
             "offset": 24, "limit": 12, "total": 30, "has_more": false, "next_offset": null
         });
-        assert_eq!(obligation_page_target(last.as_object().unwrap(), true), None);
+        assert_eq!(
+            obligation_page_target(last.as_object().unwrap(), true),
+            None
+        );
     }
 
     #[test]
@@ -691,8 +921,14 @@ mod obligation_page_tests {
         let page = serde_json::json!({
             "offset": 12, "limit": 12, "total": 30, "has_more": true, "next_offset": 24
         });
-        assert_eq!(receipt_history_page_target(page.as_object().unwrap(), false), Some(0));
-        assert_eq!(receipt_history_page_target(page.as_object().unwrap(), true), Some(24));
+        assert_eq!(
+            receipt_history_page_target(page.as_object().unwrap(), false),
+            Some(0)
+        );
+        assert_eq!(
+            receipt_history_page_target(page.as_object().unwrap(), true),
+            Some(24)
+        );
     }
 
     #[test]
@@ -701,19 +937,37 @@ mod obligation_page_tests {
             "receipts": [{"criterion":"tests", "receipt_id":"r2"}],
             "satisfied_criteria": ["tests"], "stale_criteria": []
         });
-        assert_eq!(receipt_history_status(&serde_json::json!({
-            "criterion":"tests", "receipt_id":"r1", "passed":true
-        }), &current), "superseded");
-        assert_eq!(receipt_history_status(&serde_json::json!({
-            "criterion":"tests", "receipt_id":"r2", "passed":true
-        }), &current), "verified");
+        assert_eq!(
+            receipt_history_status(
+                &serde_json::json!({
+                    "criterion":"tests", "receipt_id":"r1", "passed":true
+                }),
+                &current
+            ),
+            "superseded"
+        );
+        assert_eq!(
+            receipt_history_status(
+                &serde_json::json!({
+                    "criterion":"tests", "receipt_id":"r2", "passed":true
+                }),
+                &current
+            ),
+            "verified"
+        );
         let stale = serde_json::json!({
             "receipts": [{"criterion":"tests", "receipt_id":"r2"}],
             "satisfied_criteria": [], "stale_criteria": ["tests"]
         });
-        assert_eq!(receipt_history_status(&serde_json::json!({
-            "criterion":"tests", "receipt_id":"r2", "passed":true
-        }), &stale), "stale");
+        assert_eq!(
+            receipt_history_status(
+                &serde_json::json!({
+                    "criterion":"tests", "receipt_id":"r2", "passed":true
+                }),
+                &stale
+            ),
+            "stale"
+        );
     }
 }
 
@@ -726,12 +980,21 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
     ui.heading("Plan execution");
     ui.label(if plan["complete"].as_bool() == Some(true) {
         "All scanned plan tasks and partitions verified (snapshot)."
-    } else { "Plan incomplete or verification unavailable." });
+    } else {
+        "Plan incomplete or verification unavailable."
+    });
     ui.label(format!("Status: {}", label(plan, "status")));
-    ui.small(format!("Repository revision: {} · plan revision: {}",
-        label(plan, "repository_revision"), label(plan, "plan_revision")));
-    ui.small(format!("Execution snapshot: {}", label(plan, "execution_snapshot_id")));
-    if let (Some(scanned), Some(total)) = (count(plan, "scanned_tasks"), count(plan, "total_tasks")) {
+    ui.small(format!(
+        "Repository revision: {} · plan revision: {}",
+        label(plan, "repository_revision"),
+        label(plan, "plan_revision")
+    ));
+    ui.small(format!(
+        "Execution snapshot: {}",
+        label(plan, "execution_snapshot_id")
+    ));
+    if let (Some(scanned), Some(total)) = (count(plan, "scanned_tasks"), count(plan, "total_tasks"))
+    {
         ui.label(format!("Scanned {scanned}/{total} tasks"));
     }
     if plan["truncated"].as_bool() == Some(true) {
@@ -739,7 +1002,9 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
     }
     let aggregate = &plan["obligation_coverage"];
     if let Some((verified, total)) = progress(&aggregate["counts"]) {
-        ui.label(format!("Observed plan obligations: {verified}/{total} verified"));
+        ui.label(format!(
+            "Observed plan obligations: {verified}/{total} verified"
+        ));
         if aggregate["partial"].as_bool() == Some(true) {
             ui.small("Partial coverage: not all task obligations are available in this snapshot.");
         }
@@ -752,8 +1017,13 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         }
     }
     let referenced = &plan["referenced_dependencies"];
-    if let (Some(verified), Some(scanned)) = (count(referenced, "verified_tasks"), count(referenced, "scanned_tasks")) {
-        ui.label(format!("Referenced plan tasks: {verified}/{scanned} verified"));
+    if let (Some(verified), Some(scanned)) = (
+        count(referenced, "verified_tasks"),
+        count(referenced, "scanned_tasks"),
+    ) {
+        ui.label(format!(
+            "Referenced plan tasks: {verified}/{scanned} verified"
+        ));
         if referenced["truncated"].as_bool() == Some(true) {
             ui.small("Referenced dependency scan incomplete; next task is not authorized by this preview.");
         }
@@ -762,7 +1032,11 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         }
         if let Some(rows) = referenced["unresolved_preview"].as_array() {
             for row in rows.iter().take(12) {
-                ui.small(format!("Unresolved: {}/{}", label(row, "plan_id"), label(row, "task_id")));
+                ui.small(format!(
+                    "Unresolved: {}/{}",
+                    label(row, "plan_id"),
+                    label(row, "task_id")
+                ));
             }
         }
     }
@@ -773,10 +1047,16 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         }
     }
     if let Some(waiting) = count(actionable, "waiting_count") {
-        ui.small(format!("{waiting} tasks waiting for dependencies or reconciliation"));
+        ui.small(format!(
+            "{waiting} tasks waiting for dependencies or reconciliation"
+        ));
         if let Some(rows) = actionable["waiting_preview"].as_array() {
             for row in rows.iter().take(12) {
-                ui.small(format!("{} — {}", label(row, "plan_task_id"), label(row, "reason")));
+                ui.small(format!(
+                    "{} — {}",
+                    label(row, "plan_task_id"),
+                    label(row, "reason")
+                ));
             }
         }
     }
@@ -784,38 +1064,67 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         ui.heading("Plan task graph");
         for task in tasks.iter().take(64) {
             ui.separator();
-            ui.label(format!("{} — {} · {}", label(task, "title"), label(task, "plan_task_id"), label(task, "status")));
-            ui.small(format!("Plan: {} · work status: {}", label(task, "plan_id"), label(task, "work_status")));
-            if let Some(description) = task["description"].as_str().filter(|value| !value.is_empty()) {
+            ui.label(format!(
+                "{} — {} · {}",
+                label(task, "title"),
+                label(task, "plan_task_id"),
+                label(task, "status")
+            ));
+            ui.small(format!(
+                "Plan: {} · work status: {}",
+                label(task, "plan_id"),
+                label(task, "work_status")
+            ));
+            if let Some(description) = task["description"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+            {
                 ui.small(description);
             }
             if let Some((verified, total)) = progress(&task["coverage"]) {
                 ui.label(format!("{verified}/{total} obligations verified"));
             }
             if task["next_obligation"].is_object() {
-                ui.small(format!("Next: {}", label(&task["next_obligation"], "criterion")));
+                ui.small(format!(
+                    "Next: {}",
+                    label(&task["next_obligation"], "criterion")
+                ));
             }
         }
         let edges = dependency_edges(&plan["tasks"]);
         if !edges.is_empty() {
             ui.heading("Dependency graph");
-            for edge in &edges { ui.small(edge); }
-            if tasks.iter().flat_map(|task| task["depends_on"].as_array().into_iter().flatten()).count() > edges.len() {
-                ui.small("Dependency edge display capped at 256; use task pages for remaining edges.");
+            for edge in &edges {
+                ui.small(edge);
+            }
+            if tasks
+                .iter()
+                .flat_map(|task| task["depends_on"].as_array().into_iter().flatten())
+                .count()
+                > edges.len()
+            {
+                ui.small(
+                    "Dependency edge display capped at 256; use task pages for remaining edges.",
+                );
             }
         }
     }
     if let Some(partitions) = plan["partition_groups"].as_array() {
         ui.heading("Partition manifests");
         for group in partitions.iter().take(64) {
-            ui.label(format!("{} — {}/{} partitions, missing {}, duplicate {}",
+            ui.label(format!(
+                "{} — {}/{} partitions, missing {}, duplicate {}",
                 label(group, "manifest_sha256"),
                 count(group, "present_partitions").unwrap_or(0),
                 count(group, "expected_partitions").unwrap_or(0),
                 count(group, "missing_count").unwrap_or(0),
-                count(group, "duplicate_count").unwrap_or(0)));
+                count(group, "duplicate_count").unwrap_or(0)
+            ));
             if let Some(verified) = count(group, "verified_partitions") {
-                ui.small(format!("Verified partitions: {verified}/{}", count(group, "expected_partitions").unwrap_or(0)));
+                ui.small(format!(
+                    "Verified partitions: {verified}/{}",
+                    count(group, "expected_partitions").unwrap_or(0)
+                ));
             }
         }
     }
@@ -841,31 +1150,48 @@ mod tests {
 
     #[test]
     fn progress_status_label_names_scope_drift() {
-        assert_eq!(progress_status_label(&json!({"status": "scope_drift"})).as_deref(),
-                   Some("Repository scope drift detected"));
+        assert_eq!(
+            progress_status_label(&json!({"status": "scope_drift"})).as_deref(),
+            Some("Repository scope drift detected")
+        );
     }
 
     #[test]
     fn scope_drift_preview_shows_added_and_removed_resources() {
-        assert_eq!(scope_change_lines(&json!({
-            "added_count": 2, "added_preview": ["new.py", "new_test.py"],
-            "removed_count": 1, "removed_preview": ["old.py"],
-        })), vec![
-            "Added resources: 2", "Added: new.py", "Added: new_test.py",
-            "Removed resources: 1", "Removed: old.py",
-        ]);
+        assert_eq!(
+            scope_change_lines(&json!({
+                "added_count": 2, "added_preview": ["new.py", "new_test.py"],
+                "removed_count": 1, "removed_preview": ["old.py"],
+            })),
+            vec![
+                "Added resources: 2",
+                "Added: new.py",
+                "Added: new_test.py",
+                "Removed resources: 1",
+                "Removed: old.py",
+            ]
+        );
     }
 
     #[test]
     fn progress_status_label_names_checkpoint_cycles_and_blockers() {
-        assert_eq!(progress_status_label(&json!({"status": "checkpoint_cycle"})).as_deref(),
-                   Some("Alternating checkpoint cycle"));
-        assert_eq!(progress_status_label(&json!({"status": "checkpoint_churn_without_evidence"})).as_deref(),
-                   Some("Checkpoint churn without verified evidence"));
-        assert_eq!(progress_status_label(&json!({"status": "open_blocking_problem"})).as_deref(),
-                   Some("Open blocking problem"));
-        assert_eq!(progress_status_label(&json!({"status": "checkpoint_blocked"})).as_deref(),
-                   Some("Waiting on checkpoint blocker"));
+        assert_eq!(
+            progress_status_label(&json!({"status": "checkpoint_cycle"})).as_deref(),
+            Some("Alternating checkpoint cycle")
+        );
+        assert_eq!(
+            progress_status_label(&json!({"status": "checkpoint_churn_without_evidence"}))
+                .as_deref(),
+            Some("Checkpoint churn without verified evidence")
+        );
+        assert_eq!(
+            progress_status_label(&json!({"status": "open_blocking_problem"})).as_deref(),
+            Some("Open blocking problem")
+        );
+        assert_eq!(
+            progress_status_label(&json!({"status": "checkpoint_blocked"})).as_deref(),
+            Some("Waiting on checkpoint blocker")
+        );
     }
 
     #[test]
@@ -891,39 +1217,68 @@ mod tests {
 
     #[test]
     fn next_obligation_displays_only_bounded_declared_verification_cost() {
-        assert_eq!(verification_cost_label(&json!({"verification_cost": 30})).as_deref(),
-                   Some("Declared verification cost estimate: 30/100"));
-        assert_eq!(verification_cost_label(&json!({"verification_cost": 0})), None);
-        assert_eq!(verification_cost_label(&json!({"verification_cost": "30"})), None);
+        assert_eq!(
+            verification_cost_label(&json!({"verification_cost": 30})).as_deref(),
+            Some("Declared verification cost estimate: 30/100")
+        );
+        assert_eq!(
+            verification_cost_label(&json!({"verification_cost": 0})),
+            None
+        );
+        assert_eq!(
+            verification_cost_label(&json!({"verification_cost": "30"})),
+            None
+        );
     }
 
     #[test]
     fn next_obligation_shows_declared_resource_and_check() {
-        assert_eq!(next_obligation_target_label(&json!({
-            "resource": "src/api.py", "check": "review contract",
-        })).as_deref(), Some("Target: src/api.py · review contract"));
-        assert_eq!(next_obligation_target_label(&json!({"criterion": "review source"})), None);
+        assert_eq!(
+            next_obligation_target_label(&json!({
+                "resource": "src/api.py", "check": "review contract",
+            }))
+            .as_deref(),
+            Some("Target: src/api.py · review contract")
+        );
+        assert_eq!(
+            next_obligation_target_label(&json!({"criterion": "review source"})),
+            None
+        );
     }
 
     #[test]
     fn next_obligation_displays_only_bounded_declared_risk() {
-        assert_eq!(obligation_risk_label(&json!({"risk": 90})).as_deref(),
-                   Some("Declared risk score: 90/100"));
+        assert_eq!(
+            obligation_risk_label(&json!({"risk": 90})).as_deref(),
+            Some("Declared risk score: 90/100")
+        );
         assert_eq!(obligation_risk_label(&json!({"risk": 0})), None);
         assert_eq!(obligation_risk_label(&json!({"risk": "90"})), None);
     }
 
     #[test]
     fn progress_status_label_exposes_task_bound_operation_and_history_state() {
-        assert_eq!(progress_status_label(&json!({
-            "status": "active_operation", "active_operation_count": 2,
-        })).as_deref(), Some("Task-bound operations active: 2"));
-        assert_eq!(progress_status_label(&json!({
-            "status": "repeated_completion_attempts", "repeated_completion_attempts": 3,
-        })).as_deref(), Some("Repeated completion attempts: 3"));
-        assert_eq!(progress_status_label(&json!({
-            "status": "completion_attempt_history_unavailable",
-        })).as_deref(), Some("Completion-attempt history unavailable"));
+        assert_eq!(
+            progress_status_label(&json!({
+                "status": "active_operation", "active_operation_count": 2,
+            }))
+            .as_deref(),
+            Some("Task-bound operations active: 2")
+        );
+        assert_eq!(
+            progress_status_label(&json!({
+                "status": "repeated_completion_attempts", "repeated_completion_attempts": 3,
+            }))
+            .as_deref(),
+            Some("Repeated completion attempts: 3")
+        );
+        assert_eq!(
+            progress_status_label(&json!({
+                "status": "completion_attempt_history_unavailable",
+            }))
+            .as_deref(),
+            Some("Completion-attempt history unavailable")
+        );
     }
 
     #[test]
@@ -965,8 +1320,12 @@ mod tests {
 
     #[test]
     fn coverage_requires_valid_denominator() {
-        assert_eq!(progress(&json!({"total": 4, "verified": 3})), Some((3,4)));
-        for value in [json!({}), json!({"total": 0, "verified": 0}), json!({"total": 2, "verified": 3})] {
+        assert_eq!(progress(&json!({"total": 4, "verified": 3})), Some((3, 4)));
+        for value in [
+            json!({}),
+            json!({"total": 0, "verified": 0}),
+            json!({"total": 2, "verified": 3}),
+        ] {
             assert_eq!(progress(&value), None);
         }
     }
@@ -982,19 +1341,32 @@ mod tests {
             "candidate_links_preview":[{"path":"src/api.rs", "relation":"likely_dependent", "count":2, "symbols":["serve"]}]
         }});
         let lines = semantic_impact_lines(&inventory);
-        assert_eq!(lines[0], "Indexed impact candidates (unverified; full repository remains required): 13");
-        assert!(lines.iter().any(|line| line.contains("dependency graph complete: false")));
+        assert_eq!(
+            lines[0],
+            "Indexed impact candidates (unverified; full repository remains required): 13"
+        );
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("dependency graph complete: false")));
         assert!(lines.iter().any(|line| line.contains(
             "Source hash freshness only: verified_current · checked=3 · verified=3 · stale=0 · unknown=0; dependency relation remains unverified"
         )));
-        assert!(lines.iter().any(|line| line.contains("src/api.rs — likely_dependent · count=2 · serve")));
-        assert!(lines.last().unwrap().contains("Additional impact candidates omitted"));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("src/api.rs — likely_dependent · count=2 · serve")));
+        assert!(lines
+            .last()
+            .unwrap()
+            .contains("Additional impact candidates omitted"));
     }
     #[test]
     fn plan_dependency_edges_keep_both_plan_and_task_identity() {
         let tasks = json!([{"plan_id":"plan_main","plan_task_id":"build",
             "depends_on":[{"plan_id":"plan_shared","task_id":"api"}]}]);
-        assert_eq!(dependency_edges(&tasks), ["plan_main/build depends on plan_shared/api"]);
+        assert_eq!(
+            dependency_edges(&tasks),
+            ["plan_main/build depends on plan_shared/api"]
+        );
     }
 
     #[test]
@@ -1003,8 +1375,14 @@ mod tests {
             omitted_dependency_notice(&json!({"omitted_dependency_edges": 3})).as_deref(),
             Some("Dependency preview omitted 3 edges at its queue limit.")
         );
-        assert_eq!(omitted_dependency_notice(&json!({"omitted_dependency_edges": 0})), None);
-        assert_eq!(omitted_dependency_notice(&json!({"omitted_dependency_edges": "3"})), None);
+        assert_eq!(
+            omitted_dependency_notice(&json!({"omitted_dependency_edges": 0})),
+            None
+        );
+        assert_eq!(
+            omitted_dependency_notice(&json!({"omitted_dependency_edges": "3"})),
+            None
+        );
     }
 
     #[test]

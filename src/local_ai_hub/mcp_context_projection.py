@@ -168,6 +168,16 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
             protected_keys=protected_context_keys,
             token_metadata=services_module.efficiency_metadata(),
         )
+        if (isinstance(final, dict) and isinstance(final.get("response_budget"), dict)
+                and final["response_budget"].get("truncated") is True and final.get("truncated") is not True):
+            # The final agent projector exposes this decision at the top level.
+            # Fit it now so that adding the flag cannot exceed the hard quota.
+            final["truncated"] = True
+            final = services_module.budget_response(
+                final, max_tokens=requested, profile=profile, reuse_key=reuse_key,
+                protected_keys=(*protected_context_keys, "truncated"),
+                token_metadata=services_module.efficiency_metadata(),
+            )
         if expected_context_delta is not None and (
             not isinstance(final, dict) or final.get("delta") != expected_context_delta
         ):

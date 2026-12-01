@@ -680,7 +680,7 @@ def test_local_ai_repo_guarded_projection_drops_nested_raw_model_fields(monkeypa
     assert result["context_id"] == "ctx-safe"
 
 
-def test_local_ai_repo_context_bounds_oversized_authoritative_fields(monkeypatch) -> None:
+def test_local_ai_repo_context_bounds_oversized_authoritative_fields(monkeypatch, mcp_diagnostics_enabled) -> None:
     response = {
         "success": True,
         "context": "context",
@@ -695,7 +695,7 @@ def test_local_ai_repo_context_bounds_oversized_authoritative_fields(monkeypatch
 
     result = local_ai_mcp.local_ai_repo(
         action="context", root="C:/repo", query="guarded", task_id="task-1", phase="review",
-        guarded=True, max_response_tokens=220,
+        guarded=True, max_response_tokens=220, extra_fields=["response_budget"],
     )
 
     assert json_tokens(result) <= 220
@@ -806,7 +806,8 @@ def test_local_ai_repo_context_enforces_pack_budget_and_identity_types(monkeypat
     assert "128" in below_minimum["error"]
     assert "must match" in mismatched["error"]
     assert "branch must be string" in malformed_identity["error"]
-    assert "context mode must be adaptive" in invalid_mode["error"]
+    assert "mode must be one of" in invalid_mode["error"]
+    assert invalid_mode["success"] is False and invalid_mode["status_code"] == 400
     assert len(calls) == 3
     for accounting_path, accounting_payload, accounting_timeout in calls:
         assert accounting_path == "/api/telemetry/tool-accounting"

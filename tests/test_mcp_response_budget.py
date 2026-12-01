@@ -337,7 +337,7 @@ def test_public_explicit_subminimum_budget_is_rejected_before_dispatch(monkeypat
     assert result["success"] is False
     assert result["status_code"] == 400
     assert result["terminal"] is True and result["retryable"] is False
-    assert result["error"] == "max_response_tokens must be at least 128 when provided"
+    assert result["error"] == "max_response_tokens must be >= 128 for action='list'"
     assert calls == []
 
 

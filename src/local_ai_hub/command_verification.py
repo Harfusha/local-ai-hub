@@ -140,6 +140,7 @@ class CommandVerificationMixin:
             from .agent_verification import (
                 VerificationReceipt,
                 classify_verification_command,
+                project_rule_evidence_types,
             )
 
             evidence_type = classify_verification_command(command)
@@ -212,9 +213,8 @@ class CommandVerificationMixin:
             task = task_store.get(task_id) if task_store is not None else None
             from .verified_execution import contract_evidence_types
 
-            expected_kind = contract_evidence_types(getattr(task, "contract", None)).get(criterion) if task else None
-            if expected_kind != evidence_type:
-                return
+            declared_types = contract_evidence_types(getattr(task, "contract", None)) if task else {}
+            expected_kind = declared_types.get(criterion)
             verified_owner = str(getattr(task, "owner", "") or "").strip()
             state_data = getattr(getattr(task, "checkpoint", None), "state_data", {}) or {}
             mutation_generation = int(state_data.get("mutation_generation", 0) or 0)
@@ -228,6 +228,19 @@ class CommandVerificationMixin:
             canonical_root = str(canonical_repository_root(repository_root))
             if not scope_root or Path(canonical_root) != Path(scope_root):
                 raise ValueError("verification root differs from the server-managed task scope")
+            if (expected_kind is None and project_bound and declared_types
+                    and criterion not in task.contract.acceptance_criteria):
+                from .state_paths import configured_state_dir
+
+                context = self._cached_project_command_context(canonical_root, configured_state_dir(self.config))
+                if context.resolution.error_codes or context.config_digest != project_config_digest:
+                    return
+                expected_kind = project_rule_evidence_types(
+                    task.contract.acceptance_criteria, context.settings.verification_rules,
+                    context.settings.commands,
+                ).get(criterion)
+            if expected_kind != evidence_type:
+                return
             current_inputs = (
                 self._command_criterion_input_sha256(task_id, criterion, command, canonical_root)
                 if evidence_type in {"test", "benchmark"} else None

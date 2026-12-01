@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
 import sys
 import pytest
@@ -17,7 +16,6 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.command_broker import CommandBroker
-from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = True):
@@ -45,17 +43,10 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=repository_root, check=True)
     subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", ".local-ai-hub/project.json", ".local-ai-hub/.gitignore", "test_completion.py"], cwd=repository_root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize receipt fixture"], cwd=repository_root, check=True)
-    project_id = "608c48ba-c68d-4551-8643-4a53b57b6510"
-    RepoKnowledgeStore(repository_root).bootstrap(
-        project_id, mode="shared", owner="fixture", idempotency_key="bootstrap-project",
-        authorize_write=lambda: True,
-    )
-    subprocess.run(["git", "add", "."], cwd=repository_root, check=True)
-    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap project identity"], cwd=repository_root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repository_root, check=True, text=True, capture_output=True
     ).stdout.strip()
-    coordination_id = project_id
+    coordination_id = "608c48ba-c68d-4551-8643-4a53b57b6510"
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
     artifacts = ArtifactStore(tmp_path / "artifacts")

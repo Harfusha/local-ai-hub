@@ -1,6 +1,6 @@
 use super::*;
 
-fn begin_read(
+pub(super) fn begin_read(
     app: &mut Desktop,
     label: &str,
     payload: Value,
@@ -16,7 +16,7 @@ fn begin_read(
     (operation.request_id, sender)
 }
 
-fn finish_read(
+pub(super) fn finish_read(
     app: &mut Desktop,
     pending: &(u64, mpsc::Sender<Completed>),
     result: Result<Value, String>,
@@ -51,17 +51,31 @@ fn paging_reads_are_not_misclassified_as_mutations_or_dropped() {
         ("trace_detail", json!({"id":"trace_a","after":10})),
         ("task_page", json!({"root":"repo-a","offset":100})),
         ("plan_detail", json!({"root":"repo-a","id":"plan_a"})),
-        ("task", json!({"root":"repo-a","action":"get","id":"task_a"})),
+        (
+            "task",
+            json!({"root":"repo-a","action":"get","id":"task_a"}),
+        ),
         ("async_job", json!({"root":"repo-a","action":"inventory"})),
-        ("work_order", json!({"root":"repo-a","action":"status","id":"work_a"})),
+        (
+            "work_order",
+            json!({"root":"repo-a","action":"status","id":"work_a"}),
+        ),
     ] {
         assert!(
             !request_operation_key(&request(operation, args)).1,
             "{operation} must be a read"
         );
     }
-    let first = begin_read(&mut app, "Requests", request("timeline_page", json!({"before":0})));
-    let second = begin_read(&mut app, "Requests", request("timeline_page", json!({"before":20})));
+    let first = begin_read(
+        &mut app,
+        "Requests",
+        request("timeline_page", json!({"before":0})),
+    );
+    let second = begin_read(
+        &mut app,
+        "Requests",
+        request("timeline_page", json!({"before":20})),
+    );
     assert_ne!(first.0, second.0, "a changed page must be dispatched");
     assert_eq!(app.operations.len(), 2);
     assert!(app.operations.iter().all(|operation| !operation.mutating));
@@ -76,8 +90,16 @@ fn late_page_or_error_cannot_replace_the_latest_filtered_response() {
         let mut app = Desktop::new();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Requests").unwrap();
-        let older = begin_read(&mut app, "Requests", request("timeline_page", json!({"before":0})));
-        let newer = begin_read(&mut app, "Requests", request("timeline_page", json!({"before":10})));
+        let older = begin_read(
+            &mut app,
+            "Requests",
+            request("timeline_page", json!({"before":0})),
+        );
+        let newer = begin_read(
+            &mut app,
+            "Requests",
+            request("timeline_page", json!({"before":10})),
+        );
         let latest = json!({"success":true,"timeline":[{"id":5}],"next_cursor":5});
         finish_read(&mut app, &newer, Ok(latest.clone()));
         finish_read(&mut app, &older, older_result);
@@ -92,8 +114,16 @@ fn late_page_or_error_cannot_replace_the_latest_filtered_response() {
 fn late_success_cannot_hide_a_newer_read_failure() {
     let mut app = Desktop::new();
     app.auto_probe = false;
-    let older = begin_read(&mut app, "Overview", request("read", json!({"view":"Overview","period":"process"})));
-    let newer = begin_read(&mut app, "Overview", request("read", json!({"view":"Overview","period":"window"})));
+    let older = begin_read(
+        &mut app,
+        "Overview",
+        request("read", json!({"view":"Overview","period":"process"})),
+    );
+    let newer = begin_read(
+        &mut app,
+        "Overview",
+        request("read", json!({"view":"Overview","period":"window"})),
+    );
     finish_read(&mut app, &newer, Err("Newest period failed".into()));
     assert!(app.response_error.is_some());
     finish_read(&mut app, &older, Ok(json!({"success":true,"total":100})));
@@ -118,7 +148,10 @@ fn diagnostic_reads_do_not_reclassify_or_replay_mutations() {
     }
     let mut app = Desktop::new();
     app.auto_probe = false;
-    let write = request("task", json!({"action":"revise","root":"repo-a","id":"task_a","confirmed":true}));
+    let write = request(
+        "task",
+        json!({"action":"revise","root":"repo-a","id":"task_a","confirmed":true}),
+    );
     let first = begin_read(&mut app, "Revise task", write.clone());
     app.submit(&egui::Context::default(), "Revise task".into(), write);
     assert_eq!(app.operations.len(), 1);

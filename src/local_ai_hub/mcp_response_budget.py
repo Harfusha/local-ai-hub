@@ -51,6 +51,7 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
             "operation_not_started": True,
             "mutation_applied": False,
             "error": "Mutation requires max_response_tokens of at least 512",
+            "next_action": "request_larger_response_budget",
         }
     return None
 

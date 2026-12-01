@@ -157,7 +157,11 @@ def test_live_mcp_call_handler_measures_the_emitted_128_token_wire() -> None:
     assert value["response_budget"]["requested_tokens"] == 128
     assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
     assert json_tokens(wire) <= 128
-    assert json.loads(wire["content"][0]["text"]) == value
+    # Text can be a smaller error companion; the complete machine-readable
+    # outcome remains in structuredContent and contributes to the same budget.
+    text_value = json.loads(wire["content"][0]["text"])
+    assert all(value.get(key) == item for key, item in text_value.items())
+    assert value["terminal"] is True and value["retryable"] is False
 
 def test_context_compile_lost_artifact_pointer_returns_exact_recovery(monkeypatch) -> None:
     import json

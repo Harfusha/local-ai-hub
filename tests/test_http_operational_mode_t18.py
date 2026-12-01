@@ -108,7 +108,7 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         state_store = SimpleNamespace(enabled=True)
 
         def list_tasks(self, **_kwargs):
-            return http_server.TaskPage()
+            return http_server.TaskPage(total_count=0, active_count=0)
 
         def count(self, *_args, **_kwargs):
             return 0
@@ -141,14 +141,17 @@ def test_gaming_mode_keeps_agent_event_export_available(monkeypatch, tmp_path) -
     _install_mode_api(monkeypatch, "gaming")
     session_id = "session:mode-event-export"
     agent_tasks = SimpleNamespace(
-        get=lambda task_id: SimpleNamespace(
+        get=lambda task_id, **_kwargs: SimpleNamespace(
             task_id=task_id,
             context=SimpleNamespace(repository_id=str(tmp_path.resolve()), session_id=session_id),
             checkpoint=SimpleNamespace(
                 state_data={
                     "_agent_task_scope": {
-                        "version": 2,
+                        "version": 4,
                         "repo_root": str(tmp_path.resolve()),
+                        "project_id": project_scope_id(tmp_path),
+                        "worktree_id": worktree_scope_id(tmp_path),
+                        "snapshot_id": repository_snapshot_id(tmp_path),
                     }
                 }
             ),
@@ -167,7 +170,7 @@ def test_gaming_mode_keeps_agent_event_export_available(monkeypatch, tmp_path) -
         debug_traces=None,
         recovery=SimpleNamespace(lookup=lambda *_args: None),
         agent_tasks=agent_tasks,
-        agent_state_store=state_store,
+        agent_state=state_store,
     ))
     handler = _handler("/api/agent-state/events/delta")
     handler._read_json = lambda: {
@@ -411,7 +414,7 @@ def test_heavy_or_mutating_http_route_returns_retryable_mode_envelope(
         debug_traces=None,
         recovery=SimpleNamespace(lookup=lambda *_args: None),
         services=SimpleNamespace(delegate=lambda *_args: dispatched.append("delegate")),
-        agent_state_store=SimpleNamespace(import_delta=lambda _events: dispatched.append("import_delta")),
+        agent_state=SimpleNamespace(import_delta=lambda _events: dispatched.append("import_delta")),
     ))
     handler = _handler(path)
     handler._read_json = lambda: payload

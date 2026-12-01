@@ -28,16 +28,22 @@ def test_legacy_board_import_is_not_a_runtime_operation(public_planner):
     assert not hasattr(services, "plan_adopt_legacy_board")
     assert not hasattr(RepoPlanWorkspace, "adopt_legacy_board_items")
     assert validate_operation_arguments("local_ai_coord", "plan_adopt_legacy_board", {})
-def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
+def test_handoff_preflight_reports_unavailable_scoped_inventory(monkeypatch, tmp_path, capsys):
     import sys
     from tools import hubctl
 
+    captured = []
+    monkeypatch.setattr(hubctl, "HubClient", lambda **_kwargs: SimpleNamespace(
+        post=lambda path, body: captured.append((path, body)) or {"success": False},
+    ))
     monkeypatch.setattr(sys, "argv", [
-        "hubctl.py", "knowledge", "handoff-preflight", "--root", ".",
+        "hubctl.py", "knowledge", "handoff-preflight", "--root", str(tmp_path),
     ])
-    with pytest.raises(SystemExit) as error:
-        hubctl.main()
-    assert error.value.code == 2
+    assert hubctl.main() == 1
+    assert captured[0][0] == "/api/agent-state/tasks"
+    assert captured[0][1]["root"] == str(tmp_path)
+    assert "Scoped task inventory unavailable" in capsys.readouterr().out
+    assert not (tmp_path / ".local-ai-hub").exists()
 def test_real_public_plan_lifecycle(public_planner):
     services, root = public_planner
     assert services.plan_init(root=root)["success"]

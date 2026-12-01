@@ -3,8 +3,11 @@
 import json
 import subprocess
 import sys
+import copy
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tools import desktop
 
@@ -47,3 +50,67 @@ def test_native_update_status_uses_the_real_http_client_namespace():
     assert call.args[3]["X-LocalAI-Client"] == "desktop"
     connection.return_value.close.assert_called_once()
     control._client.return_value.close.assert_called_once()
+
+
+def test_native_nested_creation_preserves_the_reviewed_contract_and_session_binding(tmp_path):
+    contract = {
+        "goal": "Ship verified work", "description": "Exact native contract",
+        "acceptance_criteria": ["Review source\nincluding edge cases", "Tests pass"],
+        "scope": "task", "risk_profile": "high", "non_goals": ["Other repositories"],
+        "constraints": ["Stay local"], "slo_profile": {"latency_ms": 100, "verified_execution": {
+            "version": 1, "units": {
+                "Review source\nincluding edge cases": {"evidence_type": "source_review"},
+                "Tests pass": {"evidence_type": "test", "depends_on": ["Review source\nincluding edge cases"]},
+            },
+        }},
+    }
+    original = copy.deepcopy(contract)
+    receipt = {"success": True, "task": {"task_id": "task-native", "status": "planned",
+        "context": {"session_id": "session-for-plan-binding"}}}
+    with patch.object(desktop, "checked_post", return_value=receipt) as post:
+        assert desktop.dispatch(MagicMock(), {"op": "task_create", "args": {
+            "root": str(tmp_path), "contract": contract,
+            "context": {"session_id": "session-for-plan-binding"}, "confirmed": True,
+        }}) == receipt
+    payload = post.call_args.args[2]
+    assert payload["contract"] == original
+    assert payload["context"] == {"session_id": "session-for-plan-binding"}
+    assert contract == original
+
+
+def test_typed_native_creation_builds_the_same_contract_as_the_command_form(tmp_path):
+    contract = {"goal": "Verify work", "acceptance_criteria": ["test: The tests pass"],
+                "slo_profile": {"latency_ms": 100}, "scope": "repository", "risk_profile": "normal"}
+    original = copy.deepcopy(contract)
+    receipt = {"success": True, "task": {"task_id": "task-native", "status": "planned"}}
+    with patch.object(desktop, "checked_post", return_value=receipt) as post:
+        desktop.dispatch(MagicMock(), {"op": "task_create", "args": {
+            "root": str(tmp_path), "contract": contract, "context": {}, "confirmed": True,
+        }})
+    payload = post.call_args.args[2]
+    assert payload["contract"]["acceptance_criteria"] == ["The tests pass"]
+    assert payload["contract"]["slo_profile"] == {"latency_ms": 100, "verified_execution": {
+        "version": 1, "units": {"The tests pass": {"evidence_type": "test"}},
+    }}
+    assert contract == original
+
+
+@pytest.mark.parametrize("contract", [
+    {"goal": "No evidence", "acceptance_criteria": ["Untyped"]},
+    {"goal": "Unknown evidence", "acceptance_criteria": ["other: Invalid"]},
+    {"goal": "No exact units", "acceptance_criteria": ["Criterion"],
+     "slo_profile": {"verified_execution": {"version": 1, "units": {}}}},
+])
+def test_native_creation_rejects_unverifiable_contract_before_transport(tmp_path, contract):
+    with patch.object(desktop, "checked_post") as post, pytest.raises(ValueError):
+        desktop.dispatch(MagicMock(), {"op": "task_create", "args": {
+            "root": str(tmp_path), "contract": contract, "confirmed": True,
+        }})
+    post.assert_not_called()
+
+
+def test_creation_still_requires_a_persisted_task_receipt(tmp_path):
+    with patch.object(desktop, "checked_post", return_value={"success": True}), pytest.raises(RuntimeError, match="not confirmed"):
+        desktop.dispatch(MagicMock(), {"op": "task_create", "args": {
+            "root": str(tmp_path), "goal": "Verify", "criteria": "test: Tests pass", "confirmed": True,
+        }})

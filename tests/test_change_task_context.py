@@ -4,10 +4,11 @@ from types import SimpleNamespace
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import GoalContract, TaskStore
-from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStore
+from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.change_task_context import attach_task_context, task_verification_candidates
+from local_ai_hub.command_broker import CommandBroker
 
 
 def _project_task_receipt_after_restart(state_path, artifact_path, task_id, revision, result_queue):
@@ -23,6 +24,13 @@ def _project_task_receipt_after_restart(state_path, artifact_path, task_id, revi
     tasks = TaskStore(state)
     artifacts = ArtifactStore(Path(artifact_path))
     store = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
+    broker = CommandBroker({
+        "server": {"state_dir": str(Path(state_path).parent / "commands")},
+        "commands": {"enabled": True},
+    }, artifacts=artifacts)
+    broker.set_task_store(tasks)
+    broker.set_verification_store(store)
+    store.set_command_execution_record_lookup(broker.get_command_execution_record)
     task = SimpleNamespace(
         task_id=task_id,
         checkpoint=SimpleNamespace(affected_paths=("src/a.py",)),
@@ -153,33 +161,52 @@ def test_task_acceptance_criteria_projection_is_bounded():
 
 
 def test_task_verification_projection_reads_persisted_agent_os_receipt(tmp_path):
+    import subprocess
+    import sys
+    from test_agent_tasks import make_trusted_repository
+
+    root, revision = make_trusted_repository(tmp_path)
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
-    tasks.create(
-        GoalContract(goal="change a", acceptance_criteria=("tests",)),
+    task = tasks.create(
+        GoalContract(
+            goal="change a", acceptance_criteria=("tests",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="task-persisted"),
         task_id="task-persisted",
+        repo_root=str(root), repository_revision=revision,
     )
+    if task.checkpoint.state_data.get("memory_audit_pending"):
+        tasks.checkpoint(task.task_id, TaskCheckpoint(
+            phase="verification", next_action="Run the persistence test command",
+            state_data={"memory_audit": {"used_ids": [],
+                "not_used_reason": "The fixture has no applicable memory records."}},
+        ), actor="agent", idempotency_key="receipt-fixture-audit")
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verification = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
-    proof = {
-        "kind": "work_command_verification", "passed": True,
-        "task_id": "task-persisted", "owner": "agent",
-        "repository_revision": "revision-current", "mutation_generation": 0,
-        "criterion": "tests", "command_id": "command-current", "exit_code": 0,
-        "result": {"success": True, "exit_code": 0},
-    }
-    verification.record(VerificationReceipt.create(
-        task_id="task-persisted", criterion="tests", passed=True,
-        evidence_id=artifacts.put_json(proof, kind="command_verification"), command_id="command-current",
-        owner="agent",
-        repository_revision="revision-current",
-    ))
+    broker = CommandBroker({
+        "server": {"state_dir": str(tmp_path / "commands")}, "commands": {"enabled": True},
+    }, artifacts=artifacts)
+    broker.set_task_store(tasks)
+    broker.set_verification_store(verification)
+    verification.set_command_execution_record_lookup(broker.get_command_execution_record)
+    executed = broker.run(
+        subprocess.list2cmdline([sys.executable, "-B", "-m", "pytest", "-q",
+                                "-p", "no:cacheprovider", "test_smoke.py"]),
+        str(root), task_id=task.task_id, criterion="tests", timeout=30, bypass_cache=True,
+    )
+    assert executed.get("success") is True, executed
+    receipt = executed.get("verification_receipt")
+    assert isinstance(receipt, dict), executed
+    current_revision = receipt["repository_revision"]
 
     result = task_verification_candidates(
         SimpleNamespace(verification_store=verification),
         SimpleNamespace(task_id="task-persisted"),
-        "revision-current",
+        current_revision,
     )
 
     assert result["acceptance_criteria"] == [{
@@ -203,7 +230,7 @@ def test_task_verification_projection_reads_persisted_agent_os_receipt(tmp_path)
     worker = multiprocessing.get_context("spawn").Process(
         target=_project_task_receipt_after_restart,
         args=(str(tmp_path / "agent_state.sqlite3"), str(tmp_path / "artifacts"),
-              "task-persisted", "revision-current", queue),
+              "task-persisted", current_revision, queue),
     )
     worker.start()
     worker.join(timeout=60)

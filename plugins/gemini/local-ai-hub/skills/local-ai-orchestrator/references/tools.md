@@ -2,15 +2,13 @@
 
 The active tool surface reflects your configuration:
 
-- `local_ai_repo`: deterministic, code index/search, semantic, context/solve, preprocess, impact, review_diff, security_audit, patch validation and repository checks.
-- `local_ai_work`: bounded implementation for explicit closed delegation after `features.bounded_local_work=true` and task-specific evaluation; caller-defined scope, permissions and limits plus primary-agent review and integration remain required.
-- `local_ai_task`: exposed local actions (delegate|explore|reason|continue|review|second_opinion|compress|route|batch|benchmark|hardware_benchmark|evaluation_record|evaluation_report|submit|status|wait|result|cancel|candidate_create|candidate_promote|speculative_draft|vision|transcribe|browser|eval_suite|prompt_eval|eval_drift|complete_code|scaffold|automation), including semantic generation, review, independent second opinions, semantic compression; follow the active profile and verify model availability. Use deterministic/indexed tools for exact facts, symbols, diff and tests.
-- `local_ai_repo(action="solve")` preserves one bounded local pass for explicit semantic requests even when exact evidence is strong.
+- `local_ai_repo`: deterministic, code index/search, semantic, context, preprocess, impact, security_audit, patch validation and repository checks.
+- `local_ai_task`: exposed local actions (compress|route|benchmark|hardware_benchmark|evaluation_record|evaluation_report|status|wait|result|cancel|candidate_create|candidate_promote|transcribe|browser|eval_suite|prompt_eval|eval_drift), including semantic compression; follow the active profile and verify model availability. Use deterministic/indexed tools for exact facts, symbols, diff and tests.
 - `local_ai_rag`: semantic fallback only after deterministic/indexed retrieval.
 - `local_ai_artifact`: exact `E...` evidence or artifact slices.
 - `local_ai_coord`: edit leases, Agent OS task lifecycle, scoped memory/relations, context, verification, negative knowledge, and coordination primitives.
 - `local_ai_status`: bounded health/cache/telemetry/debug-trace, Agent OS task/incident state inspection; no polling loops.
-- For semantic task triggers and action-specific input fields, follow the required contract in Action routing above.
+- Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action for every independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask before finalizing or handing off. For material code changes, review after edits; for causal diagnosis/design, reason after evidence. Do not call once per mechanical command or repeat unchanged input. This profile advertises `local_ai_task(action="compress")`. Skip only for trivial or purely deterministic/exact work, administrative/permission/mutation-only work, sensitive input that cannot be sent, an unavailable action, or a concrete backend/authorization/quality gate failure; state the concrete gate when an otherwise suitable call is skipped. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits. For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`. Actions unavailable under this profile are omitted.
 
 ## Categorized Operational Triggers (Prioritize over shell / raw reads)
 
@@ -35,17 +33,14 @@ The active tool surface reflects your configuration:
 
 ### 4. Git Inspection & Commits (`local_ai_repo`)
 - **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo(action="git_status"|"git_diff", root=ABS_ROOT)`
-- **Synthesize Commit**: Draft standardized commit message from verified diff -> `local_ai_repo(action="synthesize_commit", root=ABS_ROOT)`
 
 ### 5. Planning & Agent OS Coordination (`local_ai_coord`)
 - **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
 - **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", task_id="...", checkpoint={...})`
-- **Project and Task Memory**: Use `memory_find`/`memory_record` for task/session-scoped findings; read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)` and publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
-- **Negative Knowledge**: Prepare incident candidates with `local_ai_coord(action="negative_knowledge_preview", root=ABS_ROOT, record=...)` for operator-reviewed Git publication; check known failure modes before repeating mistakes with `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`.
+- **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
+- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", query=...)`
 
 ### 6. Semantic Tasks & Review (`local_ai_task`)
-- **Adversarial Code Review**: Skeptical review of changes before commit -> `local_ai_task(action="review", ...)`
-- **Local Reasoning / 2nd Opinion**: Bounded local reasoning or alternative perspective -> `local_ai_task(action="reason"|"second_opinion", ...)`
 - **Evidence Compression**: Compress voluminous logs/evidence -> `local_ai_task(action="compress", ...)`
 
 ### 7. Exact Slices & Artifacts (`local_ai_artifact`)
@@ -73,7 +68,7 @@ Use this for non-trivial multi-step, long-running, delegated, or acceptance-crit
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile="minimal"`/`"compact"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.
-- Use `local_ai_task(action="batch")` for bounded independent tasks.
+
 - The Hub keeps a bounded metadata-only context ledger; inspect it only with an explicit cache/status request, never by replaying the whole session.
 - Broad native shell reads are guarded by the optional host hook; use bounded limits or Hub repository tools for discovery.
 - Commands return status, summary, changed paths, and failures; full stdout/stderr is retrievable only when `output_artifact_id` is returned.
