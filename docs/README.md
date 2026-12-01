@@ -57,7 +57,9 @@ A static catalog, completed plan or older green CI run does not validate a later
 revision. See [the December 1 documentation baseline](history/2026-12-01-documentation-baseline.md)
 for the exact source revision and pre-existing validation blockers found during
 this refresh. Runtime repair work in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13)
-must be assessed on its own resulting revision.
+must be assessed on its own resulting revision. The [December 2 canonical cleanup
+residual-gap ledger](audits/2026-12-02-local-ai-hub-cleanup-residual-gaps.md) is
+a dated focused snapshot, not full-suite, package, update-install, or host-runtime acceptance.
 
 ## History, proposals and evidence
 
