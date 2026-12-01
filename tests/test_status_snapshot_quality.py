@@ -252,12 +252,12 @@ def test_runtime_profile_marks_kv_cache_as_configured_but_unverified():
     assert "kv_cache_type" not in profile
 
 
-def test_light_status_allows_bounded_vram_probe_to_finish_before_reporting_unknown():
+def test_light_status_reads_cached_vram_probe_with_bounded_response():
     assert app_module._status_dependency_timeout_seconds("vram_balancer") == 9.0
 
     class SlowVram:
         def status(self, *, force=False):
-            assert force is True
+            assert force is False
             time.sleep(0.4)
             return {"available": True, "pressure_level": "nominal"}
 

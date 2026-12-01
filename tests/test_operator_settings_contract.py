@@ -36,18 +36,10 @@ NON_PROFILE_JSON_VALUES = (True, False, 0, 1, 1.0, None, [], {}, "unsupported")
 
 def test_type_matrix_covers_the_canonical_operator_setting_catalog():
     from local_ai_hub import operator_settings_contracts
-    from local_ai_hub import operator_settings
-    from local_ai_hub import settings_contracts
 
     assert set(BOOLEAN_SETTINGS) == operator_settings_contracts._BOOLEAN_SETTINGS
     assert set(HARDWARE_PROFILES) == operator_settings_contracts._PROFILES
     assert set(TELEMETRY_MODES) == operator_settings_contracts._TELEMETRY_MODES
-    assert set(BOOLEAN_SETTINGS) == operator_settings._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == operator_settings._PROFILES
-    assert set(TELEMETRY_MODES) == operator_settings._TELEMETRY_MODES
-    assert set(BOOLEAN_SETTINGS) == settings_contracts._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == settings_contracts._PROFILES
-    assert set(TELEMETRY_MODES) == settings_contracts._TELEMETRY_MODES
 
 
 def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides():
@@ -243,16 +235,4 @@ def test_telemetry_modes_preserve_canonical_values(
     assert writes[0][1]["telemetry"]["mode"] == value
     assert app.debug_traces.enabled is (value == "full")
     assert app.config == original_config
-    assert app.config == original_config
     assert not (tmp_path / "config.runtime.toml").exists()
-
-
-@pytest.mark.parametrize("setting", ["features.dashboard", "monitoring.dashboard_enabled"])
-def test_retired_dashboard_settings_are_rejected(monkeypatch, tmp_path, setting):
-    responses, app, original_config, writes = _dispatch_settings_update(
-        monkeypatch, tmp_path, setting, True
-    )
-
-    assert responses[0][0] == 400
-    assert writes == []
-    assert app.config == original_config

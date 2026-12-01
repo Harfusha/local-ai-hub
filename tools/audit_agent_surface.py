@@ -124,7 +124,7 @@ def collect_surface(root: Path) -> dict[str, dict]:
             nodes = [child for statement in nodes for child in statement.body]
         for path in rule.paths:
             rows[f"POST {path}"].update(_response_facts(nodes, methods))
-    for name in ("do_GET", *GET_ROUTE_HANDLER_BOUNDARIES.values()):
+    for name in dict.fromkeys(("do_GET", "_handle_admin_get", *GET_ROUTE_HANDLER_BOUNDARIES.values())):
         for node in ast.walk(methods[name]):
             if not isinstance(node, ast.Compare) or not isinstance(node.left, ast.Name) or node.left.id != "path":
                 continue

@@ -65,7 +65,7 @@ def test_example_config_shows_active_laya_and_default_checkpoint_downloads():
     assert example["models"]["allow_hf_downloads"] is True
 
 
-def test_setup_generation_syncs_repository_defaults_into_packaged_copy(tmp_path):
+def test_setup_generation_syncs_repository_defaults_into_packaged_copy(tmp_path, monkeypatch):
     from tools import setup
 
     package_dir = tmp_path / "src" / "local_ai_hub"
@@ -74,6 +74,7 @@ def test_setup_generation_syncs_repository_defaults_into_packaged_copy(tmp_path)
     packaged_defaults = package_dir / "defaults.toml"
     repository_defaults.write_text("[scheduler]\nmax_loaded_models = 1\n", encoding="utf-8")
     packaged_defaults.write_text("[scheduler]\nmax_loaded_models = 2\n", encoding="utf-8")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path)
 
     sync = getattr(setup, "sync_packaged_defaults", None)
     assert callable(sync), "setup generation must synchronize packaged defaults"

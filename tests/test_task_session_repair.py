@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
@@ -23,7 +25,8 @@ from local_ai_hub.operation_contracts import validate_operation_arguments
 
 
 def test_session_repair_preserves_task_and_refuses_rebinding(tmp_path: Path):
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     original = store.create(_repair_contract(), ScopeContext(repository_id="repo"), repo_root=str(tmp_path))
     with pytest.raises(ValueError, match="owner"):
         store.repair_missing_session(original.task_id, session_id="session-1", repo_root=str(tmp_path), actor="other")
@@ -47,7 +50,8 @@ def test_session_repair_preserves_task_and_refuses_rebinding(tmp_path: Path):
 
 
 def test_session_repair_broker_requires_write_authority(tmp_path: Path):
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(_repair_contract(), ScopeContext(repository_id="repo"), repo_root=str(tmp_path))
     broker = object.__new__(CommandBroker)
     broker.task_store = store
@@ -59,7 +63,8 @@ def test_session_repair_broker_requires_write_authority(tmp_path: Path):
 
 
 def test_session_repair_rejects_failed_tasks(tmp_path: Path):
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(_repair_contract(), ScopeContext(repository_id="repo"), repo_root=str(tmp_path))
     store.fail(task.task_id, actor="agent", reason="failed")
     with pytest.raises(ValueError, match="status"):
@@ -67,7 +72,8 @@ def test_session_repair_rejects_failed_tasks(tmp_path: Path):
 
 
 def test_competing_repairs_commit_at_most_one_session(tmp_path: Path, monkeypatch):
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(_repair_contract(), ScopeContext(repository_id="repo"), repo_root=str(tmp_path))
     barrier = Barrier(2)
     commit = store._commit_update
@@ -113,7 +119,9 @@ def test_http_session_repair_uses_loopback_authority_and_rejects_retired_config(
 
     root = tmp_path / "repository"
     root.mkdir()
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(root)
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(_repair_contract(), ScopeContext(repository_id="repository"), repo_root=str(root))
     broker = object.__new__(CommandBroker)
     broker.task_store = store

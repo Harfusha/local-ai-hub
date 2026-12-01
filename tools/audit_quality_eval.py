@@ -44,7 +44,10 @@ ARCHITECTURE_QUERIES = (
 ARCHITECTURE_TARGETS = {
     "http-architecture": (("RequestHeadReader",), "production"),
     "async-architecture": (("AsyncJobManager",), "production"),
-    "mcp-architecture": (("_classify_mcp_operation",), "production"),
+    "mcp-architecture": ((
+        "local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_rag",
+        "local_ai_coord", "local_ai_artifact", "local_ai_work",
+    ), "production"),
 }
 MCP_ENTRYPOINT_SOURCES = {
     f"src/local_ai_hub/mcp_tools_{name.removeprefix('local_ai_')}.py": [name]

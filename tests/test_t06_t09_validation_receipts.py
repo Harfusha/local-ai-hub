@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub import command_broker as command_module
 from local_ai_hub import http_server
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
 from local_ai_hub.app import LocalAIApp
-from local_ai_hub.project_config import resolve_project_context
 
 
 def _setup(tmp_path: Path, task_id: str) -> tuple[LocalAIApp, Path, str]:
@@ -40,7 +40,7 @@ def _setup(tmp_path: Path, task_id: str) -> tuple[LocalAIApp, Path, str]:
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
-    coordination_id = resolve_project_context(repo, state).coordination_id
+    coordination_id = bootstrap_project(repo)
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
         GoalContract(

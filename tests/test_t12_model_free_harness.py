@@ -9,6 +9,8 @@ def test_model_free_harness_measures_profile_routing_admission_and_scheduler_sta
     assert report["measurement_mode"] == "synthetic_model_free"
     assert report["live_inference"] is False
     assert report["vram_bytes"] is None
+    assert report["simulated_gpu_capacity_bytes"] == 24 * 1024**3
+    assert report["simulated_gpu_available_bytes"] == 20 * 1024**3
     assert report["quality"] == "not_measured"
     assert set(report["profiles"]) == {"integrated", "balanced", "medium", "high", "max"}
     assert report["same_priority_wait_ms"] == {"job_2": 1000.0, "job_4": 3000.0}

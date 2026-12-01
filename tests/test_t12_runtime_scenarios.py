@@ -12,6 +12,7 @@ from local_ai_hub import ollama_benchmark
 from local_ai_hub.ollama import ModelPreparationCancelled, OllamaRuntime
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 class _MeasuredScheduler:
@@ -754,7 +755,7 @@ def test_t12_runtime_cancel_holds_admission_until_child_inference_exits() -> Non
             return ["fixture-model"]
 
         def resource_status(self) -> dict[str, Any]:
-            return {"pressure_level": "nominal", "context_budget_factor": 1.0}
+            return fresh_gpu_resource()
 
         def cache_stats(self) -> dict[str, int]:
             return {}
@@ -847,7 +848,8 @@ def test_t12_runtime_cancel_holds_admission_until_child_inference_exits() -> Non
         release_child.set()
         scheduler.close()
         scenario_thread.join(1)
-        next_thread.join(1)
+        if next_thread.ident is not None:
+            next_thread.join(1)
 
 
 

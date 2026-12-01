@@ -16,6 +16,7 @@ class RouteRule:
 
 
 POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
+    RouteRule('post_updates_1', frozenset(('/api/updates',))),
     RouteRule('post_managed_updates_1', frozenset(('/api/managed-updates',))),
     RouteRule('post_admin_mode_1', frozenset(('/api/admin/mode',))),
     RouteRule('post_bundle_import_1', frozenset(('/api/bundle/import',))),

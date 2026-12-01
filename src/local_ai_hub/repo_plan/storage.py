@@ -242,7 +242,7 @@ def compute_file_sha256(file_path: Path) -> str:
 
 
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
-    """Return (branch, head_commit) if git repository is present, else (None, None)."""
+    """Return the checkout identity, using ``unborn`` before its first commit."""
     try:
         git_dir = repo_root / ".git"
         if not git_dir.exists():
@@ -253,10 +253,26 @@ def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
                                 env=clean_git_env(), **hidden_run_kwargs(text=True))
         branch = proc_b.stdout.strip() if proc_b.returncode == 0 else None
 
-        cmd_head = ["git", "-C", str(repo_root), "rev-parse", "HEAD"]
+        cmd_head = ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
         proc_h = subprocess.run(cmd_head, capture_output=True, timeout=2.0,
                                 env=clean_git_env(), **hidden_run_kwargs(text=True))
         head = proc_h.stdout.strip() if proc_h.returncode == 0 else None
+
+        if head is None:
+            # A valid symbolic HEAD with no branch ref is an ordinary new
+            # checkout. Do not confuse a broken existing ref with that state.
+            symbolic = subprocess.run(
+                ["git", "-C", str(repo_root), "symbolic-ref", "--quiet", "HEAD"],
+                capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True),
+            )
+            ref = symbolic.stdout.strip()
+            if symbolic.returncode == 0 and ref.startswith("refs/heads/"):
+                existing = subprocess.run(
+                    ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", ref],
+                    capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True),
+                )
+                if existing.returncode == 1:
+                    branch, head = ref.removeprefix("refs/heads/"), "unborn"
 
         return branch, head
     except Exception as exc:

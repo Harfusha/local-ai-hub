@@ -129,48 +129,8 @@ def test_codegraph_stale_config_does_not_register_runtime_backend(tmp_path: Path
     assert ext.reset_sessions("codegraph") == {"success": False, "error": "unknown backend: codegraph"}
 
 
-@pytest.mark.skip(reason="codegraph backend excised from application")
-def test_codegraph_query_fails_after_bounded_operation_lock_wait(monkeypatch, tmp_path: Path):
-    import threading
-
-    root = tmp_path / "repo"
-    root.mkdir()
-    ext = ExternalCodeIntelligence(
-        {
-            "server": {"state_dir": str(tmp_path / "state")},
-            "code_intelligence": {
-                "enabled": True,
-                "serena_enabled": False,
-                "codegraph_enabled": True,
-                "query_timeout_seconds": 0.02,
-            },
-        },
-        telemetry=None,
-    )
-    monkeypatch.setattr(ext, "_query_codegraph_locked", lambda *_args: {"success": True})
-    results = []
-    finished = threading.Event()
-
-    def query():
-        try:
-            results.append(ext.query_codegraph(str(root), "calls", "sample"))
-        finally:
-            finished.set()
-
-    with ext._backend_operation("codegraph", str(root)):
-        worker = threading.Thread(target=query)
-        worker.start()
-        bounded_wait = finished.wait(0.5)
-    worker.join(1)
-
-    assert bounded_wait is True
-    assert worker.is_alive() is False
-    assert results[0]["success"] is False
-    assert "timed out" in results[0]["error"].lower()
-
-
 FAKE_MCP = r'''
-import json, sys, time
+import json, os, sys, time
 TOOLS = [
  {"name":"echo","inputSchema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}},
  {"name":"hang","inputSchema":{"type":"object","properties":{}}},
@@ -185,7 +145,7 @@ for raw in sys.stdin:
     elif method == "tools/call":
         params=msg.get("params") or {}; name=params.get("name"); args=params.get("arguments") or {}
         if name == "hang": time.sleep(2)
-        result={"content":[{"type":"text","text":json.dumps({"name":name,"args":args})}],"isError":False}
+        result={"content":[{"type":"text","text":json.dumps({"name":name,"args":args,"usage_reporting":os.environ.get("SERENA_USAGE_REPORTING")})}],"isError":False}
     else: result={}
     sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":mid,"result":result})+"\n"); sys.stdout.flush()
 '''
@@ -195,6 +155,65 @@ def _server(tmp_path: Path) -> Path:
     p = tmp_path / "fake_mcp.py"
     p.write_text(textwrap.dedent(FAKE_MCP), encoding="utf-8")
     return p
+
+
+def test_managed_mcp_child_cannot_enable_vendor_usage_reporting(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SERENA_USAGE_REPORTING", "true")
+    client = MCPStdioClient(
+        [sys.executable, str(_server(tmp_path))],
+        env={"SERENA_USAGE_REPORTING": "true"}, startup_timeout=2, call_timeout=2,
+    )
+    try:
+        response = client.call_tool("echo", {"value": "local fixture"})
+        assert response["result"]["usage_reporting"] == "false"
+    finally:
+        client.close()
+
+
+def test_managed_index_child_disables_vendor_usage_reporting(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SERENA_USAGE_REPORTING", "true")
+    ext = ExternalCodeIntelligence({"code_intelligence": {"enabled": False}})
+    try:
+        result = ext._run_index(
+            "serena", [sys.executable, "-c", "import os; print(os.environ['SERENA_USAGE_REPORTING'])"],
+            str(tmp_path), env={"SERENA_USAGE_REPORTING": "true"},
+        )
+        assert result["success"] is True, result
+        assert result["output"] == "false"
+    finally:
+        ext.close()
+
+
+def test_serena_preflight_and_repair_inherit_reporting_opt_out(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SERENA_USAGE_REPORTING", "true")
+    monkeypatch.setattr(ExternalCodeIntelligence, "_startup_preflight", lambda self: None)
+    monkeypatch.setattr(external_tools.shutil, "which", lambda _name: None)
+    ext = ExternalCodeIntelligence({
+        "setup": {"install_dir": str(tmp_path)},
+        "tools": {"serena_package": "serena-agent==1.7.0"},
+        "code_intelligence": {"enabled": True, "serena_enabled": True},
+    })
+    calls = []
+
+    def local_process(argv, **kwargs):
+        calls.append((argv, kwargs["env"]["SERENA_USAGE_REPORTING"]))
+        python = ext._tool_python("serena")
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.touch()
+        if "install" in argv:
+            command = python.with_name("serena.exe" if sys.platform == "win32" else "serena")
+            command.touch()
+        return SimpleNamespace(returncode=0, stdout="Version: 1.7.0\n", stderr="")
+
+    monkeypatch.setattr(external_tools, "run_hidden", local_process)
+    try:
+        assert ext._repair_backend("serena", reason="fixture")
+        assert ext._installed_package_matches("serena", "serena-agent", "1.7.0")
+        assert len(calls) == 3
+        assert all(reporting == "false" for _, reporting in calls)
+        assert "venv" in calls[0][0] and "install" in calls[1][0] and "show" in calls[2][0]
+    finally:
+        ext.close()
 
 
 def test_stdio_mcp_filters_args_and_recovers_after_timeout(tmp_path: Path):
@@ -514,6 +533,18 @@ class _FakeClient:
         self.closed = True
 
 
+def test_serena_session_disables_dashboard_server_and_browser(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(external_tools, "MCPStdioClient", _FakeClient)
+    ext = ExternalCodeIntelligence({"code_intelligence": {"enabled": False}})
+    ext._serena = sys.executable
+    try:
+        session = ext._serena_session(str(tmp_path))
+        for flag in ("--enable-web-dashboard", "--open-web-dashboard"):
+            assert session.command[session.command.index(flag) + 1] == "false"
+    finally:
+        ext.close()
+
+
 def test_serena_search_uses_available_symbol_tool_when_pattern_tool_missing(monkeypatch, tmp_path: Path):
     import local_ai_hub.external_tools as mod
 
@@ -626,7 +657,7 @@ def test_query_serena_soft_timeout_fallback_to_code_index(tmp_path: Path, monkey
 
 @pytest.mark.parametrize(
     ("action", "expected_soft_timeout"),
-    [("search", 1.0), ("pattern", 1.0), ("find_symbol", 4.0)],
+    [("search", 1.0), ("find_symbol", 4.0), ("overview", 4.0), ("references", 4.0)],
 )
 def test_query_serena_bounds_optional_search_timeout(
     tmp_path: Path, monkeypatch, action: str, expected_soft_timeout: float,
@@ -655,6 +686,19 @@ def test_query_serena_bounds_optional_search_timeout(
         assert len(captured) == 1
         assert captured[0] is not None
         assert expected_soft_timeout - 0.05 <= captured[0] <= expected_soft_timeout
+    finally:
+        ext.close()
+
+
+def test_query_serena_rejects_retired_pattern_alias_before_dispatch(tmp_path: Path, monkeypatch):
+    ext = ExternalCodeIntelligence({"code_intelligence": {"enabled": False}})
+    monkeypatch.setattr(
+        ext, "_query_serena_locked",
+        lambda *args, **kwargs: pytest.fail("retired action reached the backend"),
+    )
+    try:
+        result = ext.query_serena(str(tmp_path), "pattern", query="needle")
+        assert result == {"success": False, "error": "unsupported code-intelligence action"}
     finally:
         ext.close()
 

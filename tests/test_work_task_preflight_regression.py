@@ -1,6 +1,7 @@
 """New task-bound mutating work must not queue against a planned task."""
 import json
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus
 from local_ai_hub.app import LocalAIApp
@@ -10,6 +11,7 @@ def test_bounded_submit_requires_active_task_but_preserves_idempotent_replay(tmp
     root = tmp_path / "repo"
     root.mkdir()
     (root / "file.py").write_text("value = 1\n", encoding="utf-8")
+    bootstrap_project(root)
     config = tmp_path / "isolated.toml"
     config.write_text(
         "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = " + json.dumps(str(tmp_path / "state"))
@@ -47,6 +49,7 @@ def test_bounded_submit_requires_active_task_but_preserves_idempotent_replay(tmp
         assert work._row("missing-work") is None
         other_root = tmp_path / "other"
         other_root.mkdir()
+        bootstrap_project(other_root)
         store.create(GoalContract(
             goal="other", acceptance_criteria=("tests pass",),
             slo_profile={"verified_execution": {"version": 1, "units": {

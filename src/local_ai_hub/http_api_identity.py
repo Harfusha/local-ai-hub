@@ -96,9 +96,13 @@ class HttpIdentityMixin:
             item.get(name) for item in (payload, record)
             for name in ("task_id", "repository_id", "clone_id", "worktree_id", "branch")
         )
+        destination_task = (
+            action == "promote" and payload.get("target_scope") == "task"
+            and scope is not services_module.AgentScope.TASK
+        )
         if not roots and (scope in {
             services_module.AgentScope.REPOSITORY, services_module.AgentScope.CLONE, services_module.AgentScope.WORKTREE, services_module.AgentScope.BRANCH, services_module.AgentScope.TASK,
-        } or scoped_identity):
+        } or scoped_identity or destination_task):
             self._send(400, {"success": False, "error": "root is required for repository or task memory", "error_code": "root_required", "terminal": True, "retryable": False})
             return False
         canonical_root = None
@@ -119,6 +123,10 @@ class HttpIdentityMixin:
             if scope is services_module.AgentScope.TASK:
                 task_ids.extend(item.get("scope_id") for item in (payload, record) if item.get("scope_id") not in (None, ""))
             if not self._validate_memory_task_identity(canonical_root, task_ids):
+                return False
+            if destination_task and not self._validate_memory_task_identity(
+                canonical_root, [payload.get("target_scope_id")],
+            ):
                 return False
         if scope is services_module.AgentScope.SESSION:
             identities = [
@@ -388,11 +396,26 @@ class HttpIdentityMixin:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         self._send(200, {"success": True, "task": result.to_dict()}); return
 
+    def _task_projection_unavailable(self) -> None:
+        self._send(503, {
+            "success": False,
+            "error": "Agent OS task projection is unavailable",
+            "error_code": "agent_state_projection_unavailable",
+            "terminal": True,
+            "retryable": False,
+            "operation_not_started": True,
+            "mutation_applied": False,
+        })
+
     def _request_task(self, task_id: str, root: str) -> Any | None:
         store = services_module.APP.agent_tasks if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
         if store is None:
             return None
-        local_task = store.get(task_id)
+        try:
+            local_task = store.get(task_id)
+        except RuntimeError:
+            self._task_projection_unavailable()
+            return None
         if local_task is not None:
             from .project_identity import repository_snapshot_id
             from .repo_plan.schema_validation import RepoPlanValidationError
@@ -426,16 +449,8 @@ class HttpIdentityMixin:
                 return None
         try:
             task = store.get(task_id, repo_root=root)
-        except RuntimeError as exc:
-            self._send(503, {
-                "success": False,
-                "error": f"Agent OS task projection is unavailable: {str(exc)[:512]}",
-                "error_code": "agent_state_projection_unavailable",
-                "terminal": True,
-                "retryable": False,
-                "operation_not_started": True,
-                "mutation_applied": False,
-            })
+        except RuntimeError:
+            self._task_projection_unavailable()
             return None
         if task is None or not self._task_matches_request(task, root):
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})

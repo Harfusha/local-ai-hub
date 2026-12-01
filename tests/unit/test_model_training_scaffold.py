@@ -264,8 +264,10 @@ def test_matrix_manifest_rejects_path_traversal_model_name(tmp_path: Path) -> No
 
 
 def test_run_matrix_orders_baseline_training_and_after_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
     import tools.model_training.run_matrix as matrix_runner
 
+    monkeypatch.setitem(sys.modules, "torch", None)
     train_file = tmp_path / "train.jsonl"
     eval_file = tmp_path / "eval.jsonl"
     _write_jsonl(train_file, [_row("train-1", "repo-train")])
@@ -322,6 +324,9 @@ def test_run_matrix_orders_baseline_training_and_after_benchmark(tmp_path: Path,
 
     assert events == ["before", "train", "after"]
     assert len(result) == 1
+    events.clear()
+    assert matrix_runner.run_matrix(manifest_path) == result
+    assert events == [], "verified receipts must resume without loading the training backend"
 
 
 def _write_existing_card_index(tmp_path: Path) -> tuple[Path, Path]:

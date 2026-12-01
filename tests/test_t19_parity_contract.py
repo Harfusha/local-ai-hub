@@ -48,7 +48,7 @@ def test_current_runtime_contract_matches_between_canonical_prompts(tmp_path: Pa
         "`required_commands` is not a global switch",
         "Cross-worktree Agent OS memory sharing remains HOLD",
         "`/api/context/pack`",
-        "Operational modes are `active`, `gaming`, and `maintenance`",
+        "Operational modes are `active`, `gaming`, `preprocessing`, and `maintenance`",
         "`maintenance` must reject every agent MCP/API action before Agent OS database access",
         "offline `mode` and `status` read that persisted state",
         "repository-scoped memory requires provenance tied to the trusted project root",

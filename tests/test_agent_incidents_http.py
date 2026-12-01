@@ -38,12 +38,12 @@ def _post_incident(monkeypatch, tmp_path, record):
 
 def test_http_rejects_legacy_incident_record_without_mutating_store(monkeypatch, tmp_path):
     (status, payload), store = _post_incident(monkeypatch, tmp_path, {
-        "message": "fixture operation failed",
+        "redacted_message": "fixture operation failed",
         "operation_class": "command",
         "root_cause": "worker returned no patch",
     })
-    assert status == 403 and payload["success"] is False
-    assert "scoped mutation contract" in payload["error"]
+    assert status == 400 and payload["success"] is False
+    assert "unsupported incident field(s): redacted_message" in payload["error"]
     assert store.list_incidents() == []
 
 
@@ -91,15 +91,15 @@ def test_capture_rejects_reserved_verified_fix_placeholder(tmp_path):
         ))
 
 
-def test_http_rejects_retired_incident_record_action(monkeypatch, tmp_path):
+def test_http_incident_record_requires_bootstrapped_project(monkeypatch, tmp_path):
     (status, payload), store = _post_incident(monkeypatch, tmp_path, {
         "message": "fixture operation failed",
         "operation_class": "command",
         "root_cause": "worker returned no patch",
         "verified_fix": "validated retry on the same fixture",
     })
-    assert status == 403
-    assert payload["error"] == "incident action requires a scoped mutation contract"
+    assert status == 400
+    assert payload["error"] == "Knowledge file unavailable"
     assert payload["terminal"] is True and payload["retryable"] is False
     assert store.list_incidents(root=str(tmp_path.resolve())) == []
 

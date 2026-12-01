@@ -169,6 +169,71 @@ def test_restore_state_backup_refuses_corrupted_manifest_file(tmp_path: Path):
         restore_state_backup(state, backup)
 
 
+@pytest.mark.parametrize("corruption", ["same_size", "missing_manifest", "extra_file", "bad_digest"])
+def test_restore_checks_complete_backup_before_touching_active_state(tmp_path: Path, corruption: str):
+    state = tmp_path / "state"
+    state.mkdir()
+    marker = state / "operator-state.txt"
+    marker.write_text("preserve active data", encoding="utf-8")
+    backup = _create_verified_backup(tmp_path, "state", 6, 1000)
+    manifest_path = backup / "manifest.json"
+    if corruption == "same_size":
+        version_path = backup / "state_version.json"
+        original = version_path.read_bytes()
+        modified = original.replace(b'"version":6', b'"version":7')
+        assert len(modified) == len(original) and modified != original
+        version_path.write_bytes(modified)
+    elif corruption == "missing_manifest":
+        manifest_path.unlink()
+    elif corruption == "extra_file":
+        (backup / "unexpected.txt").write_text("unverified", encoding="utf-8")
+    else:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["state_version.json"]["sha256"] = "0" * 64
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(OSError, match="verification failed"):
+        restore_state_backup(state, backup)
+
+    assert marker.read_text(encoding="utf-8") == "preserve active data"
+    assert not list(tmp_path.glob(".state.failed-update-*"))
+
+
+def test_corrupted_new_backup_never_replaces_last_good_recovery_snapshot(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    older = _create_verified_backup(tmp_path, "state", 6, 1000)
+    latest = _create_verified_backup(tmp_path, "state", 6, 2000)
+    version_path = latest / "state_version.json"
+    version_path.write_bytes(version_path.read_bytes().replace(b'"version":6', b'"version":7'))
+
+    assert discard_stale_migration_artifacts(state, retention_count=1) == []
+    assert older.is_dir() and latest.is_dir()
+
+
+@pytest.mark.parametrize("lock", [None, "{invalid", '{"pid":true}', '{"pid":-1}'])
+def test_staging_cleanup_preserves_unknown_ownership(tmp_path: Path, lock: str | None):
+    state = tmp_path / "state"
+    state.mkdir()
+    stage = tmp_path / ".state.migration-operator"
+    stage.mkdir()
+    if lock is not None:
+        (stage / ".migration_lock.json").write_text(lock, encoding="utf-8")
+    os.utime(stage, (1, 1))
+
+    assert discard_stale_migration_artifacts(state) == []
+    assert stage.is_dir()
+
+
+def test_staging_cleanup_preserves_process_with_unknown_liveness(monkeypatch):
+    def denied(pid: int, signal: int) -> None:
+        raise PermissionError("process status unavailable")
+
+    monkeypatch.setattr("tools.state_migrations.sys.platform", "linux")
+    monkeypatch.setattr("tools.state_migrations.os.kill", denied)
+    assert _is_process_alive(1234) is True
+
+
 def test_disk_space_preflight_blocks_backup_if_insufficient_space(tmp_path: Path):
     state = tmp_path / "state"
     state.mkdir()
@@ -222,9 +287,65 @@ def test_corrupt_sqlite_snapshot_is_preserved_byte_for_byte(tmp_path: Path):
     assert (backup / corrupt.name).read_bytes() == payload
 
 
-def test_migrate_release_state_creates_backup_on_existing_state(tmp_path: Path):
+def test_backup_refuses_a_concurrent_source_inventory_change(tmp_path: Path, monkeypatch):
+    from tools import state_migrations
+
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=6)
+    copy_file = state_migrations.shutil.copy2
+
+    def copy_then_write(source, target, *args, **kwargs):
+        result = copy_file(source, target, *args, **kwargs)
+        (state / "newer-state.json").write_text('{"preserve":true}', encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(state_migrations.shutil, "copy2", copy_then_write)
+    with pytest.raises(OSError, match="state changed while creating backup"):
+        _make_backup(state, 6)
+    assert (state / "newer-state.json").read_text(encoding="utf-8") == '{"preserve":true}'
+    assert not list(tmp_path.glob("state.backup-*"))
+
+
+def test_activation_rechecks_the_moved_original_before_installing(tmp_path: Path, monkeypatch):
+    from tools import state_migrations
+
     state = tmp_path / "state"
     _state_with_v6_agent_schema(state)
+    replace = state_migrations.os.replace
+
+    def replace_then_write(source, target):
+        result = replace(source, target)
+        if Path(source) == state and Path(target).name.startswith(".state.pre-migration-"):
+            (Path(target) / "newer-state.json").write_text('{"preserve":true}', encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(state_migrations.os, "replace", replace_then_write)
+    with pytest.raises(StateMigrationError, match="state changed during activation") as failure:
+        run_state_migrations(state)
+    assert read_state_version(state) == 6
+    assert (state / "newer-state.json").read_text(encoding="utf-8") == '{"preserve":true}'
+    assert failure.value.backup_path.is_dir()
+
+
+def test_backup_never_overwrites_an_existing_root_manifest(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    manifest = state / "manifest.json"
+    manifest.write_text('{"user_data":true}', encoding="utf-8")
+    with pytest.raises(OSError, match="reserved backup manifest"):
+        _make_backup(state, 6)
+    assert manifest.read_text(encoding="utf-8") == '{"user_data":true}'
+    assert not list(tmp_path.glob("state.backup-*"))
+
+
+@pytest.mark.parametrize("legacy_filename", [False, True])
+def test_migrate_release_state_creates_backup_on_existing_state(tmp_path: Path, legacy_filename: bool):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state, old_embeddings=True)
+    original_filename = "agent_state.sqlite3" if legacy_filename else "agent_state.sqlite"
+    if legacy_filename:
+        (state / "agent_state.sqlite").rename(state / original_filename)
 
     result = migrate_release_state(state, config={})
 
@@ -233,6 +354,22 @@ def test_migrate_release_state_creates_backup_on_existing_state(tmp_path: Path):
     backup_path = Path(result["backups"][0])
     assert backup_path.is_dir()
     assert (backup_path / "manifest.json").is_file()
+    with closing(sqlite3.connect(backup_path / original_filename)) as con:
+        assert con.execute("SELECT record_id,embedding FROM agent_memory_embeddings").fetchall() == [
+            ("memory-1", "[0.1,0.2]"),
+        ]
+    if legacy_filename:
+        from tools.state_migrations import _verified_filename_migration
+
+        archive = state / "archives" / "agent-state-filename-v1" / original_filename
+        assert _verified_filename_migration(state / "agent_state.sqlite", archive)
+        with closing(sqlite3.connect(archive)) as con:
+            assert con.execute("SELECT record_id,embedding FROM agent_memory_embeddings").fetchall() == [
+                ("memory-1", "[0.1,0.2]"),
+            ]
+    restored = tmp_path / "restored"
+    assert restore_state_backup(restored, backup_path) is None
+    assert read_state_version(restored) == 6
 
 
 def test_migrate_release_state_always_backs_up_existing_state(tmp_path: Path):

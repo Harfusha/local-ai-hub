@@ -53,8 +53,14 @@ class _SyntheticRuntime:
         self.prepared: list[str] = []
 
     def resource_status(self) -> dict[str, Any]:
-        # No VRAM values: model-free admission must not imply device capacity.
-        return {"pressure_level": "nominal", "context_budget_factor": 1.0}
+        # This runtime only executes synthetic callbacks. Its explicit capacity
+        # is a simulation input, never a measurement of the host's GPU.
+        return {
+            "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+            "vram_total_mb": 24 * 1024, "vram_available_mb": 20 * 1024,
+            "pressure_level": "nominal", "context_budget_factor": 1.0,
+            "throttle_background": False,
+        }
 
     def loaded_model_details(self, *, force_refresh: bool = False) -> list[dict[str, str]]:
         del force_refresh
@@ -203,8 +209,9 @@ def _measure_profile(profile_name: str) -> dict[str, Any]:
         }
     finally:
         release_first.set()
-        first_thread.join(timeout=3)
-        queued_thread.join(timeout=3)
+        for thread in (first_thread, queued_thread):
+            if thread.ident is not None:
+                thread.join(timeout=3)
         scheduler.close()
 
 
@@ -219,6 +226,8 @@ def run_model_free_acceptance(profiles: tuple[str, ...] = _PROFILES) -> dict[str
         "measurement_mode": "synthetic_model_free",
         "live_inference": False,
         "vram_bytes": None,
+        "simulated_gpu_capacity_bytes": 24 * 1024**3,
+        "simulated_gpu_available_bytes": 20 * 1024**3,
         "quality": "not_measured",
         "same_priority_wait_ms": _measure_same_priority_wait(),
         "profiles": {name: _measure_profile(name) for name in profiles},

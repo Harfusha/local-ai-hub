@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import threading
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,8 +10,11 @@ import pytest
 
 from local_ai_hub import http_server, mcp_server, project_config
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_tasks import TaskStatus
 from local_ai_hub.client import HubClient
 from local_ai_hub.features import FeatureSet
+from tests.agent_fixture_support import bootstrap_project, task_contract
 
 
 @pytest.fixture
@@ -19,7 +24,9 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     app_config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nstate_dir = "{state_dir.as_posix()}"\n'
-        "[agent_state]\nenabled = true\n",
+        "[agent_state]\nenabled = true\n"
+        "[code_intelligence]\nenabled = false\n"
+        "[setup]\ninstall_optional_tools = false\n",
         encoding="utf-8",
     )
     app = LocalAIApp(str(app_config))
@@ -73,8 +80,13 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return project_config.resolve_project_context(root, state_dir)
 
     clients = []
+    requests = []
 
     class CapturingHubClient(HubClient):
+        def post(self, path: str, payload: dict):
+            requests.append((path, payload))
+            return super().post(path, payload)
+
         def coord(self, action: str, **payload):
             self.last_coord_result = super().coord(action, **payload)
             return self.last_coord_result
@@ -114,7 +126,8 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     try:
         yield SimpleNamespace(
-            project=project, coord=coord, clients=clients, state_dir=state_dir, app=app
+            project=project, coord=coord, clients=clients, requests=requests,
+            state_dir=state_dir, app=app,
         )
     finally:
         server.shutdown()
@@ -134,22 +147,13 @@ def _record_repository_memory(
     env, context, *, key: str, value: str = "shared repo rule",
     record_fields: dict | None = None,
 ) -> dict:
-    record = {
-        "kind": "finding",
-        "scope": "repository",
-        "key": key,
-        "value": value,
-    }
-    record.update(record_fields or {})
     return env.coord(
         context,
         "memory_record",
         scope="repository",
         key=key,
         value=value,
-        status=(record_fields or {}).get("status", "confirmed"),
-        contradicts_record_id=(record_fields or {}).get("contradicts_record_id"),
-        supersedes_record_id=(record_fields or {}).get("supersedes_record_id"),
+        **{"status": "confirmed", **(record_fields or {})},
     )
 
 
@@ -165,7 +169,9 @@ def _find_repository_memory(env, context, *, key: str) -> dict:
 
 def _assert_repository_memory_route_retired(result: dict) -> None:
     assert result["success"] is False
-    assert result["status_code"] == 409
+    assert result["status_code"] == 400
+    assert result["terminal"] is True
+    assert result["retryable"] is False
     assert "published through /api/repo/knowledge/manage" in result["error"]
 
 
@@ -177,6 +183,7 @@ def test_repository_memory_writes_require_canonical_knowledge_route(coordination
 
     written = _record_repository_memory(env, worktree_a, key="shared-rule")
     _assert_repository_memory_route_retired(written)
+    assert env.requests == []
 
     found = _find_repository_memory(env, worktree_b, key="shared-rule")
     assert found == []
@@ -213,7 +220,6 @@ def test_session_memory_remains_bound_to_actual_session_id(coordination_bridge):
         repository,
         "memory_record",
         scope="session",
-        scope_id="session-a",
         session_id="session-a",
         key="session-rule",
         value="private session rule",
@@ -228,6 +234,129 @@ def test_session_memory_remains_bound_to_actual_session_id(coordination_bridge):
         semantic=False,
     )
     assert found == []
+
+
+def test_task_finding_round_trips_without_crossing_task_scope(coordination_bridge):
+    env = coordination_bridge
+    repository = env.project("task-memory-repo", common="task-repo", namespace="team")
+    project_id = bootstrap_project(repository.root)
+    for task_id in ("task-one", "task-two"):
+        env.app.agent_tasks.create(
+            task_contract("Retain a scoped finding"),
+            ScopeContext(repository_id=project_id, task_id=task_id), task_id=task_id,
+            actor="operator", repo_root=str(repository.root),
+        )
+        env.app.agent_tasks.transition(
+            task_id, TaskStatus.ACTIVE, actor="operator", reason="inspect current source",
+            idempotency_key=f"start-{task_id}",
+        )
+    created = env.coord(
+        repository, "memory_record", scope="task", task_id="task-one", kind="finding",
+        key="task-bound-observation", value="Current checkout behavior was inspected.",
+    )
+    assert created["success"] is True, created
+    records = env.coord(
+        repository, "memory_find", scope="task", task_id="task-one", key="task-bound-observation",
+    )
+    assert records["success"] is True, records
+    assert len(records["records"]) == 1
+    record_id = records["records"][0]["record_id"]
+    assert records["records"][0]["scope_id"] == "task-one"
+
+    other = env.coord(
+        repository, "memory_find", scope="task", task_id="task-two", key="task-bound-observation",
+    )
+    assert other["success"] is True, other
+    assert other.get("records", []) == []
+    fetched = env.coord(
+        repository, "memory_get", scope="task", task_id="task-one", record_id=record_id,
+    )
+    assert fetched["success"] is True, fetched
+    denied = env.coord(
+        repository, "memory_delete", scope="task", task_id="task-two", record_id=record_id,
+    )
+    assert denied["success"] is False
+    promoted = env.coord(
+        repository, "memory_promote", scope="task", task_id="task-one", record_id=record_id,
+        target_scope="session", target_scope_id="session-destination",
+    )
+    assert promoted["success"] is True, promoted
+    source_after_promotion = env.coord(
+        repository, "memory_find", scope="task", task_id="task-one", key="task-bound-observation",
+    )
+    assert source_after_promotion["success"] is True, source_after_promotion
+    assert source_after_promotion.get("records", []) == []
+    destination = env.coord(
+        repository, "memory_find", scope="session", session_id="session-destination",
+        key="task-bound-observation",
+    )
+    assert destination["success"] is True, destination
+    assert [record["record_id"] for record in destination["records"]] == [record_id]
+    assert destination["records"][0]["scope_id"] == "session-destination"
+    destination_get = env.coord(
+        repository, "memory_get", scope="session", session_id="session-destination", record_id=record_id,
+    )
+    assert destination_get["success"] is True, destination_get
+    foreign_destination = env.coord(
+        repository, "memory_get", scope="session", session_id="foreign-session", record_id=record_id,
+    )
+    assert foreign_destination["success"] is False
+    deleted = env.coord(
+        repository, "memory_delete", scope="session", session_id="session-destination", record_id=record_id,
+    )
+    assert deleted["success"] is True, deleted
+    after_delete = env.coord(
+        repository, "memory_find", scope="session", session_id="session-destination", key="task-bound-observation",
+    )
+    assert after_delete["success"] is True, after_delete
+    assert after_delete.get("records", []) == []
+
+
+@pytest.mark.parametrize("destination", ("missing-task", "foreign-task"))
+def test_promotion_rejects_unbound_destination_task_before_mutation(
+    coordination_bridge, monkeypatch, destination,
+):
+    env = coordination_bridge
+    repository = env.project("memory-source", common="source-common", namespace="team")
+    bootstrap_project(repository.root)
+    foreign = env.project("memory-foreign", common="foreign-common", namespace="private")
+    foreign_project_id = bootstrap_project(foreign.root)
+    env.app.agent_tasks.create(
+        task_contract("Foreign project task"),
+        ScopeContext(repository_id=foreign_project_id, task_id="foreign-task"),
+        task_id="foreign-task", actor="operator", repo_root=str(foreign.root),
+    )
+    created = env.coord(
+        repository, "memory_record", scope="session", session_id="source-session",
+        kind="finding", key="candidate-for-promotion", value="Source observation",
+    )
+    assert created["success"] is True, created
+    record_id = env.clients[-1].last_coord_result["record"]["record_id"]
+
+    def snapshot():
+        with closing(sqlite3.connect(env.app.agent_memory.state_store.db_path)) as connection:
+            return (
+                connection.execute("SELECT * FROM agent_memory_records ORDER BY record_id").fetchall(),
+                connection.execute("SELECT * FROM agent_events ORDER BY event_id").fetchall(),
+            )
+
+    before = snapshot()
+    mutation_calls = []
+
+    def rejected_backend_call(*args, **kwargs):
+        mutation_calls.append((args, kwargs))
+        raise AssertionError("HTTP must reject an unbound destination before calling the memory store")
+
+    monkeypatch.setattr(env.app.agent_memory, "promote", rejected_backend_call)
+    result = env.coord(
+        repository, "memory_promote", scope="session", session_id="source-session",
+        record_id=record_id, target_scope="task", target_scope_id=destination,
+    )
+
+    assert result["success"] is False, result
+    assert result["status_code"] == 404
+    assert mutation_calls == []
+    assert snapshot() == before
 
 
 def test_overlapping_lease_from_same_namespace_conflicts_across_worktrees(
@@ -336,13 +465,17 @@ def test_client_cannot_override_repository_scope_for_memory_find(
         repository_id=_coordination_id(victim),
         coordination_id_override=_coordination_id(victim),
     )
-    raw = env.clients[-1].last_coord_result
     assert result["success"] is False, result
     assert result["status_code"] == 400
-    assert raw.get("records", []) == []
+    assert result.get("records", []) == []
+    assert len(env.requests) == 1
+    request_path, request_payload = env.requests[0]
+    assert request_path == "/api/agent-state/memory"
+    assert request_payload["root"] == str(attacker.root)
+    assert {"repository_id", "coordination_id", "scope_id"}.isdisjoint(request_payload)
 
 
-def test_client_memory_requests_leave_repository_identity_to_server(
+def test_client_session_memory_requests_leave_repository_identity_to_server(
     monkeypatch,
 ):
     client = HubClient.__new__(HubClient)
@@ -357,9 +490,8 @@ def test_client_memory_requests_leave_repository_identity_to_server(
         client,
         "memory_record",
         root="C:/repo",
-        scope="repository",
-        scope_id="forged-scope",
-
+        scope="session",
+        session_id="session-a",
         repository_id="forged-repository",
         coordination_id="forged-coordination",
         key="identity-rule",
@@ -371,7 +503,8 @@ def test_client_memory_requests_leave_repository_identity_to_server(
     payload = captured["payload"]
     assert isinstance(payload, dict)
     assert payload["root"] == "C:/repo"
-    assert payload["scope"] == "repository"
+    assert payload["scope"] == "session"
+    assert payload["session_id"] == "session-a"
     assert {"repository_id", "coordination_id", "scope_id"}.isdisjoint(payload)
     assert payload["key"] == "identity-rule"
     assert payload["value"] == "must use server identity"
@@ -394,7 +527,7 @@ def test_client_rejects_retired_tenant_field_before_memory_transport(monkeypatch
     assert result["success"] is False
     assert transported == []
 
-def test_client_memory_record_uses_explicit_repository_scope(
+def test_client_memory_record_rejects_repository_scope_before_transport(
     monkeypatch,
 ):
     client = HubClient.__new__(HubClient)
@@ -414,10 +547,5 @@ def test_client_memory_record_uses_explicit_repository_scope(
         value="must use server identity",
     )
 
-    assert result["success"] is True
-    payload = captured["payload"]
-    assert isinstance(payload, dict)
-    assert payload["scope"] == "repository"
-    assert payload["key"] == "nested-identity-rule"
-    assert payload["value"] == "must use server identity"
-    assert "scope_id" not in payload and "record" not in payload
+    _assert_repository_memory_route_retired(result)
+    assert captured == {}

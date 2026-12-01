@@ -170,7 +170,7 @@ def test_agent_memory_semantic_find(tmp_path: Path):
     mem = MemoryStore(store)
 
     rec1 = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         scope_id="repo-memory-search",
         key="oauth_configuration",
@@ -178,7 +178,7 @@ def test_agent_memory_semantic_find(tmp_path: Path):
         provenance={"root": str(tmp_path), "repository_id": "repo-memory-search"},
     )
     rec2 = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         scope_id="repo-memory-search",
         key="database_credentials",
@@ -373,7 +373,7 @@ def test_audio_transcription_service(tmp_path: Path, monkeypatch):
     checkpoint = tmp_path / "base.pt"
     checkpoint.write_bytes(b"unit checkpoint")
     monkeypatch.setattr(
-        "local_ai_hub.whisper_policy.prepare_whisper_model",
+        "local_ai_hub.service_transcription.prepare_whisper_model",
         lambda *_args, **_kwargs: WhisperModelPolicy(
             ok=True, model="base", model_dir=str(tmp_path), cached_model=str(checkpoint),
         ),
@@ -402,6 +402,6 @@ def test_audio_transcription_service(tmp_path: Path, monkeypatch):
         deterministic=None,
     )
     res = srv.transcribe({"audio_path": str(dummy_audio)})
-    assert res["success"] is True
+    assert res["success"] is True, res
     assert "audio_path" in res
     assert res["text"] == "transcribed audio"

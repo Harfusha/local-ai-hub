@@ -165,7 +165,7 @@ def test_accelerated_repository_search_reports_candidate_cap(tmp_path: Path, mon
     monkeypatch.setattr(
         tools,
         "_ripgrep_candidates",
-        lambda _base, _terms, _limit: ([(name, 1) for name in names], False),
+        lambda _base, _terms, _limit, **_kwargs: ([(name, 1) for name in names], False),
     )
 
     result = tools.search(str(tmp_path), "needle", limit=10)

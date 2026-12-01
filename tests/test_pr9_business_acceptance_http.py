@@ -19,19 +19,22 @@ from local_ai_hub.repo_project_incidents import build_project_incident_record
 from local_ai_hub.repo_project_memory import build_project_memory_record
 from local_ai_hub.repo_project_tasks import build_project_task_record
 from local_ai_hub.sqlite_support import connect_sqlite
+from tests.agent_fixture_support import task_contract
 
 _HTTP_REQUEST_TIMEOUT_SECONDS = 15
 
 
-def _post(base_url: str, path: str, payload: dict, *, dashboard: bool = False):
+def _post(base_url: str, path: str, payload: dict, *, desktop: bool = False):
     headers = {
         "Content-Type": "application/json",
         "Origin": base_url,
         "Sec-Fetch-Site": "same-origin",
         "Connection": "close",
     }
-    if dashboard:
-        headers["X-LocalAI-Client"] = "dashboard"
+    if desktop:
+        headers.pop("Origin")
+        headers.pop("Sec-Fetch-Site")
+        headers["X-LocalAI-Client"] = "desktop"
     request = Request(
         f"{base_url}{path}", data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
@@ -84,12 +87,12 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         build_project_task_record(store, {
             "task_id": "task-idempotent-billing",
             "status": "active",
-            "contract": {
-                "goal": "Prevent duplicate charges during payment retries",
-                "description": "Customer retries after a slow gateway response.",
-                "acceptance_criteria": ["One charge per idempotency key"],
-                "non_goals": [], "constraints": ["Keep retries safe"], "risk_profile": "high",
-            },
+            "contract": task_contract(
+                "Prevent duplicate charges during payment retries",
+                description="Customer retries after a slow gateway response.",
+                acceptance_criteria=("One charge per idempotency key",),
+                constraints=("Keep retries safe",), risk_profile="high",
+            ).to_dict(),
             "checkpoint": {
                 "phase": "implementation", "next_action": "verify retry behavior",
                 "blockers": [], "affected_paths": ["src/payments.py"],
@@ -137,11 +140,8 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        ordinary_contract = {
-            "goal": "Keep billing retries idempotent", "description": "",
-            "acceptance_criteria": ["Only one charge is created per request key"],
-            "non_goals": [], "constraints": [], "risk_profile": "normal",
-        }
+        ordinary_contract = task_contract("Keep billing retries idempotent",
+            acceptance_criteria=("Only one charge is created per request key",)).to_dict()
         status, ordinary_task = _post(base_url, "/api/agent-state/tasks", {
             "action": "create", "root": str(root), "repo_root": str(root),
             "task_id": "task-ordinary-billing",
@@ -160,8 +160,23 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             "task_id": "task-ordinary-billing", "contract": ordinary_contract,
         })
         assert status == 200 and replayed_task["success"] is True, replayed_task
+        session_id = "private-session-should-stay-local"
+        status, claimed = _post(base_url, "/api/agent-state/tasks", {
+            "action": "claim", "root": str(root), "task_id": "task-ordinary-billing",
+            "session_id": session_id, "client_instance_id": "business-acceptance",
+        })
+        assert status == 200 and claimed["success"] is True, claimed
+        status, current = _post(base_url, "/api/agent-state/tasks", {
+            "action": "get", "root": str(root), "task_id": "task-ordinary-billing",
+        })
+        assert status == 200 and current["success"] is True, current
         status, progressed = _post(base_url, "/api/agent-state/tasks", {
             "action": "checkpoint", "root": str(root), "task_id": "task-ordinary-billing",
+            "session_id": session_id, "attempt_fence": claimed["attempt_fence"],
+            "expected_revision": current["task"]["checkpoint_revision"],
+            "expected_binding": {"goal": ordinary_contract["goal"], "session_id": session_id},
+            "expected_root": str(root), "expected_criteria": ordinary_contract["acceptance_criteria"],
+            "idempotency_key": "business-acceptance-checkpoint",
             "checkpoint": {"phase": "implementation", "next_action": "verify retry behavior"},
         })
         assert status == 200 and progressed["success"] is True, progressed
@@ -209,10 +224,10 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         status, denied_bootstrap = _post(base_url, "/api/repo/knowledge/manage", bootstrap)
         assert status == 403 and denied_bootstrap["success"] is False
         assert not (old_control / "project.json").exists()
-        status, bootstrapped = _post(base_url, "/api/repo/knowledge/manage", bootstrap, dashboard=True)
-        assert status == 200 and bootstrapped["success"] is True
-        status, retried_bootstrap = _post(base_url, "/api/repo/knowledge/manage", bootstrap, dashboard=True)
-        assert status == 200 and retried_bootstrap["success"] is True
+        status, bootstrapped = _post(base_url, "/api/repo/knowledge/manage", bootstrap, desktop=True)
+        assert status == 200 and bootstrapped["success"] is True, bootstrapped
+        status, retried_bootstrap = _post(base_url, "/api/repo/knowledge/manage", bootstrap, desktop=True)
+        assert status == 200 and retried_bootstrap["success"] is True, retried_bootstrap
 
         uninitialized_root = tmp_path / "uninitialized-project"
         uninitialized_control = uninitialized_root / ".local-ai-hub"
@@ -226,11 +241,9 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
                        check=True, timeout=15)
         status, uninitialized_task = _post(base_url, "/api/agent-state/tasks", {
             "action": "create", "root": str(uninitialized_root), "repo_root": str(uninitialized_root),
-            "task_id": "task-uninitialized-project", "contract": {
-                "goal": "No project task before stable identity", "description": "",
-                "acceptance_criteria": ["No SQLite-only project task"],
-                "non_goals": [], "constraints": [], "risk_profile": "normal",
-            },
+            "task_id": "task-uninitialized-project", "contract": task_contract(
+                "No project task before stable identity", acceptance_criteria=("No SQLite-only project task",),
+            ).to_dict(),
         })
         assert status == 400 and uninitialized_task["success"] is False
         assert "stable project identity" in uninitialized_task["error"]
@@ -252,11 +265,9 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
                        check=True, timeout=15)
         status, readonly_task = _post(base_url, "/api/agent-state/tasks", {
             "action": "create", "root": str(readonly_root), "repo_root": str(readonly_root),
-            "task_id": "task-readonly-project", "contract": {
-                "goal": "Do not publish into read-only project", "description": "",
-                "acceptance_criteria": ["Write is denied"],
-                "non_goals": [], "constraints": [], "risk_profile": "normal",
-            },
+            "task_id": "task-readonly-project", "contract": task_contract(
+                "Do not publish into read-only project", acceptance_criteria=("Write is denied",),
+            ).to_dict(),
         })
         assert status == 400 and readonly_task["success"] is False, readonly_task
         assert "shared Git-backed Agent OS storage" in readonly_task["error"]
@@ -274,7 +285,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert status == 403 and denied["success"] is False
         assert not (control / "agent-os/tasks/task-idempotent-billing.json").exists()
 
-        status, published = _post(base_url, "/api/repo/knowledge/manage", save, dashboard=True)
+        status, published = _post(base_url, "/api/repo/knowledge/manage", save, desktop=True)
         assert status == 200 and published["success"] is True
         assert len(published["file_revisions"]) == 4
 
@@ -294,7 +305,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert task_result["task"]["status"] == "active"
         assert task_result["task"]["checkpoint"]["next_action"] == "verify retry behavior"
         assert task_result["task"]["contract"]["scope"] == "task"
-        assert task_result["task"]["contract"]["slo_profile"] == {}
+        assert task_result["task"]["contract"]["slo_profile"] == records[0]["payload"]["contract"]["slo_profile"]
         status, task_memory = _post(base_url, "/api/agent-state/memory", {
             "action": "record", "root": str(root), "task_id": "task-idempotent-billing",
             "record": {
@@ -303,7 +314,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
                 "status": "confirmed", "source": "human",
                 "evidence_ids": ["billing-policy.md"],
             },
-        }, dashboard=True)
+        }, desktop=True)
         assert status == 200 and task_memory["success"] is True, task_memory
         git_memory = control / "agent-os/memory" / f"{task_memory['record']['record_id']}.json"
         assert git_memory.is_file()
@@ -373,10 +384,11 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert status == 200 and memory_result["success"] is True, memory_result
 
         status, legacy_incident = _post(base_url, "/api/agent-state/incidents", {
-            "action": "record", "root": str(root), "message": "unreviewed incident write",
+            "action": "record", "root": str(root), "redacted_message": "retired incident input",
             "operation_class": "test", "state_revision": "fixture-rev",
         })
-        assert status == 403 and legacy_incident["success"] is False
+        assert status == 400 and legacy_incident["success"] is False, legacy_incident
+        assert "unsupported incident field(s): redacted_message" in legacy_incident["error"]
 
         status, incidents_result = _get(base_url, "/api/agent-state/incidents", {
             "root": str(root), "limit": 20,
@@ -457,6 +469,7 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
                 goal="Close monthly customer billing accurately",
                 acceptance_criteria=["Billing state is reconciled", "billing workflow"],
                 slo_profile={"verified_execution": {"version": 1, "units": {
+                    "Billing state is reconciled": {"evidence_type": "test"},
                     "billing workflow": {"evidence_type": "test"},
                 }}},
             ),
@@ -482,7 +495,7 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
             "action": "projection_restore", "root": str(root), "task_id": task_id,
             "event_digest": preview["event_digest"],
         }
-        status, restored = _post(base_url, "/api/agent-state/tasks", restore, dashboard=True)
+        status, restored = _post(base_url, "/api/agent-state/tasks", restore, desktop=True)
         assert status == 200 and restored["restored"] is True
         assert app.agent_tasks.get(task_id).to_dict() == task.to_dict()
         assert app.agent_tasks.state_store.events(f"task:{task_id}") == original_events
@@ -537,7 +550,7 @@ def test_http_task_checkpoint_fails_closed_when_snapshot_unavailable_or_changed(
         task_id = "task-checkout-fence"
         status, created = _post(base_url, "/api/agent-state/tasks", {
             "action": "create", "root": str(root), "task_id": task_id,
-            "contract": {"goal": "Work only from the selected checkout", "acceptance_criteria": ["Keep snapshot bound"]},
+            "contract": task_contract("Work only from the selected checkout", acceptance_criteria=("Keep snapshot bound",)).to_dict(),
         })
         assert status == 200 and created["success"] is True, created
 

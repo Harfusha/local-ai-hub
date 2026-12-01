@@ -506,6 +506,7 @@ class RepoPlanWorkspace:
         depends_on: Any = _UNSET,
         clarifications: Any = _UNSET,
         acceptance_criteria: Any = _UNSET,
+        verified_execution: Any = _UNSET,
         next_action: Any = _UNSET,
         blocker: Any = _UNSET,
         order: Any = _UNSET,
@@ -537,6 +538,14 @@ class RepoPlanWorkspace:
         task = tasks.get(clean_task_id)
         if task is not None and work_status is not _UNSET:
             _reject_unverified_execution_completion({**task, "work_status": work_status})
+        if task is not None and task.get("verified_execution") is not None:
+            if verified_execution is None:
+                raise RepoPlanConflictError("verified execution obligation cannot be deleted")
+            if (acceptance_criteria is not _UNSET
+                    and isinstance(acceptance_criteria, list)
+                    and all(isinstance(item, str) for item in acceptance_criteria)
+                    and not set(task["acceptance_criteria"]).issubset(acceptance_criteria)):
+                raise RepoPlanConflictError("verified execution revisions must preserve existing obligations")
 
         if task is None:
             # Create new task
@@ -602,6 +611,10 @@ class RepoPlanWorkspace:
                 task["results"] = copy.deepcopy(results)
             if deliveries is not _UNSET:
                 task["deliveries"] = copy.deepcopy(deliveries)
+
+        if verified_execution is not _UNSET:
+            task["verified_execution"] = copy.deepcopy(verified_execution)
+            _reject_unverified_execution_completion(task)
 
         validate_plan_dict(plan_dict, repo_root=self.repo_root)
 

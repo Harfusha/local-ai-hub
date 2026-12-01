@@ -10,7 +10,7 @@ from local_ai_hub.command_broker import CommandBroker
 
 
 class _RepoState:
-    def fingerprint(self, _cwd: str | Path) -> dict[str, str]:
+    def fingerprint(self, _cwd: str | Path, force=False) -> dict[str, str]:
         return {"fingerprint": "test-fingerprint"}
 
 

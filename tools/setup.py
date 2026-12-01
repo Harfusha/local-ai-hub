@@ -123,7 +123,7 @@ from local_ai_hub.config import load_config as load_hub_config  # noqa: E402
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from tools.config_migrations import run_config_migrations  # noqa: E402
 from tools.embedding_reset import (  # noqa: E402
-    apply_embedding_reset, clear_embedding_payloads, discard_embedding_reset_backup,
+    apply_embedding_reset, discard_embedding_reset_backup,
 )
 from tools.prepare_release import version_parts  # noqa: E402
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected  # noqa: E402
@@ -146,7 +146,6 @@ if _state_migrations_spec is None or _state_migrations_spec.loader is None:
 _state_migrations_module = importlib.util.module_from_spec(_state_migrations_spec)
 _state_migrations_spec.loader.exec_module(_state_migrations_module)
 run_state_migrations = _state_migrations_module.run_state_migrations
-prepare_canonical_agent_state_database = _state_migrations_module.prepare_canonical_agent_state_database
 inspect_state_migration_path = _state_migrations_module.inspect_state_migration_path
 discard_stale_migration_artifacts = _state_migrations_module.discard_stale_migration_artifacts
 
@@ -359,17 +358,21 @@ def copy_install_tree(
 
 def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_backup: bool = True) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
-    filename_migrated = prepare_canonical_agent_state_database(state_dir)
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
-    if state_dir.is_dir() and (project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()):
+    has_project = project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
+
+    def migrate_project(staged_state: Path) -> None:
+        nonlocal project_migration
         from local_ai_hub.agent_state_migration import migrate_project_state_on_update
 
-        project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT, allow_partial=True)
-    result = run_state_migrations(state_dir, create_backup=create_backup, filename_prepared=True)
-    if filename_migrated:
-        result["database_filename_migration"] = "legacy_filename_copied_to_canonical"
+        project_migration = migrate_project_state_on_update(staged_state, SOURCE_ROOT, allow_partial=True)
+
+    result = run_state_migrations(
+        state_dir, create_backup=create_backup,
+        before_migrate=migrate_project if has_project else None,
+    )
     if project_migration is not None:
         result["project_state_migration"] = project_migration
     if state_dir.is_dir():
@@ -385,8 +388,6 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_bac
         )
         result["embedding_reset"] = reset["status"]
         result["embedding_reset_backup"] = reset.get("backup")
-        for state_backup in result.get("backups", []):
-            clear_embedding_payloads(state_backup)
     removed_artifacts = discard_stale_migration_artifacts(state_dir)
     if removed_artifacts:
         result["discarded_migration_artifacts"] = removed_artifacts

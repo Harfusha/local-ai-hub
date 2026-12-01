@@ -17,6 +17,7 @@ from .agent_task_models import (
     TaskCheckpoint,
     TaskState,
     TaskStatus,
+    TaskScopeSnapshot,
     _canonical_repository_root,
     _preserve_checkpoint_memory_state,
     _task_scope_root,
@@ -98,6 +99,7 @@ class TaskMutationMixin:
         expected_binding: Mapping[str, Any] | None = None,
         expected_root: str | None = None,
         expected_criteria: Sequence[str] | None = None,
+        expected_binding_revision: str | None = None,
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
         _allow_server_mutation_freshness_refresh: bool = False,
@@ -112,6 +114,9 @@ class TaskMutationMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        from .agent_task_binding import validate_task_binding_revision
+
+        validate_task_binding_revision(current, expected_binding_revision)
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
         persist_revision = None
         if expected_revision is not None:
@@ -396,17 +401,55 @@ class TaskMutationMixin:
         # preflight first so an undersized MCP budget has no filesystem work.
         capture_requested = capture_files or checkpoint.state_data.get("capture_files")
         if capture_requested:
+            from .evidence import MAX_SOURCE_BYTES
+            from .repo_plan.host_hooks import checked_root, confined_path, read_bytes
+
+            root = _task_scope_root(current)
+            if not root:
+                raise ValueError("file snapshots require a repository-scoped task")
+            repository_root = checked_root(Path(root))
+
+            def source_path(candidate: Path) -> Path:
+                path = confined_path(repository_root, candidate)
+                parts = path.relative_to(repository_root).parts
+                if any(part.casefold() == ".git" for part in parts) or (
+                    parts and parts[0].casefold() == ".local-ai-hub"
+                ):
+                    raise ValueError("file snapshots cannot capture repository control files")
+                return path
+
             snaps = dict(checkpoint.state_data.get("file_snapshots") or {})
+            captured_bytes = 0
+            for name, content in snaps.items():
+                if (not isinstance(name, str) or not Path(name).is_absolute()
+                        or content is not None and not isinstance(content, str)):
+                    raise ValueError("file snapshots require absolute paths and text contents")
+                source_path(Path(name))
+                captured_bytes += len(content.encode("utf-8")) if content is not None else 0
             for p_str in checkpoint.affected_paths:
-                if p_str not in snaps:
-                    try:
-                        p = Path(p_str)
-                        if p.exists() and p.is_file():
-                            snaps[p_str] = p.read_text(encoding="utf-8", errors="ignore")
-                        else:
-                            snaps[p_str] = None
-                    except OSError:
-                        pass
+                relative = Path(p_str)
+                path = source_path(relative if relative.is_absolute() else repository_root / relative)
+                name = str(path)
+                if name not in snaps:
+                    if not path.exists():
+                        snaps[name] = None
+                    else:
+                        before = path.stat()
+                        if not path.is_file() or before.st_nlink != 1:
+                            raise ValueError("file snapshot source must be a regular, singly linked file")
+                        raw = read_bytes(path, max_bytes=MAX_SOURCE_BYTES)
+                        confined_path(repository_root, path)
+                        after = path.stat()
+                        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
+                        ):
+                            raise ValueError("file snapshot source changed during capture")
+                        snaps[name] = raw.decode("utf-8")
+                        captured_bytes += len(raw)
+                if len(snaps) > 128 or captured_bytes > MAX_SOURCE_BYTES:
+                    raise ValueError("file snapshots exceed the 128 file or 4 MiB capture limit")
+            if len(snaps) > 128 or captured_bytes > MAX_SOURCE_BYTES:
+                raise ValueError("file snapshots exceed the 128 file or 4 MiB capture limit")
             new_sd = dict(checkpoint.state_data)
             new_sd["file_snapshots"] = snaps
             checkpoint = TaskCheckpoint(
@@ -576,6 +619,12 @@ class TaskMutationMixin:
                         "attempt_token": attempt.fencing_token}
             if state.get("_pending_fenced_work") != expected:
                 raise ValueError("pending fenced work identity does not match")
+            live_scope = TaskScopeSnapshot.capture(root)
+            scope = state.get("_agent_task_scope", {})
+            if (scope.get("project_id") != live_scope.project_id
+                    or scope.get("worktree_id") != live_scope.worktree_id
+                    or scope.get("repo_root") != live_scope.root):
+                raise ConcurrentTaskUpdateError("fenced work repository identity changed")
             generation = state.get("mutation_generation")
             if type(generation) is not int or generation < 0:
                 raise ValueError("invalid task mutation generation")
@@ -632,87 +681,12 @@ class TaskMutationMixin:
         reason: str = "rolled back to previous checkpoint",
         response_budget_tokens: int | None = None,
     ) -> TaskState:
-        current = self._task_for_mutation(task_id)
-        if not current:
-            raise KeyError(f"Task {task_id} not found")
+        from .agent_task_rollback import rollback_task
 
-        events = self.state_store.events(f"task:{task_id}")
-        chk_events = [e for e in events if e.kind == "task.checkpointed"]
-        if len(chk_events) >= 2:
-            restored_checkpoint = TaskCheckpoint.from_dict(chk_events[-2].payload)
-        else:
-            restored_checkpoint = TaskCheckpoint()
-
-        # Checkpoint rollback may rewind working context, never issue history.
-        from .execution_problems import PROBLEM_DISPOSITION_KEY, PROBLEM_REPORT_KEY, PROBLEM_STATE_KEY
-
-        restored_data = dict(restored_checkpoint.state_data)
-        restored_data.pop(PROBLEM_REPORT_KEY, None)
-        restored_data.pop(PROBLEM_DISPOSITION_KEY, None)
-        from .execution_progress import PROGRESS_STATE_KEY
-        from .verified_execution import MUTATION_FRESHNESS_KEY
-
-        for key in (PROBLEM_STATE_KEY, PROGRESS_STATE_KEY, "contract_revision", "contract_history",
-                    MUTATION_FRESHNESS_KEY):
-            restored_data.pop(key, None)
-            if key in current.checkpoint.state_data:
-                restored_data[key] = current.checkpoint.state_data[key]
-        restored_checkpoint = replace(restored_checkpoint, state_data=restored_data)
-
-        now = time.time()
-        new_status = TaskStatus.ACTIVE if current.status in (TaskStatus.VERIFYING, TaskStatus.FAILED, TaskStatus.BLOCKED) else current.status
-        updated = TaskState(
-            task_id=current.task_id,
-            status=new_status,
-            contract=current.contract,
-            context=current.context,
-            owner=current.owner,
-            lease_id=current.lease_id,
-            created_at=current.created_at,
-            updated_at=now,
-            heartbeat_expires_at=now + self.default_heartbeat_ttl if new_status == TaskStatus.ACTIVE else current.heartbeat_expires_at,
-            checkpoint=restored_checkpoint,
-            verification_receipts=current.verification_receipts,
+        return rollback_task(
+            self, task_id, actor=actor, idempotency_key=idempotency_key,
+            reason=reason, response_budget_tokens=response_budget_tokens,
         )
-        self._preflight_response_budget(updated, response_budget_tokens)
-
-        if "file_snapshots" in restored_checkpoint.state_data:
-            snapshots = restored_checkpoint.state_data["file_snapshots"]
-            root = _task_scope_root(current)
-            if not isinstance(snapshots, dict) or len(snapshots) > 128 or not root:
-                raise ValueError("file snapshots require a repository-scoped task and at most 128 files")
-            from .repo_plan.host_hooks import checked_root, confined_path
-
-            repository_root = checked_root(Path(root))
-            restores = []
-            for fpath, content in snapshots.items():
-                path = Path(fpath) if isinstance(fpath, str) else Path()
-                if not path.is_absolute() or (content is not None and not isinstance(content, str)):
-                    raise ValueError("file snapshots require absolute paths and text contents")
-                path = confined_path(repository_root, path)
-                if path.exists() and (not path.is_file() or path.stat().st_nlink > 1):
-                    raise ValueError("file snapshot target must be a regular, singly linked file")
-                restores.append((path, content))
-            for path, content in restores:
-                if content is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    confined_path(repository_root, path)
-                    path.write_text(content, encoding="utf-8")
-
-        event = AgentEvent.create(
-            stream_id=f"task:{task_id}",
-            kind="task.rolled_back",
-            payload={
-                "restored_checkpoint": restored_checkpoint.to_dict(),
-                "reason": reason,
-                "reverted_from_status": current.status.value,
-            },
-            idempotency_key=idempotency_key or f"rb_{task_id}_{int(now)}",
-            actor=actor,
-        )
-        return self._commit_update(current, updated, event)
 
     def repair_missing_session(
         self, task_id: str, *, session_id: str, repo_root: str, actor: str, reason: str = "session recovery",
@@ -764,13 +738,17 @@ class TaskMutationMixin:
         expected_binding: Mapping[str, Any] | None = None,
         expected_root: str | None = None,
         expected_criteria: Sequence[str] | None = None,
+        expected_binding_revision: str | None = None,
     ) -> TaskState:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        from .agent_task_binding import validate_task_binding_revision
+
+        validate_task_binding_revision(current, expected_binding_revision)
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
-        if current.status == TaskStatus.ACTIVE and idempotency_key and expected_binding is None:
+        if current.status == TaskStatus.ACTIVE and idempotency_key and expected_binding is None and expected_binding_revision is None:
             return self._replay_same_status_transition(
                 task_id,
                 TaskStatus.ACTIVE,
@@ -820,6 +798,7 @@ class TaskMutationMixin:
             expected_binding=expected_binding,
             expected_root=expected_root,
             expected_criteria=expected_criteria,
+            expected_binding_revision=expected_binding_revision,
             _allow_server_memory_refresh=True,
         )
 

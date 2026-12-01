@@ -175,7 +175,11 @@ export async function deleteUserAccount(id: string): Promise<boolean> {
     assert any("api.ts" in f for f in files)
 
 
-def test_multilingual_czech_docstring_and_universal_fallback():
+def test_multilingual_czech_docstring_and_universal_fallback(monkeypatch):
+    from tools.model_training import mine_code_triplets
+
+    monkeypatch.setattr(mine_code_triplets, "tslp", None)
+    monkeypatch.setattr(mine_code_triplets, "AST_BIN", None)
     miner = CodeTripletMiner()
 
     # Test Czech docstring in Rust/universal format
@@ -218,6 +222,7 @@ WHERE created_at < NOW() - INTERVAL '30 days';
     sql_chunks = miner.extract_chunks_from_source(sql_source, file_path="relace.sql")
     assert len(sql_chunks) >= 2
     assert any("user_sessions" in c.code_text for c in sql_chunks)
+    assert miner.synthesize_query(sql_chunks[0]) == "Vytvoření tabulky uživatelských relací"
 
 
 def test_read_text_safe_multi_encoding_and_binary_guard(tmp_path):

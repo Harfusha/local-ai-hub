@@ -15,13 +15,15 @@ def test_lean_coord_description_lists_every_supported_action(monkeypatch):
     assert "Omit `blocker` when there is no blocker" in description
     assert "`clarifications` entries must be objects" in description
     assert "for large plans prefer `plan_board_view`" in description
-    assert "oversized plan reads return an incomplete error with `file_revision`" in description
-    assert "For session-bound checkpoint, cancel, resume, and complete calls" in description
+    assert "incomplete error or useful partial content with `file_revision`" in description
+    assert "call `task_claim`" in description
+    assert "`attempt_fence` and `session_id`" in description
+    assert "`checkpoint_revision` as `expected_revision`" in description
+    assert "contract.slo_profile.verified_execution" in description
     assert "Completion remains receipt-gated" in description
-    assert "never replay the unchanged oversized request" in description
-    assert "repeat the same rejected cap" in description
+    assert "never replay an unchanged oversized request" in description
+    assert "repeat a rejected cap" in description
     assert "use plan_list, plan_get, and plan_board_view" in description
-    assert "never retry an unchanged oversized read or raise its cap" in description
     assert "A budget rejection means persistence did not start; do not replay the same capped request" in description
     assert "If a `plan_task_edit` response has `mutation_applied=true`" in description
     assert "the edit already happened: do not retry it" in description

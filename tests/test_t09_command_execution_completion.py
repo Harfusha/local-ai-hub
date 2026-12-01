@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskCheckpoint, TaskStatus, TaskStore
 from local_ai_hub.agent_verification import VerificationStore
@@ -40,6 +41,7 @@ def _actual_broker_task(tmp_path: Path):
     _git(repo, "add", "test_smoke.py")
     _git(repo, "commit", "-qm", "seed")
     persist_git_project_id(repo, "00000000-0000-0000-0000-000000000009")
+    project_id = bootstrap_project(repo, "00000000-0000-0000-0000-000000000009")
     revision = _git(repo, "rev-parse", "HEAD")
 
     state_dir = tmp_path / "state"
@@ -56,7 +58,7 @@ def _actual_broker_task(tmp_path: Path):
                 "pytest": {"evidence_type": "test"},
             }}},
         ),
-        ScopeContext(repository_id=str(repo.resolve()), task_id=task_id),
+        ScopeContext(repository_id=project_id, task_id=task_id),
         task_id=task_id,
         actor=tenant,
         repo_root=str(repo.resolve()),

@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_fixture_support import task_contract
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import (
@@ -28,7 +30,7 @@ from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 @pytest.fixture
 def store(tmp_path: Path) -> TaskStore:
-    return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
+    return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
 
 
 def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: str = "agent") -> TaskState:
@@ -80,7 +82,7 @@ def test_project_task_rejects_sqlite_only_fallback(store: TaskStore, tmp_path: P
 
     with pytest.raises(ValueError, match="project identity must be bootstrapped"):
         store.create(
-            GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+            task_contract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
             ScopeContext(repository_id="logical-repository", task_id="uninitialized-task"),
             task_id="uninitialized-task", repo_root=str(root),
         )
@@ -108,7 +110,7 @@ def test_project_task_rejects_non_shared_storage_mode(store: TaskStore, tmp_path
 
     with pytest.raises(ValueError, match="require shared Git-backed Agent OS storage"):
         store.create(
-            GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+            task_contract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
             ScopeContext(repository_id="logical-repository", task_id="read-only-task"),
             task_id="read-only-task", repo_root=str(root),
         )
@@ -207,7 +209,7 @@ def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
                    check=True, capture_output=True)
-    creator = TaskStore(AgentStateStore(tmp_path / "creator.sqlite"))
+    creator = TaskStore(AgentStateStore(tmp_path / "creator-state" / "agent_state.sqlite"))
     active = _create_task(creator, root, "clone-task")
     subprocess.run(["git", "-C", str(root), "add", "-f", ".local-ai-hub/agent-os/tasks"],
                    check=True, capture_output=True)
@@ -215,13 +217,13 @@ def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "publish task"],
                    check=True, capture_output=True)
     fresh_state_dir = tmp_path / "fresh"
-    same_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "same-checkout.sqlite"))
+    same_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "agent_state.sqlite"))
     local_projection = same_checkout_runtime.get("clone-task", repo_root=str(root))
     assert local_projection is not None
 
     checkout = tmp_path / "fresh-checkout"
     subprocess.run(["git", "clone", "--quiet", str(root), str(checkout)], check=True, capture_output=True)
-    fresh_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "clone.sqlite"))
+    fresh_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "clone" / "agent_state.sqlite"))
     loaded = fresh_checkout_runtime.get("clone-task", repo_root=str(checkout))
     assert loaded is not None, (
         fresh_checkout_runtime.state_store.enabled,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
+from .repo_plan.schema_validation import RepoPlanValidationError
 
 _RAG_WORKSPACE_PAGE_LIMIT = 100
 _RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
@@ -269,7 +270,7 @@ class HttpGetMixin:
                 return
         root_scoped_repo_get_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
-            "/api/hotspots", "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
+            "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
             "/api/resolve_imports", "/api/security_audit", "/api/search",
             "/api/preprocess", "/api/preprocess/status", "/api/coord/worktrees", "/api/project/config",
         }
@@ -339,7 +340,13 @@ class HttpGetMixin:
                     task = self._request_task(task_id, request_root)
                     if task is None:
                         self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
-                    self._send(200, {"success": True, "task": task.to_dict()}); return
+                    from .agent_task_binding import task_binding_revision
+                    from .agent_task_mutation import _checkpoint_revision
+
+                    self._send(200, {"success": True, "task": {
+                        **task.to_dict(), "binding_revision": task_binding_revision(task),
+                        "checkpoint_revision": _checkpoint_revision(task.checkpoint),
+                    }}); return
                 status_filter = None
                 if query.get("status"):
                     try:
@@ -364,7 +371,6 @@ class HttpGetMixin:
                 task_query = (query.get("query") or [""])[0]
                 from .agent_task_models import TaskScopeSnapshot
                 from .http_scoped_tasks import page_scoped_tasks
-                from .repo_plan.schema_validation import RepoPlanValidationError
 
                 scope_error = {
                     "success": False, "error": "repository scope changed during task paging",

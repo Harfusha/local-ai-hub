@@ -12,6 +12,7 @@ import pytest
 
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.scheduler import AffinityScheduler, Job, SchedulerTimeoutError
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 @pytest.mark.parametrize("available_mb, admitted, resize, preloaded", [(6144, True, False, False), (256, False, False, False), (6144, True, True, False), (6144, True, False, True)])
@@ -183,6 +184,7 @@ def test_scheduler_timeout_reports_gpu_reservation_wait_reason(tmp_path):
         "ollama": {"enabled": True},
     }
     runtime = OllamaRuntime(config)
+    runtime.resource_status = fresh_gpu_resource
     scheduler = AffinityScheduler(runtime, config)
     token = None
     try:

@@ -366,6 +366,9 @@ class TaskCoreMixin:
                 canonical_root = _canonical_repository_root(repo_root)
             except ValueError:
                 return None
+            from .agent_task_rollback import assert_no_pending_rollback
+
+            assert_no_pending_rollback(task_id, canonical_root)
             project_dir = Path(canonical_root) / ".local-ai-hub"
             if (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
                 from .repo_agent_state import ensure_agent_state_projection_current
@@ -396,6 +399,10 @@ class TaskCoreMixin:
         return task
     def _task_for_mutation(self, task_id: str) -> TaskState | None:
         task = self.get(task_id)
+        if task is not None and (rollback_root := _task_scope_root(task)):
+            from .agent_task_rollback import assert_no_pending_rollback
+
+            assert_no_pending_rollback(task_id, rollback_root)
         if task is None or task.status in {TaskStatus.ACTIVE, TaskStatus.WAITING, TaskStatus.VERIFYING}:
             return task
         root = _task_scope_root(task)
@@ -624,6 +631,7 @@ class TaskCoreMixin:
         offset: int = 0,
         repo_root: str | None = None,
         include_counts: bool = False,
+        require_current_snapshot: bool = True,
     ) -> TaskPage:
         if not self._db_path_available():
             return TaskPage()
@@ -677,10 +685,14 @@ class TaskCoreMixin:
                             "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
                             "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
                             "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
-                            "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?) "
-                            "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                            "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?)"
                         )
-                        scope_params.extend((canonical_project_id, canonical_worktree_id, canonical_snapshot_id))
+                        scope_params.extend((canonical_project_id, canonical_worktree_id))
+                        if require_current_snapshot:
+                            scope_clauses.append(
+                                "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                            )
+                            scope_params.append(canonical_snapshot_id)
                     scope_where = (" WHERE " + " AND ".join(scope_clauses)) if scope_clauses else ""
                     row = con.execute(
                         "SELECT COUNT(1), COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) "
@@ -698,10 +710,14 @@ class TaskCoreMixin:
                         "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
                         "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
                         "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
-                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?) "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?)"
                     )
-                    params.extend((canonical_project_id, canonical_worktree_id, canonical_snapshot_id))
+                    params.extend((canonical_project_id, canonical_worktree_id))
+                    if require_current_snapshot:
+                        where_clauses.append(
+                            "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                        )
+                        params.append(canonical_snapshot_id)
                 if not query_terms and not include_stale:
                     where_clauses.append(
                         "(status IN ('completed', 'cancelled', 'failed', 'abandoned') "

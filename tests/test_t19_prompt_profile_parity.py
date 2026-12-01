@@ -15,12 +15,13 @@ def test_prompt_role_matrix_matches_hardware_profiles() -> None:
 
     assert install_routing == update_routing
     assert '[hardware].profile="auto"' in install_routing
-    assert "Model `qwen2.5-coder:0.5b` remains preprocessing-only" in install_routing
+    assert "Model `qwen2.5-coder:1.5b` remains preprocessing-only" in install_routing
+    assert "model `qwen2.5-coder:0.5b` remains draft-only" in install_routing
     assert any(line.startswith("Keep generated contracts aligned:") for line in install.splitlines())
     routes = {
-        "cpu": ("qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen3-vl:4b"),
-        "integrated": ("qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:3b", "qwen3-vl:4b"),
-        "low": ("qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:3b", "qwen3-vl:4b"),
+        "cpu": ("qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen2.5-coder:7b", "qwen3-vl:4b"),
+        "integrated": ("qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen2.5-coder:7b", "qwen3-vl:4b"),
+        "low": ("qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen2.5-coder:7b", "qwen3-vl:4b"),
         "balanced": ("qwen2.5-coder:3b", "qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen2.5-coder:7b", "minicpm-v:8b"),
         "medium": ("qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:7b", "qwen3.5:9b", "qwen3.5:9b", "minicpm-v:8b"),
         "high": ("qwen2.5-coder:3b-instruct-q4_K_M", "qwen2.5-coder:7b-instruct-q4_K_M", "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M", "qwen3.5:9b-q4_K_M", "minicpm-v:8b"),

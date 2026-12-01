@@ -5,10 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
 from local_ai_hub.scheduler import AffinityScheduler
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 def _make_scheduler(tmp_path: Path):
     runtime = SimpleNamespace(
+        resource_status=fresh_gpu_resource,
         loaded_model_details=lambda: [],
         is_online=lambda: True,
         ensure_running=lambda: True,

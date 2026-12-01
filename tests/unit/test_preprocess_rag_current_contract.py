@@ -22,6 +22,7 @@ from local_ai_hub.services import LocalAIServices
 @pytest.fixture
 def prep(tmp_path):
     worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker._sqlite_busy_seconds = 5.0
     worker.cfg = {"hot_queries": ["architecture"]}
     worker._sqlite_write_retries = 6
     worker.rag = create_autospec(RAGStore, instance=True, spec_set=True)

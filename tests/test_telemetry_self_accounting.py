@@ -13,7 +13,11 @@ def test_system_event_reports_whether_telemetry_queue_accepts_it(tmp_path):
         store.close()
 
     disabled = TelemetryStore(tmp_path / "disabled", enabled=False)
-    assert disabled.record_system("admin.maintenance.optimize_db", success=True) is False
+    try:
+        assert disabled.record_system("admin.maintenance.optimize_db", success=True) is False
+        assert disabled.record(event_type="system", action="admin.maintenance.optimize_db", success=True) is False
+    finally:
+        disabled.close()
 
 
 def test_telemetry_instrumentation_is_not_recorded_as_user_tool_workload():

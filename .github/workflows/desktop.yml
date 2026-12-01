@@ -5,6 +5,7 @@ on:
     paths:
       - 'desktop/**'
       - 'tools/desktop.py'
+      - 'tools/desktop_contracts.py'
       - 'tools/desktop_dispatch*.py'
       - 'tools/desktop_operator.py'
       - 'tools/desktop_smoke.py'
@@ -25,9 +26,9 @@ on:
       - 'tests/test_hubctl_dispatch_acceptance.py'
       - 'tests/test_web_route_removal.py'
       - 'tests/test_managed_updates.py'
-      - 'tests/test_audit_setting_types.py'
       - 'src/local_ai_hub/http_*.py'
       - 'src/local_ai_hub/config.py'
+      - 'src/local_ai_hub/operator_settings_contracts.py'
       - 'src/local_ai_hub/desktop_updates.py'
       - 'tools/hubctl.py'
       - 'tools/service.py'
@@ -362,4 +363,4 @@ jobs:
         run: |
           python -m pip install psutil
           python -m pytest -q tests/test_desktop_http_acceptance.py::test_desktop_supervisor_lifecycle
-      - run: python -m pytest tests/test_web_route_removal.py tests/test_managed_updates.py tests/test_audit_setting_types.py -q
+      - run: python -m pytest tests/test_web_route_removal.py tests/test_managed_updates.py -q

@@ -55,6 +55,13 @@ impl PlanDraft {
                 original.insert("default_target_ref".into(), json!(""));
             }
         } else {
+            original.insert(
+                "verified_execution_json".into(),
+                json!(source
+                    .get("verified_execution")
+                    .and_then(|graph| serde_json::to_string_pretty(graph).ok())
+                    .unwrap_or_default()),
+            );
             for key in ["kind", "work_phase"] {
                 if let Some(value) = source.get(key).and_then(Value::as_str) {
                     original.insert(key.into(), json!(value));
@@ -123,6 +130,14 @@ impl PlanDraft {
     pub(super) fn matches(&self, plan_id: &str, task_id: &str, revision: &str) -> bool {
         self.plan_id == plan_id && self.task_id == task_id && self.revision == revision
     }
+    pub(super) fn execution_graph(&self) -> Option<Value> {
+        let graph: Value =
+            serde_json::from_str(self.original.get("verified_execution_json")?.as_str()?).ok()?;
+        graph.is_object().then_some(graph)
+    }
+    pub(super) fn acceptance_criteria(&self) -> &[String] {
+        &self.preserved_criteria
+    }
     pub(super) fn merge_observed(current: Option<Self>, observed: Option<Self>) -> Option<Self> {
         match (current, observed) {
             (Some(current), observed)
@@ -145,6 +160,21 @@ impl PlanDraft {
     }
     pub(super) fn validation_error(&self) -> Option<String> {
         let changes = self.patch();
+        if let Some(raw) = changes
+            .get("verified_execution_json")
+            .and_then(Value::as_str)
+        {
+            let Ok(Value::Object(graph)) = serde_json::from_str::<Value>(raw) else {
+                return Some("Execution graph must be a JSON object. Keep the current graph or supply its complete replacement.".into());
+            };
+            if graph.get("version") != Some(&json!(1))
+                || !graph.get("units").is_some_and(Value::is_object)
+            {
+                return Some(
+                    "Execution graph requires version 1 and an explicit units object.".into(),
+                );
+            }
+        }
         if changes
             .get("title")
             .and_then(Value::as_str)
@@ -438,6 +468,13 @@ impl PlanDraft {
                 );
             }
         }
+        if !self.task_id.is_empty() {
+            if self.execution_graph().is_some() {
+                ui.small("Execution requirements are preserved. Advanced fields let you edit the complete graph with exact criterion names.");
+            } else {
+                ui.small("To prepare execution, prefix every criterion with source_review:, test:, or benchmark:. The selected evidence types are saved with this plan task.");
+            }
+        }
         for (key, label, choices) in [
             (
                 "lifecycle",
@@ -487,6 +524,11 @@ impl PlanDraft {
                 ),
                 ("order", "Task order (0–1000000000)", false),
                 ("depends_on_json", "Exact dependency links (JSON)", true),
+                (
+                    "verified_execution_json",
+                    "Execution graph (JSON; exact criterion names)",
+                    true,
+                ),
                 (
                     "spec_refs_json",
                     "Exact specification references (JSON)",
@@ -651,6 +693,33 @@ mod tests {
         let merged = PlanDraft::merge_observed(old, fresh).unwrap();
         assert_eq!(merged.revision, "rev2");
         assert!(merged.patch().is_empty());
+    }
+
+    #[test]
+    fn execution_graph_is_preserved_and_can_be_edited_without_losing_criteria() {
+        let mut response = observed("rev1");
+        let graph = json!({"version":1,"units":{"All routes render":{"evidence_type":"test","risk":90}},
+            "require_independent_critic":true});
+        response["plan"]["tasks"]["task_ui"]["verified_execution"] = graph.clone();
+        let mut draft = PlanDraft::from_response(&response, "plan_release", "task_ui").unwrap();
+        assert!(draft.patch().is_empty());
+        assert_eq!(draft.execution_graph(), Some(graph.clone()));
+        assert_eq!(draft.acceptance_criteria(), &["All routes render"]);
+        draft.edited.insert("title".into(), json!("New title"));
+        assert!(!draft.patch().contains_key("verified_execution_json"));
+        draft
+            .edited
+            .insert("verified_execution_json".into(), json!("[]"));
+        assert!(draft.validation_error().is_some());
+        draft
+            .edited
+            .insert("verified_execution_json".into(), json!(graph.to_string()));
+        assert!(draft.validation_error().is_none());
+        assert_eq!(
+            draft.execution_graph(),
+            Some(graph),
+            "Saved graph remains the binding authority until a new revision is observed"
+        );
     }
 
     #[test]

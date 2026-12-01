@@ -121,12 +121,16 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 
 `coord()` action routes and body keys:
 
+Project task creation requires a bootstrapped stable project identity and an explicit absolute `root`. The canonical contract includes concrete `acceptance_criteria` and `slo_profile.verified_execution` with `version=1` and a `units` entry declaring `evidence_type` for each criterion. Creation does not infer missing obligations or create verification evidence. Read the live schema before constructing a contract and use only returned task/evidence IDs.
+
 | Action | Request target and body |
 | --- | --- |
 | `task_*` | `POST /api/agent-state/tasks`; body: `action` plus action arguments. |
 | `memory_*`, `relation_*` | `POST /api/agent-state/memory`; body: `action` plus action arguments. |
 | `memo_put`, `memo_get`, `memo_search`, `memo_delete` | `POST /api/memory/put` (`root`, `key`, `value`, `ttl_seconds`); `/api/memory/get` (`root`, `key`); `/api/memory/search` (`root`, `query`, `limit`); `/api/memory/delete` (`root`, `key`). |
-| `incident_decision`, `negative_knowledge_preview`, `negative_knowledge_find` | `POST /api/agent-state/incidents`; body: action and action fields. |
+| `incident_decision`, `negative_knowledge_find` | `POST /api/agent-state/incidents`; body: action and action fields. |
+| `negative_knowledge_preview` | `POST /api/repo/knowledge/manage`; body: `action="preview_batch"`, explicit `root`, and canonical `records` built from the supplied incident. This prepares a Git candidate; publication requires the operator-reviewed workflow. |
+| `laya_decision` | `POST /api/laya/decision`; body: `action="laya_decision"`, explicit `root`, and typed `laya_operation`. Taskless request decisions remain advisory and do not create supervised training candidates. |
 | `context_compile` | `POST /api/agent-state/context`; body: action, task ID, token budget, changed paths, root, and optional context fields. |
 | `verify_receipt`, `verify_completion` | `POST /api/agent-state/verification`; body: action, receipt or task ID, and optional root. |
 | `claim`, `claim_batch` | `POST /api/leases/claim_batch`; body: `owner`, `root`, `paths`, optional `ttl_seconds`, `purpose`. Owner identifies the actual task or execution. |
@@ -150,10 +154,12 @@ Each convenience method maps one client call to one endpoint. Calls through `pos
 | Conversation | `client.continue_conversation(conversation_id, prompt)` | `POST /api/conversations/continue` |
 | Cancel job | `client.cancel_job(job_id)` | `POST /api/async-jobs` |
 | Poll messages | `client.coord("pubsub_poll", root=root, topic=..., after_seq=0, limit=50)` | `POST /api/coord/pubsub_poll` |
-| Resume task | `client.coord("task_resume", root=root, task_id=...)` | `POST /api/agent-state/tasks` |
+| Resume task | `client.coord("task_resume", root=root, task_id=task_id, **task_binding)` | `POST /api/agent-state/tasks` |
 | Evidence | `client.get_evidence(evidence_id, verify=True)` | `POST /api/evidence/get` |
 
 Task resume: Sets task status to `ACTIVE` and preserves checkpoint metadata; does not restore workspace files.
+
+For a sessionless task, `task_binding` is empty. For an existing session-bound task, first claim it with `client.coord("task_claim", root=root, task_id=task_id, session_id=stored_session_id, client_instance_id=client_instance_id)`, check success, then read `task_get` for the current goal, criteria and checkpoint revision. `task_binding` contains the exact stored `session_id`, the returned `attempt_fence`, `expected_binding={"goal": current_goal, "session_id": stored_session_id}`, `expected_root=root` and `expected_criteria=current_criteria`. Use the renewed response fence for each later mutation. Checkpoints additionally use `expected_revision` from `task_get` and a unique `idempotency_key`. A claim cannot attach an invented session to a sessionless task. See [the ownership protocol](MCP_AND_AGENTS.md#session-bound-task-ownership) for the action-specific requirements.
 
 The older T19 receipt stated **8/8 successful workflows on first direct call; 8 HTTP requests total**. That is historical evidence, not acceptance for this merged revision. Polling now uses the integer `after_seq` cursor; the former `since_timestamp` example and assertions require updating. Do not infer that a count of returned messages proves cursor semantics or current runtime behavior.
 
@@ -176,7 +182,7 @@ Each row shows the SDK call for the first operation; follow-up calls appear wher
 | Verify a change | `client.verify_receipt(task_id, criterion, evidence_type=evidence_type, passed=True, evidence_id=evidence_id, details=details)`; then `client.verify_completion(task_id)` only when checking task-level completion |
 | Continue a conversation | `client.continue_conversation(conversation_id, prompt)` |
 | Cancel an asynchronous job | `client.post("/api/async-jobs", {"action": "cancel", "job_id": job_id})` |
-| Resume a task | `client.coord("task_resume", task_id=task_id)` |
+| Resume a task | `client.coord("task_resume", root=root, task_id=task_id, **task_binding)` |
 | Retrieve evidence | `client.post("/api/evidence/get", {"evidence_id": evidence_id, "verify": True})` |
 
 These calls return the Hub response dictionary directly. Check `success` before using a result; on failure, retain its `error`, `terminal`, `retryable`, and `retry_after_seconds` fields. A transport error may include `outcome_unknown` and `request_id`, so inspect operation state before replaying a mutation.

@@ -194,9 +194,6 @@ class HttpRequestMixin:
         self._request_path = path
         self._request_started = services_module.time.perf_counter()
         self._telemetry_finished = False
-        self._admin_operation = ""
-        self._admin_audited = False
-        self._admin_payload = {}
         self._trace_context_token = services_module.set_context(request_id=request_id, trace_id=trace_id, agent=self._agent())
         self._debug_trace_id = ""
         self._debug_observer_token = None

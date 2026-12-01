@@ -20,6 +20,7 @@ from local_ai_hub.verification_rules import (
     _task_project_root,
     complete_task_with_project_rules,
 )
+from tests.agent_fixture_support import bootstrap_project
 
 
 def test_auto_worktree_path_is_task_project_root_over_source_and_context(
@@ -106,6 +107,7 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
     attacker_root = tmp_path / "attacker-project"
     trusted_root.mkdir()
     attacker_root.mkdir()
+    project_id = bootstrap_project(trusted_root)
     (trusted_root / ".local-ai.toml").write_text(
         '[commands]\nlint = "python -m ruff check src"\n'
         '[verification_rules]\nrequired_commands = ["lint"]\n',
@@ -131,7 +133,7 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
                     "required_commands": {"evidence_type": "source_review"},
                 }}},
             ),
-            ScopeContext(task_id=task_id, repository_id=str(trusted_root)),
+            ScopeContext(task_id=task_id, repository_id=project_id),
             task_id=task_id,
             actor="agent",
             repo_root=str(trusted_root),
@@ -189,6 +191,7 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
     attacker_root = tmp_path / "attacker-project"
     trusted_root.mkdir()
     attacker_root.mkdir()
+    project_id = bootstrap_project(trusted_root)
     (trusted_root / ".local-ai.toml").write_text(
         '[commands]\ntest = "python -m pytest -q"\n'
         'lint = "python -m ruff check src"\n'
@@ -221,7 +224,7 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
                     "test": {"evidence_type": "test"},
                 }}},
             ),
-            ScopeContext(task_id=task_id, repository_id=str(trusted_root)),
+            ScopeContext(task_id=task_id, repository_id=project_id),
             task_id=task_id,
             actor="agent",
             repo_root=str(trusted_root),

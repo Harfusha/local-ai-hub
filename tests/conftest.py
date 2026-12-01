@@ -19,6 +19,7 @@ if str(SRC) not in sys.path:
 
 
 import pytest
+from tests import offline_support
 
 
 @pytest.fixture
@@ -100,6 +101,7 @@ _ORIGINAL_CONFIG_CAPTURED = False
 _ORIGINAL_CONFIG_PRESENT = False
 _ORIGINAL_CONFIG: str | None = None
 _ORIGINAL_GIT_CONFIG_ENV: dict[str, str] = {}
+_ORIGINAL_OFFLINE_ENV: dict[str, str | None] = {}
 
 
 def pytest_configure(config):
@@ -107,11 +109,15 @@ def pytest_configure(config):
     global _TEST_PORT_GUARD
     global _ORIGINAL_CONFIG_CAPTURED, _ORIGINAL_CONFIG_PRESENT, _ORIGINAL_CONFIG
     global _ORIGINAL_GIT_CONFIG_ENV
+    global _ORIGINAL_OFFLINE_ENV
     if _ORIGINAL_CONFIG_CAPTURED:
         return
     _ORIGINAL_CONFIG_CAPTURED = True
     _ORIGINAL_CONFIG_PRESENT = "LOCAL_AI_CONFIG" in os.environ
     _ORIGINAL_CONFIG = os.environ.get("LOCAL_AI_CONFIG")
+    _ORIGINAL_OFFLINE_ENV = {key: os.environ.get(key) for key in offline_support.OFFLINE_ENVIRONMENT}
+    os.environ.update(offline_support.OFFLINE_ENVIRONMENT)
+    offline_support.enable()
     _ORIGINAL_GIT_CONFIG_ENV = {
         key: value
         for key, value in os.environ.items()
@@ -136,7 +142,9 @@ def pytest_configure(config):
             'bind = "127.0.0.1"\n'
             f"port = {port}\n"
             "auto_start_ollama = false\n"
-            "state_dir = " + json.dumps((root / "state").as_posix()) + "\n",
+            "state_dir = " + json.dumps((root / "state").as_posix()) + "\n\n"
+            "[code_intelligence]\nenabled = false\nserena_enabled = false\n\n"
+            "[setup]\ninstall_optional_tools = false\n",
             encoding="utf-8",
         )
         _TEST_PORT_GUARD = guard
@@ -148,7 +156,7 @@ def pytest_configure(config):
 
 def pytest_unconfigure(config):
     """Restore inherited environment; retain isolated config/state as artifacts."""
-    global _TEST_PORT_GUARD, _ORIGINAL_CONFIG_CAPTURED, _ORIGINAL_GIT_CONFIG_ENV
+    global _TEST_PORT_GUARD, _ORIGINAL_CONFIG_CAPTURED, _ORIGINAL_GIT_CONFIG_ENV, _ORIGINAL_OFFLINE_ENV
     if not _ORIGINAL_CONFIG_CAPTURED:
         return
     if _ORIGINAL_CONFIG_PRESENT:
@@ -160,6 +168,13 @@ def pytest_unconfigure(config):
         _TEST_PORT_GUARD = None
     os.environ.update(_ORIGINAL_GIT_CONFIG_ENV)
     _ORIGINAL_GIT_CONFIG_ENV = {}
+    offline_support.disable()
+    for key, value in _ORIGINAL_OFFLINE_ENV.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _ORIGINAL_OFFLINE_ENV = {}
     _ORIGINAL_CONFIG_CAPTURED = False
 
 

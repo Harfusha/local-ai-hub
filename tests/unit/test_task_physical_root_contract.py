@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import git_worktrees
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import (
@@ -19,7 +21,7 @@ from local_ai_hub.agent_tasks import (
 
 
 def _task_store(tmp_path: Path) -> TaskStore:
-    return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
+    return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
 
 
 def _contract(goal: str, criterion: str = "physical root") -> GoalContract:
@@ -37,6 +39,7 @@ def test_active_task_preserves_filesystem_case_boundaries(tmp_path):
     upper = tmp_path / "Project"
     lower = tmp_path / "project"
     upper.mkdir()
+    bootstrap_project(upper)
     store.create(
         _contract("upper project"),
         ScopeContext(repository_id="shared-coordination", task_id="upper-task"),
@@ -47,6 +50,7 @@ def test_active_task_preserves_filesystem_case_boundaries(tmp_path):
     except FileExistsError:
         assert store.get_active_task(str(lower)).task_id == "upper-task"
     else:
+        bootstrap_project(lower)
         store.create(
             _contract("lower project"),
             ScopeContext(repository_id="shared-coordination", task_id="lower-task"),
@@ -84,6 +88,7 @@ def test_logical_repository_id_does_not_replace_task_physical_root(tmp_path):
     store = _task_store(tmp_path)
     physical_root = tmp_path / "checked-out-project"
     physical_root.mkdir()
+    bootstrap_project(physical_root)
     logical_repository_id = "coordination:project-4821"
 
     task = store.create(

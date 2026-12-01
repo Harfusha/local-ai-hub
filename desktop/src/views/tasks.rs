@@ -606,6 +606,60 @@ impl Desktop {
             && self.revision == draft.revision
             && draft.patch().is_empty()
             && !self.task_form_dirty()
+            && draft.execution_graph().is_some_and(|graph| {
+                self.task_contract_lists.as_ref().is_some_and(|lists| {
+                    let task = &lists.observed_task;
+                    task["task_id"].as_str() == Some(self.entity.as_str())
+                        && task["context"]["session_id"]
+                            .as_str()
+                            .is_some_and(|session| !session.is_empty())
+                        && task["contract"]["acceptance_criteria"]
+                            == json!(draft.acceptance_criteria())
+                        && task["contract"]["slo_profile"]["verified_execution"] == graph
+                })
+            })
+    }
+
+    fn draft_execution_from_plan(&mut self, draft: &PlanDraft) -> bool {
+        if self.repo.trim().is_empty()
+            || !draft.patch().is_empty()
+            || self.revision != draft.revision
+            || self.task_form_dirty()
+        {
+            self.status = "Save or discard your task draft and reload the selected plan before preparing execution.".into();
+            return false;
+        }
+        let Some(graph) = draft.execution_graph() else {
+            self.status = "Add explicit evidence types to the plan's acceptance criteria before creating an execution task.".into();
+            return false;
+        };
+        if !self.select_task_target("") {
+            return false;
+        }
+        self.goal = draft.original["title"].as_str().unwrap_or_default().into();
+        self.description = draft.original["description"]
+            .as_str()
+            .unwrap_or_default()
+            .into();
+        self.criteria = draft.acceptance_criteria().join("\n");
+        self.task_slo = serde_json::to_string_pretty(&json!({"verified_execution":graph}))
+            .expect("An observed JSON graph serializes");
+        self.task_contract_lists = Some(TaskContractLists {
+            observed_task: Value::Null,
+            criteria: draft.acceptance_criteria().to_vec(),
+            non_goals: Vec::new(),
+            constraints: Vec::new(),
+        });
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        self.task_session = format!("desktop-plan-{}-{timestamp:x}", std::process::id());
+        self.shell.open_plan_editor = true;
+        self.status =
+            "Execution draft prepared from the saved plan. Review it before creating the task."
+                .into();
+        true
     }
 
     /// Open the chosen row as a workspace instead of an auxiliary JSON dialog.
@@ -776,7 +830,7 @@ impl Desktop {
                     if ui.add_enabled_ui(self.can_edit_context() && self.plan_binding_is_ready(&draft),
                         |ui| theme::quiet_button(ui, "Link to plan task")).inner
                         .on_hover_text(format!("{plan_title} / {title}"))
-                        .on_disabled_hover_text("Save or discard task edits and reload the plan if its revision is no longer current.")
+                        .on_disabled_hover_text("Load a saved task with a session, matching criteria and the same execution graph. Save or discard edits before binding.")
                         .clicked() {
                         self.confirm("Bind execution task", plan_binding_request(&self.repo,
                             &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
@@ -2469,7 +2523,16 @@ impl Desktop {
                 ui.group(|ui| {
                     ui.strong("Selected plan task");
                     ui.label(title);
-                    ui.small("Choose an execution task row below. Binding requires a persisted session and matching acceptance criteria.");
+                    ui.small("Choose an execution task below, or prepare a new one from this plan. Binding requires a saved session and an identical execution contract.");
+                    if let Some(draft) = self.plan_draft.as_ref().cloned() {
+                        if ui.add_enabled(
+                            draft.execution_graph().is_some() && draft.patch().is_empty()
+                                && !self.task_form_dirty() && self.revision == draft.revision,
+                            egui::Button::new("Create execution task from this plan"),
+                        ).on_disabled_hover_text("Save the plan with typed acceptance criteria and finish any open task draft first.").clicked() {
+                            self.draft_execution_from_plan(&draft);
+                        }
+                    }
                     if ui
                         .add_enabled(
                             ready,
@@ -2559,12 +2622,20 @@ mod tests {
 
     fn observed_task() -> serde_json::Value {
         json!({"task_id":"task_exact","status":"completed","owner":"Desktop team",
-            "context":{"session_id":""},
+            "context":{"session_id":"desktop-session"},
             "contract":{"goal":"Finish the project workspace","description":"Preserve all supported actions.",
                 "acceptance_criteria":["Review readable results","Keep exact task identity"],
-                "non_goals":[],"constraints":[],"scope":"task","risk_profile":"normal","slo_profile":{}},
+                "non_goals":[],"constraints":[],"scope":"task","risk_profile":"normal",
+                "slo_profile":{"verified_execution":binding_graph()}},
             "checkpoint":{"phase":"verification","next_action":"Review the current evidence",
                 "blockers":["Missing installation evidence"],"state_data":{"contract_revision":1}}})
+    }
+
+    fn binding_graph() -> serde_json::Value {
+        json!({"version":1,"profile":"custom","units":{
+            "Review readable results":{"evidence_type":"source_review","depends_on":[],"dimension":"general","priority":0},
+            "Keep exact task identity":{"evidence_type":"test","depends_on":["Review readable results"],"dimension":"general","priority":0}
+        },"required_dimensions":[],"require_independent_critic":true})
     }
 
     fn workspace_app() -> Desktop {
@@ -2584,7 +2655,8 @@ mod tests {
         crate::PlanDraft::from_response(&json!({"success":true,"file_revision":"plan_rev_exact",
             "plan":{"id":"plan_exact","title":"Desktop release","description":"Ship the application",
                 "tasks":{"task_plan_exact":{"title":"Polish the workspace","description":"Keep exact scope",
-                    "acceptance_criteria":["Review readable results","Keep exact task identity"]}}}}),
+                    "acceptance_criteria":["Review readable results","Keep exact task identity"],
+                    "verified_execution":binding_graph()}}}}),
             "plan_exact", "task_plan_exact").unwrap()
     }
 
@@ -2638,6 +2710,46 @@ mod tests {
             !app.plan_binding_is_ready(app.plan_draft.as_ref().unwrap()),
             "A failed revision-bound operation requires a fresh plan review"
         );
+    }
+
+    #[test]
+    fn plan_execution_draft_preserves_exact_graph_and_waits_for_creation_review() {
+        let mut app = workspace_app();
+        let draft = binding_draft();
+        app.revision = draft.revision.clone();
+        assert!(app.draft_execution_from_plan(&draft));
+        assert!(app.entity.is_empty());
+        assert_eq!(app.goal, "Polish the workspace");
+        assert!(app.task_session.starts_with("desktop-plan-"));
+        let profile: serde_json::Value = serde_json::from_str(&app.task_slo).unwrap();
+        assert_eq!(profile["verified_execution"], binding_graph());
+        assert_eq!(
+            app.task_contract_lists.as_ref().unwrap().criteria,
+            draft.acceptance_criteria()
+        );
+        assert!(app.task_form_dirty());
+        assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+        assert!(app.shell.open_plan_editor);
+        let before = app.task_session.clone();
+        assert!(!app.draft_execution_from_plan(&draft));
+        assert_eq!(app.task_session, before, "Never replace an unsaved draft");
+    }
+
+    #[test]
+    fn plan_binding_requires_matching_saved_graph_and_session() {
+        let mut app = workspace_app();
+        let draft = binding_draft();
+        app.revision = draft.revision.clone();
+        assert!(app.load_task_contract(&observed_task()));
+        assert!(app.plan_binding_is_ready(&draft));
+        app.task_contract_lists.as_mut().unwrap().observed_task["contract"]["slo_profile"]
+            ["verified_execution"]["require_independent_critic"] = json!(false);
+        assert!(!app.plan_binding_is_ready(&draft));
+        app.task_contract_lists.as_mut().unwrap().observed_task = observed_task();
+        app.task_contract_lists.as_mut().unwrap().observed_task["context"]["session_id"] =
+            json!("");
+        assert!(!app.plan_binding_is_ready(&draft));
     }
 
     #[test]

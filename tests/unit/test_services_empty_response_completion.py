@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from local_ai_hub.scheduler import AffinityScheduler
 from local_ai_hub.services import _backend_completion_metadata
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 @pytest.mark.parametrize(
@@ -20,6 +21,7 @@ def test_backend_completion_metadata_requires_explicit_done(response, expected):
 def test_empty_response_after_done_does_not_leave_gpu_outcome_unknown(tmp_path):
     scheduler = AffinityScheduler(
         SimpleNamespace(
+            resource_status=fresh_gpu_resource,
             loaded_model_details=lambda: [],
             is_online=lambda: True,
             ensure_running=lambda: True,

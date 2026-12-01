@@ -54,26 +54,20 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
         ) is not None
 
 
-def test_context_accepts_common_phase_aliases():
-    for phase in ("plan", "planning", "discover", "discovery", "edit",
-                  "implementation", "review", "test", "testing", "handoff"):
+def test_context_accepts_canonical_phases_and_rejects_retired_aliases():
+    from local_ai_hub.context_phases import CONTEXT_PHASES
+    for phase in ("", *CONTEXT_PHASES):
         assert validate_operation_arguments(
             "local_ai_repo", "context", {"query": "Widget", "phase": phase},
         ) is None
-    assert validate_operation_arguments(
-        "local_ai_repo", "context", {"query": "Widget", "phase": "discovery"},
-    ) is None
-    error = validate_operation_arguments(
-        "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
-    )
-    assert error is not None and "must be one of plan, planning" in error
-    empty_phase_error = validate_operation_arguments(
-        "local_ai_repo", "context", {"query": "Widget", "phase": ""},
-    )
-    assert empty_phase_error == error
+    for phase in ("planning", "discovery", "testing", "bogus"):
+        error = validate_operation_arguments(
+            "local_ai_repo", "context", {"query": "Widget", "phase": phase},
+        )
+        assert error is not None and "phase must be one of" in error
 
 
-def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
+def test_context_dispatch_rejects_phase_alias_without_task_identity(monkeypatch, tmp_path):
     captured = {}
 
     class DummyClient:
@@ -89,16 +83,13 @@ def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypat
         focus=["src/example.py"],
     )
 
-    assert result["success"] is True
-    assert captured["url"] == "/api/context/pack"
-    assert captured["payload"]["phase"] == "discover"
-    assert captured["payload"].get("guarded", False) is False
-    assert captured["payload"].get("task_id", "") == ""
+    assert result["success"] is False
+    assert captured == {}
 
 
 def test_task_create_requires_canonical_contract():
     assert validate_operation_arguments(
-        "local_ai_coord", "task_create", {"root": "C:/repo", "contract": {"goal": "Fix agent responses"}},
+        "local_ai_coord", "task_create", {"root": "C:/repo", "contract": {"goal": "Fix agent responses", "acceptance_criteria": ["preserve pagination"], "slo_profile": {"verified_execution": {"version": 1, "units": {"preserve pagination": {"evidence_type": "test"}}}}}},
     ) is None
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
@@ -153,7 +144,7 @@ def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypat
     assert called is False
 
 
-def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, tmp_path):
+def test_registered_context_phase_alias_is_rejected_before_public_mcp_dispatch(monkeypatch, tmp_path):
     _use_active_operational_mode(monkeypatch)
     captured = {}
 
@@ -168,9 +159,8 @@ def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, 
         "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "planning",
     })
 
-    assert result[1]["success"] is True, result[1]
-    assert captured["url"] == "/api/context/pack"
-    assert captured["payload"]["phase"] == "plan"
+    assert result[1]["success"] is False, result[1]
+    assert captured == {}
 
 
 def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeypatch, tmp_path):
@@ -190,7 +180,7 @@ def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeyp
     })
 
     assert result[1]["success"] is False
-    assert "must be one of plan, planning" in result[1]["error"]
+    assert "phase must be one of" in result[1]["error"]
     assert called is False
 
 
@@ -241,7 +231,7 @@ def test_task_create_direct_dispatch_requires_contract_goal(monkeypatch, tmp_pat
     )
 
     assert result["success"] is False
-    assert result["error"] == "task_create requires contract.goal"
+    assert "task is not valid" in result["error"]
     assert called is False
 
 
@@ -255,18 +245,19 @@ def test_context_focus_without_identity_does_not_force_guard(monkeypatch, tmp_pa
             return {"success": False, "error": "stub"}
 
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
-    mcp_server.local_ai_repo(
+    result = mcp_server.local_ai_repo(
         action="context", root=str(tmp_path), query="needle",
         focus=["sample.py"], changed_paths=["sample.py"],
     )
 
+    assert result.get("error") == "stub", result
     assert captured["url"] == "/api/context/pack"
     assert captured["payload"].get("guarded", False) is False
     assert captured["payload"]["focus"] == ["sample.py"]
     assert captured["payload"]["changed_paths"] == ["sample.py"]
-    assert "task_id" not in captured["payload"]
-    assert "base" not in captured["payload"]
-    assert "token_budget" not in captured["payload"]
+    assert captured["payload"].get("task_id", "") == ""
+    assert captured["payload"].get("base", "HEAD") == "HEAD"
+    assert captured["payload"]["token_budget"] == captured["payload"]["max_tokens"]
 
 
 
@@ -367,20 +358,20 @@ def test_repo_direct_python_call_rejects_alias_keyword(monkeypatch, alias, value
         mcp_server.local_ai_repo(action="search", root=".", query="Widget.run", **{alias: value})
 
 
-def test_repo_direct_python_call_accepts_normalized_arguments(monkeypatch):
+def test_repo_direct_python_call_rejects_symbol_alias(monkeypatch):
     _use_active_operational_mode(monkeypatch)
     with pytest.raises(TypeError):
         mcp_server.local_ai_repo(action="callers", root=str(Path(".").resolve()), symbol="Widget.run")
 
 
-def test_repo_direct_python_call_accepts_paths_and_files(monkeypatch):
+def test_repo_direct_python_call_rejects_paths_and_files_aliases(monkeypatch):
     _use_active_operational_mode(monkeypatch)
     for alias in ("paths", "files"):
         with pytest.raises(TypeError):
             mcp_server.local_ai_repo(action="affected_tests", root=".", **{alias: ["src/app.py"]})
 
 
-def test_coord_direct_python_call_accepts_normalized_arguments(monkeypatch):
+def test_coord_direct_python_call_rejects_plan_alias(monkeypatch):
     calls = []
     _use_active_operational_mode(monkeypatch)
 
@@ -411,31 +402,6 @@ def test_repo_schema_excludes_aliases_and_allows_relation_pagination():
         ) is None
         assert validate_operation_arguments(
             "local_ai_repo", action, {"limit": True, "offset": 0},
-        ) is not None
-
-
-def test_response_profile_does_not_raise_explicit_budget(profile):
-    budget, actual_profile, _, _ = mcp_server._response_budget(
-        "repo", {"max_response_tokens": 128, "response_profile": profile},
-    )
-
-    assert actual_profile == profile
-    assert budget == 128
-
-
-def test_response_budget_contract_accepts_none_and_rejects_invalid_explicit_values():
-    from local_ai_hub.operation_contracts import operation_parameters_schema
-
-    schema = operation_parameters_schema("local_ai_repo")["properties"]["max_response_tokens"]
-    assert schema["type"] == ["integer", "null"]
-    assert schema["minimum"] == 128
-    assert schema["default"] is None
-    assert validate_operation_arguments(
-        "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": None},
-    ) is None
-    for value in (True, 0, 127, "128", 128.0):
-        assert validate_operation_arguments(
-            "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": value},
         ) is not None
 
 

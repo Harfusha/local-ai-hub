@@ -154,7 +154,7 @@ def test_mcp_plan_get_marks_incomplete_spec_revisions_partial(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("value", [None, []])
-def test_mcp_plan_list_drops_host_acceptance_metadata(monkeypatch, tmp_path, value):
+def test_mcp_plan_list_rejects_unrelated_acceptance_metadata(monkeypatch, tmp_path, value):
     forwarded = {}
 
     class FakeClient:
@@ -169,8 +169,9 @@ def test_mcp_plan_list_drops_host_acceptance_metadata(monkeypatch, tmp_path, val
         "action": "plan_list", "root": str(tmp_path), "acceptance_criteria": value,
     }))
 
-    assert result["success"] is True, result
-    assert forwarded == {"action": "plan_list", "root": str(tmp_path)}
+    assert result["success"] is False, result
+    assert result["status_code"] == 400, result
+    assert forwarded == {}
 
 
 @pytest.mark.parametrize("criteria", [["The clarification persists across sessions"], []])

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskStatus, TaskStore
@@ -23,7 +25,8 @@ def _waiver_contract() -> GoalContract:
 
 
 def test_completion_requires_explicit_operator_waiver(tmp_path: Path) -> None:
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(
         _waiver_contract(),
         ScopeContext(repository_id="example"),
@@ -53,7 +56,8 @@ def test_completion_requires_explicit_operator_waiver(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("waiver", [None, {}, {"consent": False, "reason": "x"}, {"consent": True, "reason": " "}])
 def test_completion_rejects_invalid_waiver(tmp_path: Path, waiver: object) -> None:
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(
         _waiver_contract(),
         ScopeContext(repository_id="example"),
@@ -65,7 +69,8 @@ def test_completion_rejects_invalid_waiver(tmp_path: Path, waiver: object) -> No
 
 
 def test_project_completion_preserves_unverified_result(tmp_path: Path) -> None:
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     verification = VerificationStore(store.state_store, task_store=store)
     store.set_verification_store(verification)
     task = store.create(
@@ -137,7 +142,8 @@ def test_mcp_forwards_explicit_waiver(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_waiver_does_not_bypass_pending_fenced_work(tmp_path: Path) -> None:
-    store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
+    bootstrap_project(tmp_path)
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(
         _waiver_contract(),
         ScopeContext(repository_id="example"), repo_root=str(tmp_path),

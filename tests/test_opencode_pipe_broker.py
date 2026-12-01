@@ -14,7 +14,6 @@ from local_ai_hub.opencode_pipe_broker import (
     dispatch_managed_mcp_request,
     encode_response_frame,
     parse_hub_mcp_request,
-    encode_response_frame,
     parse_hub_chat_request,
     verify_client_identity,
     verify_session_secret,
@@ -510,7 +509,7 @@ def test_mcp_pipe_repo_search_oversized_result_returns_bounded_error():
     assert "result" not in result
 
 
-def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound():
+def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound(tmp_path):
     dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
     assert callable(dispatch)
     calls = []
@@ -519,7 +518,7 @@ def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound():
         "params": {
             "name": "local_ai_goal",
             "arguments": {
-                "action": "get", "root": r"C:\repo", "task_id": "task_123", "session_id": "ses_123",
+                "action": "get", "root": str(tmp_path / "repo"), "task_id": "task_123", "session_id": "ses_123",
             },
             "_meta": {
                 "ai.opencode/sessionID": "ses_123",
@@ -531,14 +530,14 @@ def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound():
     _, _, body = dispatch(
         request,
         goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
-        goal_root=r"C:\repo",
+        goal_root=str(tmp_path / "repo"),
     )
 
     response = json.loads(body)
     assert response["result"]["structuredContent"] == {"success": True}
     assert calls == [{
         "action": "get",
-        "arguments": {"action": "get", "root": r"C:\repo", "task_id": "task_123", "session_id": "ses_123"},
+        "arguments": {"action": "get", "root": str(tmp_path / "repo"), "task_id": "task_123", "session_id": "ses_123"},
         "metadata": {
             "ai.opencode/sessionID": "ses_123",
             "ai.opencode/clientInstanceID": "a" * 32,
@@ -546,9 +545,9 @@ def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound():
     }]
 
 
-def test_mcp_pipe_goal_resume_requires_and_forwards_exact_session_cas():
+def test_mcp_pipe_goal_resume_requires_and_forwards_exact_session_cas(tmp_path):
     base = {
-        "action": "resume", "root": r"C:\repo", "task_id": "task_123",
+        "action": "resume", "root": str(tmp_path / "repo"), "task_id": "task_123",
         "session_id": "ses_123", "reason": "resume acceptance", "attempt_fence": {},
     }
     metadata = {
@@ -564,7 +563,7 @@ def test_mcp_pipe_goal_resume_requires_and_forwards_exact_session_cas():
         calls = []
         _, _, body = pipe_broker.handle_hub_mcp_request(
             request, goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
-            goal_root=r"C:\repo",
+            goal_root=str(tmp_path / "repo"),
         )
         return json.loads(body), calls
 
@@ -575,7 +574,7 @@ def test_mcp_pipe_goal_resume_requires_and_forwards_exact_session_cas():
     fenced = {
         **base,
         "expected_binding": {"goal": "goal", "session_id": "ses_123"},
-        "expected_root": r"C:\repo",
+        "expected_root": str(tmp_path / "repo"),
         "expected_criteria": ["verified"],
         "idempotency_key": "resume-task_123-session-ses_123",
     }
@@ -583,25 +582,25 @@ def test_mcp_pipe_goal_resume_requires_and_forwards_exact_session_cas():
     assert accepted["result"]["structuredContent"]["success"] is True
     assert len(calls) == 1 and calls[0]["arguments"] == fenced
 
-    stale_root, calls = dispatch({**fenced, "expected_root": r"C:\other"})
+    stale_root, calls = dispatch({**fenced, "expected_root": str(tmp_path / "other")})
     assert stale_root["error"]["code"] == -32602
     assert calls == []
 
 
-def test_mcp_pipe_checkpoint_forwards_binding_and_rejects_partial_binding():
+def test_mcp_pipe_checkpoint_forwards_binding_and_rejects_partial_binding(tmp_path):
     metadata = {"ai.opencode/sessionID": "ses_123", "ai.opencode/clientInstanceID": "a" * 32}
-    base = {"action": "checkpoint", "root": r"C:\repo", "task_id": "task_123",
+    base = {"action": "checkpoint", "root": str(tmp_path / "repo"), "task_id": "task_123",
             "session_id": "ses_123", "checkpoint": {}, "expected_revision": "a" * 64,
             "idempotency_key": "checkpoint-key", "attempt_fence": {}}
     binding = {"expected_binding": {"goal": "goal", "session_id": "ses_123"},
-               "expected_root": r"C:\repo", "expected_criteria": ["verified"]}
+               "expected_root": str(tmp_path / "repo"), "expected_criteria": ["verified"]}
     for fields, accepted in [(binding, True), ({"expected_binding": binding["expected_binding"]}, False),
-                             ({**binding, "expected_root": r"C:\other"}, False)]:
+                             ({**binding, "expected_root": str(tmp_path / "other")}, False)]:
         calls = []
         request = _mcp_pipe_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "local_ai_goal", "arguments": {**base, **fields}, "_meta": metadata}})
         _, _, body = pipe_broker.handle_hub_mcp_request(
-            request, goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True}, goal_root=r"C:\repo")
+            request, goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True}, goal_root=str(tmp_path / "repo"))
         response = json.loads(body)
         assert bool(calls) is accepted
         assert ("result" in response) is accepted
@@ -620,7 +619,8 @@ def test_mcp_pipe_checkpoint_forwards_binding_and_rejects_partial_binding():
     }),
     ("get", r"C:\repo", {}),
 ])
-def test_mcp_pipe_goal_lifecycle_rejects_unscoped_requests(action, root, metadata):
+def test_mcp_pipe_goal_lifecycle_rejects_unscoped_requests(action, root, metadata, tmp_path):
+    root = str(tmp_path / ("repo" if root == r"C:\repo" else "other"))
     dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
     assert callable(dispatch)
     calls = []
@@ -636,7 +636,7 @@ def test_mcp_pipe_goal_lifecycle_rejects_unscoped_requests(action, root, metadat
     _, _, body = dispatch(
         request,
         goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
-        goal_root=r"C:\repo",
+        goal_root=str(tmp_path / "repo"),
     )
 
     response = json.loads(body)
@@ -657,7 +657,8 @@ def test_mcp_pipe_goal_lifecycle_rejects_unscoped_requests(action, root, metadat
         "attempt_fence": {},
     },
 ])
-def test_mcp_pipe_goal_lifecycle_rejects_invalid_fence_or_binding(arguments):
+def test_mcp_pipe_goal_lifecycle_rejects_invalid_fence_or_binding(arguments, tmp_path):
+    arguments = {**arguments, "root": str(tmp_path / "repo")}
     request = _mcp_pipe_request({
         "jsonrpc": "2.0", "id": 43, "method": "tools/call",
         "params": {
@@ -673,32 +674,32 @@ def test_mcp_pipe_goal_lifecycle_rejects_invalid_fence_or_binding(arguments):
     _, _, body = pipe_broker.handle_hub_mcp_request(
         request,
         goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
-        goal_root=r"C:\repo",
+        goal_root=str(tmp_path / "repo"),
     )
 
     assert json.loads(body)["error"]["code"] == -32602
     assert calls == []
 
 
-def test_mcp_pipe_goal_tool_is_advertised_only_for_bound_handler():
+def test_mcp_pipe_goal_tool_is_advertised_only_for_bound_handler(tmp_path):
     request = _mcp_pipe_request({
         "jsonrpc": "2.0", "id": 44, "method": "tools/list", "params": {},
     })
 
     _, _, without_binding = pipe_broker.handle_hub_mcp_request(request, goal_handler=lambda **_kwargs: {})
     _, _, with_binding = pipe_broker.handle_hub_mcp_request(
-        request, goal_handler=lambda **_kwargs: {}, goal_root=r"C:\repo",
+        request, goal_handler=lambda **_kwargs: {}, goal_root=str(tmp_path / "repo"),
     )
 
     assert "local_ai_goal" not in [tool["name"] for tool in json.loads(without_binding)["result"]["tools"]]
     schema = next(tool["inputSchema"] for tool in json.loads(with_binding)["result"]["tools"]
                   if tool["name"] == "local_ai_goal")
     assert schema["additionalProperties"] is False
-    assert schema["properties"]["expected_root"] == {"type": "string", "const": r"C:\repo"}
+    assert schema["properties"]["expected_root"] == {"type": "string", "const": str(tmp_path / "repo")}
     assert set(schema["properties"]["action"]["enum"]) == set(pipe_broker._GOAL_ACTION_FIELDS)
 
 
-def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
+def test_hub_goal_handler_uses_fixed_routes_and_host_authentication(tmp_path):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -724,7 +725,7 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
     }
     try:
         handler = pipe_broker.make_hub_goal_handler(
-            hub_port=server.server_port, goal_root=r"C:\repo", api_token="host-secret-test",
+            hub_port=server.server_port, goal_root=str(tmp_path / "repo"), api_token="host-secret-test",
         )
         fence = {"fencing_token": 1}
         actions = [
@@ -734,7 +735,10 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
             ("checkpoint", {"session_id": "ses_123", "checkpoint": {},
                              "expected_revision": "a" * 64, "idempotency_key": "checkpoint-key",
                              "attempt_fence": fence}),
-            ("resume", {"session_id": "ses_123", "reason": "resume", "attempt_fence": fence}),
+            ("resume", {"session_id": "ses_123", "reason": "resume", "attempt_fence": fence,
+                        "expected_binding": {"goal": "goal", "session_id": "ses_123"},
+                        "expected_root": str(tmp_path / "repo"), "expected_criteria": ["verified"],
+                        "idempotency_key": "resume-host-route"}),
             ("transition", {"session_id": "ses_123", "status": "cancelled", "reason": "cancel",
                              "expected_binding": {"goal": "goal", "session_id": "ses_123"},
                              "attempt_fence": fence}),
@@ -748,7 +752,7 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
         ]
         for action, fields in actions:
             result = handler(action=action, arguments={
-                "action": action, "root": r"C:\repo", "task_id": "task_123", **fields,
+                "action": action, "root": str(tmp_path / "repo"), "task_id": "task_123", **fields,
             }, metadata=metadata)
             assert result["success"] is True
     finally:
@@ -774,7 +778,7 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
     assert all(item[1]["authorization"] == "Bearer host-secret-test" for item in received)
 
 
-def test_hub_goal_handler_preserves_known_postcommit_mutation_on_http_500():
+def test_hub_goal_handler_preserves_known_postcommit_mutation_on_http_500(tmp_path):
     response_body = json.dumps({
         "success": False,
         "error_code": "task_plan_checkpoint_sync_failed",
@@ -801,13 +805,16 @@ def test_hub_goal_handler_preserves_known_postcommit_mutation_on_http_500():
     thread.start()
     try:
         handler = pipe_broker.make_hub_goal_handler(
-            hub_port=server.server_port, goal_root=r"C:\repo", actor="opencode-local",
+            hub_port=server.server_port, goal_root=str(tmp_path / "repo"), actor="opencode-local",
         )
         result = handler(
             action="resume",
             arguments={
-                "action": "resume", "root": r"C:\repo", "task_id": "task-123",
+                "action": "resume", "root": str(tmp_path / "repo"), "task_id": "task-123",
                 "session_id": "ses_123", "reason": "recover", "attempt_fence": {"fencing_token": 1},
+                "expected_binding": {"goal": "goal", "session_id": "ses_123"},
+                "expected_root": str(tmp_path / "repo"), "expected_criteria": ["verified"],
+                "idempotency_key": "resume-postcommit",
             },
             metadata={
                 "ai.opencode/sessionID": "ses_123",

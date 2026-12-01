@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 
@@ -16,7 +17,7 @@ def _make_install(root: Path) -> Path:
     (root / "config.toml").write_text("", encoding="utf-8")
     (root / "src" / "local_ai_hub" / "repo_plan").mkdir(parents=True)
     (root / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py").write_text("", encoding="utf-8")
-    python = root / ".venv" / "Scripts" / "python.exe"
+    python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python.parent.mkdir(parents=True)
     python.write_bytes(b"isolated-test-fixture")
     return python

@@ -69,7 +69,7 @@ def test_additional_project_rule_uses_authentic_configured_command_receipt(tmp_p
                      idempotency_key="start-project-verification")
 
     class GitRevision:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             assert str(root) == cwd
             return {"fingerprint": git("rev-parse", "HEAD"), "root": str(root)}
 

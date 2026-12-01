@@ -5,11 +5,9 @@ from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-import hashlib
 import sqlite3
 import tempfile
 import time
-import uuid
 from typing import Any
 from uuid import uuid4
 
@@ -363,6 +361,7 @@ class TaskLifecycleMixin:
         expected_binding: Mapping[str, Any] | None = None,
         expected_root: str | None = None,
         expected_criteria: Sequence[str] | None = None,
+        expected_binding_revision: str | None = None,
         checkpoint: TaskCheckpoint | None = None,
         response_budget_tokens: int | None = None,
         _allow_server_memory_refresh: bool = False,
@@ -414,6 +413,9 @@ class TaskLifecycleMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        from .agent_task_binding import validate_task_binding_revision
+
+        validate_task_binding_revision(current, expected_binding_revision)
         if target is TaskStatus.COMPLETED and current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
             raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
         from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
@@ -501,6 +503,10 @@ class TaskLifecycleMixin:
                     response_budget_tokens=response_budget_tokens,
                     actor=actor,
                     idempotency_key=idempotency_key,
+                    expected_binding=expected_binding,
+                    expected_root=expected_root,
+                    expected_criteria=expected_criteria,
+                    expected_binding_revision=expected_binding_revision,
                     _prepared_updated_at=_prepared_updated_at,
                     _allow_server_memory_refresh=_allow_server_memory_refresh,
                 )
@@ -512,6 +518,10 @@ class TaskLifecycleMixin:
                 idempotency_key=idempotency_key,
                 response_budget_tokens=response_budget_tokens,
                 _operator_waiver=_operator_waiver,
+                expected_binding=expected_binding,
+                expected_root=expected_root,
+                expected_criteria=expected_criteria,
+                expected_binding_revision=expected_binding_revision,
             )
 
         allowed = VALID_TRANSITIONS.get(current.status, set())
@@ -629,6 +639,7 @@ class TaskLifecycleMixin:
         expected_binding: Any = None,
         expected_root: Any = None,
         expected_criteria: Any = None,
+        expected_binding_revision: str | None = None,
     ) -> TaskState:
         """Serialize a no-op retry with writers and validate its original operation."""
         def _read_retry() -> TaskState:
@@ -643,7 +654,10 @@ class TaskLifecycleMixin:
                     if not row:
                         raise KeyError(f"Task {task_id} not found")
                     persisted = self._row_to_state(row)
+                    from .agent_task_binding import validate_task_binding_revision
                     from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
+
+                    validate_task_binding_revision(persisted, expected_binding_revision)
                     validate_task_mutation_binding(
                         persisted,
                         actor=actor,
@@ -689,53 +703,6 @@ class TaskLifecycleMixin:
 
         return retry_busy(_read_retry, retries=5, base_delay_seconds=0.02)
 
-    def _complete_unfenced(
-        self,
-        task_id: str,
-        *,
-        reason: str = "completed by agent",
-        actor: str = "agent",
-        idempotency_key: str = "",
-        response_budget_tokens: int | None = None,
-        checkpoint: TaskCheckpoint | None = None,
-        _prepared_completion_updated_at: float | None = None,
-        _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
-        operator_waiver: Mapping[str, Any] | None = None,
-    ) -> TaskState:
-        from .work_fencing import FencingLeaseStore
-
-        fencing_store = FencingLeaseStore(
-            self.state_store.db_path.parent / "work_fencing.sqlite3"
-        )
-        owner_id = f"task-completion:{actor}:{uuid.uuid4().hex}"
-        work_id = f"task-completion:{hashlib.sha256(task_id.encode('utf-8')).hexdigest()}"
-        resource = self.state_store.db_path
-        paths = [f"agent-task-completion/{hashlib.sha256(task_id.encode('utf-8')).hexdigest()}"]
-        attempt = fencing_store.claim_attempt(
-            resource, work_id, owner_id, ttl_seconds=300,
-        )
-        try:
-            lease = fencing_store.acquire(
-                resource, owner_id, paths, ttl_seconds=300, attempt=attempt,
-            )
-            try:
-                with fencing_store.commit_guard(lease, paths):
-                    return self._complete(
-                        task_id,
-                        reason=reason,
-                        actor=actor,
-                        idempotency_key=idempotency_key,
-                        response_budget_tokens=response_budget_tokens,
-                        checkpoint=checkpoint,
-                        _prepared_completion_updated_at=_prepared_completion_updated_at,
-                        _expected_completion_content=_expected_completion_content,
-                        operator_waiver=operator_waiver,
-                    )
-            finally:
-                fencing_store.release(lease)
-        finally:
-            fencing_store.release_attempt(attempt)
-
     def _complete(
         self,
         task_id: str,
@@ -748,6 +715,7 @@ class TaskLifecycleMixin:
         _prepared_completion_updated_at: float | None = None,
         _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
         operator_waiver: Mapping[str, Any] | None = None,
+        expected_binding_revision: str | None = None,
     ) -> TaskState:
         if operator_waiver is not None:
             if (not isinstance(operator_waiver, Mapping)
@@ -765,6 +733,9 @@ class TaskLifecycleMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        from .agent_task_binding import validate_task_binding_revision
+
+        validate_task_binding_revision(current, expected_binding_revision)
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -803,6 +774,7 @@ class TaskLifecycleMixin:
                 response_budget_tokens=response_budget_tokens,
                 _expected_completion_content=expected_completion_content,
                 _operator_waiver=operator_waiver,
+                expected_binding_revision=expected_binding_revision,
             )
         completion_updated_at = _prepared_completion_updated_at
         if completion_updated_at is None:
@@ -823,6 +795,7 @@ class TaskLifecycleMixin:
                 response_budget_tokens=response_budget_tokens,
                 _prepared_updated_at=completion_updated_at,
                 _expected_completion_content=expected_completion_content,
+                expected_binding_revision=expected_binding_revision,
             )
             return completed
         if current.status not in (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.VERIFYING):
@@ -840,6 +813,7 @@ class TaskLifecycleMixin:
                 idempotency_key=f"{idempotency_key}_act" if idempotency_key else "",
                 _prepared_updated_at=completion_updated_at,
                 _expected_completion_content=expected_completion_content,
+                expected_binding_revision=expected_binding_revision,
             )
         if current.status == TaskStatus.ACTIVE:
             current = self.transition(
@@ -850,6 +824,7 @@ class TaskLifecycleMixin:
                 idempotency_key=f"{idempotency_key}_ver" if idempotency_key else "",
                 _prepared_updated_at=completion_updated_at,
                 _expected_completion_content=expected_completion_content,
+                expected_binding_revision=expected_binding_revision,
             )
         if current.status != TaskStatus.VERIFYING:
             raise InvalidTransitionError(
@@ -866,6 +841,7 @@ class TaskLifecycleMixin:
             _prepared_updated_at=completion_updated_at,
             _expected_completion_content=expected_completion_content,
             _operator_waiver=operator_waiver,
+            expected_binding_revision=expected_binding_revision,
         )
         return completed
 
@@ -881,6 +857,7 @@ class TaskLifecycleMixin:
         _prepared_completion_updated_at: float | None = None,
         _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
         operator_waiver: Mapping[str, Any] | None = None,
+        expected_binding_revision: str | None = None,
     ) -> TaskState:
         """Complete a task under a shared, task-scoped cross-process fence."""
         state_dir = self.state_store.db_path.parent
@@ -905,7 +882,7 @@ class TaskLifecycleMixin:
                 attempt=attempt,
             )
             with fencing_store.commit_guard(lease, [scope_path]):
-                return self._complete_unfenced(
+                return self._complete(
                     task_id,
                     reason=reason,
                     actor=actor,
@@ -915,6 +892,7 @@ class TaskLifecycleMixin:
                     _prepared_completion_updated_at=_prepared_completion_updated_at,
                     _expected_completion_content=_expected_completion_content,
                     operator_waiver=operator_waiver,
+                    expected_binding_revision=expected_binding_revision,
                 )
         finally:
             try:

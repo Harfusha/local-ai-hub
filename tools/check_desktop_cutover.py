@@ -12,7 +12,7 @@ RETIRED = {
     "local_ai_hub.dashboard", "local_ai_hub.dashboard_html",
     "local_ai_hub.dashboard_contracts", "local_ai_hub.dashboard_updates",
     "local_ai_hub.dashboard_status_poller", "local_ai_hub.http_routes_ui",
-    "local_ai_hub.dashboard_contracts",
+    "local_ai_hub.operator_settings", "local_ai_hub.settings_contracts",
     "tools.check_dashboard", "check_dashboard",
 }
 FORBIDDEN_FILES = {
@@ -22,7 +22,8 @@ FORBIDDEN_FILES = {
     "src/local_ai_hub/dashboard_contracts.py", "src/local_ai_hub/dashboard_updates.py",
     "src/local_ai_hub/dashboard_html.py", "src/local_ai_hub/dashboard_status_poller.py",
     "src/local_ai_hub/http_routes_ui.py",
-    "src/local_ai_hub/dashboard_contracts.py",
+    "src/local_ai_hub/operator_settings.py", "src/local_ai_hub/settings_contracts.py",
+    "docs/DASHBOARD.md",
 }
 
 

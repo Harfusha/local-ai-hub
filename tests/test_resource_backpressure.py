@@ -9,11 +9,12 @@ import pytest
 from local_ai_hub.async_jobs import AsyncJobManager
 import local_ai_hub.async_jobs as async_jobs
 from local_ai_hub.scheduler import AffinityScheduler, QueueFullError
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 class _Runtime:
     def __init__(self, resource: dict[str, object] | None = None, cache_stats: dict[str, int] | None = None) -> None:
-        self.resource = resource or {}
+        self.resource = fresh_gpu_resource() if resource is None else resource
         self.cache = cache_stats or {}
 
     def resource_status(self) -> dict[str, object]:
@@ -46,7 +47,7 @@ def _scheduler(tmp_path, resource: dict[str, object] | None = None, **scheduler_
 def test_foreground_admission_is_degraded_under_resource_pressure(tmp_path) -> None:
     scheduler = _scheduler(
         tmp_path,
-        {"pressure_level": "high", "context_budget_factor": 0.5, "throttle_background": True},
+        fresh_gpu_resource(pressure_level="high", context_budget_factor=0.5, throttle_background=True),
     )
     try:
         result = scheduler.submit("fast", source="test", execute=lambda: {"success": True})
@@ -217,7 +218,7 @@ def test_only_confirmed_length_completion_avoids_unknown_gpu_reservation(changes
 def test_background_admission_rejects_critical_pressure() -> None:
     scheduler = _scheduler(
         None,
-        {"pressure_level": "critical", "context_budget_factor": 0.25, "throttle_background": True},
+        fresh_gpu_resource(pressure_level="critical", context_budget_factor=0.25, throttle_background=True),
     )
     try:
         with pytest.raises(QueueFullError) as exc_info:

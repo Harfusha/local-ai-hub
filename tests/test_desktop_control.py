@@ -966,6 +966,45 @@ def test_plan_text_patch_does_not_overwrite_omitted_fields():
         desktop.plan_text_patch({}, task=True)
 
 
+def test_plan_typed_criteria_preserve_execution_metadata_and_validate_dependencies():
+    typed = desktop.plan_text_patch({"criteria": "source_review: inspect\ntest: verify"}, task=True)
+    assert typed["acceptance_criteria"] == ["inspect", "verify"]
+    graph = typed["verified_execution"]
+    assert graph["units"]["inspect"]["evidence_type"] == "source_review"
+    assert graph["units"]["verify"]["evidence_type"] == "test"
+    graph["units"]["verify"]["depends_on"] = ["inspect"]
+    graph["units"]["verify"]["risk"] = 90
+    graph["require_independent_critic"] = True
+    current = {"acceptance_criteria": ["inspect", "verify"], "verified_execution": graph}
+    edited = desktop.plan_text_patch({"criteria": "source_review: inspect\nbenchmark: verify"},
+                                     task=True, current_task=current)
+    assert edited["verified_execution"]["units"]["verify"] == {
+        **graph["units"]["verify"], "evidence_type": "benchmark",
+    }
+    assert edited["verified_execution"]["require_independent_critic"] is True
+    assert graph["units"]["verify"]["evidence_type"] == "test", "Do not mutate the observed record"
+    with pytest.raises(ValueError, match="dependency"):
+        desktop.plan_text_patch({"criteria": "test: verify"}, task=True, current_task=current)
+    with pytest.raises(ValueError, match="every line"):
+        desktop.plan_text_patch({"criteria": "source_review: inspect\nverify"}, task=True)
+
+
+def test_plan_advanced_execution_graph_uses_exact_names_and_current_criteria():
+    current = {"acceptance_criteria": ["test: unusual criterion"]}
+    graph = {"version": 1, "units": {"test: unusual criterion": {"evidence_type": "source_review"}}}
+    patch = desktop.plan_text_patch({"verified_execution_json": json.dumps(graph)},
+                                     task=True, current_task=current)
+    assert set(patch) == {"verified_execution"}
+    assert set(patch["verified_execution"]["units"]) == {"test: unusual criterion"}
+    current.update(patch)
+    exact = desktop.plan_text_patch({"criteria": "test: unusual criterion"}, task=True, current_task=current)
+    assert exact["acceptance_criteria"] == ["test: unusual criterion"]
+    assert exact["verified_execution"] == patch["verified_execution"]
+    for raw in ("", "null", "[]", "{}"):
+        with pytest.raises(ValueError):
+            desktop.plan_text_patch({"verified_execution_json": raw}, task=True, current_task=current)
+
+
 def test_plan_text_patch_round_trips_canonical_spec_refs():
     spec_refs = [{
         "path": "docs/superpowers/specs/example.md",

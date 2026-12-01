@@ -16,7 +16,7 @@ def store(tmp_path: Path):
 
 def seed(store, scope, provenance, scope_id=""):
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT, scope=scope, scope_id=scope_id, key="identity-guard",
+        kind=MemoryKind.FINDING if scope in (AgentScope.REPOSITORY, AgentScope.TASK) else MemoryKind.FACT, scope=scope, scope_id=scope_id, key="identity-guard",
         value="safe", source="user", status=MemoryStatus.CONFIRMED, provenance=provenance,
     )
     store._save_record(record)

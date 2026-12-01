@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 import pytest
 
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_context import (
     CompiledContext,
     ContextCompiler,
@@ -18,7 +20,8 @@ from local_ai_hub.trace_context import reset_context, set_context
 
 
 def test_context_knapsack_pins_goal_and_packs_by_value_density(tmp_path: Path):
-    state_store = AgentStateStore(tmp_path / "state.sqlite3")
+    bootstrap_project(tmp_path)
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
     task_store = TaskStore(state_store)
     verif_store = VerificationStore(state_store, task_store=task_store)
     mem_store = MemoryStore(state_store)

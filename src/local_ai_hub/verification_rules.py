@@ -405,6 +405,7 @@ def complete_task_with_project_rules(
     expected_binding: object = _BINDING_UNSET,
     expected_root: str | Path | None = None,
     operator_waiver: Mapping[str, Any] | None = None,
+    expected_binding_revision: str | None = None,
 ) -> TaskState:
     """Resolve payload-root project rules and gate mutation on persisted receipts."""
     task_key = str(task_id or "").strip()
@@ -430,6 +431,9 @@ def complete_task_with_project_rules(
     before = task_getter(task_key)
     if before is None or str(getattr(before, "task_id", "")).strip() != task_key:
         raise CompletionGateError("trusted task is unavailable")
+    from .agent_task_binding import validate_task_binding_revision
+
+    validate_task_binding_revision(before, expected_binding_revision)
     if expected_criteria is not None:
         validate_expected_criteria(before, expected_criteria)
     if expected_binding is not _BINDING_UNSET:
@@ -566,5 +570,6 @@ def complete_task_with_project_rules(
         _prepared_completion_updated_at=prepared_completion_updated_at,
         _expected_completion_content=expected_completion_content,
         operator_waiver=operator_waiver,
+        **({"expected_binding_revision": expected_binding_revision} if expected_binding_revision is not None else {}),
     )
 

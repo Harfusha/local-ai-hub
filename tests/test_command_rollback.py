@@ -2413,7 +2413,7 @@ def test_successful_short_command_creates_auditable_verification_evidence(tmp_pa
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verification = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
     class _RepoState:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             current = subprocess.run(
                 ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, text=True, capture_output=True
             ).stdout.strip()

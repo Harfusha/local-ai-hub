@@ -1157,52 +1157,55 @@ class AsyncJobManager:
         delay = max(0.0, min(30.0, float(dispatch_delay_seconds or 0.0)))
         now = time.time()
         dispatch_not_before = now + delay if delay else 0.0
-        mode_snapshot: dict[str, Any] | None = None
-        mode_rejection: dict[str, Any] | None = None
-        with self._mode_transition_lock, self._lock, closing(self._connect()) as con:
+        with self._mode_transition_lock, self._lock:
             if self._shutdown.is_set():
                 return {"success": False, "error": "async job manager is closed", "terminal": True, "retryable": False}
-            if caller_request_id:
-                identified = con.execute(
-                    "SELECT job_id,action,request_hash,state,trace_id,task_id,expires_at,created_at,error,artifact_id,result_json FROM async_jobs WHERE json_valid(payload_json) AND json_type(payload_json,'$.request_id')='text' AND json_extract(payload_json,'$.request_id')<>'' AND json_extract(payload_json,'$.request_id')=? ORDER BY created_at LIMIT 1",
-                    (caller_request_id,),
-                ).fetchone()
-                if identified:
-                    job_id, old_action, old_hash, old_state, trace_id, old_task_id, expires_at, created_at, old_error, artifact_id, old_result_json = identified
-                    if str(old_action) != action or str(old_hash) != request_hash:
-                        return {"success": False, "job_id": str(job_id), "state": "conflict", "error": "request_id already used with different operation or payload", "conflict": True, "terminal": True, "retryable": False}
-                    state = str(old_state)
-                    if state in self.TERMINAL_STATES and float(expires_at) <= now:
-                        state = "expired"
-                    if state == "done" and not self._result_artifact_available(str(artifact_id or "")):
-                        state = "outcome_unknown"
-                        old_error = "async job result artifact unavailable"
-                    age_ms = max(0.0, (now - float(created_at)) * 1000.0)
-                    admission = self._admission("coalesced", "idempotent_request_replay", retryable=False, queue_age_ms=age_ms)
-                    if state == "expired":
-                        return self._expired_job_response(
-                            str(job_id), str(old_state), str(old_error or ""), str(old_result_json or ""),
-                        )
-                    if state == "outcome_unknown":
-                        return {"success": False, "job_id": str(job_id), "state": state, "error": str(old_error or "async job outcome unknown"), "outcome_unknown": True, "terminal": True, "retryable": False}
+            # Replay and content coalescing read persisted agent work too. Check
+            # the mode before opening SQLite, holding the transition lock until
+            # admission commits. Rejection must not trigger database cleanup;
+            # the mode-change handler owns cancellation of existing jobs.
+            mode_rejection = self._mode_blocked_result(action, self._operational_mode_snapshot())
+            if mode_rejection is not None:
+                return mode_rejection
+            with closing(self._connect()) as con:
+                if caller_request_id:
+                    identified = con.execute(
+                        "SELECT job_id,action,request_hash,state,trace_id,task_id,expires_at,created_at,error,artifact_id,result_json FROM async_jobs WHERE json_valid(payload_json) AND json_type(payload_json,'$.request_id')='text' AND json_extract(payload_json,'$.request_id')<>'' AND json_extract(payload_json,'$.request_id')=? ORDER BY created_at LIMIT 1",
+                        (caller_request_id,),
+                    ).fetchone()
+                    if identified:
+                        job_id, old_action, old_hash, old_state, trace_id, old_task_id, expires_at, created_at, old_error, artifact_id, old_result_json = identified
+                        if str(old_action) != action or str(old_hash) != request_hash:
+                            return {"success": False, "job_id": str(job_id), "state": "conflict", "error": "request_id already used with different operation or payload", "conflict": True, "terminal": True, "retryable": False}
+                        state = str(old_state)
+                        if state in self.TERMINAL_STATES and float(expires_at) <= now:
+                            state = "expired"
+                        if state == "done" and not self._result_artifact_available(str(artifact_id or "")):
+                            state = "outcome_unknown"
+                            old_error = "async job result artifact unavailable"
+                        age_ms = max(0.0, (now - float(created_at)) * 1000.0)
+                        admission = self._admission("coalesced", "idempotent_request_replay", retryable=False, queue_age_ms=age_ms)
+                        if state == "expired":
+                            return self._expired_job_response(
+                                str(job_id), str(old_state), str(old_error or ""), str(old_result_json or ""),
+                            )
+                        if state == "outcome_unknown":
+                            return {"success": False, "job_id": str(job_id), "state": state, "error": str(old_error or "async job outcome unknown"), "outcome_unknown": True, "terminal": True, "retryable": False}
+                        self._stats["coalesced"] += 1
+                        replay = {"success": True, "job_id": str(job_id), "trace_id": str(trace_id or ""), "task_id": str(old_task_id or ""), "state": state, "coalesced": state in {"queued", "running"}, "idempotent_replay": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
+                        if state == "failed":
+                            replay.update(terminal=True, retryable=False)
+                            replay.update(self._safe_failure_metadata(str(old_result_json or "")))
+                            error_detail = self._safe_failure_detail(str(old_result_json or ""))
+                            if error_detail:
+                                replay["error_detail"] = error_detail
+                        return replay
+                existing = con.execute("SELECT job_id,state,trace_id,task_id FROM async_jobs WHERE request_hash=? AND state IN ('queued','running')", (request_hash,)).fetchone()
+                if existing:
                     self._stats["coalesced"] += 1
-                    replay = {"success": True, "job_id": str(job_id), "trace_id": str(trace_id or ""), "task_id": str(old_task_id or ""), "state": state, "coalesced": state in {"queued", "running"}, "idempotent_replay": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
-                    if state == "failed":
-                        replay.update(terminal=True, retryable=False)
-                        replay.update(self._safe_failure_metadata(str(old_result_json or "")))
-                        error_detail = self._safe_failure_detail(str(old_result_json or ""))
-                        if error_detail:
-                            replay["error_detail"] = error_detail
-                    return replay
-            existing = con.execute("SELECT job_id,state,trace_id,task_id FROM async_jobs WHERE request_hash=? AND state IN ('queued','running')", (request_hash,)).fetchone()
-            if existing:
-                self._stats["coalesced"] += 1
-                age_ms = max(0.0, (now - float(con.execute("SELECT created_at FROM async_jobs WHERE job_id=?", (existing[0],)).fetchone()[0])) * 1000.0)
-                admission = self._admission("coalesced", "duplicate_active_job", retryable=False, queue_age_ms=age_ms)
-                return {"success": True, "job_id": existing[0], "trace_id": str(existing[2] or ""), "task_id": str(existing[3] or ""), "state": existing[1], "coalesced": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
-            mode_snapshot = self._operational_mode_snapshot()
-            mode_rejection = self._mode_blocked_result(action, mode_snapshot)
-            if mode_rejection is None:
+                    age_ms = max(0.0, (now - float(con.execute("SELECT created_at FROM async_jobs WHERE job_id=?", (existing[0],)).fetchone()[0])) * 1000.0)
+                    admission = self._admission("coalesced", "duplicate_active_job", retryable=False, queue_age_ms=age_ms)
+                    return {"success": True, "job_id": existing[0], "trace_id": str(existing[2] or ""), "task_id": str(existing[3] or ""), "state": existing[1], "coalesced": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
                 admission = self._resource_admission()
                 if admission["state"] == "rejected":
                     return {"success": False, "state": "rejected", "error": "async job admission rejected by resource pressure", "admission": admission, "admission_state": admission["state"], "terminal": False, "retryable": True, "coalesced": False}
@@ -1217,9 +1220,6 @@ class AsyncJobManager:
                 con.execute("INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,created_at,updated_at,expires_at,task_id,dispatch_not_before) VALUES(?,?,?,?,'queued',?,?,?,?,?)", (job_id, action, request_hash, encoded, now, now, now + self.result_ttl_seconds, task_id, dispatch_not_before))
                 con.commit()
                 self._stats["submitted"] += 1
-        if mode_rejection is not None:
-            self._cancel_jobs_blocked_by_mode(mode_snapshot or {})
-            return mode_rejection
         trace_id = ""
         if self.debug_traces is not None:
             try:

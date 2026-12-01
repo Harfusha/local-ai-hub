@@ -361,7 +361,8 @@ def memory_scope_fields(args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def plan_text_patch(args: dict[str, Any], *, task: bool, create: bool = False) -> dict[str, Any]:
+def plan_text_patch(args: dict[str, Any], *, task: bool, create: bool = False,
+                    current_task: dict[str, Any] | None = None) -> dict[str, Any]:
     """Validate explicit plan fields without replacing omitted data or clipping edits."""
     result: dict[str, Any] = {}
     if create or "title" in args:
@@ -454,6 +455,9 @@ def plan_text_patch(args: dict[str, Any], *, task: bool, create: bool = False) -
         if not isinstance(criteria, str) or len(criteria) > 12000:
             raise ValueError("Invalid plan acceptance criteria")
         result["acceptance_criteria"] = [line.strip() for line in criteria.splitlines() if line.strip()]
+    if task:
+        from tools.desktop_contracts import plan_execution_patch
+        result.update(plan_execution_patch(args, result, current_task))
     if not result:
         raise ValueError("No plan fields supplied")
     return result

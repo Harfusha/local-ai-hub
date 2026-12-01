@@ -10,6 +10,25 @@ import uuid
 
 _GIT_PROJECT_ID_KEY = "local-ai-hub.project-id"
 
+# Task/plan publication changes execution progress, not the source being proved.
+# Keep both snapshot implementations on the same precise path boundary; the
+# project manifest and configuration remain part of source identity.
+CANONICAL_PROGRESS_DIRECTORIES = (
+    ".local-ai-hub/agent-os",
+    ".local-ai-hub/plans",
+)
+CANONICAL_PROGRESS_GIT_EXCLUSIONS = tuple(
+    f":(exclude){path}/**" for path in CANONICAL_PROGRESS_DIRECTORIES
+)
+
+
+def is_canonical_progress_path(relative_path: str) -> bool:
+    path = relative_path.replace("\\", "/").rstrip("/")
+    return any(
+        path == directory or path.startswith(f"{directory}/")
+        for directory in CANONICAL_PROGRESS_DIRECTORIES
+    )
+
 
 def read_git_project_id(repo_root: str | Path) -> str | None:
     root = Path(repo_root).expanduser().resolve(strict=True)
@@ -137,10 +156,7 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     if generation is None:
         return digest.hexdigest()
     base = ["git", "-C", str(root)]
-    canonical_state_exclusions = [
-        ":(exclude).local-ai-hub/agent-os/**",
-        ":(exclude).local-ai-hub/plans/**",
-    ]
+    canonical_state_exclusions = CANONICAL_PROGRESS_GIT_EXCLUSIONS
     untracked_exclusions = [*canonical_state_exclusions, ":(exclude).serena/**"]
     try:
         diff_args = [*base, "diff", "--name-only", "--no-renames", "-z", "--ignore-submodules=none"]

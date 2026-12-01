@@ -37,11 +37,16 @@ def scoped_tasks(store: Any, root: str, task_id: str = "") -> tuple[list[Any], b
         return [], False
     if task_id:
         task = store.get(task_id)
-        if task is None or not _task_matches_scope(task, root, task_id):
+        if task is None or not _task_matches_scope(task, root, task_id, require_current_snapshot=False):
             raise ValueError("Scoped task not found")
         return [task], False
-    page = store.list_tasks(status=None, limit=_MAX_TASKS + 1, repo_root=root)
-    tasks = [task for task in page.tasks if _task_matches_scope(task, root)]
+    # This read presents verification freshness against the current sources.
+    # An older source snapshot must remain visible as stale evidence; it grants
+    # no mutation authority. Project and worktree identity remain mandatory.
+    page = store.list_tasks(
+        status=None, limit=_MAX_TASKS + 1, repo_root=root, require_current_snapshot=False,
+    )
+    tasks = [task for task in page.tasks if _task_matches_scope(task, root, require_current_snapshot=False)]
     return tasks[:_MAX_TASKS], len(tasks) > _MAX_TASKS or bool(getattr(page, "has_more", False))
 
 

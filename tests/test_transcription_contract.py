@@ -656,7 +656,7 @@ def test_http_transcribe_route_preserves_requested_model(tmp_path: Path, monkeyp
         assert error.value.code == 500
         result = json.loads(error.value.read().decode("utf-8"))
         assert result["success"] is False
-        assert "request_id" not in result
+        assert result["request_id"] == request_id
         assert result["model"] == "base.en"
         assert result["language"] == "cs"
         assert result["audio_path"] == "/fixture/sample.wav"

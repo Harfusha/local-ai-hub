@@ -1,4 +1,5 @@
 import threading
+import sys
 
 import pytest
 
@@ -1669,6 +1670,9 @@ def test_bounded_work_executes_approved_command_through_real_broker(tmp_path, bo
     from test_work_orchestrator import (FakeArtifacts, FakeLeases, FakeServices, config, init_repo,
                                         owned_verification_context, wait_terminal)
 
+    if command.startswith("python "):
+        command = subprocess.list2cmdline([sys.executable, *command.split()[1:]])
+
     root = init_repo(tmp_path)
     (root / "test_small.py").write_text("def test_small():\n    assert True\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "add", "test_small.py"], check=True)
@@ -1816,7 +1820,7 @@ def test_cancelling_bounded_work_stops_real_validation_process(tmp_path):
     try:
         submitted = wo.submit({"root": str(root), "task": "replace old with new", "mode": "bounded",
                                "acceptance_criteria": ["a.txt contains new"], "allowed_paths": ["a.txt"],
-                               "approved_commands": ["python -m pytest -q test_wait.py"],
+                               "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_wait.py"])],
                                "budget": {"max_steps": 8, "max_seconds": 60},
                                "permissions": {"edit": True, "tests": True, "build": True}})
         deadline = time.monotonic() + 10

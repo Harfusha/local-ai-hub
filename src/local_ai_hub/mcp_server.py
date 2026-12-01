@@ -84,11 +84,7 @@ from local_ai_hub.task_memory_wire import (
     task_private_state_projection as _task_private_state_projection,  # noqa: F401
 )
 from local_ai_hub.routing import semantic_handoff_hint, targeted_semantic_handoff  # noqa: F401
-from local_ai_hub.mcp_lifecycle_contracts import (
-    async_job_lifecycle_contract as _async_job_lifecycle_contract_impl,
-    semantic_handoff_contract as _semantic_handoff_contract_impl,
-    task_delivery_contract as _task_delivery_contract_impl,
-)
+from local_ai_hub import mcp_lifecycle_contracts
 from local_ai_hub.mcp_tool_descriptions import (
     describe_artifact,
     describe_coord,
@@ -343,24 +339,13 @@ def _desc_status() -> str:
     return describe_status(_specialized_note)
 
 
-def _semantic_handoff_contract(enabled: bool, status_enabled: bool = True) -> str:
-    return _semantic_handoff_contract_impl(enabled, status_enabled)
-
-
-def _async_job_lifecycle_contract(*, include_mcp_tool: bool = True) -> str:
-    return _async_job_lifecycle_contract_impl(include_mcp_tool=include_mcp_tool)
-
-
-def _task_delivery_contract() -> str:
-    return _task_delivery_contract_impl()
-
 
 def _desc_task() -> str:
     return describe_task(
         FEATURES,
         LEAN_SCHEMAS,
         _actions_note,
-        _semantic_handoff_contract,
+        mcp_lifecycle_contracts.semantic_handoff_contract,
         _specialized_note,
     )
 
@@ -398,7 +383,7 @@ def _desc_repo() -> str:
         LEAN_SCHEMAS,
         _tier_repo_description,
         _actions_note,
-        _semantic_handoff_contract,
+        mcp_lifecycle_contracts.semantic_handoff_contract,
         _specialized_note,
     )
 
@@ -560,7 +545,7 @@ _RELIABILITY_PROTECTED_KEYS = (
     "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded", "review_source_sha256",
 )
 _COORD_PROTECTED_KEYS = (
-    "tasks", "task", "records", "matches", "items", "negative_knowledge",
+    "tasks", "task", "records", "matches", "items", "negative_knowledge", "attempt_fence",
     "receipts", "missing_criteria", "unverified_criteria", "total_count",
     "active_count", "offset", "limit", "has_more", "next_offset",
     "board", "columns", "summary", "checkpoint_sync",
@@ -738,7 +723,13 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         if target is not None:
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
-            outcome, reason = "failed", "other"
+            outcome = "failed"
+            reason = (
+                "timeout" if isinstance(result, TimeoutError)
+                else "unavailable" if isinstance(result, ConnectionError)
+                else "policy" if isinstance(result, PermissionError)
+                else "other"
+            )
         elif payload.get("fallback_used") is True:
             outcome, reason = "fallback_used", _adoption_reason(payload.get("error"))
         elif payload.get("success") is True:
@@ -771,6 +762,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
 
 
 def _compact_endpoint_stats(value: Any) -> dict[str, Any]:
+    """Project stored ``endpoint`` rows as the public MCP ``http`` kind."""
     if not isinstance(value, dict) or value.get("success") is not True:
         return {"available": False, "error": "endpoint_stats_unavailable", "items": []}
     raw_items = value.get("items")
@@ -782,6 +774,8 @@ def _compact_endpoint_stats(value: Any) -> dict[str, Any]:
         if not isinstance(raw, dict):
             continue
         kind = raw.get("type")
+        if kind == "endpoint":
+            kind = "http"
         name = raw.get("name")
         calls = raw.get("calls")
         if (not isinstance(kind, str) or kind not in {"http", "mcp"} or not isinstance(name, str)
@@ -1201,8 +1195,6 @@ __all__ = [
     '_adoption_target',
     '_agent_output',
     '_all_desc_map',
-    '_async_job_lifecycle_contract',
-    '_async_job_lifecycle_contract_impl',
     '_attach_task_context_receipt',
     '_batch_items_retained',
     '_bound_context_json',
@@ -1273,12 +1265,8 @@ __all__ = [
     '_schema_descriptor',
     '_search_page_with_prefix',
     '_search_prefix_fitting',
-    '_semantic_handoff_contract',
-    '_semantic_handoff_contract_impl',
     '_specialized_note',
     '_subminimum_budget_rejection',
-    '_task_delivery_contract',
-    '_task_delivery_contract_impl',
     '_task_memory_essential_response',
     '_task_memory_mcp_wire_tokens',
     '_task_memory_original_tokens',

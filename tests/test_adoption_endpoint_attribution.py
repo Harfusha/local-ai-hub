@@ -113,9 +113,9 @@ def test_raised_tool_exception_records_only_safe_failure_category(monkeypatch, t
 
     @mcp_server._instrumented_tool()
     def local_ai_task(action):
-        raise RuntimeError("connection unavailable; secret marker")
+        raise ConnectionError("connection unavailable; secret marker")
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ConnectionError):
         local_ai_task("review")
 
     report = store.report(days=1)

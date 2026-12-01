@@ -163,11 +163,10 @@ class EmbeddingModel:
         self.ollama_url = str(server_cfg.get("ollama_url", "http://127.0.0.1:11434")).replace("\x00", "").rstrip("/")
         self.enabled = bool(features_cfg.get("rag", True))
         raw_trust_remote_code = bool(cpu_cfg.get("embedding_trust_remote_code", False))
-        models_cfg = cfg.get("models", {})
         has_pinned_review = bool(
-            models_cfg.get("embedding_sha256")
-            or models_cfg.get("embedding_revision")
-            or models_cfg.get("trusted_remote_code_operator_override")
+            models.get("embedding_sha256")
+            or models.get("embedding_revision")
+            or models.get("trusted_remote_code_operator_override")
         )
         self.trust_remote_code = raw_trust_remote_code and has_pinned_review
         self.max_seq_length = _safe_int(cpu_cfg.get("embedding_max_seq_length"), 8192, 128)

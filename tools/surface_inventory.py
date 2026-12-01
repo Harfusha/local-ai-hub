@@ -2933,6 +2933,8 @@ def _http_operation_owner_task(path: str) -> str:
         return "T11"
     if normalized.startswith(("/api/models", "/api/model", "/api/router", "/api/inference", "/api/ollama", "/api/llama", "/api/hardware", "/api/scheduler")):
         return "T12"
+    if normalized.startswith(("/api/browser", "/api/task/vision", "/api/audio", "/api/transcri", "/api/generate")):
+        return "T17"
     if normalized.startswith(("/api/jobs", "/api/conversation", "/api/async", "/api/task")):
         return "T13"
     if normalized.startswith(("/api/artifact", "/api/context", "/api/cache", "/api/token", "/api/ledger")):
@@ -2941,8 +2943,6 @@ def _http_operation_owner_task(path: str) -> str:
         return "T15"
     if normalized.startswith(("/api/work", "/api/orchestrator")):
         return "T16"
-    if normalized.startswith(("/api/browser", "/api/task/vision", "/api/audio", "/api/transcri", "/api/generate")):
-        return "T17"
     if normalized.startswith(("/api/status", "/api/health", "/api/queue", "/api/telemetry", "/api/debug", "/api/live", "/api/adoption", "/api/mode", "/api/maintenance", "/api/capabilities", "/api/metrics", "/api/db")):
         return "T18"
     if normalized.startswith(("/api/install", "/api/setup", "/api/doctor", "/api/config", "/api/bundle", "/api/cli")):

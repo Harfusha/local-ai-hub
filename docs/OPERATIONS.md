@@ -51,6 +51,8 @@ Use `tools/hubctl.py status|watch`, `tools/doctor.py`, `tools/monitor.py`, and `
 
 Offline clients return structured transport errors. `request_not_sent` means request body was not transmitted; `outcome_unknown` means delivery may have occurred and must not be replayed. T04 error classification remains pending integration in this candidate. Use supervisor status/restart for recovery; do not launch per-agent daemon processes.
 
+With `telemetry.mode="off"`, operator actions remain available and no telemetry audit receipt is claimed. When the telemetry sink is enabled, a rejected authorization audit prevents the action; a rejected result audit reports an unknown outcome because the action may already have completed. Restoring telemetry after an opt-out does not reconstruct events from that interval.
+
 Use `python tools/hubctl.py desktop` for native operator controls. The local HTTP service remains at `127.0.0.1:11435`; root HTTP routes are not served. Loopback HTTP/MCP routes need no Hub credential. After an update or reboot, check `python tools/hubctl.py service-status`, `python tools/hubctl.py status`, `/health`, and desktop operation before reopening agent clients.
 
 The server accepts only `127.0.0.1`; non-loopback peers are rejected before routing. Retired Hub token fields reject by presence. `/health` reports local liveness. Browser-initiated requests require a valid Origin; the native desktop uses its dedicated bridge identity. Command authorization, capabilities, root confinement, approvals, leases, rate limits, and audit records remain enforced.

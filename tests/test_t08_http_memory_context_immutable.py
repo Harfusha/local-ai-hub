@@ -7,8 +7,6 @@ import subprocess
 import sys
 import uuid
 from types import SimpleNamespace
-import subprocess
-import uuid
 
 import pytest
 
@@ -20,33 +18,38 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path, load_project_memory
 from local_ai_hub.token_accounting import json_tokens
-from task_memory_support import repository_memory_id
+from task_memory_support import publish_project_memory, repository_memory_id
+from tests.agent_fixture_support import bootstrap_project
 from test_work_orchestrator import init_repo
 
 
 def _seed_project_memory(root: Path, record_id: str, key: str, value: str) -> SimpleNamespace:
-    record = build_project_memory_record(RepoKnowledgeStore(root), {
+    store = RepoKnowledgeStore(root)
+    record = build_project_memory_record(store, {
         "record_id": record_id, "kind": "fact", "scope": "project",
         "key": key, "value": value, "source": "test_fixture",
     })
-    memory_file_path(root, record["id"]).write_text(json.dumps(record), encoding="utf-8")
+    result = store.save(record, owner="fixture", expected_revision="", idempotency_key=record_id, authorize_write=lambda: True)
+    assert result["success"] is True, result
     return SimpleNamespace(record_id=record["id"])
 
 
 def _coordination_id(root: Path, app: LocalAIApp) -> str:
-    return project_config.resolve_project_context(
-        str(root), str(Path(app.agent_state.db_path).parent)
-    ).coordination_id
+    return project_config.resolve_project_context(str(root), str(Path(app.agent_state.db_path).parent)).coordination_id
 
 
 def _public_task_client(tmp_path: Path, monkeypatch):
     config = tmp_path / "config.toml"
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind="127.0.0.1"\nstate_dir="{(tmp_path / "state").as_posix()}"\n'
-        "\n[agent_state]\nenabled=true\n",
+        "\n[agent_state]\nenabled=true\n"
+        "\n[code_intelligence]\nenabled=false\n"
+        "\n[preprocessing]\nenabled=false\n"
+        "\n[prewarm]\nenabled=false\n",
         encoding="utf-8",
     )
     root = init_repo(tmp_path)
+    bootstrap_project(root)
     _write_test_command(root)
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
@@ -134,53 +137,17 @@ def _record_memory_context_receipt(app: LocalAIApp, task_id: str) -> None:
         ),
         actor=task.owner,
     )
+    current_revision, stop = http_server._completion_revision_or_stop(root, app.repo_tools, app.repo_state)
+    assert stop is None, stop
+    assert receipt["repository_revision"] == current_revision
 
 
 def _prepare_project_memory_root(root: Path) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    if not (root / ".git").exists():
-        subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
-    gitignore = root / ".gitignore"
-    if not gitignore.exists():
-        gitignore.write_text(".local-ai-hub/local/\n", encoding="utf-8")
-    config_dir = root / ".local-ai-hub"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = config_dir / "project.json"
-    if not manifest_path.exists():
-        project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, str(root.resolve())))
-        manifest_path.write_text(json.dumps({
-            "schema_version": 1, "project_id": project_id, "mode": "review_only",
-        }), encoding="utf-8")
-        subprocess.run([
-            "git", "-C", str(root), "-c", "user.name=Test", "-c",
-            "user.email=test@example.invalid", "add", "--", ".gitignore",
-            ".local-ai-hub/project.json",
-        ], check=True, capture_output=True)
-        subprocess.run([
-            "git", "-C", str(root), "-c", "user.name=Test", "-c",
-            "user.email=test@example.invalid", "commit", "--quiet", "-m", "test fixture",
-        ], check=True, capture_output=True)
+    bootstrap_project(root)
 
 
 def _seed_canonical_project_memory(root: Path, record: MemoryRecord) -> None:
-    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
-    from local_ai_hub.repo_project_memory import build_project_memory_record
-
-    store = RepoKnowledgeStore(root)
-    canonical = build_project_memory_record(store, {
-        "record_id": record.record_id,
-        "kind": record.kind.value,
-        "scope": "project",
-        "key": record.key,
-        "value": record.value,
-        "source": "acceptance_fixture",
-        "sensitivity": "internal",
-    }, provenance={"origin_kind": "acceptance_fixture"})
-    memory_dir = root / ".local-ai-hub" / "agent-os" / "memory"
-    memory_dir.mkdir(parents=True, exist_ok=True)
-    (memory_dir / f"{record.record_id}.json").write_text(
-        json.dumps(canonical), encoding="utf-8",
-    )
+    publish_project_memory(root, record)
 
 
 def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Path, monkeypatch):
@@ -246,7 +213,8 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
                 "task_id": task_id,
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Use relevant verified memory", "acceptance_criteria": ["Verify memory context"]},
+                "contract": {"goal": "Use relevant verified memory", "acceptance_criteria": ["Verify memory context"],
+                             "slo_profile": {"verified_execution": {"version": 1, "units": {"Verify memory context": {"evidence_type": "test"}}}}},
                 "context": {"repository_id": project_id, "branch": "main", "task_id": task_id},
             },
             "http-create-memory-task",
@@ -366,14 +334,15 @@ def test_repository_memory_delete_requires_project_management_route(tmp_path: Pa
 def test_memory_delete_route_passes_verified_repository_identity(tmp_path: Path, monkeypatch):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     repository_id = repository_memory_id(root, app.agent_state)
-    record = app.agent_memory.record(MemoryRecord.create(
+    record = MemoryRecord.create(
         kind=MemoryKind.FACT,
         scope=AgentScope.REPOSITORY,
         scope_id=repository_id,
         key="http-delete-memory",
         value="preserve repository memory",
         provenance={"root": str(root), "repository_id": repository_id},
-    ))
+    )
+    publish_project_memory(root, record)
 
     try:
         status, result = post(
@@ -388,7 +357,7 @@ def test_memory_delete_route_passes_verified_repository_identity(tmp_path: Path,
         )
 
         assert status == 409 and result["success"] is False, result
-        assert app.agent_memory.get(record.record_id) is not None
+        assert app.agent_memory.get(record.record_id, scope=AgentScope.REPOSITORY, root=str(root), repository_id=bootstrap_project(root)) is not None
     finally:
         app.close()
 
@@ -487,8 +456,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             first.record_id,
             later.record_id,
         }
-        assert resumed_state["memory_audit"]["used_ids"] == []
-        assert resumed_state["memory_audit"]["not_used_reason"]
+        assert "memory_audit" not in resumed_state
         assert resumed_state["memory_audit_history"][-1] == {"used_ids": [first.record_id]}
 
         status, verifying = post(
@@ -620,7 +588,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
             },
             "public-transition-memory-invalid-completion-audit",
         )
-        assert status == 400 and "verified receipt" in rejected_audit["error"], rejected_audit
+        assert status == 400 and "memory_audit references unavailable memory IDs" in rejected_audit["error"], rejected_audit
         status, current = post(
             {"action": "get", "task_id": "public-transition-memory"},
             "public-transition-memory-after-rejection",
@@ -709,7 +677,8 @@ def test_public_task_memory_unavailable_is_bounded_and_redacted(
                 "task_id": "public-memory-unavailable",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Continue when advisory memory lookup is unavailable", "acceptance_criteria": ["Continue without memory"]},
+                "contract": {"goal": "Continue when advisory memory lookup is unavailable", "acceptance_criteria": ["Continue without memory"],
+                             "slo_profile": {"verified_execution": {"version": 1, "units": {"Continue without memory": {"evidence_type": "test"}}}}},
                 "context": {"repository_id": _coordination_id(root, app), "task_id": "public-memory-unavailable"},
             },
             "public-memory-unavailable-create",

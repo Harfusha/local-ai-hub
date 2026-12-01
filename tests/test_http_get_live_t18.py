@@ -22,7 +22,12 @@ def test_live_handler_preserves_cursor_limits_clamp_and_response(monkeypatch) ->
     live_page = {"events": [{"id": 11}], "next_after": 11}
     monkeypatch.setattr(
         http_server, "APP",
-        SimpleNamespace(config={"monitoring": {"live_max_batch": 250}}, telemetry=SimpleNamespace(live=lambda after, limit, *, compact: calls.append((after, limit, compact)) or live_page)),
+        SimpleNamespace(
+            config={"monitoring": {"live_max_batch": 250}},
+            telemetry=SimpleNamespace(live=lambda after, limit, *, compact, before: calls.append(
+                (after, limit, compact, before)
+            ) or live_page),
+        ),
     )
     handler = http_server.Handler.__new__(http_server.Handler)
     responses = []
@@ -31,9 +36,10 @@ def test_live_handler_preserves_cursor_limits_clamp_and_response(monkeypatch) ->
     handler._handle_get_live({"after": ["10"], "limit": ["400"]})
     handler._handle_get_live({})
     handler._handle_get_live({"compact": ["false"]})
+    handler._handle_get_live({"before": ["11"], "limit": ["80"]})
 
-    assert calls == [(10, 250, True), (0, 50, True), (0, 50, False)]
-    assert responses == [(200, live_page)] * 3
+    assert calls == [(10, 250, True, None), (0, 50, True, None), (0, 50, False, None), (0, 80, True, 11)]
+    assert responses == [(200, live_page)] * 4
 
 
 def test_live_handler_propagates_parse_and_service_errors_to_shared_boundary(monkeypatch) -> None:
@@ -57,11 +63,11 @@ def test_live_named_dispatch_follows_shared_gates_and_keeps_read_policy() -> Non
         if isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) or isinstance(node.func, ast.Attribute))
     ]
     dispatch = next(line for line, name in calls if name == "select_get_handler")
-    prelude = []
-    for statement in do_get.body:
-        if isinstance(statement, ast.Try):
-            break
-        prelude.append(statement)
+    dispatch_try = next(
+        node for node in ast.walk(do_get)
+        if isinstance(node, ast.Try) and node.lineno < dispatch < node.end_lineno
+    )
+    prelude = [statement for statement in do_get.body if statement.lineno < dispatch_try.lineno]
     prelude_calls = [
         (node.lineno, node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
         for statement in prelude for node in ast.walk(statement)
@@ -81,5 +87,4 @@ def test_live_named_dispatch_follows_shared_gates_and_keeps_read_policy() -> Non
     assert http_server._http_mode_policy("GET", "/api/live") == "blocked"
     assert not any(name in {"_claim_recovery", "begin"} for _, name in calls)
 
-    dispatch_try = next(node for node in ast.walk(do_get) if isinstance(node, ast.Try) and node.lineno < dispatch < node.end_lineno)
     assert any(isinstance(catch.type, ast.Name) and catch.type.id == "Exception" for catch in dispatch_try.handlers)

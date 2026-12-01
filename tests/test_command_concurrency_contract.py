@@ -33,7 +33,7 @@ class _RevisionState:
     def __init__(self) -> None:
         self.revision = "revision-a"
 
-    def fingerprint(self, _cwd):
+    def fingerprint(self, _cwd, force=False):
         return {"fingerprint": self.revision}
 
 
@@ -2091,8 +2091,10 @@ def test_recovered_daemon_rejects_leaderless_group_without_ownership_proof(monke
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX daemon process groups only")
 @pytest.mark.parametrize("group_verified", [True, False])
+@pytest.mark.parametrize("leader_exited", [True, False])
+@pytest.mark.parametrize("registry_version", [3, 2])
 def test_daemon_restart_requires_proof_for_leaderless_group(
-    tmp_path, monkeypatch, group_verified: bool
+    tmp_path, monkeypatch, group_verified: bool, leader_exited: bool, registry_version: int,
 ) -> None:
     seed = _broker(tmp_path)
     daemon_id = "dmn_" + "b" * 32
@@ -2104,7 +2106,7 @@ def test_daemon_restart_requires_proof_for_leaderless_group(
     seed._daemon_registry_path.write_text(
         json.dumps(
             {
-                "version": 2,
+                "version": registry_version,
                 "daemons": [
                     {
                         "daemon_id": daemon_id,
@@ -2128,6 +2130,7 @@ def test_daemon_restart_requires_proof_for_leaderless_group(
         encoding="utf-8",
     )
     patch_split_command_module(monkeypatch, "process_identity", lambda _pid: None)
+    patch_split_command_module(monkeypatch, "_process_leader_exited", lambda current_pid: current_pid == pid and leader_exited)
     patch_split_command_module(monkeypatch, "_process_group_liveness", lambda _pgid: bool(group_verified))
     patch_split_command_module(monkeypatch,
         "_daemon_process_group_owned",
@@ -2139,8 +2142,9 @@ def test_daemon_restart_requires_proof_for_leaderless_group(
     recovered = _broker(tmp_path)
     try:
         status = recovered.daemon_status(daemon_id)
-        assert status.get("running", False) is group_verified
-        assert status.get("success", False) is group_verified
+        expected_running = registry_version == 3 and leader_exited and group_verified
+        assert status.get("running", False) is expected_running
+        assert status.get("success", False) is expected_running
     finally:
         info = recovered._daemons.get(daemon_id)
         if info is not None:

@@ -33,10 +33,16 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
     if raw_token_budget is not None:
         if isinstance(raw_token_budget, bool) or not isinstance(raw_token_budget, int):
             self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "token_budget must be an integer"}); return
-        raw_max_tokens = raw_token_budget or raw_max_tokens
-    if raw_max_tokens < 0:
-        self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "max_tokens must be non-negative"}); return
-    max_tokens = max(512, min(raw_max_tokens or int(configured_tokens or 8000), 20_000))
+    for name, value in (("max_tokens", raw_max_tokens), ("token_budget", raw_token_budget)):
+        if value is None:
+            continue
+        if value < 0:
+            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{name} must be non-negative"}); return
+        if value and not 128 <= value <= 20_000:
+            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{name} must be 0 or between 128 and 20000"}); return
+    if payload.get("max_tokens") and raw_token_budget and payload["max_tokens"] != raw_token_budget:
+        self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "token_budget and max_tokens must match when both are provided"}); return
+    max_tokens = raw_token_budget or raw_max_tokens or max(128, min(int(configured_tokens or 8000), 20_000))
     mode = self._context_retrieval_mode(payload)
     if mode is None:
         self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "context mode must be adaptive or fast"}); return
@@ -119,7 +125,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         try:
             project_memory_revision = services_module.APP.services._adaptive_memory_revision(ConsistencyRequest(root=root, query=query_text, workspace=str(payload.get("workspace") or ""), token_budget=max_tokens))
         except (OSError, RuntimeError, TypeError, ValueError, services_module.sqlite3.Error) as exc:
-            self._send(200, {
+            self._send(500, {
                 "success": False,
                 "terminal": True,
                 "retryable": False,
@@ -150,6 +156,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{field} items must be strings"}); return
     if not guarded_requested:
         guard_fields = (
+            "focus", "changed_paths",
             "preload_profile", "base", "staged", "since_hash",
             "approval", "override_reason", "token_budget", "session_id", "clone_id",
             "worktree_id", "branch", "repository_id", "repository_revision", "include_diagnostics",

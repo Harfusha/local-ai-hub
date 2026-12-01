@@ -84,7 +84,7 @@ def _seed_state(db_path):
         connection.commit()
 
     memory = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="migration-memory",

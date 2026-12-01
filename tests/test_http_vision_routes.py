@@ -55,6 +55,9 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
+    app.config["features"]["local_vision"] = True
+    app.config["hardware"]["profile"] = "balanced"
+    app.config["_hardware"]["profile"] = "balanced"
     previous_app = http_server.APP
     http_server.APP = app
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
@@ -247,6 +250,9 @@ def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeyp
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
+    app.config["features"]["local_vision"] = True
+    app.config["hardware"]["profile"] = "balanced"
+    app.config["_hardware"]["profile"] = "balanced"
     app.config["browser_bridge"]["capability_ttl_seconds"] = 1
     from local_ai_hub import browser_bridge
 
@@ -371,6 +377,9 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
         ]))), encoding="utf-8"
     )
     app = LocalAIApp(str(config_path))
+    app.config["features"]["local_vision"] = True
+    app.config["hardware"]["profile"] = "balanced"
+    app.config["_hardware"]["profile"] = "balanced"
     previous_app = http_server.APP
     http_server.APP = app
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)

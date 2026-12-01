@@ -11,7 +11,7 @@ class _Artifacts:
 
 
 class _MockRepoState:
-    def fingerprint(self, cwd: str) -> dict[str, object]:
+    def fingerprint(self, cwd: str, force=False) -> dict[str, object]:
         return {
             "success": True,
             "root": str(cwd),

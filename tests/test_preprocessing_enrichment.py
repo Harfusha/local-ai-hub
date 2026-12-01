@@ -1550,9 +1550,15 @@ def test_card_publication_and_claim_completion_roll_back_together(tmp_path):
 
 
 def test_legacy_enrichment_rows_keep_existing_attempts_and_retry(tmp_path, monkeypatch):
+    from tools.state_migrations import _migrate_preprocess_schema_6_to_7
+
     state = tmp_path / "state"
     state.mkdir()
+    config = {"server": {"state_dir": str(state)}, "preprocessing": {"enabled": False}}
+    fresh = ProjectPreprocessor(config, None, None, None, None, RepositoryTools(config))
+    fresh.close()
     with closing(sqlite3.connect(state / "preprocess.sqlite3")) as con, con:
+        con.execute("DROP TABLE file_card_enrichment")
         con.execute("""CREATE TABLE file_card_enrichment (
             content_hash TEXT NOT NULL, model TEXT NOT NULL, pipeline_version TEXT NOT NULL,
             status TEXT NOT NULL, attempts INTEGER NOT NULL, retry_after REAL NOT NULL,
@@ -1564,7 +1570,8 @@ def test_legacy_enrichment_rows_keep_existing_attempts_and_retry(tmp_path, monke
             ('failed-hash','configured-model','legacy-test','failed',2,?,0,'timeout',0)""",
             (time.time() + 120, time.time() + 120),
         )
-    config = {"server": {"state_dir": str(state)}, "preprocessing": {"enabled": False}}
+    # The installer owns schema upgrades; runtime only opens the current layout.
+    _migrate_preprocess_schema_6_to_7(state)
     prep = ProjectPreprocessor(config, None, None, None, None, RepositoryTools(config))
     try:
         monkeypatch.setattr(prep, "_file_card_pipeline_version", lambda: "legacy-test")

@@ -4,6 +4,7 @@ authentic receipts, commits, integration, and recoverable archival.
 """
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -133,7 +134,7 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
     run_git(repo_dir, "worktree", "add", "-b", "feat/validator", str(wt_b_dir), "master")
 
     # 3. Worktree A: Bind task_parser to an Agent OS task
-    db_path = state_dir / "agent_tasks.db"
+    db_path = state_dir / "agent_state.sqlite"
     state_store = AgentStateStore(db_path)
     task_store = TaskStore(state_store)
     artifact_store = ArtifactStore(state_dir / "artifacts")
@@ -250,7 +251,7 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
     (test_dir_a / "test_parser.py").write_text(test_code, encoding="utf-8")
 
     # Run native pytest in worktree A
-    cmd = ["python", "-m", "pytest", "tests/test_parser.py"]
+    cmd = [sys.executable, "-m", "pytest", "tests/test_parser.py"]
     proc = subprocess.run(
         cmd,
         cwd=str(wt_a_dir),
@@ -268,7 +269,7 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
             artifact_store=artifact_store,
             task_id="agent_task_a1",
             criterion="Parser passes unit tests",
-            command="python -m pytest tests/test_parser.py",
+            command=subprocess.list2cmdline(cmd),
             root=wt_a_dir,
             owner="agent_a",
         )

@@ -56,8 +56,8 @@ def _scoped_app(tmp_path, **components):
         config=config,
         logger=logging.getLogger("test.t18.http"),
         agent_tasks=SimpleNamespace(
-            get=lambda task_id, *, repo_root: task
-            if task_id == "task-1" and repo_root == str(root.resolve()) else None
+            get=lambda task_id, *, repo_root=None: task
+            if task_id == "task-1" and repo_root in (None, str(root.resolve())) else None
         ),
         **components,
     )
@@ -87,7 +87,6 @@ def test_event_page_provider_failure_returns_retryable_page_error(monkeypatch, t
     status, payload = handler.responses[0]
     assert status == 503, handler.responses
     assert payload["success"] is False
-    assert handler._authorization_root == str(root.resolve())
     assert handler._authorization_root == str(root.resolve())
     assert payload["next_seq"] == 7
     assert payload["error"]["code"] == "event_page_unavailable"

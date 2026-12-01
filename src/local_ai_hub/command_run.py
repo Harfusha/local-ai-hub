@@ -402,6 +402,9 @@ class CommandRunMixin:
                 project_env_fingerprint=project_env_fingerprint,
                 argv_fingerprint=argv_fingerprint,
                 cache_context=_cache_context,
+                # A new proof must describe the files that are about to run,
+                # even when a prior search/command warmed the short-lived cache.
+                force_fingerprint=bool(task_id and record_verification),
             )
         except ValueError as exc:
             result = {
@@ -807,7 +810,7 @@ class CommandRunMixin:
             )
             if cacheable and not bypass_cache and not uncertain_outcome:
                 (self.success_cache if result.get("success") else self.failure_cache).set(key, raw)
-            if not result.get("outcome_unknown"):
+            if record_verification and not result.get("outcome_unknown"):
                 self._record_command_verification(
                     result,
                     task_id=task_id,

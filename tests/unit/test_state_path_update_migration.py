@@ -9,8 +9,9 @@ import pytest
 
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_verification import VerificationStore
+from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.repo_agent_state import _ensure_projection_schema
-from local_ai_hub.state_lifecycle import read_state_version, write_state_version
+from local_ai_hub.state_lifecycle import ensure_state_version, read_state_version
 from tools.state_migrations import StateMigrationError, run_state_migrations
 
 
@@ -26,7 +27,7 @@ def _legacy_agent_db(path, event_id: str) -> None:
 def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=14)
+    ensure_state_version(state, target_version=14)
     _legacy_agent_db(state / "agent_state.sqlite3", "task-legacy")
     with closing(sqlite3.connect(state / "agent_blackboard.sqlite3")) as con, con:
         con.execute("""CREATE TABLE agent_blackboard (
@@ -53,8 +54,11 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
     assert len(result["backups"]) == 1
     assert read_state_version(state) == 20
     assert not any((state / name).exists() for name in (
-        "agent_state.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3",
+        "leases.sqlite3", "agent_blackboard.sqlite3",
     ))
+    assert not (state / "agent_state.sqlite3").exists()
+    assert (state / "archives/agent-state-filename-v1/agent_state.sqlite3").is_file()
+    assert ScopeLeaseStore(state).path == state / "agent_state.sqlite"
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         assert con.execute("SELECT payload FROM agent_events WHERE stream_id='history:task-legacy'").fetchone()
         assert con.execute("SELECT content, author, version FROM agent_blackboard").fetchone() == (
@@ -72,7 +76,7 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
 def test_update_migration_invalidates_untyped_verification_receipts_and_preserves_history(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=16)
+    ensure_state_version(state, target_version=16)
     database = state / "agent_state.sqlite"
     store = AgentStateStore(database)
     store._ensure_schema()
@@ -144,7 +148,7 @@ def test_update_migration_invalidates_untyped_verification_receipts_and_preserve
 def test_update_migration_refuses_contract_without_a_recoverable_goal(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=16)
+    ensure_state_version(state, target_version=16)
     database = state / "agent_state.sqlite"
     store = AgentStateStore(database)
     store._ensure_schema()
@@ -169,7 +173,7 @@ def test_update_migration_refuses_contract_without_a_recoverable_goal(tmp_path):
 def test_update_migration_refuses_receipt_invalidation_without_history(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=16)
+    ensure_state_version(state, target_version=16)
     database = state / "agent_state.sqlite"
     store = AgentStateStore(database)
     store._ensure_schema()
@@ -193,10 +197,10 @@ def test_update_migration_refuses_receipt_invalidation_without_history(tmp_path)
         )
 
 
-def test_update_migration_conflict_preserves_both_histories_and_backup(tmp_path):
+def test_update_migration_conflict_preserves_both_histories_without_mutation(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=14)
+    ensure_state_version(state, target_version=14)
     _legacy_agent_db(state / "agent_state.sqlite3", "task-legacy")
     _legacy_agent_db(state / "agent_state.sqlite", "task-current")
     original_files = {
@@ -204,7 +208,7 @@ def test_update_migration_conflict_preserves_both_histories_and_backup(tmp_path)
         for name in ("agent_state.sqlite3", "agent_state.sqlite")
     }
 
-    with pytest.raises(StateMigrationError, match="conflicting data") as error:
+    with pytest.raises(StateMigrationError, match="canonical Agent State database exists beside a non-empty legacy database") as error:
         run_state_migrations(state)
 
     assert read_state_version(state) == 14
@@ -215,7 +219,7 @@ def test_update_migration_conflict_preserves_both_histories_and_backup(tmp_path)
 def test_legacy_path_conversion_uses_verified_backup(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
-    write_state_version(state, version=14)
+    ensure_state_version(state, target_version=14)
     _legacy_agent_db(state / "agent_state.sqlite3", "task-legacy")
 
     result = run_state_migrations(state)
@@ -230,4 +234,6 @@ def test_legacy_path_conversion_uses_verified_backup(tmp_path):
         ).fetchone()
     assert read_state_version(state) == 20
     assert not (state / "agent_state.sqlite3").exists()
+    assert (state / "archives/agent-state-filename-v1/agent_state.sqlite3").is_file()
     assert (state / "agent_state.sqlite").exists()
+    assert not (backup / "agent_state.sqlite").exists()

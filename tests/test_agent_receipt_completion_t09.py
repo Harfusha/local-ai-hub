@@ -128,7 +128,7 @@ def passing_receipt(
     test_file.write_text("def test_receipt_command():\n    assert True\n", encoding="utf-8")
 
     class _RepoState:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             current = subprocess.run(
                 ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, text=True, capture_output=True
             ).stdout.strip()
@@ -691,7 +691,7 @@ def test_cancelled_task_with_valid_receipt_cannot_complete(stores):
         idempotency_key="cancel-before-complete",
     )
 
-    with pytest.raises(ValueError, match=f"Cannot complete task {task.task_id} from cancelled"):
+    with pytest.raises(CompletionGateError, match="Cannot transition to COMPLETED from cancelled"):
         tasks.complete(
             task.task_id,
             actor=task.owner,

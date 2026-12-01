@@ -618,8 +618,9 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 14}
     assert result["status"] == "migrated"
     assert read_state_version(state) == CURRENT_STATE_VERSION
-    assert database.is_file()
-    assert state_migrations_module._verified_filename_migration(state / "agent_state.sqlite", database)
+    archive = state / state_migrations_module._AGENT_STATE_FILENAME_ARCHIVE
+    assert not database.exists() and archive.is_file()
+    assert state_migrations_module._verified_filename_migration(state / "agent_state.sqlite", archive)
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -1291,7 +1292,8 @@ def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_
     assert result["status"] == "migrated"
     assert result["version"] == CURRENT_STATE_VERSION
     assert (state / "agent_state.sqlite").is_file()
-    assert legacy.is_file()
+    assert not legacy.exists()
+    assert (state / state_migrations_module._AGENT_STATE_FILENAME_ARCHIVE).is_file()
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
 
@@ -1358,8 +1360,9 @@ def test_update_allows_an_empty_legacy_database_beside_canonical(tmp_path: Path)
 
     assert prepare_canonical_agent_state_database(state) is False
     result = run_state_migrations(state)
-    assert result["database_filename_migration"] == "canonical_preferred_legacy_retained"
-    assert legacy.is_file()
+    assert result["database_filename_migration"] == "canonical_preferred_legacy_archived"
+    assert not legacy.exists()
+    assert (state / state_migrations_module._AGENT_STATE_FILENAME_ARCHIVE).is_file()
     with closing(sqlite3.connect(canonical)) as con:
         assert con.execute("SELECT weight FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == (0.75,)
 
@@ -1375,8 +1378,10 @@ def test_update_reuses_proven_one_time_filename_migration_on_later_updates(tmp_p
     second = run_state_migrations(state)
 
     assert first["database_filename_migration"] == "legacy_filename_copied_to_canonical"
-    assert second["database_filename_migration"] == "canonical_preferred_legacy_retained"
-    assert legacy.is_file()
+    assert second["status"] == "current"
+    assert "database_filename_migration" not in second
+    assert not legacy.exists()
+    assert (state / state_migrations_module._AGENT_STATE_FILENAME_ARCHIVE).is_file()
     with closing(sqlite3.connect(canonical)) as con:
         assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
 
@@ -1386,7 +1391,7 @@ def test_update_rejects_changed_legacy_source_after_filename_migration(tmp_path:
     source = _state_with_v6_agent_schema(state)
     legacy = state / "agent_state.sqlite3"
     source.replace(legacy)
-    run_state_migrations(state)
+    assert prepare_canonical_agent_state_database(state) is True
     with closing(sqlite3.connect(legacy)) as con:
         con.execute("UPDATE agent_entity_relations SET weight=0.5 WHERE relation_id='relation-1'")
         con.commit()
@@ -1400,7 +1405,7 @@ def test_update_rejects_legacy_database_changed_during_receipt_verification(tmp_
     source = _state_with_v6_agent_schema(state)
     legacy = state / "agent_state.sqlite3"
     source.replace(legacy)
-    run_state_migrations(state)
+    assert prepare_canonical_agent_state_database(state) is True
 
     def mutate_legacy(canonical: Path, source_path: Path) -> bool:
         with closing(sqlite3.connect(source_path)) as con:

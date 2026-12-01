@@ -47,7 +47,7 @@ def test_registered_ask_and_answer_use_canonical_fields(monkeypatch, tmp_path):
 
     asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "ask", "root": str(tmp_path),
-        "session_id": "session-a", "question_id": "q-1", "question": "Question?", "task_id": "task-a",
+        "question_id": "q-1", "question": "Question?", "task_id": "task-a",
     }))
     asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "answer", "root": str(tmp_path),
@@ -57,7 +57,7 @@ def test_registered_ask_and_answer_use_canonical_fields(monkeypatch, tmp_path):
     assert client.calls == [
         ("coord", {
             "action": "ask", "root": str(tmp_path),
-            "session_id": "session-a", "question_id": "q-1", "question": "Question?", "task_id": "task-a",
+            "question_id": "q-1", "question": "Question?", "task_id": "task-a",
             "response_budget_tokens": mcp_server._response_budget("ask", {"tool": "ask"})[0],
         }),
         ("coord", {
@@ -126,19 +126,17 @@ def test_verification_receipt_is_required_and_never_synthesized(monkeypatch, tmp
 @pytest.mark.parametrize(("action", "arguments", "expected"), [
     ("task_cleanup_worktree", {"task_id": "task-1"}, ("/api/agent-state/tasks", {"action": "cleanup_worktree", "task_id": "task-1", "response_budget_tokens": mcp_server._response_budget("task_cleanup_worktree", {"tool": "task_cleanup_worktree"})[0]})),
     ("verify_completion", {"task_id": "task-1", "repository_revision": "rev-1"}, ("/api/agent-state/verification", {"action": "completion", "task_id": "task-1", "root": ".", "repository_revision": "rev-1"})),
-    ("critic_review", {"task_id": "task-1"}, ("/api/agent-state/verification", {"action": "critic_review", "task_id": "task-1", "root": "."})),
     ("verify_export", {"task_id": "task-1"}, ("/api/agent-state/verification", {"action": "export", "task_id": "task-1", "root": ".", "format": "markdown"})),
 ])
-def test_registered_task_and_verification_payloads_are_canonical(monkeypatch, action, arguments, expected):
+def test_registered_task_and_verification_payloads_are_canonical(monkeypatch, tmp_path, action, arguments, expected):
     _activate_coord(monkeypatch)
     client = _FakeClient()
     monkeypatch.setattr(mcp_server, "CLIENT", client)
 
-    asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {"action": action, **arguments}))
+    asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {"action": action, "root": str(tmp_path), **arguments}))
 
     expected_payload = dict(expected[1])
-    if expected_payload.get("root") == ".":
-        expected_payload["root"] = mcp_server._client_root(".")
+    expected_payload["root"] = str(tmp_path)
     assert client.calls == [("post", expected[0], expected_payload)]
 
 

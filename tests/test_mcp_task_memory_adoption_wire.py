@@ -4,6 +4,7 @@ import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import traceback
@@ -37,6 +38,8 @@ from jsonschema import Draft202012Validator
 from mcp import ClientSession
 import mcp.client.stdio as stdio
 import pytest
+from agent_fixture_support import bootstrap_project
+from local_ai_hub.agent_task_models import TaskCheckpoint
 
 
 def _task_contract_payload(goal: str) -> dict[str, object]:
@@ -49,12 +52,14 @@ def _task_contract_payload(goal: str) -> dict[str, object]:
     }
 
 from local_ai_hub.operation_contracts import validate_operation_output
-from local_ai_hub.task_memory_wire import task_memory_original_tokens, task_memory_projection
+from local_ai_hub.task_memory_wire import (
+    task_memory_original_tokens, task_memory_projection, task_minimal_response,
+)
 from local_ai_hub.token_accounting import json_tokens
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TASK_ID = "00000000-0000-0000-0000-000000000001"
+TASK_ID = "task-00000000-0000-0000-0000-000000000001"
 INSTRUCTION = (
     "Memory is advisory. Cite used memory IDs in the next checkpoint; otherwise record "
     "not_used_reason. Verify volatile facts against current source before relying on them."
@@ -106,9 +111,12 @@ def _memory(repository_id: str, *, root: str):
 
 
 def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_store=False,
-                detailed_diagnostics=False):
+                detailed_diagnostics=False, upstream_failure=False, unchanged=False,
+                checkpoint_required_tokens=None):
     repo = tmp_path / "repository"
     repo.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True, capture_output=True)
+    bootstrap_project(repo)
     from local_ai_hub.project_config import resolve_project_context
     repository_id = resolve_project_context(repo, tmp_path).coordination_id
     expected = _memory(repository_id, root=str(repo))
@@ -117,25 +125,30 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
     current_audit = None
     tasks = None
     if real_store:
-        from dataclasses import replace
         from local_ai_hub.agent_context import ContextCompiler
         from local_ai_hub.agent_events import AgentStateStore
-        from local_ai_hub.agent_identity import AgentScope, ScopeContext
-        from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
-        from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskCheckpoint, TaskStore
+        from local_ai_hub.agent_identity import ScopeContext
+        from local_ai_hub.agent_memory import MemoryStore
+        from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskStore
+        from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+        from local_ai_hub.repo_project_memory import build_project_memory_record
         from local_ai_hub import trace_context
 
-        state_store = AgentStateStore(tmp_path / "real-agent-state.sqlite3")
+        state_store = AgentStateStore(tmp_path / "real-state" / "agent_state.sqlite")
         tasks = TaskStore(state_store)
         memory_store = MemoryStore(state_store)
         from task_memory_support import repository_memory_id
         repository_id = repository_memory_id(repo, state_store)
-        memory_store.record(replace(MemoryRecord.create(
-            kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, scope_id=repository_id,
-            key="renderer cache", value="Renderer cache uses the current theme revision",
-            source="user", status=MemoryStatus.CONFIRMED,
-            provenance={"root": str(repo), "repository_id": repository_id, "version": "v1"},
-        ), record_id="mem_store_wire"), actor="user")
+        knowledge = RepoKnowledgeStore(repo)
+        published = knowledge.save(build_project_memory_record(knowledge, {
+            "record_id": "mem_store_wire", "kind": "fact", "scope": "project",
+            "key": "renderer cache", "value": "Renderer cache uses the current theme revision",
+            "source": "user", "status": "confirmed",
+            "created_at": 1791763200.0, "updated_at": 1791849600.0,
+        }, provenance={"origin_kind": "acceptance_fixture"}),
+            owner="wire-owner", expected_revision="", idempotency_key="wire-memory-v1",
+            authorize_write=lambda: True)
+        assert published["success"] is True, published
         tasks.set_memory_adoption(memory_store=memory_store,
             context_compiler=ContextCompiler(state_store, task_store=tasks, memory_store=memory_store))
 
@@ -145,6 +158,22 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             request_id = self.headers.get("X-LocalAI-Request-ID", "")
             calls.append({"path": self.path, "body": body, "request_id": request_id})
+            if body.get("action") == "checkpoint" and checkpoint_required_tokens is not None:
+                encoded = json.dumps({
+                    "success": False, "status_code": 413, "terminal": True, "retryable": False,
+                    "error": "checkpoint_response_budget_too_small",
+                    "mutation_applied": False, "operation_not_started": True,
+                    "response_budget": {
+                        "requested_tokens": body["response_budget_tokens"],
+                        "required_tokens": checkpoint_required_tokens,
+                    },
+                }).encode()
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                return
             if (body.get("checkpoint") or {}).get("next_action") == "large error test":
                 encoded = json.dumps({
                     "success": False, "status_code": 413, "terminal": True, "retryable": False,
@@ -164,7 +193,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                 try:
                     action = body["action"]
                     if action == "create":
-                        task = tasks.create(GoalContract(**_task_contract_payload("Verify renderer cache theme revision")),
+                        task = tasks.create(GoalContract.from_dict(body["contract"]),
                             ScopeContext(repository_id=repository_id, task_id=TASK_ID), task_id=TASK_ID,
                             repo_root=str(repo), actor="wire-owner")
                     elif action == "checkpoint":
@@ -222,7 +251,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                 current_audit = None
             payload = {
                 "success": True, "context_id": "memory-context-17", "request_id": request_id,
-                "task": {"task_id": TASK_ID, "status": "running", "owner": "wire-owner",
+                "task": {"task_id": TASK_ID, "status": "active", "owner": "wire-owner",
                          "context": {"task_id": TASK_ID, "clone_id": "clone-wire",
                                      "session_id": "session-wire", "repository_id": repository_id,
                                      "worktree_id": "worktree-wire", "branch": "test",
@@ -236,10 +265,14 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                              "raw_debug": "private checkpoint debug " * 4000}}},
                 "raw_model_output": "private model trace " * 4000,
             }
-            if body.get("reason") == "failure":
+            if body["action"] == "get":
+                from local_ai_hub.agent_task_mutation import _checkpoint_revision
+                payload["task"]["checkpoint_revision"] = _checkpoint_revision(
+                    TaskCheckpoint.from_dict(payload["task"]["checkpoint"]))
+            if upstream_failure:
                 payload.update(success=False, error="Task is cancelled", status_code=409,
                                terminal=True, retryable=False)
-            if body.get("reason") == "unchanged":
+            if unchanged:
                 payload["task"]["updated_at"] = 1791849600.0
             encoded = json.dumps(payload).encode()
             self.send_response(200)
@@ -265,6 +298,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         + json.dumps((tmp_path / "state").as_posix())
         + '\n[hardware]\nprofile="cpu"\nauto_tune=false\n'
           '[ollama]\nenabled=false\n[llama_cpp]\nmode="off"\n'
+          '[features]\ncode_intelligence=false\n'
+          '[setup]\ninstall_optional_tools=false\n'
         + f'[telemetry]\nmode="{"full" if detailed_diagnostics else "minimal"}"\n'
         + f'[agent_output]\ndetailed_diagnostics={str(detailed_diagnostics).lower()}\n'
         + '[mcp.response_budget.tool_tokens]\nlocal_ai_coord=3200\n', encoding="utf-8")
@@ -325,11 +360,15 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         wire_tokens = json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True))
         requested = request.get("max_response_tokens", 3200)
         assert wire_tokens <= requested
-        if detailed_diagnostics:
-            assert payload["response_budget"]["returned_tokens"] == wire_tokens
-        else:
-            assert payload["response_budget"]["returned_tokens"] == wire_tokens
-            assert "original_tokens" not in payload["response_budget"]
+        budget = payload.get("response_budget")
+        # A small error prioritizes its no-write/recovery contract over optional
+        # accounting. Every response still satisfies the full envelope quota.
+        if payload.get("success") is True:
+            assert isinstance(budget, dict), payload
+        if budget is not None:
+            assert budget["returned_tokens"] == wire_tokens
+        if not detailed_diagnostics:
+            assert budget is None or "original_tokens" not in budget
             assert "token_efficiency" not in payload
     if return_store:
         return expected, calls, results, tasks
@@ -359,19 +398,21 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
             assert len(payload["task"]["checkpoint_revision"]) == 64
         context = payload["task"]["checkpoint"]["state_data"]["memory_context"]
         assert [item["id"] for item in context["items"]] == ["mem_store_wire"]
-        assert "Cite used memory IDs" in context["instruction"]
+        assert "state_data.memory_audit" in context["instruction"]
+        assert "used_ids" in context["instruction"]
+        assert "not_used_reason" in context["instruction"]
         assert context["items"][0]["origin"] == "memory_store"
         assert context["items"][0]["scope"] == "repository"
-        assert context["items"][0]["version"] == "v1"
+        assert context["items"][0]["version"] == "1791849600.0"
         assert "expires_at" in context["items"][0]["validity"]
         assert json_tokens(context) == context["estimated_tokens"] <= 512
     assert results[1].structuredContent["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
     assert results[2].structuredContent["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
-    resumed_audit = results[3].structuredContent["task"]["checkpoint"]["state_data"]["memory_audit"]
-    assert resumed_audit["used_ids"] == []
-    assert resumed_audit["not_used_reason"] == (
-        "Refreshed memory context has not yet been reviewed or used by the resumed task."
-    )
+    # Resume withholds the historical audit and awaits the caller's next real
+    # memory-use declaration rather than manufacturing a fresh one.
+    resumed_state = results[3].structuredContent["task"]["checkpoint"]["state_data"]
+    assert "memory_audit" not in resumed_state
+    assert "memory_audit_history" not in resumed_state
     assert [call["body"]["action"] for call in calls] == ["create", "checkpoint", "get", "resume"]
 
 
@@ -408,14 +449,11 @@ def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_
     assert payload.get("mutation_applied") is False, _request_diagnostics(
         calls, 1, {"action": "task_checkpoint"})
     assert payload["operation_not_started"] is True
-    assert "request_not_sent" not in payload
-    assert "response_budget" in payload
     assert json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True)) <= 128
     task = tasks.get(TASK_ID)
     assert "memory_audit" not in task.checkpoint.state_data
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 1
-    assert [call["body"]["response_budget_tokens"] for call in calls
-            if call["body"].get("action") == "checkpoint"] == [128]
+    assert [call["body"]["action"] for call in calls] == ["create"]
 
 
 @pytest.mark.parametrize("detailed_diagnostics", [False, True], ids=["detail-off", "detail-on"])
@@ -465,6 +503,25 @@ def test_registered_mcp_checkpoint_rejects_malformed_audit_before_preflight(tmp_
     assert "memory_audit" not in tasks.get(TASK_ID).checkpoint.state_data
 
 
+def test_registered_mcp_checkpoint_never_enlarges_quota_after_backend_rejection(tmp_path, monkeypatch):
+    _, calls, results = _round_trip(tmp_path, [{
+        "action": "task_checkpoint", "max_response_tokens": 512,
+        "checkpoint": {
+            "phase": "testing", "next_action": "review current source",
+            "affected_paths": [], "evidence_ids": [], "blockers": [], "state_data": {},
+        },
+    }], monkeypatch, checkpoint_required_tokens=4096)
+
+    payload = results[0].structuredContent
+    assert payload["success"] is False
+    assert payload["status_code"] == 413
+    assert payload["error"] == "checkpoint_response_budget_too_small"
+    assert payload["operation_not_started"] is True
+    assert payload["mutation_applied"] is False
+    assert len(calls) == 1
+    assert calls[0]["body"]["response_budget_tokens"] == 512
+
+
 @pytest.mark.parametrize("profile", ["compact", "minimal", "delta"])
 def test_registered_mcp_large_checkpoint_error_keeps_mutation_flags(tmp_path, monkeypatch, profile):
     _, calls, results = _round_trip(tmp_path, [{
@@ -490,7 +547,7 @@ def test_registered_mcp_large_checkpoint_error_keeps_mutation_flags(tmp_path, mo
 @pytest.mark.parametrize("profile,budget", [("compact", 3200), ("minimal", 2000), ("compact", 2000)])
 def test_stdio_task_memory_is_automatically_delivered(tmp_path, monkeypatch, action, profile, budget):
     expected, calls, results = _round_trip(tmp_path, [
-        {"action": action, "contract": {"goal": "wire task"},
+        {"action": action, **({"contract": _task_contract_payload("wire task")} if action == "task_create" else {}),
          "response_profile": profile, "max_response_tokens": budget}], monkeypatch)
     payload = results[0].structuredContent
     assert payload["success"] is True, payload
@@ -513,9 +570,9 @@ def test_stdio_delta_keeps_unchanged_memory_and_usage_instructions(tmp_path, mon
 
 
 def test_stdio_reused_memory_pointer_still_delivers_complete_advice(tmp_path, monkeypatch):
-    arguments = {"action": "task_resume", "reason": "unchanged", "response_profile": "minimal",
+    arguments = {"action": "task_resume", "response_profile": "minimal",
                  "max_response_tokens": 2000, "reuse_key": "memory-wire-unchanged"}
-    expected, calls, results = _round_trip(tmp_path, [arguments, arguments], monkeypatch)
+    expected, calls, results = _round_trip(tmp_path, [arguments, arguments], monkeypatch, unchanged=True)
     assert len(calls) == 2
     assert calls[0]["request_id"] != calls[1]["request_id"]
     assert "reused" not in results[1].structuredContent
@@ -525,8 +582,9 @@ def test_stdio_reused_memory_pointer_still_delivers_complete_advice(tmp_path, mo
 
 def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, monkeypatch):
     expected, _, results = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "wire task"}}], monkeypatch)
+        {"action": "task_create", "contract": _task_contract_payload("wire task")}], monkeypatch)
     payload = results[0].structuredContent
+    assert payload["success"] is True, payload
     assert "response_budget" in payload
     assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
@@ -536,7 +594,7 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
 def test_task_memory_original_metadata_is_canonical_across_wrappers(
         tmp_path, monkeypatch, profile, detailed_diagnostics):
     expected, _, results = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "canonical task memory"},
+        {"action": "task_create", "contract": _task_contract_payload("canonical task memory"),
          "response_profile": profile, "reuse_key": f"canonical-memory:{profile}",
          "max_response_tokens": 3200},
         {"action": "task_get", "response_profile": profile,
@@ -556,7 +614,7 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
 
 def test_stdio_subminimum_quota_rejected_before_task_side_effect(tmp_path, monkeypatch):
     _, calls, results = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "wire task"},
+        {"action": "task_create", "contract": _task_contract_payload("wire task"),
          "max_response_tokens": 127}], monkeypatch)
     assert results[0].structuredContent["success"] is False
     assert results[0].structuredContent["error"] == "budget_too_small"
@@ -564,21 +622,22 @@ def test_stdio_subminimum_quota_rejected_before_task_side_effect(tmp_path, monke
 
 
 @pytest.mark.parametrize("action", ["task_create", "task_resume"])
-def test_stdio_tiny_budget_explicitly_rejects_memory_delivery(tmp_path, monkeypatch, action):
+def test_stdio_tiny_mutation_budget_rejects_before_task_request(tmp_path, monkeypatch, action):
     _, calls, results = _round_trip(tmp_path, [
-        {"action": action, "contract": {"goal": "wire task"},
+        {"action": action, **({"contract": _task_contract_payload("wire task")} if action == "task_create" else {}),
          "response_profile": "minimal", "max_response_tokens": 128}], monkeypatch)
     payload = results[0].structuredContent
     assert payload["success"] is False
-    assert payload["error"] == "budget_too_small"
+    assert payload["error"] == "Mutation requires max_response_tokens of at least 512"
     assert payload["terminal"] is True and payload["retryable"] is False
-    assert payload["task_id"] == TASK_ID
-    assert len(calls) == 1
+    assert payload["operation_not_started"] is True
+    assert payload["mutation_applied"] is False
+    assert calls == []
 
 
 def test_stdio_memory_task_preserves_upstream_error_state(tmp_path, monkeypatch):
     expected, _, results = _round_trip(tmp_path, [
-        {"action": "task_resume", "reason": "failure", "max_response_tokens": 3200}], monkeypatch)
+        {"action": "task_resume", "max_response_tokens": 3200}], monkeypatch, upstream_failure=True)
     payload = results[0].structuredContent
     assert payload["success"] is False and payload["status_code"] == 409
     assert payload["error"] == "Task is cancelled"
@@ -588,7 +647,7 @@ def test_stdio_memory_task_preserves_upstream_error_state(tmp_path, monkeypatch)
 
 def test_stdio_tiny_memory_budget_keeps_upstream_failure_identity(tmp_path, monkeypatch):
     _, _, results = _round_trip(tmp_path, [
-        {"action": "task_resume", "reason": "failure", "max_response_tokens": 128}], monkeypatch)
+        {"action": "task_get", "max_response_tokens": 128}], monkeypatch, upstream_failure=True)
     payload = results[0].structuredContent
     assert payload["success"] is False and payload["error"] == "budget_too_small"
     assert payload["status_code"] == 409 and payload["source_error"] == "Task is cancelled"
@@ -655,24 +714,36 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
     wire = {"content": [{"type": "text", "text": contents[0].text}],
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
-    assert structured["response_budget"]["rejected"] is True
+    assert structured["response_budget"]["returned_tokens"] == json_tokens(wire)
 
 
-def test_task_memory_wire_keeps_unchanged_when_optional_metadata_is_trimmed(tmp_path):
+def test_task_memory_wire_keeps_unchanged_and_replay_metadata_when_optional_fields_are_trimmed(tmp_path):
     from local_ai_hub import mcp_server
     from local_ai_hub.project_config import resolve_project_context
 
     repository_id = resolve_project_context(tmp_path, tmp_path).coordination_id
+    checkpoint_revision = "c" * 64
+    binding_revision = "d" * 64
+    attempt_fence = {
+        "resource": str(tmp_path), "work_id": TASK_ID, "attempt_id": "attempt-wire",
+        "owner_id": "wire-owner", "fencing_token": 7, "expires_at": 4102444800.0,
+        "scope_id": "scope-wire",
+    }
     value = {"success": True, "task_id": TASK_ID, "unchanged": True, "reused": True,
+             "attempt_fence": attempt_fence,
              "optional_blob": "x" * 20000,
-             "task": {"task_id": TASK_ID, "status": "running", "checkpoint": {
+             "task": {"task_id": TASK_ID, "status": "active", "checkpoint_revision": checkpoint_revision,
+                      "binding_revision": binding_revision, "checkpoint": {
                  "state_data": {"memory_context": _memory(repository_id, root=str(tmp_path))}}}}
     contents, structured = mcp_server._mcp_budget_payload("local_ai_coord", {
         "action": "task_get", "max_response_tokens": 2000,
     }, value)
     assert structured["success"] is True
     assert structured["unchanged"] is True
-    assert "reused" not in structured
+    assert structured["reused"] is True
+    assert structured["task"]["checkpoint_revision"] == checkpoint_revision
+    assert structured["task"]["binding_revision"] == binding_revision
+    assert structured["attempt_fence"] == attempt_fence
     assert structured["task"]["checkpoint"]["state_data"]["memory_context"] == (
         value["task"]["checkpoint"]["state_data"]["memory_context"]
     )
@@ -697,9 +768,25 @@ def test_task_get_keeps_checkpoint_revision_without_memory_context(tmp_path):
     assert structured["task"]["checkpoint_revision"] == checkpoint_revision
 
 
+def test_task_minimal_summary_retains_binding_and_checkpoint_revisions_with_fence():
+    fence = {"attempt_id": "attempt-1", "fencing_token": 4}
+    result = task_minimal_response({
+        "success": True, "attempt_fence": fence,
+        "task": {"task_id": TASK_ID, "status": "active", "checkpoint_revision": "a" * 64,
+                 "binding_revision": "b" * 64, "checkpoint": {"state_data": {"private": "omitted"}}},
+    })
+
+    assert result["checkpoint_revision"] == "a" * 64
+    assert result["binding_revision"] == "b" * 64
+    assert result["attempt_fence"] == fence
+    assert result["partial"] is True and result["complete"] is False
+    assert "task" not in result
+    assert result["omitted_fields"] == ["task.checkpoint"]
+
+
 def test_stdio_task_get_delivers_checkpoint_revision_from_hub(tmp_path, monkeypatch):
     _, _, results = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "revision delivery"}},
+        {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
         {"action": "task_get"},
     ], monkeypatch, real_store=True)
 

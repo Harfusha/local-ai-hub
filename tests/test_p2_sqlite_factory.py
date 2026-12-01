@@ -30,7 +30,7 @@ def test_diagnostic_snapshot_uses_shared_factory_with_original_modes(tmp_path: P
         (source_path, {"timeout_seconds": 1.0, "read_only": True, "foreign_keys": False}),
         (
             destination,
-            {"timeout_seconds": 5.0, "isolation_level": "DEFERRED", "foreign_keys": False},
+            {"timeout_seconds": 5.0, "isolation_level": "DEFERRED", "foreign_keys": False, "wal": False},
         ),
     ]
     snapshot = sqlite_support.connect_sqlite(destination, read_only=True, foreign_keys=False)

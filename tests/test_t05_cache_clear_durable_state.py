@@ -39,7 +39,7 @@ def test_cache_namespace_clear_preserves_durable_agent_os_state(tmp_path):
 
     memories = MemoryStore(state)
     memory = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="durable-marker",

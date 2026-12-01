@@ -17,13 +17,43 @@ from local_ai_hub.change_snapshot_sessions import (
     verify_schema_v3,
 )
 from local_ai_hub.preprocess_lexical import initialize_fts_rows
-from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, read_state_version, write_state_version
+from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, ensure_state_version, read_state_version, write_state_version
 from tests.test_state_migration_registry import _state_with_v6_agent_schema
-from tools.state_migrations import inspect_state_migration_path, run_state_migrations
+from tools.state_migrations import StateMigrationError, inspect_state_migration_path, run_state_migrations
 
 
 def _contents(root: Path) -> dict[str, bytes]:
     return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def test_fresh_state_provisions_the_schema_it_declares(tmp_path: Path):
+    state = tmp_path / "state"
+
+    assert ensure_state_version(state)["status"] == "initialized"
+
+    assert verify_schema(state / DATABASE_NAME)
+    assert inspect_state_migration_path(state)["status"] == "current"
+    assert run_state_migrations(state)["status"] == "current"
+
+
+def test_failed_filename_conversion_keeps_original_tree_and_original_backup(tmp_path: Path):
+    state = tmp_path / "state"
+    database = _state_with_v6_agent_schema(state)
+    legacy = state / "agent_state.sqlite3"
+    database.rename(legacy)
+    before = _contents(state)
+
+    def fail_project_cutover(staged_state: Path) -> None:
+        assert (staged_state / "agent_state.sqlite").is_file()
+        (staged_state / "partial-project-migration.json").write_text("{}", encoding="utf-8")
+        raise RuntimeError("project migration interrupted")
+
+    with pytest.raises(StateMigrationError, match="project migration interrupted") as error:
+        run_state_migrations(state, before_migrate=fail_project_cutover)
+
+    assert _contents(state) == before
+    assert (error.value.backup_path / "agent_state.sqlite3").is_file()
+    assert not (error.value.backup_path / "agent_state.sqlite").exists()
 
 
 @pytest.mark.parametrize("version", range(12, CURRENT_STATE_VERSION + 1))

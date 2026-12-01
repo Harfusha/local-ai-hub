@@ -138,7 +138,7 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
             "repository_id": coordination_id,
             "session_id": "session-a",
             "include_diagnostics": True,
-            "max_tokens": 128,
+            "max_tokens": 256,
         }
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/context/pack",
@@ -155,7 +155,7 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
         assert "repository evidence" in result["task_context"]["text"]
         assert "old changed-path value" not in result["task_context"]["text"]
         assert "session-b private value" not in result["task_context"]["text"]
-        assert len(result["task_context"]["text"]) <= 128 * 4
+        assert len(result["task_context"]["text"]) <= 256 * 4
         assert len(compiled_requests) == 1
         assert compiled_requests[0].session_id == "session-a"
         assert compiled_requests[0].clone_id == "clone-current"

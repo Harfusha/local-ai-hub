@@ -57,15 +57,18 @@ impl NewPlanItem {
         )
         .labelled_by(label.id);
         if task {
-            let label = ui.label("Acceptance criteria · one per line");
+            let label = ui.label("Acceptance criteria · evidence type and result");
             ui.add(
                 egui::TextEdit::multiline(&mut self.criteria)
                     .char_limit(16_000)
                     .desired_rows(3)
-                    .hint_text("Describe an observable result for each criterion")
+                    .hint_text(
+                        "source_review: Review the implementation\ntest: Targeted tests pass",
+                    )
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
+            ui.small("Use source_review:, test:, or benchmark: on each line to prepare the task for verified execution.");
         }
     }
 }
@@ -693,7 +696,8 @@ mod plan_navigation_tests {
             &json!({"success":true,"file_revision":"observed_plan_revision",
             "plan":{"id":"plan_exact","title":"Desktop release","description":"Ship the desktop",
                 "tasks":{"planned_task_exact":{"title":"Polish the workspace","description":"Complete the interface",
-                    "acceptance_criteria":["Use readable results"]}}}}),
+                    "acceptance_criteria":["Use readable results"],
+                    "verified_execution":{"version":1,"units":{"Use readable results":{"evidence_type":"source_review"}}}}}}}),
             "plan_exact",
             "planned_task_exact",
         );
@@ -721,7 +725,8 @@ mod plan_navigation_tests {
         let task = json!({"task_id":"execution_exact","status":"active","context":{"session_id":"session_exact"},
             "contract":{"goal":"Polish the desktop workspace","description":"Complete the interface",
                 "acceptance_criteria":["Use readable results"],"non_goals":[],"constraints":[],
-                "scope":"task","risk_profile":"normal","slo_profile":{}},
+                "scope":"task","risk_profile":"normal","slo_profile":{
+                    "verified_execution":{"version":1,"units":{"Use readable results":{"evidence_type":"source_review"}}}}},
             "checkpoint":{"state_data":{"contract_revision":1}}});
         assert!(app.load_task_contract(&task));
         app.snapshot = Some(json!({"success":true,"task":task}));

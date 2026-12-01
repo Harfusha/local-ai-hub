@@ -763,7 +763,10 @@ class TaskScopeSnapshot:
             return False
 
 
-def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = None) -> bool:
+def _task_matches_scope(
+    task: TaskState, repo_root: str, task_id: str | None = None, *,
+    require_current_snapshot: bool = True,
+) -> bool:
     if task_id and task.task_id != task_id:
         return False
     try:
@@ -773,7 +776,7 @@ def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = N
         canonical_root = _canonical_repository_root(repo_root)
         if scope.get("project_id") != project_scope_id(canonical_root):
             return False
-        if scope.get("snapshot_id") != repository_snapshot_id(canonical_root):
+        if require_current_snapshot and scope.get("snapshot_id") != repository_snapshot_id(canonical_root):
             return False
         if getattr(task, "owner", "") == "canonical-git":
             return True
@@ -781,6 +784,5 @@ def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = N
             scope.get("worktree_id") == worktree_scope_id(canonical_root)
             and _canonical_repository_root(scope.get("repo_root", "")) == canonical_root
         )
-        return TaskScopeSnapshot.capture(repo_root).matches(task, task_id)
     except (OSError, RuntimeError, TypeError, ValueError):
         return False

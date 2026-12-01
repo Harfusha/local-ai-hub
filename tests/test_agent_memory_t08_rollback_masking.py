@@ -17,11 +17,11 @@ def test_delete_preserves_primary_fts_error_when_rollback_also_fails(
 ):
     root = tmp_path / "repo"
     root.mkdir()
-    db_path = tmp_path / "agent_state.sqlite3"
+    db_path = tmp_path / "agent_state.sqlite"
     store = MemoryStore(AgentStateStore(db_path))
     record = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             scope_id=str(root),
             key="rollback-error-priority",

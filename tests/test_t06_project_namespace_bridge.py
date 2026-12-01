@@ -10,6 +10,7 @@ import pytest
 
 from local_ai_hub import http_server
 from local_ai_hub.app import LocalAIApp
+from agent_fixture_support import bootstrap_project, task_contract
 
 project_config = pytest.importorskip("local_ai_hub.project_config")
 work_fencing = pytest.importorskip("local_ai_hub.work_fencing")
@@ -28,7 +29,8 @@ def _linked_worktrees(tmp_path: Path) -> tuple[Path, Path]:
     _git("-C", str(primary), "config", "user.name", "T06 namespace fixture")
     _git("-C", str(primary), "config", "user.email", "t06@example.invalid")
     (primary / "owned.txt").write_text("before\n", encoding="utf-8")
-    _git("-C", str(primary), "add", "owned.txt")
+    bootstrap_project(primary)
+    _git("-C", str(primary), "add", "owned.txt", ".local-ai-hub")
     _git("-C", str(primary), "commit", "--quiet", "-m", "fixture")
     _git("-C", str(primary), "worktree", "add", "--quiet", "-b", "linked", str(linked))
     return primary, linked
@@ -43,13 +45,14 @@ def test_http_lease_blocks_command_broker_across_linked_worktrees(tmp_path: Path
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n',
+        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        '[features]\ncode_intelligence = false\n[setup]\ninstall_optional_tools = false\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
-    from local_ai_hub.agent_tasks import GoalContract, ScopeContext
+    from local_ai_hub.agent_tasks import ScopeContext
     app.agent_tasks.create(
-        GoalContract(goal="Protect a leased destination"),
+        task_contract("Protect a leased destination"),
         ScopeContext(task_id="t06-namespace-task", session_id="t06-session"),
         task_id="t06-namespace-task",
         repo_root=str(linked),

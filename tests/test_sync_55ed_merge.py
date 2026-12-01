@@ -46,14 +46,24 @@ def test_pipeline_keeps_duplicate_actions_and_failure_state(tmp_path, monkeypatc
     assert result["step_results"][1]["result"]["cancel"] == {"requested": False}
 
 
-@pytest.mark.parametrize("step", [{"action": "pipeline"}, {"action": "profile", "unknown": True}, {"action": "context", "max_tokens": float("nan")}])
-def test_pipeline_rejects_bad_step_before_backend(step, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("step", "invalid_json_number"), [
+    ({"action": "pipeline"}, False),
+    ({"action": "profile", "unknown": True}, False),
+    ({"action": "context", "max_tokens": float("nan")}, True),
+])
+def test_pipeline_rejects_bad_step_before_backend(step, invalid_json_number, tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("malformed step reached backend")
     monkeypatch.setattr(server, "CLIENT", SimpleNamespace(post=forbidden))
     result = server._local_ai_repo_impl(action="pipeline", root=str(tmp_path),  steps=[step])
     assert result["success"] is False
-    assert result["steps_failed"] == 1
+    if invalid_json_number:
+        assert result["status_code"] == 400
+        assert result["terminal"] is True and result["retryable"] is False
+        assert "must be finite" in result["error"]
+        assert "steps_attempted" not in result
+    else:
+        assert result["steps_failed"] == 1
 
 
 def test_pubsub_sequence_and_timestamp_are_distinct_canonical_filters(monkeypatch, tmp_path):

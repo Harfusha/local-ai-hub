@@ -334,7 +334,7 @@ The source gateway now normalizes OpenAI-compatible assistant tool-call
 `arguments` strings into the object shape required by Ollama's native chat API;
 `python -m pytest tests/test_opencode_gateway.py -q` passes 9 tests. This fix is
 not installed in the active Hub: process 2444 runs from
-`C:\Users\Adam\.local-ai-hub`, and its `/api/chat/completions` route returned
+`%USERPROFILE%\.local-ai-hub`, and its `/api/chat/completions` route returned
 404 during a read-only probe. No real inference was started. A temporary
 `OPENCODE_CONFIG` file appeared in `opencode debug config`, but OpenCode 2.2.5
 `mcp list --standalone` still reported `No MCP servers configured`; its config
@@ -1403,7 +1403,7 @@ Prior isolated evidence does include a real Gemma 4 12B Code Mode `execute` call
 
 ### Existing profile upgrade and OpenCode V2 runtime retest — 2026-11-26
 
-At 2026-11-26, `C:\Users\Adam\.config\opencode\opencode.json` contained the Hub plugin and `local-builder`, but its MCP servers contained only `scan2cad`; it had no Local AI Hub provider/default model and did not register the goal lifecycle plugin. That setup probe did not change the installed config file.
+At 2026-11-26, `%USERPROFILE%\.config\opencode\opencode.json` contained the Hub plugin and `local-builder`, but its MCP servers contained only `scan2cad`; it had no Local AI Hub provider/default model and did not register the goal lifecycle plugin. That setup probe did not change the installed config file.
 
 Setup now refreshes exactly one existing Hub plugin entry in `opencode.json` through `sync_opencode_plugin_config`; this adds the current native MCP entry, goal plugin and Hub provider/model while preserving unrelated entries. It leaves JSONC and multiple-config cases untouched. The new regression test failed before this branch change and passed after it. `python -m pytest tests/test_setup.py -q` passes 110 tests; the preceding focused sandbox/gateway suite passes 167 tests with one platform skip, and the plugin/lifecycle Node suite passes 14/14.
 
@@ -1699,7 +1699,7 @@ and repeatedly failed startup. Its supported `service.py stop` returned
 success; the supervisor process is gone, though the status file remains stale
 and reports `degraded`. A read-only state migration preflight against that
 exact source reported version 11 as migratable through nine registered steps
-to version 20. The active migration source is `C:\Users\Adam\.codex\worktrees\verified-execution-engine\.local-ai-hub`
+to version 20. The active migration source is `%USERPROFILE%\.codex\worktrees\verified-execution-engine\.local-ai-hub`
 at HEAD `f89bdb4`. Its `tools/state_migrations.py` step 17→18 restores a
 missing task projection only for one seq-1 `task.created` event; it does not
 replay general event histories. The supported migration therefore fails closed
@@ -1709,7 +1709,7 @@ The current OpenCode integration worktree has a separate state migrator whose
 replace the active version-20 migration path.
 At the time of the earlier inspection, the original state marker was 11 and a
 verified backup was reported at
-`C:\Users\Adam\.local-ai-hub\state.backup-v11-1795942048268390300`. A fresh
+`%USERPROFILE%\.local-ai-hub\state.backup-v11-1795942048268390300`. A fresh
 read-only recheck on 2026-11-29 found that exact path absent; its current
 availability and manifest therefore cannot be claimed. No task storage was
 edited manually. The active source
@@ -1799,7 +1799,7 @@ request was retried.
 ### Installed Agent State migration blocker — 2026-11-29
 
 Read-only SQLite inspection (`mode=ro`) of the installed
-`C:\Users\Adam\.local-ai-hub\state\agent_state.sqlite` found 575 task event
+`%USERPROFILE%\.local-ai-hub\state\agent_state.sqlite` found 575 task event
 streams without a task projection. Every stream has exactly one `task.created`
 event at sequence 1; all 575 retained streams are contiguous through their
 cursor `last_seq` and have `first_retained_seq=1`. The target
@@ -1828,7 +1828,7 @@ The current service launcher redirects child stdout/stderr to `DEVNULL`, and
 the status file retains only the generic `hub failed health check` message.
 The step 17→18 projection guard above belongs to a separate integration
 worktree and is not the installed MCP startup cause established below. The
-installed MCP profile launches `C:\Users\Adam\.local-ai-hub\src`; that
+installed MCP profile launches `%USERPROFILE%\.local-ai-hub\src`; that
 installation declares `CURRENT_STATE_VERSION=13` while its state marker is 11.
 `ensure_state_version` therefore rejects startup before MCP initialization.
 
@@ -1873,7 +1873,7 @@ GPU admission.
 
 ### Isolated OpenCode MCP runtime probe — 2026-11-29
 
-An isolated project profile at `C:\Users\Adam\AppData\Local\Temp\lah-opencode-mcp-isolated-20261129` overrode `scan2cad` with `disabled: true`; the live user profile was not edited. An isolated OpenCode server bound to `127.0.0.1:48731`. Authenticated `GET /api/mcp` returned HTTP 200 with `browser-mcp=connected`, `scan2cad=disabled`, and `local-ai-hub=failed` (child exit code 1). The Hub MCP stderr identified the fail-closed state guard: `refusing to delete or migrate state. Complete an offline state conversion with backup and verified record preservation before startup.` The response proves the isolated OpenCode server attempted to launch Hub MCP and that the Hub process rejected startup; it does not prove a managed AppContainer launch, successful Hub MCP initialize/tools/list, a Hub tool call, or model inference.
+An isolated project profile at `%USERPROFILE%\AppData\Local\Temp\lah-opencode-mcp-isolated-20261129` overrode `scan2cad` with `disabled: true`; the live user profile was not edited. An isolated OpenCode server bound to `127.0.0.1:48731`. Authenticated `GET /api/mcp` returned HTTP 200 with `browser-mcp=connected`, `scan2cad=disabled`, and `local-ai-hub=failed` (child exit code 1). The Hub MCP stderr identified the fail-closed state guard: `refusing to delete or migrate state. Complete an offline state conversion with backup and verified record preservation before startup.` The response proves the isolated OpenCode server attempted to launch Hub MCP and that the Hub process rejected startup; it does not prove a managed AppContainer launch, successful Hub MCP initialize/tools/list, a Hub tool call, or model inference.
 
 The isolated OpenCode server was interrupted; follow-up listener checks found ports 48731 and 11435 closed. The temporary isolated project and its disabled-server overlay remain at the path above. The live Hub database/marker and OpenCode profile remain unchanged. A verified D: backup now exists, but conversion failed because 11→12 requires the missing checkout `C:\Ostatní\WoodTycoon.worktrees\p23-on-demand-world`; no cutover occurred. A read-only inventory of the verified D: copy found 131
 scoped task projections across 68 missing repository roots (5 active, 93
@@ -1941,7 +1941,7 @@ migration blocker remains separate and unresolved.
 A later process-only check found `127.0.0.1:11435` listening under Python PID
 31556. Its parent is supervisor PID 48136, launched with the temporary pytest
 configuration
-`C:\Users\Adam\AppData\Local\Temp\pytest-of-Adam\pytest-2744\test_live_mcp_catalog_uses_fea0\enabled.toml`.
+`%USERPROFILE%\AppData\Local\Temp\pytest-of-user\pytest-2744\test_live_mcp_catalog_uses_fea0\enabled.toml`.
 That supervisor is a child of an already-running
 `python -m pytest --run-all --no-cache -q` process (PID 17064, created 11:42).
 This is a separate test-owned Hub instance, not evidence that the installed
@@ -2107,7 +2107,7 @@ exclusive ownership, VRAM capacity, or inference.
 - Final focused source checks: `python -m pytest tests/test_opencode_pipe_broker.py -q --tb=short --show-capture=no` — **62 passed**; `node --test tests/js/opencode_pipe_client.test.mjs tests/js/opencode_pipe_mcp.test.mjs` — **6 passed**; `py_compile` for the changed broker/E2E files and `git diff --check` passed. No full suite or model inference ran.
 - The real repository callback is injected by this E2E fixture; `tools/opencode_local.py` still has no production launcher caller and `_run_managed` remains fail-closed. This does not prove installed launcher configuration, external egress denial, production patch delivery, command receipts, or cleanup.
 - Fresh live snapshots disagree: top-level `local_ai_status` reported `gpu_admission_state=available`, while the managed MCP status response reported `unknown`; `gpu_reservation_status` also showed an expired idle reservation not reaped and three blocking scheduler leases. No inference or lease release was attempted.
-- The older 2026-11-29 stopped-service note is superseded by this turn's read-only `python tools/service.py status`: supervisor and Hub report `running`/`hub_ready=true`; ports 11435 and 28894 listen; `state/service.disabled` is absent. The serving processes use `C:\Users\Adam\.local-ai-hub`; this turn did not restart them or migrate their state. Missing historical project checkouts did not prevent the current Hub process from running.
+- The older 2026-11-29 stopped-service note is superseded by this turn's read-only `python tools/service.py status`: supervisor and Hub report `running`/`hub_ready=true`; ports 11435 and 28894 listen; `state/service.disabled` is absent. The serving processes use `%USERPROFILE%\.local-ai-hub`; this turn did not restart them or migrate their state. Missing historical project checkouts did not prevent the current Hub process from running.
 
 ### Managed project-command receipt through the MCP pipe — 2026-11-30
 
@@ -2222,7 +2222,7 @@ se zdrojem a testy, nikoli ji automaticky přepisovat.
 
 1. **Sjednocení zdrojů a checkoutů.** Tento commit je na větvi
    `codex/opencode-max-integration-wip-2026-11-29`. Živá služba při posledním
-   ověření běžela z `C:\Users\Adam\.local-ai-hub` na `master`, který obsahoval
+   ověření běžela z `%USERPROFILE%\.local-ai-hub` na `master`, který obsahoval
    vlastní nezapsané změny. Před integrací znovu zjistit HEAD, status, diff,
    původ a souběžné vlastníky obou checkoutů. Sloučit nebo převzít jednotlivé
    změny s porozuměním jejich překryvům; zachovat tracked i untracked obsah.

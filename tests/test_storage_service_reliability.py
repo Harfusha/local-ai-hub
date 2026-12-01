@@ -311,7 +311,7 @@ def test_blackboard_store_retry(tmp_path: Path):
 def test_repair_loop_drive_letter_casing(tmp_path: Path, monkeypatch):
     """Verify repair_loop handles path normalization without raising relative_to ValueError."""
     class _RepoState:
-        def fingerprint(self, _cwd):
+        def fingerprint(self, _cwd, force=False):
             return {"fingerprint": "test-fingerprint"}
 
     broker = CommandBroker(

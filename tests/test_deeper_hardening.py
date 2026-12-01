@@ -70,18 +70,22 @@ def test_git_blob_map_is_reused_for_second_batch(tmp_path, monkeypatch):
     assert sum("ls-files" in args for args in commands) == 1
 
 
-def test_csp_headers_use_nonce_for_html_responses():
+def test_api_responses_disable_caching_sniffing_and_embedding():
     headers = {}
     handler = Handler.__new__(Handler)
+    handler.headers = {}
+    handler.path = "/api/status"
     handler.send_header = lambda key, value: headers.__setitem__(key, value)
 
-    Handler._common_headers(handler, html=True, nonce="test-nonce")
+    Handler._common_headers(handler)
 
-    policy = headers["Content-Security-Policy"]
-    assert "script-src 'nonce-test-nonce'" in policy
-    assert "script-src 'self' 'unsafe-inline'" not in policy
-    assert "script-src-attr 'unsafe-inline'" in policy
-    assert "form-action 'self'" in policy
+    assert headers == {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    }
 
 
 def test_api_schema_rejects_excessive_embedding_items():

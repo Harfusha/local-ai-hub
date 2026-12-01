@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import textwrap
 from pathlib import Path
 
 from tools import verify_agent_handshake
@@ -51,7 +52,8 @@ def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsy
     assert "Hub readiness" in output
 
 
-def test_mcp_probe_performs_stdio_initialize_and_lists_tools(monkeypatch, capsys):
+def test_mcp_probe_performs_stdio_initialize_and_lists_tools(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py", "--probe-mcp"])
 
     assert verify_agent_handshake.main() == 0
@@ -59,6 +61,88 @@ def test_mcp_probe_performs_stdio_initialize_and_lists_tools(monkeypatch, capsys
     assert "MCP stdio handshake" in output
     assert "local_ai_status" in output
     assert "local_ai_artifact" in output
+
+
+def _interactive_probe_fixture(tmp_path, *, behavior="complete"):
+    package = tmp_path / "src" / "local_ai_hub"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "mcp_server.py").write_text(textwrap.dedent(f'''
+        import json
+        import queue
+        import sys
+        import threading
+        from pathlib import Path
+
+        requests = queue.Queue()
+        closed = threading.Event()
+
+        def read_requests():
+            for line in sys.stdin:
+                requests.put(json.loads(line))
+            closed.set()
+
+        threading.Thread(target=read_requests, daemon=True).start()
+
+        def send(request, result):
+            print(json.dumps({{"jsonrpc": "2.0", "id": request["id"], "result": result}}), flush=True)
+
+        initialize = requests.get(timeout=3)
+        assert initialize["method"] == "initialize"
+        # The initialized notification must follow the observed response.
+        assert requests.empty()
+        send(initialize, {{
+            "protocolVersion": initialize["params"]["protocolVersion"],
+            "capabilities": {{"tools": {{}}}},
+            "serverInfo": {{"name": "interactive-fixture", "version": "1"}},
+        }})
+        assert requests.get(timeout=3)["method"] == "notifications/initialized"
+        listing = requests.get(timeout=3)
+        assert listing["method"] == "tools/list"
+        # An eager communicate(input=...) would already have sent EOF here.
+        assert not closed.wait(0.05)
+        names = ["local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag",
+                 "local_ai_coord", "local_ai_artifact"]
+        behavior = {behavior!r}
+        if behavior != "stall":
+            if behavior == "missing":
+                names.remove("local_ai_artifact")
+            send(listing, {{"tools": [{{"name": name, "inputSchema": {{"type": "object"}}}}
+                                     for name in names]}})
+        assert closed.wait(3), "client did not close stdin after exchange"
+        Path("probe-closed.txt").write_text("closed", encoding="utf-8")
+    '''), encoding="utf-8")
+    return tmp_path / "probe-closed.txt"
+
+
+def test_mcp_probe_keeps_stdin_open_until_catalog_response(tmp_path):
+    closed = _interactive_probe_fixture(tmp_path)
+
+    success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
+
+    assert success is True, detail
+    assert "6 tools" in detail
+    assert closed.read_text(encoding="utf-8") == "closed"
+
+
+def test_mcp_probe_rejects_missing_required_tool_and_closes_process(tmp_path):
+    closed = _interactive_probe_fixture(tmp_path, behavior="missing")
+
+    success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
+
+    assert success is False
+    assert "omitted required tools: local_ai_artifact" in detail
+    assert closed.read_text(encoding="utf-8") == "closed"
+
+
+def test_mcp_probe_deadline_closes_process_without_claiming_handshake(tmp_path):
+    closed = _interactive_probe_fixture(tmp_path, behavior="stall")
+
+    success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=0.5)
+
+    assert success is False
+    assert "could not complete" in detail
+    assert closed.read_text(encoding="utf-8") == "closed"
 
 
 def test_opencode_configuration_check_uses_jsonc_and_explicit_home(tmp_path, monkeypatch, capsys):
@@ -354,7 +438,8 @@ def test_cursor_native_plugin_stale_version_is_reported(tmp_path):
     assert verify_agent_handshake.source_hub_version() in detail
 
 
-def test_cursor_native_plugin_newer_version_is_not_stale(tmp_path):
+def test_cursor_native_plugin_newer_version_is_not_stale(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify_agent_handshake, "source_hub_version", lambda: "8.2.0")
     manifest = tmp_path / ".cursor-plugin" / "plugin.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(

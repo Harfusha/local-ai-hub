@@ -16,7 +16,7 @@ def test_scoped_delete_purges_fts_and_embedding_artifacts(tmp_path):
     store = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
     record = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             scope_id=str(root),
             key="delete-search-artifacts",
@@ -76,7 +76,7 @@ def test_replaying_record_after_delete_does_not_restore_memory_or_fts(tmp_path):
     root.mkdir()
     store = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         scope_id=str(root),
         key="delete-replay-does-not-resurrect",
@@ -138,7 +138,7 @@ def test_delete_cleanup_failure_rolls_back_memory_and_search_state(tmp_path, mon
     store = MemoryStore(AgentStateStore(db_path))
     record = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             scope_id=str(root),
             key="rollback-delete-primary",
@@ -150,7 +150,7 @@ def test_delete_cleanup_failure_rolls_back_memory_and_search_state(tmp_path, mon
     )
     related = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             scope_id=str(root),
             key="rollback-delete-related",

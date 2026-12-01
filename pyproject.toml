@@ -173,3 +173,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["F401", "F811", "F841"]
+# Pinned review corpus deliberately omits the host's payment provider. Preserve
+# its adjudicated bytes; this rule does not apply to runtime or benchmark code.
+"benchmarks/fixtures/git_change_evaluation/payments.py" = ["F821"]

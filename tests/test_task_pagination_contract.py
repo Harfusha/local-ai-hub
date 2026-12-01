@@ -1,3 +1,5 @@
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
@@ -16,7 +18,8 @@ def _contract(goal):
 def task_store(tmp_path):
     root = tmp_path / "repository"
     root.mkdir()
-    store = TaskStore(AgentStateStore(tmp_path / "tasks.sqlite", enabled=True))
+    bootstrap_project(root)
+    store = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite", enabled=True))
     for task_id, goal in (("a", "needle alpha"), ("b", "other"), ("c", "needle charlie")):
         store.create(_contract(goal), ScopeContext(repository_id="repository"),
                      task_id=task_id, actor="owner", repo_root=str(root))

@@ -130,7 +130,7 @@ def test_command_broker_requires_explicit_task_binding_and_captures_incident(tmp
     incident_store = IncidentStore(state_store)
 
     class _RepoState:
-        def fingerprint(self, cwd):
+        def fingerprint(self, cwd, force=False):
             revision = subprocess.run(
                 ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, text=True, capture_output=True
             ).stdout.strip()

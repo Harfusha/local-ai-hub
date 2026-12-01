@@ -187,7 +187,7 @@ def test_registered_argument_shapes_have_no_type_hiding_composition():
     ("local_ai_artifact", {"action": "list", "artifact_id": "x"}, False),
     ("local_ai_artifact", {"action": "list"}, True),
     ("local_ai_coord", {"action": "memory_record", "root": "C:/repo", "scope": "repository", "key": "k"}, False),
-    ("local_ai_coord", {"action": "memory_record", "root": "C:/repo", "scope": "repository", "key": "k", "value": "v"}, True),
+    ("local_ai_coord", {"action": "memory_record", "root": "C:/repo", "scope": "session", "session_id": "session-a", "key": "k", "value": "v"}, True),
 ])
 def test_other_tool_action_requirements_remain_enforced(tool, arguments, expected):
     schema = operation_tool_input_schema(tool, FeatureSet({"hardware": {"profile": "high"}}))

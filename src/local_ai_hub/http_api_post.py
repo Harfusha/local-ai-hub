@@ -464,14 +464,6 @@ class HttpPostHelpersMixin:
         ):
             status, data = services_module._api_result_http_response(data)
         execution_started = getattr(self, "_handler_execution_started", None)
-        operation = str(getattr(self, "_admin_operation", ""))
-        if operation:
-            audit_recorded = self._audit_admin_action(status, data)
-            if not audit_recorded and isinstance(data, dict):
-                data = dict(data)
-                data["audit_accepted"] = False
-                if 200 <= int(status) < 300:
-                    data.setdefault("warning", "operation may have completed but audit event was not accepted for queuing")
         if getattr(self, "_admin_action", ""):
             audit_accepted = self._audit_admin_result(status)
             mutation = str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD", "OPTIONS"}

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_fixture_support import bootstrap_project
+
 
 @pytest.fixture
 def scenario_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -32,6 +34,10 @@ def scenario_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f'state_dir = "{state_dir.as_posix()}"\n'
         "\n[hardware]\nprofile = \"balanced\"\n"
         "\n[features]\nlocal_semantic_analysis = true\n"
+        # The SDK route contract uses the built-in index and the explicit fake
+        # generation backend. Never discover, install, or start host tools.
+        "\n[code_intelligence]\nenabled = false\n"
+        "\n[setup]\ninstall_optional_tools = false\n"
         "\n[agent_state]\nenabled = true\n"
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n',
         encoding="utf-8",
@@ -96,6 +102,7 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     calls = _observe(client)
     workspace = tmp_path / "repo"
     workspace.mkdir()
+    bootstrap_project(workspace)
     (workspace / "sample.py").write_text(
         "def target():\n    return 1\n\ndef caller():\n    return target()\n",
         encoding="utf-8",
@@ -475,6 +482,7 @@ def test_sdk_wrappers_match_live_http_handler_contracts(
         result = getattr(client, method)(**kwargs)
         assert result["success"] is True
         assert result["service"] == service_name
-        assert set(result) == {"success", "service"}
+        assert set(result) == {"success", "service", "request_id"}
+        assert isinstance(result["request_id"], str) and result["request_id"]
         assert calls == [{"method": "POST", "path": route, "payload": payload}]
         assert received[service_name] == (args, service_kwargs)

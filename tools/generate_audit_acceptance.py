@@ -111,7 +111,6 @@ AUDIT_ITEMS: list[dict[str, Any]] = [
         "verification_command": "python -m mypy --python-version 3.11; python -m mypy --python-version 3.13",
         "evidence_receipt": "Success: no issues found in 14 source files under strict typing",
         "files": ["src/local_ai_hub/agent_identity.py", "src/local_ai_hub/operator_settings_contracts.py",
-                  "src/local_ai_hub/operator_settings.py", "src/local_ai_hub/settings_contracts.py",
                   "docs/TYPE_SAFETY_ROLLOUT.md", ".github/workflows/ci.yml"],
     },
     {

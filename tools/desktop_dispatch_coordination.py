@@ -117,7 +117,10 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
             if op != "plan_task_create" and not exists:
                 raise ValueError("Task ID not found in reviewed plan revision")
             if op in {"plan_task_create", "plan_task_edit"}:
-                data = bridge.plan_text_patch(args, task=True, create=op == "plan_task_create")
+                data = bridge.plan_text_patch(
+                    args, task=True, create=op == "plan_task_create",
+                    current_task=plan["tasks"].get(payload["task_id"]),
+                )
                 if op == "plan_task_create":
                     for key, default in (("kind", "code"), ("work_status", "planned"), ("depends_on", []), ("clarifications", [])):
                         data.setdefault(key, default)

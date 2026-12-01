@@ -507,6 +507,15 @@ jobs:
           tests/test_agent_identity.py
           tests/test_agent_memory.py
           tests/test_agent_memory_candidate_scope_recall.py
+          tests/test_canonical_memory_read_identity.py
+          tests/test_memory_kind_contract.py
+          tests/unit/test_memory_mcp_scope_identity.py
+          tests/test_agent_checkpoint_evidence_projection.py
+          tests/test_task_file_capture.py
+          tests/test_task_rollback_atomicity.py
+          tests/test_mcp_explicit_task_fencing.py
+          tests/test_mcp_strict_dispatch.py
+          tests/test_repo_plan_unborn.py
           tests/unit/test_shutdown_coordinator.py
           tests/test_code_index_transaction_boundaries.py
           tests/test_file_locks.py

@@ -109,11 +109,10 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         if not value_supplied:
             self._send(400, {"success": False, "error": "memory record requires an explicit value", "terminal": True, "retryable": False}); return
         try:
-            raw_kind = str(rec_data.get("kind", services_module.MemoryKind.FACT.value)).lower()
-            try:
-                kind_val = services_module.MemoryKind(raw_kind)
-            except ValueError:
-                kind_val = services_module.MemoryKind.FACT
+            raw_kind = rec_data.get("kind", services_module.MemoryKind.FACT.value)
+            if not isinstance(raw_kind, str):
+                raise ValueError("memory kind must be a canonical string")
+            kind_val = services_module.MemoryKind(raw_kind)
             raw_scope = rec_data.get("scope")
             requested_scope = services_module._parse_memory_scope(raw_scope)
             provenance = dict(rec_data.get("provenance") or {})
@@ -592,7 +591,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         if (identity or {}).get("scope") is services_module.AgentScope.REPOSITORY or target_scope is services_module.AgentScope.REPOSITORY:
             self._send(409, {"success": False, "error": "repository memory is Git-owned and cannot be promoted through SQLite", "terminal": True, "retryable": False}); return
         record_id_val = str(payload.get("record_id", "")).strip()
-        if not record_id_val or not self._get_bound_memory_record(payload, record_id_val):
+        if not record_id_val:
             self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
         if target_scope is services_module.AgentScope.GLOBAL:
             self._send(403, {"success": False, "error": "global memory promotion is unavailable through this endpoint", "terminal": True, "retryable": False}); return
@@ -606,6 +605,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 record_id_val,
                 target_scope,
                 approver=approver,
+                target_scope_id=payload.get("target_scope_id"),
                 **(identity or {}),
             )
             self._send(200, {"success": True, "record": promoted.to_dict()}); return

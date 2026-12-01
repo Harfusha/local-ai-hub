@@ -57,7 +57,7 @@ def _write_passing_test(repo_root):
 
 
 class _RepoState:
-    def fingerprint(self, cwd):
+    def fingerprint(self, cwd, force=False):
         revision = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=cwd, check=True,
             capture_output=True, timeout=10, **hidden_run_kwargs(text=True),

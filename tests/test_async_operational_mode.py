@@ -39,6 +39,82 @@ def _states(manager):
         )}
 
 
+@pytest.mark.parametrize("action", sorted(AsyncJobManager.ACTIONS))
+def test_maintenance_rejects_every_submit_before_database_access(tmp_path, monkeypatch, action):
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(async_jobs, "load_operational_mode", lambda _path: _mode("maintenance"), raising=False)
+    try:
+        with monkeypatch.context() as blocked:
+            blocked.setattr(manager, "_connect", lambda: pytest.fail("rejected submit opened SQLite"))
+            result = manager.submit(action, {"task": "blocked", "request_id": "maintenance-request"})
+
+        assert result["success"] is False
+        assert result["state"] == "rejected"
+        assert result["status_code"] == 423
+        assert result["operational_mode"] == "maintenance"
+        assert result["retryable"] is True
+        assert result["terminal"] is False
+        assert _states(manager) == {}
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("caller_request_id", [None, "replayed-request"])
+def test_maintenance_rejects_replay_and_coalescing_without_reading_existing_job(
+    tmp_path, monkeypatch, caller_request_id,
+):
+    manager = _manager(tmp_path)
+    selected = [_mode("active")]
+    monkeypatch.setattr(async_jobs, "load_operational_mode", lambda _path: selected[0], raising=False)
+    payload = {"task": "persisted job"}
+    if caller_request_id is not None:
+        payload["request_id"] = caller_request_id
+    try:
+        queued = manager.submit("reason", payload, dispatch_delay_seconds=30)
+        assert queued["success"] is True
+        selected[0] = _mode("maintenance", revision=2)
+        with monkeypatch.context() as blocked:
+            blocked.setattr(manager, "_connect", lambda: pytest.fail("replay bypassed the pre-database gate"))
+            result = manager.submit("reason", payload)
+
+        assert result["success"] is False
+        assert result["operational_mode"] == "maintenance"
+        assert result["operational_mode_revision"] == 2
+        assert result["coalesced"] is False
+        assert "job_id" not in result
+        # Submit rejection must not mutate existing work. Mode transitions own
+        # cancellation, and still drain queued work when explicitly applied.
+        assert _states(manager)[queued["job_id"]] == ("reason", "queued", False)
+        manager.on_operational_mode_changed(selected[0])
+        assert _states(manager)[queued["job_id"]] == ("reason", "cancelled", True)
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("invalid_mode", ["unreadable", "degraded", "invalid"])
+def test_unavailable_mode_fails_closed_before_database_access(tmp_path, monkeypatch, invalid_mode):
+    manager = _manager(tmp_path)
+
+    def load_mode(_path):
+        if invalid_mode == "unreadable":
+            raise OSError("mode file unavailable")
+        return _mode("unknown" if invalid_mode == "invalid" else "active", degraded=invalid_mode == "degraded")
+
+    monkeypatch.setattr(async_jobs, "load_operational_mode", load_mode, raising=False)
+    try:
+        with monkeypatch.context() as blocked:
+            blocked.setattr(manager, "_connect", lambda: pytest.fail("unavailable mode opened SQLite"))
+            result = manager.submit("speculative_lint", {"task": "no safe-job maintenance exception"})
+
+        assert result["success"] is False
+        assert result["operational_mode"] == "maintenance"
+        assert result["operational_mode_degraded"] is True
+        assert result["retryable"] is True
+        assert _states(manager) == {}
+    finally:
+        manager.close()
+
+
 def test_gaming_rejects_new_inference_before_database_insert(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     monkeypatch.setattr(async_jobs, "load_operational_mode", lambda _path: _mode("gaming"), raising=False)

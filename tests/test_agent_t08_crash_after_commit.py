@@ -198,7 +198,7 @@ repository_root = sys.argv[6]
 artifacts = ArtifactStore(Path(sys.argv[1]).parent / "artifacts")
 verification = VerificationStore(store, task_store=task_store, artifact_store=artifacts)
 class _RepoState:
-    def fingerprint(self, cwd):
+    def fingerprint(self, cwd, force=False):
         revision = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=cwd, check=True,
             capture_output=True, timeout=10, **hidden_run_kwargs(text=True),

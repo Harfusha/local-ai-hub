@@ -1,7 +1,27 @@
 from __future__ import annotations
 
 from local_ai_hub import mcp_server
-from local_ai_hub.response_budget import _fit_to_tokens, budget_response
+from local_ai_hub.response_budget import _fit_to_tokens, json_tokens
+
+
+def _assert_plan_rejection(result, *, plan_id, revision):
+    assert result["success"] is False, result
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert "budget" in result["error"].lower() or "incomplete" in result["error"].lower()
+    assert result["plan_id"] == plan_id
+    assert result["file_revision"] == revision
+    assert result["rel_path"] == f".local-ai-hub/plans/{plan_id}.plan.json"
+    assert "plan" not in result
+
+
+def _assert_wire_bound(content, structured, max_tokens):
+    envelope = {
+        "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in content],
+        "structuredContent": structured,
+        "isError": False,
+    }
+    assert json_tokens(envelope) <= max_tokens
 
 
 def test_coord_description_advertises_planning_actions_when_supported() -> None:
@@ -85,7 +105,7 @@ def test_plan_get_projection_preserves_empty_plan_sections() -> None:
     assert compacted["plan"] == plan
 
 
-def test_large_plan_get_returns_partial_plan_with_revision(monkeypatch, tmp_path) -> None:
+def test_large_plan_get_rejects_incomplete_plan_with_recovery_revision(monkeypatch, tmp_path) -> None:
     class DummyClient:
         def coord(self, **_kwargs):
             return {
@@ -117,16 +137,10 @@ def test_large_plan_get_returns_partial_plan_with_revision(monkeypatch, tmp_path
         response_profile="compact",
     )
 
-    assert result["success"] is True, result
-    assert result["partial"] is True
-    assert result["truncated"] is True
-    assert result["complete"] is False
-    assert result["file_revision"] == "revision-after-read"
-    assert result["plan"]["tasks"]["task_exact"]["acceptance_criteria"] == ["Keep partial output useful"]
-    assert "plan.results" in result["omitted_fields"]
+    _assert_plan_rejection(result, plan_id="plan_large", revision="revision-after-read")
 
 
-def test_plan_get_accounts_for_final_mcp_envelope_before_returning_full_plan(monkeypatch, tmp_path) -> None:
+def test_plan_get_preserves_full_plan_when_final_mcp_envelope_fits(monkeypatch, tmp_path) -> None:
     class DummyClient:
         def coord(self, **_kwargs):
             return {
@@ -154,13 +168,21 @@ def test_plan_get_accounts_for_final_mcp_envelope_before_returning_full_plan(mon
     )
 
     assert result["success"] is True, result
-    assert result["partial"] is True
-    assert result["truncated"] is True
+    assert result["plan"]["description"] == "d" * 6000
     assert result["file_revision"] == "revision-wire-large"
-    assert len(result["plan"]["description"]) <= 1200
+    content, structured = mcp_server._build_mcp_budget_payload(
+        "local_ai_coord",
+        {"action": "plan_get", "root": str(tmp_path), "plan_id": "plan_wire_large",
+         "max_response_tokens": 2048, "response_profile": "compact"},
+        result,
+    )
+    assert structured["success"] is True, structured
+    assert structured["plan"] == result["plan"]
+    assert structured["file_revision"] == "revision-wire-large"
+    _assert_wire_bound(content, structured, 2048)
 
 
-def test_plan_get_returns_task_identity_when_acceptance_criteria_exceed_budget(monkeypatch, tmp_path) -> None:
+def test_plan_get_rejects_when_acceptance_criteria_exceed_budget(monkeypatch, tmp_path) -> None:
     class DummyClient:
         def coord(self, **_kwargs):
             return {
@@ -172,7 +194,8 @@ def test_plan_get_returns_task_identity_when_acceptance_criteria_exceed_budget(m
                     "id": "plan_dense",
                     "title": "Dense plan",
                     "lifecycle": "active",
-                    "spec_refs": [{"path": f"docs/spec-{index}.md", "revision": {"hash": "x" * 64}}
+                    "spec_refs": [{"path": f"docs/spec-{index}.md", "revision": {
+                        "kind": "working", "content_sha256": "a" * 64}}
                                   for index in range(12)],
                     "tasks": {"task_exact": {
                         "title": "Exact task",
@@ -195,12 +218,7 @@ def test_plan_get_returns_task_identity_when_acceptance_criteria_exceed_budget(m
         response_profile="compact",
     )
 
-    assert result["success"] is True, result
-    assert result["partial"] is True
-    assert result["file_revision"] == "revision-dense-plan"
-    assert result["plan"]["tasks"]["task_exact"]["work_status"] == "blocked"
-    assert result["plan"]["tasks"]["task_exact"]["blocker"] == "Waiting on runtime handshake"
-    assert "task.acceptance_criteria" in result["omitted_fields"]
+    _assert_plan_rejection(result, plan_id="plan_dense", revision="revision-dense-plan")
 
 
 def test_plan_task_edit_budget_rejection_keeps_mutation_ack_and_revision() -> None:
@@ -281,7 +299,7 @@ def test_plan_get_wire_budget_error_preserves_identity() -> None:
     assert structured.get("rel_path") == ".local-ai-hub/plans/audit.plan.json"
 
 
-def test_large_plan_get_default_budget_returns_usable_partial_on_mcp_wire(monkeypatch, tmp_path) -> None:
+def test_large_plan_get_default_budget_rejects_incomplete_plan_on_mcp_wire(monkeypatch, tmp_path) -> None:
     class DummyClient:
         def coord(self, **_kwargs):
             return {
@@ -329,16 +347,12 @@ def test_large_plan_get_default_budget_returns_usable_partial_on_mcp_wire(monkey
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options_token)
 
-    assert structured.get("success") is True, structured
-    assert structured.get("partial") is True
-    assert structured.get("truncated") is True
-    assert structured.get("complete") is False
-    assert structured.get("plan_id") == "plan_default_wire"
-    assert structured.get("file_revision") == "revision-default-wire"
-    assert structured.get("plan", {}).get("tasks", {}).get("task_exact", {}).get("work_status") == "blocked"
+    _assert_plan_rejection(structured, plan_id="plan_default_wire", revision="revision-default-wire")
+    requested, *_ = mcp_server._response_budget("coord", {"tool": "local_ai_coord"})
+    _assert_wire_bound(_content, structured, requested)
 
 
-def test_plan_get_uses_identity_only_partial_when_plan_body_cannot_fit(monkeypatch, tmp_path) -> None:
+def test_plan_get_tight_budget_rejects_without_fabricating_plan_body(monkeypatch, tmp_path) -> None:
     class DummyClient:
         def coord(self, **_kwargs):
             return {
@@ -379,15 +393,12 @@ def test_plan_get_uses_identity_only_partial_when_plan_body_cannot_fit(monkeypat
     })
     try:
         result = mcp_server.local_ai_coord(**args)
-        assert result.get("success") is True, result
+        _assert_plan_rejection(result, plan_id="plan_tight_budget", revision="revision-tight-budget")
         _content, structured = mcp_server._build_mcp_budget_payload("local_ai_coord", args, result)
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options_token)
 
-    assert structured.get("success") is True, structured
-    assert structured.get("partial") is True
-    assert structured.get("plan_id") == "plan_tight_budget"
-    assert structured.get("file_revision") == "revision-tight-budget"
-    assert structured.get("rel_path") == ".local-ai-hub/plans/plan_tight_budget.plan.json"
-    assert structured.get("next_action")
+    assert structured["success"] is False, structured
+    assert "plan" not in structured
+    _assert_wire_bound(_content, structured, 128)
 

@@ -10,6 +10,9 @@ from local_ai_hub.agent_identity import AgentScope
 from local_ai_hub.agent_memory import MemoryStatus, MemoryStore
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.services import LocalAIServices
+from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_tasks import TaskStore
+from tests.agent_fixture_support import bootstrap_project, task_contract
 
 
 @pytest.mark.parametrize("authorization", [
@@ -78,6 +81,11 @@ def _services(tmp_path, monkeypatch, store, namespace="repository-current"):
 def test_service_decision_is_task_scoped_and_never_reuses_repository_approval(tmp_path, monkeypatch):
     memory = MemoryStore(AgentStateStore(tmp_path / "memory.sqlite3"))
     service, request = _services(tmp_path, monkeypatch, memory)
+    project_id = bootstrap_project(request.root)
+    monkeypatch.setattr("local_ai_hub.project_config.resolve_project_context", lambda *_args, **_kwargs: SimpleNamespace(coordination_id=project_id))
+    tasks = TaskStore(memory.state_store)
+    tasks.create(task_contract("review approval"), ScopeContext(repository_id=project_id), task_id=request.task_id, repo_root=request.root)
+    service.consistency_guard.task_store = tasks
 
     assert service._guard_decision(request, "revision-current", reason="approved change", approval=True) == (True, True)
     records = memory.find(
@@ -89,7 +97,8 @@ def test_service_decision_is_task_scoped_and_never_reuses_repository_approval(tm
     assert record.status is MemoryStatus.CONFIRMED
     assert record.scope is AgentScope.TASK
     assert record.provenance["task_id"] == request.task_id
-    assert record.repository_revision == "revision-current"
+    assert record.repository_revision is None  # Local freshness is not portable Git proof.
+    assert record.provenance["repository_id"] == project_id
     assert not hasattr(service, "_guard_existing_approval")
 
 

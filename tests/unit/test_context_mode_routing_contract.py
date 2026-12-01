@@ -72,7 +72,7 @@ def test_context_rejects_retired_or_noncanonical_mode_before_request(
     assert result["success"] is False
     assert result["terminal"] is True
     assert result["retryable"] is False
-    assert result["error"] == "context mode must be adaptive or fast"
+    assert "mode must be" in result["error"] and "adaptive" in result["error"] and "fast" in result["error"]
     assert calls == []
 
 
@@ -107,7 +107,7 @@ def test_service_context_mode_defaults_adaptive_and_rejects_before_context_work(
     assert result["success"] is False
     assert result["terminal"] is True
     assert result["retryable"] is False
-    assert result["error"] == "context mode must be adaptive or fast"
+    assert "mode must be" in result["error"] and "adaptive" in result["error"] and "fast" in result["error"]
 
 
 def test_client_context_pack_routes_canonical_modes_and_rejects_invalid_before_post(

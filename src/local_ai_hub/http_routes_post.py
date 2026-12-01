@@ -124,6 +124,9 @@ class HTTPPostRoutesMixin:
             return
         if not self._require_authorized():
             return
+        if path == "/api/updates":
+            self._handle_desktop_updates(mutate=True)
+            return
         if path == "/api/managed-updates":
             self._handle_managed_updates(mutate=True)
             return
@@ -200,7 +203,6 @@ class HTTPPostRoutesMixin:
                     "terminal": True,
                     "retryable": False,
                 }); return
-        self._admin_payload = payload if isinstance(payload, dict) else {}
         mode_rejection = services_module._http_mode_gate_error("POST", path, payload)
         if mode_rejection is not None:
             status = (
@@ -274,7 +276,7 @@ class HTTPPostRoutesMixin:
         root_scoped_repo_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
             "/api/repo/state", "/api/repo/hotspots",
-            "/api/hotspots", "/api/repo/generate_tests_for_diff",
+            "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
             "/api/repo/topology", "/api/test_matrix",
             "/api/security_audit", "/api/code-intelligence/query",

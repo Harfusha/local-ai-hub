@@ -6,6 +6,51 @@ from typing import Any
 
 from .agent_task_models import ConcurrentTaskUpdateError
 
+
+def _bind_expected_revision(self: Any, payload: dict[str, Any], task: Any) -> bool:
+    """Expand only an exact immutable binding readback, before any mutation."""
+    if "expected_binding_revision" not in payload:
+        return True
+    from .agent_task_binding import validate_task_binding_revision
+    from .agent_task_models import _task_scope_root
+
+    action = payload.get("action")
+    if action not in {"checkpoint", "resume", "complete", "transition"} or (
+        action == "transition" and payload.get("status") != "cancelled"
+    ):
+        self._send(400, {"success": False, "error": "expected_binding_revision is supported only for checkpoint, resume, complete, and cancellation",
+                         "terminal": True, "retryable": False, "mutation_applied": False})
+        return False
+    try:
+        expected = payload["expected_binding_revision"]
+        if expected is None:
+            raise ValueError("expected_binding_revision must be a lowercase SHA-256 binding digest")
+        validate_task_binding_revision(task, expected)
+        if task.context.session_id:
+            binding = {
+                "expected_binding": {"goal": task.contract.goal, "session_id": task.context.session_id},
+                "expected_root": _task_scope_root(task),
+                "expected_criteria": list(task.contract.acceptance_criteria),
+            }
+            if any(key in payload and payload[key] != value for key, value in binding.items()):
+                raise ConcurrentTaskUpdateError("explicit task binding does not match expected_binding_revision")
+            payload.update(binding)
+    except ConcurrentTaskUpdateError as exc:
+        self._send(409, {"success": False, "error_code": "task_binding_revision_mismatch", "error": str(exc),
+                         "terminal": True, "retryable": False, "mutation_applied": False})
+        return False
+    except (TypeError, ValueError) as exc:
+        self._send(400, {"success": False, "error": str(exc), "terminal": True,
+                         "retryable": False, "mutation_applied": False})
+        return False
+    return True
+
+
+def _task_with_binding_revision(task: Any) -> dict[str, Any]:
+    from .agent_task_binding import task_binding_revision
+
+    return {**task.to_dict(), "binding_revision": task_binding_revision(task)}
+
 def _session_bound_fields_missing(
     task: Any,
     payload: dict[str, Any],
@@ -32,6 +77,56 @@ def _task_conflict_body(exc: ConcurrentTaskUpdateError) -> dict[str, Any]:
     return {"success": False, "error": message, "error_code": code, "terminal": True, "retryable": False}
 
 
+def _preflight_task_claim_response(
+    self: Any, payload: dict[str, Any], task: Any, *, attempt_fence: dict[str, Any] | None = None,
+) -> bool:
+    """Reject an undeliverable claim before ownership or its fencing epoch changes."""
+    budget = payload.get("response_budget_tokens")
+    if budget is None:
+        return True
+    if type(budget) is not int or budget < 128:
+        self._send(400, {
+            "success": False, "error": "response_budget_tokens must be an integer of at least 128",
+            "terminal": True, "retryable": False, "mutation_applied": False, "operation_not_started": True,
+        })
+        return False
+    from .task_memory_wire import task_minimal_wire_tokens
+
+    prospective = {
+        "success": True,
+        "task": {"task_id": task.task_id, "status": getattr(task.status, "value", task.status),
+                 "binding_revision": "f" * 64},
+        # HTTP attaches a printable correlation identifier of at most 128 bytes.
+        "request_id": "\\" * 128,
+    }
+    if attempt_fence is not None:
+        prospective["attempt_fence"] = attempt_fence
+    required = task_minimal_wire_tokens(prospective, budget)
+    if required <= budget:
+        return True
+    self._send(413, {
+        "success": False, "error": "task_claim_response_budget_too_small",
+        "terminal": True, "retryable": False, "mutation_applied": False, "operation_not_started": True,
+        "next_action": "request_larger_response_budget",
+        "response_budget": {
+            "requested_tokens": budget, "required_tokens": required, "unit": "estimated_tokens",
+        },
+    })
+    return False
+
+
+def _reaper_validation_error(payload: dict[str, Any]) -> str | None:
+    task_id = payload.get("task_id")
+    if (
+        not isinstance(task_id, str)
+        or not task_id
+        or task_id != task_id.strip()
+        or type(payload.get("auto_recover", False)) is not bool
+    ):
+        return "reap_expired requires a nonempty canonical task_id and boolean auto_recover"
+    return None
+
+
 def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
 
@@ -44,16 +139,24 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
     }:
         return _handle_agent_state_tasks_impl(self, payload)
 
+    if action == "reap_expired" and (error := _reaper_validation_error(payload)):
+        self._send(400, {"success": False, "error": error, "terminal": True, "retryable": False})
+        return
+
     task_id = str(payload.get("task_id", "")).strip()
     root = str(payload.get("root", ""))
     task = self._request_task(task_id, root) if task_id else None
     if task is None:
+        return
+    if not _bind_expected_revision(self, payload, task):
         return
     bound_session = getattr(getattr(task, "context", None), "session_id", "")
     session_id = payload.get("session_id")
     if action == "complete" and isinstance(payload.get("expected_binding"), dict):
         session_id = payload["expected_binding"].get("session_id")
     if not bound_session and session_id is None:
+        if action in {"claim", "adopt"} and not _preflight_task_claim_response(self, payload, task):
+            return
         return _handle_agent_state_tasks_impl(self, payload)
     if not isinstance(session_id, str) or not session_id or bound_session != session_id:
         self._send(409, {
@@ -63,7 +166,7 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
         }); return
 
     from .work_fencing import (
-        FencingLeaseStore, LeaseLostError, LeaseUnavailableError,
+        FencingLeaseStore, LeaseLostError, LeaseUnavailableError, canonical_resource,
     )
 
     store = getattr(services_module.APP.agent_tasks, "fencing_store", None)
@@ -82,6 +185,17 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
                 "error": "claim requires a bounded client_instance_id",
                 "terminal": True, "retryable": False, "mutation_applied": False,
             }); return
+        prospective_fence = {
+            "resource": canonical_resource(services_module.APP.agent_state.db_path),
+            "work_id": task_id, "attempt_id": "f" * 32,
+            "owner_id": f"{actor}:{client_instance_id}",
+            # SQLite fencing counters are signed 64-bit integers; expiry is a
+            # finite double. Reserve their longest encodings before allocation.
+            "fencing_token": 2**63 - 1, "expires_at": -1.7976931348623157e308,
+            "scope_id": f"project:{session_id}",
+        }
+        if not _preflight_task_claim_response(self, payload, task, attempt_fence=prospective_fence):
+            return
         attempt = None
         try:
             attempt = store.claim_attempt(
@@ -113,7 +227,7 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
                 "terminal": True, "retryable": False, "mutation_applied": False,
             }); return
         self._send(200, {
-            "success": True, "task": claimed.to_dict(),
+            "success": True, "task": _task_with_binding_revision(claimed),
             "attempt_fence": _attempt_fence_payload(attempt),
         }); return
 
@@ -613,7 +727,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         if not task:
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
         from .agent_task_mutation import _checkpoint_revision
-        task_data = task.to_dict()
+        task_data = _task_with_binding_revision(task)
         task_data["checkpoint_revision"] = _checkpoint_revision(task.checkpoint)
         self._send(200, {"success": True, "task": task_data}); return
     if action == "revise":
@@ -730,6 +844,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 expected_root=(str(payload.get("expected_root", payload.get("root", "")))
                                if expected_binding is not None else None),
                 expected_criteria=payload.get("expected_criteria") if expected_binding is not None else None,
+                **({"expected_binding_revision": payload["expected_binding_revision"]} if "expected_binding_revision" in payload else {}),
                 checkpoint=checkpoint,
                 response_budget_tokens=payload.get("response_budget_tokens"),
             )
@@ -744,8 +859,6 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                                     "required_tokens": exc.required_tokens,
                                     "unit": "estimated_tokens"},
             }); return
-        except ConcurrentTaskUpdateError as exc:
-            self._send(409, {"success": False, "error": str(exc), "error_code": "task_binding_conflict", "terminal": True, "retryable": False}); return
         except (KeyError, ValueError, services_module.CompletionGateError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action in {"claim", "adopt"}:
@@ -753,7 +866,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
             task_id = str(payload.get("task_id", "")).strip()
             new_owner = str(payload.get("owner") or actor or "").strip()
             task = services_module.APP.agent_tasks.claim(task_id, new_owner, actor=actor)
-            self._send(200, {"success": True, "task": task.to_dict()}); return
+            self._send(200, {"success": True, "task": _task_with_binding_revision(task)}); return
         except (KeyError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "complete":
@@ -856,6 +969,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 **({"expected_criteria": payload["expected_criteria"]} if "expected_criteria" in payload else {}),
                 **({"expected_binding": payload["expected_binding"]} if "expected_binding" in payload else {}),
                 **({"expected_root": payload["expected_root"]} if "expected_root" in payload else {}),
+                **({"expected_binding_revision": payload["expected_binding_revision"]} if "expected_binding_revision" in payload else {}),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except services_module.CheckpointResponseBudgetError as exc:
@@ -866,6 +980,8 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                                     "required_tokens": exc.required_tokens,
                                     "unit": "estimated_tokens"},
             }); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, {**_task_conflict_body(exc), "mutation_applied": False}); return
         except services_module.CompletionGateError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except (KeyError, ValueError) as exc:
@@ -924,6 +1040,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 expected_binding=payload.get("expected_binding"),
                 expected_root=payload.get("expected_root"),
                 expected_criteria=payload.get("expected_criteria"),
+                **({"expected_binding_revision": payload["expected_binding_revision"]} if "expected_binding_revision" in payload else {}),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except ConcurrentTaskUpdateError as exc:
@@ -955,6 +1072,8 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         except services_module.CompletionGateError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "rollback":
+        from .agent_task_rollback import TaskRollbackRecoveryError
+
         try:
             task = services_module.APP.agent_tasks.rollback(
                 str(payload.get("task_id", "")),
@@ -973,6 +1092,18 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 "response_budget": {"requested_tokens": exc.requested_tokens,
                                     "required_tokens": exc.required_tokens,
                                     "unit": "estimated_tokens"},
+            }); return
+        except services_module.TaskPlanCheckpointSyncError:
+            raise
+        except services_module.ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "terminal": True,
+                             "retryable": False, "mutation_applied": False}); return
+        except TaskRollbackRecoveryError as exc:
+            self._send(500, {
+                "success": False, "error_code": "task_rollback_recovery_required", "error": str(exc),
+                "task_id": exc.task_id, "terminal": True, "retryable": False,
+                "reconciliation_required": True, "outcome_unknown": exc.outcome_unknown,
+                "mutation_applied": exc.mutation_applied,
             }); return
         except Exception as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
@@ -1013,6 +1144,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 expected_binding=payload.get("expected_binding"),
                 expected_root=payload.get("expected_root"),
                 expected_criteria=payload.get("expected_criteria"),
+                **({"expected_binding_revision": payload["expected_binding_revision"]} if "expected_binding_revision" in payload else {}),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except ConcurrentTaskUpdateError as exc:
@@ -1082,13 +1214,8 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
     if action == "reap_expired":
         requested_task_id = payload.get("task_id")
         auto_recover = payload.get("auto_recover", False)
-        if (
-            not isinstance(requested_task_id, str)
-            or not requested_task_id
-            or requested_task_id != requested_task_id.strip()
-            or type(auto_recover) is not bool
-        ):
-            self._send(400, {"success": False, "error": "reap_expired requires a nonempty canonical task_id and boolean auto_recover", "terminal": True, "retryable": False}); return
+        if error := _reaper_validation_error(payload):
+            self._send(400, {"success": False, "error": error, "terminal": True, "retryable": False}); return
         if not repo_root:
             self._send(403, {"success": False, "error": "task root scope is required", "terminal": True, "retryable": False}); return
         scoped_task = self._request_task(requested_task_id, repo_root)

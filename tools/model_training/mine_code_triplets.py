@@ -235,6 +235,12 @@ class CodeTripletMiner:
 
     def _extract_preceding_doc(self, lines: list[str], start_idx: int) -> str:
         """Extract preceding doc comments across any human language and comment convention."""
+        # Paragraph and some AST spans include their leading documentation.
+        # Locate the declaration before looking backwards for its comments.
+        while start_idx < len(lines) and lines[start_idx].lstrip().startswith(
+            ("//", "#", "--", ";", "%", "/*", "*")
+        ):
+            start_idx += 1
         doc_lines: list[str] = []
         d_idx = start_idx - 1
         while d_idx >= 0:

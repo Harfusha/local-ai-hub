@@ -1652,7 +1652,8 @@ class ServiceRepositoryMixin:
             try:
                 tasks, truncated = scoped_tasks(getattr(self, "task_store", None), root, task_id)
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": str(exc), "status_code": 404 if task_id else 503,
+                        "terminal": True, "retryable": False}
             if tasks:
                 revision_before = current_task_revision(self, root)
         elif task_id:

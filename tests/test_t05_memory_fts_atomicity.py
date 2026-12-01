@@ -19,7 +19,7 @@ def test_record_update_fts_write_failure_rolls_back_durable_record_and_preserves
     store = MemoryStore(state_store)
     original = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.TASK,
             scope_id="fts-atomicity",
             key="answer",
@@ -92,7 +92,7 @@ def test_record_write_succeeds_when_optional_fts_table_is_absent(tmp_path):
         con.execute("DROP TABLE agent_memory_fts")
         con.execute("BEGIN IMMEDIATE")
         record = MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.TASK,
             scope_id="fts-optional",
             key="answer",

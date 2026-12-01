@@ -77,11 +77,12 @@ def test_disabled_mcp_rollout_features_reject_writes_and_skip_enrichment(monkeyp
     assert "/api/code/batch_replace" not in [call.args[0] for call in post.call_args_list]
 
 
-def test_disabled_batch_schema_projection_tolerates_missing_optional_mcp_sdk() -> None:
+def test_disabled_batch_schema_projection_tolerates_missing_optional_mcp_sdk(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server.FEATURES, "batch_replacement", False)
     def repo_tool(action: str, dry_run: bool = False, edits: list[dict] | None = None) -> None:
         return None
 
-    mcp_server._hide_disabled_batch_schema(mcp_server._MissingMCP("test"), repo_tool)
+    mcp_server._project_repo_batch_schema(mcp_server._MissingMCP("test"), repo_tool)
 
     assert "dry_run" not in __import__("inspect").signature(repo_tool).parameters
     assert "edits" not in __import__("inspect").signature(repo_tool).parameters

@@ -28,7 +28,7 @@ def test_retired_web_routes_return_json_not_found(monkeypatch) -> None:
                 ), timeout=3)
             assert rejected.value.code == 404
             assert rejected.value.headers.get_content_type() == "application/json"
-            assert json.loads(rejected.value.read())["error"] == "not found"
+            assert json.loads(rejected.value.read())["error"] == "Route not found."
             rejected.value.close()
     finally:
         server.shutdown()

@@ -31,6 +31,28 @@ from local_ai_hub.features import FeatureSet
 
 
 class TestSkillGeneration:
+    def test_task_create_example_declares_a_valid_typed_execution_graph(self):
+        from local_ai_hub.agent_task_models import GoalContract
+        from local_ai_hub.verified_execution import normalize_execution
+
+        skill = generate_skill_markdown({})
+        line = next(line for line in skill.splitlines() if 'action="task_create", root=' in line)
+        call = ast.parse(line.strip().strip("`"), mode="eval").body
+        payload = ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "contract"))
+        contract = GoalContract.from_dict(payload)
+        execution = normalize_execution(
+            contract.acceptance_criteria, contract.slo_profile["verified_execution"],
+        )
+        assert set(execution["units"]) == set(contract.acceptance_criteria)
+
+    def test_git_change_guidance_tracks_the_enabled_read_surface(self):
+        skill = generate_skill_markdown({})
+        assert 'action="split_changes"' in skill
+        assert "candidate-bound receipts" in skill
+        assert "one-time update migration is the only compatibility path" in skill
+        disabled = generate_skill_markdown({"features": {"repo": False}})
+        assert "## Git Change Intelligence" not in disabled
+
     def test_repo_guidance_uses_canonical_actions_and_fields(self):
         from types import SimpleNamespace
 

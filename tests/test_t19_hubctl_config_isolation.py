@@ -60,7 +60,7 @@ def test_plans_uses_explicit_config_instead_of_environment(tmp_path, monkeypatch
 
     class Client:
         def list_plans(self, *, root):
-            return {"plans": [], "root": root}
+            return {"success": True, "plans": [], "root": root}
 
     def client_factory(*, config_path=None, **_kwargs):
         seen.append(config_path)

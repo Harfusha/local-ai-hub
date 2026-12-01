@@ -34,6 +34,7 @@ def test_agent_config_merge_is_idempotent_and_parses_every_supported_host(tmp_pa
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(setup, "get_user_homes", lambda: [home])
     monkeypatch.setenv("OPENCODE_HOME", str(home / "opencode"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.setenv("COPILOT_HOME", str(home / "copilot-custom"))
     codex_home = home / ".codex"

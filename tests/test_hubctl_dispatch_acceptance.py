@@ -470,6 +470,7 @@ def test_hubctl_projection_rebuild_publishes_canonical_task_to_sqlite(monkeypatc
     ).stdout.strip() == initial_head
 
 
+@pytest.mark.parametrize("removed_command", ["legacy-memory-batch", "legacy-incident-batch"])
 def test_hubctl_rejects_removed_legacy_batch_commands(monkeypatch, capsys, removed_command):
     monkeypatch.setattr(sys, "argv", [
         "hubctl.py", "knowledge", removed_command, "--root", str(Path.cwd()),

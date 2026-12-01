@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from local_ai_hub.state_lifecycle import (
@@ -844,6 +844,7 @@ def _state_schema_v14_vee(state: Path) -> bool:
 
 
 _LEGACY_DURABLE_PATHS = ("leases.sqlite3", "agent_blackboard.sqlite3")
+_AGENT_STATE_FILENAME_ARCHIVE = Path("archives") / "agent-state-filename-v1" / "agent_state.sqlite3"
 
 
 def _sqlite_ok(path: Path) -> None:
@@ -1003,6 +1004,7 @@ def _merge_legacy_tables(
 
 def _migrate_legacy_durable_paths_14_to_15(state: Path) -> None:
     prepare_canonical_agent_state_database(state)
+    _archive_legacy_agent_state_database(state)
     staged_sources = []
     for name in ("agent_blackboard.sqlite3", "leases.sqlite3"):
         source = state / name
@@ -2625,30 +2627,96 @@ def prepare_canonical_agent_state_database(state_dir: Path | str) -> bool:
     finally:
         staging.unlink(missing_ok=True)
 
+
+def _archive_legacy_agent_state_database(state: Path) -> bool:
+    """Retire only a proven source; the runtime sees one canonical database."""
+    legacy = state / "agent_state.sqlite3"
+    if not legacy.exists():
+        return False
+    if not _retained_agent_state_is_verified(state):
+        raise RuntimeError("legacy Agent State source has no verified filename migration receipt")
+    destination = state / _AGENT_STATE_FILENAME_ARCHIVE
+    if destination.exists() or _is_link(destination):
+        raise RuntimeError("legacy Agent State archive already exists; preserve both sources for offline recovery")
+    for suffix in ("-wal", "-shm", "-journal"):
+        if (state / f"agent_state.sqlite3{suffix}").exists():
+            raise RuntimeError("legacy Agent State archival requires a checkpointed offline source")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _reject_link_components(destination.parent)
+    os.replace(legacy, destination)
+    return True
+
 def _is_process_alive(pid: int) -> bool:
+    """Preserve migration work whenever process liveness cannot be disproved."""
     if pid <= 0:
         return False
     if sys.platform == "win32":
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel32.CloseHandle.restype = wintypes.BOOL
             handle = kernel32.OpenProcess(0x1000, False, pid)
             if handle:
                 try:
-                    exit_code = ctypes.c_ulong()
+                    exit_code = wintypes.DWORD()
                     if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                         return exit_code.value == 259  # STILL_ACTIVE
-                    return False
+                    return True
                 finally:
                     kernel32.CloseHandle(handle)
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such PID
         except Exception:
-            pass
-        return False
+            return True
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except OSError:
+        return True
+
+
+def _verify_backup_manifest(backup: Path) -> dict[str, Any]:
+    """Verify every backed-up byte before restoration or retention decisions."""
+    _reject_links(backup)
+    manifest_path = backup / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise OSError(f"state backup verification failed: unreadable manifest in {backup}") from exc
+    if (not isinstance(manifest, dict) or manifest.get("format") != 1
+            or manifest.get("kind") != "state_migration_backup"):
+        raise OSError(f"state backup verification failed: unsupported manifest in {backup}")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        raise OSError(f"state backup verification failed: empty file inventory in {backup}")
+    actual_files = {
+        path.relative_to(backup).as_posix()
+        for path in backup.rglob("*") if path.is_file() and path != manifest_path
+    }
+    if set(files) != actual_files:
+        raise OSError(f"state backup verification failed: file inventory differs in {backup}")
+    for relative, metadata in files.items():
+        path = PurePosixPath(relative)
+        if (not relative or path.is_absolute() or ".." in path.parts
+                or path.as_posix() != relative or "\\" in relative or ":" in relative
+                or not isinstance(metadata, dict)):
+            raise OSError(f"state backup verification failed: invalid file entry in {backup}")
+        size = metadata.get("size_bytes")
+        digest = metadata.get("sha256")
+        target = backup / relative
+        if (type(size) is not int or size < 0 or type(digest) is not str
+                or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)
+                or target.stat().st_size != size or _sha256_file(target) != digest):
+            raise OSError(f"state backup verification failed for {relative}: corrupt or missing file")
+    return manifest
 
 
 def _estimate_required_space(source: Path) -> int:
@@ -2720,7 +2788,7 @@ def discard_stale_migration_artifacts(
                 try:
                     lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
                     pid = lock_data.get("pid")
-                    if isinstance(pid, int) and _is_process_alive(pid):
+                    if type(pid) is not int or pid <= 0 or _is_process_alive(pid):
                         # Migration process is actively running, do not touch
                         continue
                     # Process is confirmed dead, lock is stale -> delete
@@ -2729,14 +2797,8 @@ def discard_stale_migration_artifacts(
                     continue
                 except Exception:
                     pass
-            # If no lock file, skip if modified within last 10 seconds to prevent race
-            try:
-                if time.time() - candidate.stat().st_mtime < 10:
-                    continue
-            except OSError:
-                pass
-            shutil.rmtree(candidate, ignore_errors=True)
-            removed.append(str(candidate))
+            # A name or mtime does not establish ownership. Preserve unknown
+            # directories and malformed locks rather than guessing they are ours.
 
     # 2. Inspect candidate backups ({state.name}.backup-v*)
     verified_backups: list[tuple[int, int, Path]] = []  # (version, timestamp_ns, path)
@@ -2751,19 +2813,9 @@ def discard_stale_migration_artifacts(
             if not manifest_file.is_file():
                 continue
             try:
-                manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-                if manifest.get("format") != 1 or manifest.get("kind") != "state_migration_backup":
-                    continue
-                manifest_files = manifest.get("files", {})
-                if not isinstance(manifest_files, dict) or not manifest_files:
-                    continue
-                files_ok = True
-                for rel_path, file_meta in manifest_files.items():
-                    target_file = candidate / rel_path
-                    if not target_file.is_file() or target_file.stat().st_size != file_meta.get("size_bytes"):
-                        files_ok = False
-                        break
-                if not files_ok:
+                manifest = _verify_backup_manifest(candidate)
+                if (manifest.get("source_version") != int(version_text)
+                        or manifest.get("timestamp_ns") != int(timestamp_text)):
                     continue
                 verified_backups.append((int(version_text), int(timestamp_text), candidate))
             except Exception:
@@ -2809,7 +2861,10 @@ def _tree_digest(root: Path, *, exclude_names: set[str] | None = None) -> str:
 def _make_backup(source: Path, version: int) -> Path:
     _reject_link_components(source)
     _reject_links(source)
+    if (source / "manifest.json").exists():
+        raise OSError("state root contains reserved backup manifest.json; original state is unchanged")
     _check_disk_space(source.parent, _estimate_required_space(source))
+    source_digest = _tree_digest(source)
 
     timestamp_ns = time.time_ns()
     backup = source.with_name(f"{source.name}.backup-v{version}-{timestamp_ns}")
@@ -2839,7 +2894,7 @@ def _make_backup(source: Path, version: int) -> Path:
                     if ".corrupt-" in fn.casefold():
                         shutil.copy2(src_file, dst_file)
                         continue
-                    with closing(sqlite3.connect(f"file:{src_file.resolve()}?mode=ro", uri=True)) as src_con, \
+                    with closing(sqlite3.connect(_read_only_uri(src_file), uri=True)) as src_con, \
                          closing(sqlite3.connect(dst_file)) as dst_con:
                         src_con.backup(dst_con)
                         row = dst_con.execute("PRAGMA quick_check").fetchone()
@@ -2847,6 +2902,9 @@ def _make_backup(source: Path, version: int) -> Path:
                             raise OSError(f"SQLite backup failed quick check: {src_file} ({row})")
                 else:
                     shutil.copy2(src_file, dst_file)
+
+        if _tree_digest(source) != source_digest:
+            raise OSError("state changed while creating backup; stop all state writers before retrying")
 
         # Record verified file manifest
         manifest_files: dict[str, dict[str, Any]] = {}
@@ -2872,6 +2930,7 @@ def _make_backup(source: Path, version: int) -> Path:
             "files": manifest_files,
         }
         (backup / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        _verify_backup_manifest(backup)
         return backup
     except Exception:
         shutil.rmtree(backup, ignore_errors=True)
@@ -2883,22 +2942,9 @@ def _apply_chain(
     migrations: tuple[StateMigration, ...],
     current: int,
 ) -> tuple[Path, list[str]]:
-    # A safe replay can start one step before the stored marker. The backup
-    # describes the actual original marker, not the step about to be retried.
-    backup = _make_backup(state_dir, read_state_version(state_dir) or current)
-    source_digest = _tree_digest(state_dir, exclude_names={"manifest.json", ".migration_lock.json"})
-    stage: Path | None = None
-    try:
-        stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
-        (stage / ".migration_lock.json").write_text(
-            json.dumps({"pid": os.getpid(), "timestamp_ns": time.time_ns(), "state": str(state_dir)}),
-            encoding="utf-8",
-        )
-        stage_work = stage / "work"
-        shutil.copytree(backup, stage_work, symlinks=False)
-        (stage_work / "manifest.json").unlink(missing_ok=True)
+    def apply(stage_work: Path) -> None:
         prepare_canonical_agent_state_database(stage_work)
-
+        _archive_legacy_agent_state_database(stage_work)
         step_version = current
         for migration in migrations:
             if migration.source_version != step_version or migration.target_version != step_version + 1:
@@ -2912,6 +2958,31 @@ def _apply_chain(
                 raise ValueError(f"state migration post-marker verification failed for {step_version}->{step_version + 1}")
             step_version += 1
 
+    backup, warnings, _ = _apply_staged_state_change(state_dir, current, apply)
+    return backup, warnings
+
+
+def _apply_staged_state_change(
+    state_dir: Path, current: int, apply: Callable[[Path], Any],
+) -> tuple[Path, list[str], Any]:
+    """Keep all offline conversion writes behind a verified original backup."""
+    # A safe replay can start one step before the stored marker. The backup
+    # describes the actual original marker, not the step about to be retried.
+    source_digest = _tree_digest(state_dir)
+    backup = _make_backup(state_dir, read_state_version(state_dir) or current)
+    stage: Path | None = None
+    try:
+        stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
+        (stage / ".migration_lock.json").write_text(
+            json.dumps({"pid": os.getpid(), "timestamp_ns": time.time_ns(), "state": str(state_dir)}),
+            encoding="utf-8",
+        )
+        stage_work = stage / "work"
+        shutil.copytree(backup, stage_work, symlinks=False)
+        _verify_backup_manifest(stage_work)
+        (stage_work / "manifest.json").unlink(missing_ok=True)
+        result = apply(stage_work)
+
         if _tree_digest(state_dir) != source_digest:
             raise OSError(
                 f"state changed after verified backup {backup}; "
@@ -2920,6 +2991,10 @@ def _apply_chain(
         swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
         os.replace(state_dir, swap)
         try:
+            # Close the final-check-to-rename race before installing the new
+            # tree. Installer ownership must still keep all writers stopped.
+            if _tree_digest(swap) != source_digest:
+                raise OSError("state changed during activation; retaining the newer original state")
             os.replace(stage_work, state_dir)
         except OSError as install_error:
             try:
@@ -2935,7 +3010,7 @@ def _apply_chain(
             shutil.rmtree(swap)
         except OSError as exc:
             cleanup_warnings.append(f"old-state swap retained at {swap}: {exc}")
-        return backup, cleanup_warnings
+        return backup, cleanup_warnings, result
     except Exception as exc:
         raise StateMigrationError(backup, exc) from exc
     finally:
@@ -3052,16 +3127,37 @@ def run_state_migrations(
     target_version: int = CURRENT_STATE_VERSION,
     backup_current: bool = False,
     create_backup: bool = True,
-    filename_prepared: bool = False,
+    before_migrate: Callable[[Path], None] | None = None,
 ) -> dict[str, object]:
     root = Path(state_dir)
-    filename_migrated = False if filename_prepared else prepare_canonical_agent_state_database(root)
+    # Filename normalization and project cutover are conversion steps too.
+    # Run them inside the same protected staging transaction as schema changes.
+    # In particular, a failed preflight must not leave a new canonical database
+    # in an otherwise untouched installation.
+    needs_preparation = (root / "agent_state.sqlite3").exists() or before_migrate is not None
+    if create_backup and needs_preparation and root.is_dir():
+        unexpected = [item for item in root.iterdir() if item.name not in BOOTSTRAP_STATE_ENTRIES]
+        if unexpected or read_state_version(root) is not None:
+            def apply(stage: Path) -> dict[str, object]:
+                return run_state_migrations(
+                    stage, migrations=migrations, target_version=target_version,
+                    create_backup=False, before_migrate=before_migrate,
+                )
+
+            backup, warnings, result = _apply_staged_state_change(
+                root, read_state_version(root) or 6, apply,
+            )
+            return {**result, "backups": [str(backup)], "warnings": warnings}
+    filename_migrated = prepare_canonical_agent_state_database(root)
+    filename_archived = _archive_legacy_agent_state_database(root)
     filename_status = (
         "legacy_filename_copied_to_canonical" if filename_migrated else
-        "canonical_preferred_legacy_retained"
-        if (root / "agent_state.sqlite").is_file() and (root / "agent_state.sqlite3").is_file()
+        "canonical_preferred_legacy_archived" if filename_archived
         else None
     )
+    if before_migrate is not None:
+        root.mkdir(parents=True, exist_ok=True)
+        before_migrate(root)
     plan = inspect_state_migration_path(root, migrations=migrations, target_version=target_version)
     if plan["status"] == "initialize":
         result = ensure_state_version(root, target_version)
@@ -3103,23 +3199,12 @@ def restore_state_backup(state_dir: Path, backup: Path) -> Path | None:
     """Restore a copy of the verified backup, retaining failed candidate state."""
     _reject_link_components(state_dir)
     _reject_link_components(backup)
-    _reject_links(backup)
-    manifest_file = backup / "manifest.json"
-    if manifest_file.is_file():
-        try:
-            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-            if manifest.get("format") == 1 and manifest.get("kind") == "state_migration_backup":
-                files = manifest.get("files", {})
-                for rel, meta in files.items():
-                    target_file = backup / rel
-                    if not target_file.is_file() or target_file.stat().st_size != meta.get("size_bytes"):
-                        raise OSError(f"state backup verification failed for {rel}: corrupt or missing file")
-        except (json.JSONDecodeError, KeyError) as exc:
-            raise OSError(f"state backup manifest is corrupt: {backup}: {exc}") from exc
+    _verify_backup_manifest(backup)
 
     with tempfile.TemporaryDirectory(prefix=f".{state_dir.name}.restore-", dir=state_dir.parent) as temporary:
         restored = Path(temporary) / "state"
         shutil.copytree(backup, restored, symlinks=False)
+        _verify_backup_manifest(restored)
         (restored / "manifest.json").unlink(missing_ok=True)
         if _tree_digest(backup, exclude_names={"manifest.json"}) != _tree_digest(restored, exclude_names={"manifest.json"}):
             raise OSError(f"state restore staging failed verification: {backup}")

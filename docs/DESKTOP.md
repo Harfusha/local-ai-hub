@@ -134,14 +134,16 @@ Select a repository root and open **Changes & commits** for summary, details, lo
 
 ## Release status
 
-The current PR is a draft. See [parity and evidence](DESKTOP_PARITY.md) for gaps and verification requirements. Release acceptance requires full feature coverage, supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
+See [architecture and acceptance](DESKTOP_PARITY.md) for capability coverage and platform requirements, and the [current audit](audits/2026-12-01-public-master-audit.md) for observed findings and verification results. Release acceptance requires supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
 
 The native desktop bridge CI exercises a real loopback Hub HTTP server in an isolated temporary installation, with local model startup disabled. It runs the actual one-shot JSON bridge subprocess and checks scoped statistics, reset isolation, and offline behavior after shutting down the server. It does not claim graphical interaction or managed service startup.
 
 ### Reviewed Git transactions
 
-**Changes & commits** also exposes local staging preview, confirmed staging apply, confirmed exact staged-tree commit, and read-only recovery list/inspection. Supply explicit paths, hunk IDs when needed, the observed revision and preview tree. Re-observe after staging. Sequence verification and publication remain CLI operations. The bridge exposes typed operations and does not run arbitrary commands.
+**Changes & commits** exposes local staging preview, confirmed staging apply, confirmed exact staged-tree commit, and recovery list/inspection. Supply explicit paths, hunk IDs when needed, the observed revision and preview tree, then re-observe after staging. The sequence workspace also reviews ordered commits, resolves the configured verification policy, edits its bounded verification manifest, checks receipts and publishes the exact verified sequence without pushing. Changed inputs invalidate the earlier preview. Reconciliation inspects an already-published operation instead of retrying Git writes. The bridge carries typed operations; verification commands remain subject to backend policy. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md).
 
 ## Verified execution
 
 Tasks → Create task requires each acceptance criterion on its own line with an explicit `source_review:`, `test:`, or `benchmark:` evidence type. Session-scoped tasks also require a session ID and bind it to task context. Tasks → Work Center shows the canonical verification projection for a scoped Agent OS task, pages the full obligation hierarchy and newest-first receipt history separately, opens that task's event history in Activity, and runs its independent critic review. Receipt history classifies current verified, stale or failed receipts and marks older evidence superseded. Required critic review blocks completion until current reviewer identity and task binding are verified. Tasks → Plan execution retrieves the bounded plan-level execution validation. Completion remains gated by Agent OS. See [Verified execution](VERIFIED_EXECUTION.md).
+
+When creating a plan task, use the same typed acceptance criteria. **Create execution task from this plan** prepares a task draft from the saved criteria and execution graph, including its dependencies and other verification metadata. Review and create that task, then bind its exact task/session identity to the observed plan revision. Save or discard plan edits before binding; an edited draft cannot replace the saved contract used for the binding check.

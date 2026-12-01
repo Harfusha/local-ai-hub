@@ -159,7 +159,7 @@ def task_memory_projection(value: Any) -> dict[str, Any] | None:
     ) if key in memory}
     projected_task = {key: copy.deepcopy(task[key]) for key in (
         "task_id", "status", "owner", "lease_id", "created_at", "updated_at",
-        "heartbeat_expires_at", "stale", "checkpoint_revision",
+        "heartbeat_expires_at", "stale", "checkpoint_revision", "binding_revision",
     ) if key in task}
     # The producer owns relevance and bounded content. Preserve item wrappers
     # and metadata exactly; do not rerank or truncate advice here.
@@ -197,6 +197,7 @@ def task_memory_projection(value: Any) -> dict[str, Any] | None:
         "stale", "degraded", "partial", "supported", "unsupported", "outcome_unknown",
         "request_not_sent", "in_progress", "cancelled", "timed_out", "fallback_used",
         "mutation_applied", "operation_not_started", "has_more", "next_offset", "offset", "limit", "next_cursor",
+        "attempt_fence",
     ) if key in value}
     if isinstance(value.get("tasks"), list):
         projected["tasks"] = task_private_state_projection({"tasks": value["tasks"]})["tasks"]
@@ -214,11 +215,50 @@ def task_memory_essential_response(value: dict[str, Any]) -> dict[str, Any]:
         "supported", "unsupported", "outcome_unknown", "request_not_sent",
         "in_progress", "cancelled", "timed_out", "fallback_used",
         "mutation_applied", "operation_not_started", "tasks", "has_more", "next_offset", "offset", "limit", "next_cursor",
+        "attempt_fence",
     ) if key in value}
     task = essential.get("task")
     if isinstance(task, dict):
-        essential["task"] = {key: task[key] for key in ("task_id", "status", "checkpoint") if key in task}
+        essential["task"] = {
+            key: task[key] for key in ("task_id", "status", "checkpoint_revision", "binding_revision", "checkpoint")
+            if key in task
+        }
     return essential
+
+
+def task_minimal_response(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep task identity and active mutation credentials in a bounded summary."""
+    minimal = {key: copy.deepcopy(value[key]) for key in (
+        "success", "status", "task_id", "request_id", "mutation_applied", "operation_not_started",
+        "attempt_fence", "checkpoint_revision", "binding_revision",
+    ) if key in value}
+    task = value.get("task")
+    if isinstance(task, dict):
+        for key in ("task_id", "status", "checkpoint_revision", "binding_revision"):
+            if key in task:
+                minimal.setdefault(key, task[key])
+    minimal.update(partial=True, truncated=True, complete=False, omitted_fields=["task.checkpoint"])
+    return minimal
+
+
+def task_minimal_wire_tokens(value: dict[str, Any], requested: int) -> int:
+    """Bound the final success fallback, including optional diagnostic accounting."""
+    payload = task_minimal_response(value)
+    payload["response_budget"] = {
+        "requested_tokens": requested,
+        # A persisted task/receipt cannot reach this count, but reserving a
+        # complete integer keeps the same preflight valid for debug responses.
+        "original_tokens": 2**63 - 1,
+        "returned_tokens": 0,
+        "unit": "estimated_tokens",
+    }
+    for _ in range(16):
+        returned = mcp_wire_tokens(payload)
+        payload["response_budget"]["returned_tokens"] = returned
+        measured = mcp_wire_tokens(payload)
+        if measured == returned:
+            return measured
+    return measured
 
 
 def mcp_wire_tokens(payload: dict[str, Any], *, text_payload: Any = None) -> int:

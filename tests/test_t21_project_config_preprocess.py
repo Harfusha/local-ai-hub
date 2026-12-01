@@ -298,8 +298,8 @@ def test_python_search_fallback_has_independent_file_cap_and_metric(
         {"python_fallback_max_files": 1, "ripgrep_timeout_seconds": 0.01}
     )
     tools = RepositoryTools(cfg)
-    monkeypatch.setattr(tools, "_ripgrep_candidates", lambda *_args: (None, False))
-    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args: (None, False))
+    monkeypatch.setattr(tools, "_ripgrep_candidates", lambda *_args, **_kwargs: (None, False))
+    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args, **_kwargs: (None, False))
 
     result = tools.search(str(root), "needle")
 
@@ -334,8 +334,8 @@ def test_python_fallback_truncation_requires_omitted_candidate_sentinel(
             yield candidate
 
     monkeypatch.setattr(tools, "iter_files", iter_files)
-    monkeypatch.setattr(tools, "_ripgrep_candidates", lambda *_args: (None, False))
-    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args: (None, False))
+    monkeypatch.setattr(tools, "_ripgrep_candidates", lambda *_args, **_kwargs: (None, False))
+    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args, **_kwargs: (None, False))
 
     result = tools.search(str(root), "needle")
 

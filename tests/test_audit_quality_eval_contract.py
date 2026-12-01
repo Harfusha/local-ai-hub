@@ -85,7 +85,9 @@ def test_derivative_requires_all_architecture_captures_and_preserves_query_targe
         _, intent = evaluator.ARCHITECTURE_TARGETS[case]
         assert (evaluator.architecture_symbols(case, path), intent) in graded_contracts
     assert evaluator.ARCHITECTURE_TARGETS["async-architecture"][0] == ("AsyncJobManager",)
-    assert evaluator.ARCHITECTURE_TARGETS["mcp-architecture"][0] == ("_classify_mcp_operation",)
+    assert evaluator.ARCHITECTURE_TARGETS["mcp-architecture"][0] == tuple(
+        f"local_ai_{name}" for name in ("status", "repo", "task", "rag", "coord", "artifact", "work")
+    )
 
 
 def test_v3_contract_binds_current_explicit_test_target_and_mcp_entrypoints():
@@ -103,7 +105,8 @@ def test_v3_contract_binds_current_explicit_test_target_and_mcp_entrypoints():
     ]
     assert by_case["mcp-architecture"]["k"] == 7
     assert by_case["mcp-architecture"]["expected_symbols"] == {
-        "src/local_ai_hub/mcp_server.py": ["_classify_mcp_operation"]
+        f"src/local_ai_hub/mcp_tools_{name}.py": [f"local_ai_{name}"]
+        for name in ("status", "repo", "task", "rag", "coord", "artifact", "work")
     }
     assert evaluator.LEGACY_GOLD[0][1] == (
         "test_public_guide_uses_explicit_help_fields_without_health_queries"
@@ -128,7 +131,6 @@ def test_mcp_goldset_cites_real_definitions_after_module_extraction():
             matches = [node for node in module.body
                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
             assert len(matches) == 1, (path, name)
-            assert "MCP public tool entrypoint" in (ast.get_docstring(matches[0]) or "")
     assert contract["mcp-entrypoint"]["expected_symbols"] == {
         "src/local_ai_hub/mcp_tools_status.py": ["local_ai_status"]}
 

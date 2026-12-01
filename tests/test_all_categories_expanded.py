@@ -11,6 +11,7 @@ import pytest
 
 from local_ai_hub.agent_blackboard import BlackboardStore
 from local_ai_hub.agent_events import AgentStateStore
+from tests.agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_tasks import TaskStore, GoalContract, ScopeContext, TaskStatus, AgentScope, TaskCheckpoint
 from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
@@ -186,7 +187,8 @@ def test_blackboard_occ_versioning(tmp_path: Path):
 
 
 def test_task_checkpoint_and_rollback(tmp_path: Path):
-    state_store = AgentStateStore(db_path=tmp_path / "agent_state.db", enabled=True)
+    project_id = bootstrap_project(tmp_path)
+    state_store = AgentStateStore(db_path=tmp_path / "state" / "agent_state.sqlite", enabled=True)
     task_store = TaskStore(state_store)
 
     test_file = tmp_path / "app.py"
@@ -200,17 +202,17 @@ def test_task_checkpoint_and_rollback(tmp_path: Path):
             "rollback": {"evidence_type": "test"},
         }}},
     )
-    ctx = ScopeContext(repository_id="repo1", branch="main", task_id="t-rollback")
-    task = task_store.create(contract, ctx, actor="agent1")
+    ctx = ScopeContext(repository_id=project_id, branch="main", task_id="t-rollback")
+    task = task_store.create(contract, ctx, actor="agent1", repo_root=str(tmp_path))
     task_id = task.task_id
 
     # Checkpoint 1: saves version 1
-    cp1 = TaskCheckpoint(phase="p1", next_action="a1", affected_paths=(str(test_file),), state_data={"step": 1})
+    cp1 = TaskCheckpoint(phase="p1", next_action="a1", affected_paths=("app.py",), state_data={"step": 1})
     task_store.checkpoint(task_id, cp1, capture_files=True, actor="agent1")
 
     # Modify file and create Checkpoint 2
     test_file.write_text("print('version 2 - modified')\n", encoding="utf-8")
-    cp2 = TaskCheckpoint(phase="p2", next_action="a2", affected_paths=(str(test_file),), state_data={"step": 2})
+    cp2 = TaskCheckpoint(phase="p2", next_action="a2", affected_paths=("app.py",), state_data={"step": 2})
     task_store.checkpoint(task_id, cp2, capture_files=True, actor="agent1")
 
     # Modify file further to version 3
@@ -224,11 +226,12 @@ def test_task_checkpoint_and_rollback(tmp_path: Path):
 
 
 def test_curate_training_dataset(tmp_path: Path):
-    state_store = AgentStateStore(db_path=tmp_path / "agent_state.db", enabled=True)
+    state_store = AgentStateStore(db_path=tmp_path / "state" / "agent_state.sqlite", enabled=True)
     task_store = TaskStore(state_store)
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_git_repo(repo)
+    project_id = bootstrap_project(repo)
     (repo / "README.md").write_text("verified dataset fixture\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=repo, capture_output=True, check=True)
     subprocess.run(["git", "commit", "-m", "fixture"], cwd=repo, capture_output=True, check=True)
@@ -241,7 +244,7 @@ def test_curate_training_dataset(tmp_path: Path):
             "tests pass": {"evidence_type": "test"},
         }}},
     )
-    ctx = ScopeContext(repository_id="repo1", branch="main", task_id="t-curate")
+    ctx = ScopeContext(repository_id=project_id, branch="main", task_id="t-curate")
     context_token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = task_store.create(contract, ctx, actor="agent1", repo_root=str(repo))

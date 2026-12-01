@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from local_ai_hub.repo_knowledge_sync import checkout_sync_status
+from tests.agent_fixture_support import task_contract
 
 
 def _git(root, *args):
@@ -127,8 +128,8 @@ def test_two_offline_agents_conflicting_project_task_requires_manual_review(tmp_
     relative = ".local-ai-hub/agent-os/tasks/task-multi-agent.json"
     state_a = TaskStore(AgentStateStore(tmp_path / "agent-a-state" / "agent_state.sqlite"))
     task = state_a.create(
-        GoalContract(
-            goal="Resolve shared task",
+        task_contract(
+            "Resolve shared task",
             acceptance_criteria=("preserve both agents' intent",),
         ),
         ScopeContext(repository_id=project_id, task_id="task-multi-agent"),
@@ -193,7 +194,7 @@ def test_two_offline_agents_update_disjoint_tasks_and_merge_without_crossing_sta
     state_a = TaskStore(AgentStateStore(tmp_path / "agent-a-state" / "agent_state.sqlite"))
     for task_id in ("task-agent-a", "task-agent-b"):
         state_a.create(
-            GoalContract(goal=f"Work owned by {task_id}", acceptance_criteria=("preserve scope",)),
+            task_contract(f"Work owned by {task_id}", acceptance_criteria=("preserve scope",)),
             ScopeContext(repository_id=project_id, task_id=task_id),
             task_id=task_id, repo_root=str(root), actor="agent-a",
         )

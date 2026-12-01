@@ -348,7 +348,9 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     )
 
     assert events == ["project-state-migration", "state-migration", "embedding-reset", "start-candidate", "start-previous"], result["message"]
-    assert project_migrations == [(state, install, True)]
+    assert len(project_migrations) == 1
+    staged_state, migrated_install, allow_partial = project_migrations[0]
+    assert staged_state != state and migrated_install == install and allow_partial is True
     manifest = json.loads((install / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
     assert manifest["project_id"] == project_scope_id(install)
     assert result["success"] is False
@@ -356,9 +358,9 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     assert read_state_version(state) == 1
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT value FROM rag_meta WHERE key='migration_value'").fetchone() == ("before",)
-        # The v8 vector wipe survives payload rollback; old embeddings must not
-        # return from the retained state snapshot.
-        assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
+        # Rollback restores the previous release's coherent state. A forward
+        # cache reset must never rewrite the verified original backup.
+        assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() is None
 
 
 def test_embedding_reset_only_runs_when_update_crosses_v8_boundary(tmp_path, monkeypatch):

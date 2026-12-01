@@ -140,7 +140,7 @@ def test_registered_mcp_pubsub_preserves_falsey_json(tmp_path, monkeypatch, mess
             assert visible["messages"] == result[1]["messages"]
         return visible
 
-    published = call("pubsub_publish", message=message, sender="synthetic")
+    published = call("pubsub_publish", message=message, publisher="synthetic")
     assert published["success"] is True, published
     received = call("pubsub_poll", after_seq=0, limit=10)
     assert received["success"] is True
@@ -298,7 +298,7 @@ def test_pubsub_roundtrip_over_isolated_loopback_http(tmp_path, monkeypatch, mes
             contents = result[0] if isinstance(result, tuple) else result
             return json.loads(next(item.text for item in contents if item.type == "text"))
 
-        published = call("pubsub_publish", message=message, sender="synthetic")
+        published = call("pubsub_publish", message=message, publisher="synthetic")
         assert published["success"] is True, published
         result = call("pubsub_poll", after_seq=0, limit=10)
         assert result["success"] is True

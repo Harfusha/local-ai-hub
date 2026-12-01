@@ -2,6 +2,8 @@ import pytest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, local
 
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import (CompletionGateError, ConcurrentTaskUpdateError, GoalContract,
@@ -22,7 +24,8 @@ def _contract() -> GoalContract:
 def test_fenced_mutation_blocks_completion_and_checkpoint_tampering(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(root)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
@@ -44,13 +47,13 @@ def test_fenced_mutation_blocks_completion_and_checkpoint_tampering(tmp_path):
         tasks.checkpoint(task.task_id, TaskCheckpoint(state_data={"_pending_fenced_work": None}))
     tasks.checkpoint(task.task_id, TaskCheckpoint(phase="working"))
     assert tasks.get(task.task_id).checkpoint.state_data["_pending_fenced_work"]["work_id"] == "work-1"
-    restarted = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    restarted = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     with pytest.raises(CompletionGateError):
         restarted.validate_completion(task.task_id)
 
 
 def test_untrusted_checkpoint_cannot_forge_barrier(tmp_path):
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(_contract(), ScopeContext(task_id="task"), task_id="task")
     with pytest.raises(ValueError):
         tasks.checkpoint(task.task_id, TaskCheckpoint(state_data={"_pending_fenced_work": None}))
@@ -59,7 +62,8 @@ def test_untrusted_checkpoint_cannot_forge_barrier(tmp_path):
 def test_expired_fence_never_creates_barrier(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(root)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
@@ -73,11 +77,54 @@ def test_expired_fence_never_creates_barrier(tmp_path):
     assert "_pending_fenced_work" not in tasks.get(task.task_id).checkpoint.state_data
 
 
+@pytest.mark.parametrize("replace_project", [False, True])
+def test_fenced_finalization_refreshes_written_source_but_not_project_identity(tmp_path, replace_project):
+    import json
+    import uuid
+    from test_work_orchestrator import init_repo
+    from local_ai_hub.project_identity import repository_snapshot_id
+
+    root = init_repo(tmp_path)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+    task = tasks.create(_contract(), ScopeContext(task_id="task"),
+                        task_id="task", actor="owner", repo_root=str(root))
+    tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
+    fences = FencingLeaseStore(tmp_path / "fences.sqlite3")
+    attempt = fences.claim_attempt(str(root), "work-1", "worker", ttl_seconds=60)
+    lease = fences.acquire(str(root), "writer", ["a.txt"], ttl_seconds=60, attempt=attempt)
+    args = {"root": str(root), "owner": "owner", "fencing_store": fences,
+            "lease": lease, "attempt": attempt, "paths": ["a.txt"]}
+    tasks._begin_fenced_work_mutation(task.task_id, **args)
+    (root / "a.txt").write_text("new\n", encoding="utf-8")
+    with pytest.raises(ConcurrentTaskUpdateError, match="snapshot changed"):
+        tasks.checkpoint(task.task_id, TaskCheckpoint(phase="unfenced"), actor="owner")
+
+    finalized = []
+    if replace_project:
+        manifest_path = root / ".local-ai-hub/project.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["project_id"] = str(uuid.uuid4())
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises((ValueError, ConcurrentTaskUpdateError), match="identity|manifest|Git project"):
+            tasks._finish_fenced_work_mutation(task.task_id, rollback=False,
+                                               finalize=lambda: finalized.append(True), **args)
+        assert "_pending_fenced_work" in tasks.get(task.task_id).checkpoint.state_data
+        assert finalized == []
+    else:
+        updated = tasks._finish_fenced_work_mutation(task.task_id, rollback=False,
+                                                    finalize=lambda: finalized.append(True), **args)
+        assert updated.checkpoint.state_data["_agent_task_scope"]["snapshot_id"] == repository_snapshot_id(root)
+        assert "_pending_fenced_work" not in updated.checkpoint.state_data
+        assert tasks.get(task.task_id, repo_root=str(root)) is not None
+        assert finalized == [True]
+
+
 @pytest.mark.parametrize("rollback", [False, True])
 def test_finalization_keeps_barrier_until_fenced_action_succeeds(tmp_path, rollback):
     root = tmp_path / "repo"
     root.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(root)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
@@ -105,7 +152,8 @@ def test_finalization_keeps_barrier_until_fenced_action_succeeds(tmp_path, rollb
 def test_recovery_adopts_only_same_work_and_rejects_old_fence(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(root)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
@@ -140,7 +188,8 @@ def test_recovery_adopts_only_same_work_and_rejects_old_fence(tmp_path):
 def test_fenced_barrier_and_concurrent_transition_cannot_overwrite_each_other(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
+    bootstrap_project(root)
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")

@@ -62,9 +62,10 @@ def test_preset_retains_configured_context_without_mutating_config(tmp_path):
     assert config == original
 
 
-def test_preset_applies_quantized_kv_cache_types(tmp_path):
+@pytest.mark.parametrize("cache_type", ["q4_0", "q4_1", "iq4_nl"])
+def test_preset_applies_supported_4bit_kv_cache_types(tmp_path, cache_type):
     config = {"server": {"state_dir": str(tmp_path)}, "llama_cpp": {
-        "cache_type_k": "q8_0", "cache_type_v": "q8_0",
+        "cache_type_k": cache_type, "cache_type_v": cache_type,
         "models": {"fake": {"served_model": "fake", "url": "http://127.0.0.1:12438", "context_length": 8192}},
     }}
     runtime = LlamaCppManagedRuntime(config)
@@ -72,8 +73,8 @@ def test_preset_applies_quantized_kv_cache_types(tmp_path):
     runtime._write_preset()
 
     preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
-    assert "cache-type-k = q8_0" in preset
-    assert "cache-type-v = q8_0" in preset
+    assert f"cache-type-k = {cache_type}" in preset
+    assert f"cache-type-v = {cache_type}" in preset
 
 
 @pytest.mark.parametrize("option", ["cache_type_k", "cache_type_v"])

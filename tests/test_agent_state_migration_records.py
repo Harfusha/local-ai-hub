@@ -75,6 +75,14 @@ def _preview_and_publish_record(preview, store: RepoKnowledgeStore, operation_id
     assert result["success"]
 
 
+def _run_schema_stub(state: Path, **kwargs):
+    """Exercise the project hook while schema migration has a separate fixture."""
+    before = kwargs.get("before_migrate")
+    if before is not None:
+        before(state)
+    return {"status": "current", "backups": []}
+
+
 def test_preview_and_publish_canonical_task(tmp_path: Path):
     root, store, state_dir = _setup_migration_env(tmp_path)
     preview = preview_legacy_canonical_task_batch(state_dir, store, limit=8)
@@ -659,11 +667,11 @@ def test_release_update_invokes_project_cutover_once(tmp_path: Path, monkeypatch
     from tools import setup as setup_module
 
     monkeypatch.setattr(setup_module, "SOURCE_ROOT", root)
-    monkeypatch.setattr(setup_module, "run_state_migrations", lambda *args, **kwargs: {"status": "current", "backups": []})
+    monkeypatch.setattr(setup_module, "run_state_migrations", _run_schema_stub)
     monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
     monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
 
-    result = setup_module.migrate_release_state(state_dir)
+    result = setup_module.migrate_release_state(state_dir, config={})
     assert result["project_state_migration"]["status"] == "migrated"
     assert (root / ".local-ai-hub/agent-os/tasks/task-mig-1.json").is_file()
     assert (state_dir / "project_state_migration_v1.json").is_file()
@@ -682,14 +690,16 @@ def test_release_update_continues_schema_migration_with_preserved_blocked_task(t
 
     migration_calls = []
     monkeypatch.setattr(setup_module, "SOURCE_ROOT", root)
-    monkeypatch.setattr(
-        setup_module, "run_state_migrations",
-        lambda *args, **kwargs: migration_calls.append((args, kwargs)) or {"status": "migrated", "backups": []},
-    )
+    def migrate_schema(state, **kwargs):
+        result = _run_schema_stub(state, **kwargs)
+        migration_calls.append((state, kwargs))
+        return {**result, "status": "migrated"}
+
+    monkeypatch.setattr(setup_module, "run_state_migrations", migrate_schema)
     monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
     monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
 
-    result = setup_module.migrate_release_state(state_dir)
+    result = setup_module.migrate_release_state(state_dir, config={})
 
     assert result["project_state_migration"]["status"] == "partial"
     assert result["project_state_migration"]["blocked_records"][0]["source_id"] == "task-mig-1"
@@ -733,11 +743,11 @@ def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_pat
     from tools import setup as setup_module
 
     monkeypatch.setattr(setup_module, "SOURCE_ROOT", root)
-    monkeypatch.setattr(setup_module, "run_state_migrations", lambda *args, **kwargs: {"status": "current", "backups": []})
+    monkeypatch.setattr(setup_module, "run_state_migrations", _run_schema_stub)
     monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
     monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
 
-    result = setup_module.migrate_release_state(state_dir)
+    result = setup_module.migrate_release_state(state_dir, config={})
     manifest = json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))
     assert "secret" not in json.dumps(manifest)
     assert str(uuid.UUID(manifest["project_id"])) == manifest["project_id"]
@@ -753,7 +763,7 @@ def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_pat
     assert clone_result["status"] == "no_legacy_state"
     assert clone_manifest["project_id"] == manifest["project_id"]
 
-    repeated = setup_module.migrate_release_state(state_dir)
+    repeated = setup_module.migrate_release_state(state_dir, config={})
     assert repeated["project_state_migration"]["status"] == "already_migrated"
     assert json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))["project_id"] == manifest["project_id"]
 
@@ -772,14 +782,19 @@ def test_release_update_rejects_old_checkout_without_stable_origin(tmp_path: Pat
 
     migration_calls = []
     monkeypatch.setattr(setup_module, "SOURCE_ROOT", root)
-    monkeypatch.setattr(setup_module, "run_state_migrations", lambda *args, **kwargs: migration_calls.append(args) or {"status": "current", "backups": []})
+    def migrate_schema(state, **kwargs):
+        result = _run_schema_stub(state, **kwargs)
+        migration_calls.append(state)
+        return result
+
+    monkeypatch.setattr(setup_module, "run_state_migrations", migrate_schema)
     monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
     monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
 
     database = state_dir / "agent_state.sqlite"
     snapshot = database.read_bytes()
     with pytest.raises(RepoPlanValidationError, match="origin"):
-        setup_module.migrate_release_state(state_dir)
+        setup_module.migrate_release_state(state_dir, config={})
     assert migration_calls == []
     assert database.read_bytes() == snapshot
     assert not (root / ".local-ai-hub/project.json").exists()
@@ -792,7 +807,7 @@ def test_real_repository_update_hook_has_a_published_project_identity(tmp_path: 
     repository_root = Path(__file__).resolve().parents[1]
     monkeypatch.setattr(setup_module, "SOURCE_ROOT", repository_root)
 
-    result = setup_module.migrate_release_state(tmp_path, create_backup=False)
+    result = setup_module.migrate_release_state(tmp_path, config={}, create_backup=False)
 
     assert result["project_state_migration"]["status"] == "no_legacy_state"
 
@@ -817,11 +832,11 @@ def test_release_update_bootstraps_old_git_checkout_without_legacy_database(tmp_
     from tools import setup as setup_module
 
     monkeypatch.setattr(setup_module, "SOURCE_ROOT", root)
-    monkeypatch.setattr(setup_module, "run_state_migrations", lambda *args, **kwargs: {"status": "current", "backups": []})
+    monkeypatch.setattr(setup_module, "run_state_migrations", _run_schema_stub)
     monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
     monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
 
-    result = setup_module.migrate_release_state(state_dir, create_backup=False)
+    result = setup_module.migrate_release_state(state_dir, config={}, create_backup=False)
 
     manifest = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
     assert result["project_state_migration"]["status"] == "no_legacy_state"

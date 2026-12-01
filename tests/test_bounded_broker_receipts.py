@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import threading
 import pytest
 
@@ -60,7 +62,7 @@ def test_bounded_work_returns_real_receipt_without_accepting_task(tmp_path, monk
             "passed": True, "summary": "checked", "criteria": [{"criterion": "pytest tests pass", "passed": True}], "risks": []})})
         result = app.work_orchestrator.submit({"root": str(root), "task": "change", "task_id": task.task_id,
             "mode": "bounded", "acceptance_criteria": ["pytest tests pass"], "allowed_paths": ["a.txt"],
-            "approved_commands": ["python -m pytest -q test_sample.py"], "budget": {"max_steps": 8, "max_seconds": 90},
+            "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])], "budget": {"max_steps": 8, "max_seconds": 90},
             "permissions": {"edit": True, "tests": True, "build": True}})
         assert result["success"] is True
         handoff = wait_terminal(app.work_orchestrator, result["work_id"], timeout=40)
@@ -254,7 +256,7 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
             budget["max_llm_calls"] = 3
         submitted = app.work_orchestrator.submit({"root": str(root), "task": "change", "task_id": task.task_id,
             "mode": "bounded", "acceptance_criteria": ["pytest tests pass"], "allowed_paths": ["a.txt"],
-            "approved_commands": ["python -m pytest -q test_sample.py"], "budget": budget,
+            "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])], "budget": budget,
             "permissions": {"edit": True, "tests": True, "build": True}})
         assert submitted["success"] is True
         if ending == "rollback_lost_fence":
@@ -450,7 +452,7 @@ def test_task_bound_validation_without_patch_does_not_require_barrier(tmp_path, 
             "passed": True, "summary": "checked", "criteria": [{"criterion": "pytest tests pass", "passed": True}], "risks": []})})
         result = app.work_orchestrator.submit({"root": str(root), "task": "validate", "task_id": task.task_id,
             "mode": "bounded", "acceptance_criteria": ["pytest tests pass"], "allowed_paths": ["a.txt"],
-            "approved_commands": ["python -m pytest -q test_sample.py"], "budget": {"max_steps": 6, "max_seconds": 90},
+            "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])], "budget": {"max_steps": 6, "max_seconds": 90},
             "permissions": {"edit": True, "tests": True, "build": True}})
         assert result["success"] is True
         handoff = wait_terminal(app.work_orchestrator, result["work_id"], timeout=40)

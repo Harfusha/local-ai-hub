@@ -8,8 +8,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from agent_fixture_support import bootstrap_project, task_contract
 from local_ai_hub import app as app_module, http_server, mcp_server, project_config, retrieval, services, task_context
 from local_ai_hub.agent_context import CompiledContext, ContextElement
+from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_tasks import TaskStatus
 from local_ai_hub.budget import estimate_tokens
 from local_ai_hub.operation_contracts import (
     _ACTION_SCOPED_FIELDS,
@@ -326,17 +329,36 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
         '\n[prewarm]\nenabled = false\n'
         '\n[preprocessing]\nenabled = false\n'
         '\n[code_intelligence]\nenabled = false\n'
-        '\n[agent_state]\nenabled = false\n'
+        '\n[agent_state]\nenabled = true\n'
         '\n[telemetry]\nmode = "full"\n'
         '\n[agent_output]\ndetailed_diagnostics = true\n'
         '\n[search]\ncontext_backend_timeout_seconds = 0.1\n',
         encoding="utf-8",
     )
     app = app_module.LocalAIApp(str(cfg_path))
-    # This test exercises retrieval fallback and cache coalescing; its local
-    # task-state gates are stubbed to represent an active task.
-    monkeypatch.setattr(app.services, "_guard_task_state", lambda *_args, **_kwargs: ("active", False, False))
-    monkeypatch.setattr(app.services, "preflight_guard_task_state", lambda *_args, **_kwargs: None)
+    task_id = "slow-serena-context-test"
+    project_id = bootstrap_project(repo)
+    app.agent_tasks.create(
+        task_contract("test slow Serena fallback"),
+        ScopeContext(task_id=task_id, repository_id=project_id),
+        task_id=task_id, actor="agent", repo_root=str(repo),
+    )
+    app.agent_tasks.transition(
+        task_id, TaskStatus.ACTIVE, reason="exercise guarded context retrieval", actor="agent",
+        idempotency_key="slow-serena-context-active",
+    )
+    context_errors = []
+    real_adaptive_context_pack = app.services.adaptive_context_pack
+
+    def capture_context_failure(*args, **kwargs):
+        try:
+            return real_adaptive_context_pack(*args, **kwargs)
+        except Exception as exc:
+            import traceback
+            context_errors.append(traceback.format_exc())
+            raise exc
+
+    monkeypatch.setattr(app.services, "adaptive_context_pack", capture_context_failure)
     slow_backend = SlowExternalTools()
     app.services.external_tools = slow_backend
     monkeypatch.setattr(
@@ -387,7 +409,7 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
             f"http://127.0.0.1:{server.server_address[1]}/api/context/pack",
             data=json.dumps({
                 "root": str(repo), "query": query, "mode": "adaptive", "max_tokens": 256,
-                "task_id": "slow-serena-context-test",
+                "task_id": task_id,
                 "guarded": True, "phase": "edit", "focus": ["SlowBackendMarker"],
             }).encode("utf-8"),
             headers={"Content-Type": "application/json"},
@@ -397,7 +419,7 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
             with urllib.request.urlopen(request, timeout=15) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
-            raise AssertionError(error.read().decode("utf-8")) from error
+            raise AssertionError(error.read().decode("utf-8") + "\n" + "\n".join(context_errors)) from error
 
     try:
         started_at = time.perf_counter()

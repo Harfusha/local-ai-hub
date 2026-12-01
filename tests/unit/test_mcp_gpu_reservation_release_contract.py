@@ -30,7 +30,7 @@ def test_successful_gpu_release_response_satisfies_mcp_output_contract(monkeypat
     assert validate_operation_output("local_ai_coord", "gpu_reservation_release", result) is None
 
 
-def test_mcp_wire_strips_injected_repository_root_for_global_gpu_status(monkeypatch):
+def test_mcp_wire_rejects_unrelated_repository_root_for_global_gpu_status(monkeypatch):
     seen = {}
 
     def post(path, payload, **kwargs):
@@ -58,8 +58,9 @@ def test_mcp_wire_strips_injected_repository_root_for_global_gpu_status(monkeypa
         "root": "C:\\Users\\halfar\\.local-ai-hub",
     }))
 
-    assert result["success"] is True, result
-    assert seen == {"path": "/api/gpu-reservation", "payload": {"action": "status", "generation": "", "consent": False, "audit_reason": ""}}
+    assert result["success"] is False, result
+    assert result["status_code"] == 400
+    assert seen == {}
 
 
 def test_authorized_current_release_response_satisfies_mcp_output_contract(monkeypatch):

@@ -38,20 +38,14 @@ _INCIDENT_RECORD_SCHEMA = {
 _NEGATIVE_KNOWLEDGE_RECORD_SCHEMA = {
     "type": "object",
     "properties": {
-        "root_cause": {"type": "string", "maxLength": 4096},
-        "verified_fix": {"type": "string", "maxLength": 4096},
-        "message": {"type": "string", "maxLength": 4096},
-        "operation_class": {"type": "string", "maxLength": 160},
-        "error_class": {"type": "string", "maxLength": 160},
-        "exit_code": {"type": "integer", "minimum": -(1 << 31), "maximum": (1 << 32) - 1},
+        "root_cause": {"type": "string", "maxLength": 1500},
+        "verified_fix": {"type": "string", "maxLength": 1500},
+        "message": {"type": "string", "maxLength": 4000},
+        "operation_class": {"type": "string", "minLength": 1, "maxLength": 128},
+        "exit_code": {"type": "integer", "minimum": -(1 << 31), "maximum": (1 << 31) - 1},
         "state_revision": {"type": "string", "maxLength": 256},
         "evidence_ids": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}},
-        "affected_paths": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
-        "paths": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
-        "description": {"type": "string", "maxLength": 4096},
-        "reason": {"type": "string", "maxLength": 4096},
-        "fix": {"type": "string", "maxLength": 4096},
-        "category": {"type": "string", "maxLength": 160},
+        "affected_paths": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
     },
     "additionalProperties": False,
 }
@@ -310,6 +304,16 @@ _TASK_ACTIONS = (
 )
 _RAG_ACTIONS = ("index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram")
 _COORD_BASE_ACTIONS = ("claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release", "laya_decision")
+TASK_FENCE_MUTATION_ACTIONS = frozenset({
+    "task_checkpoint", "task_fail", "task_transition", "task_complete",
+    "task_rollback", "task_resume", "task_heartbeat", "task_zombie_reap",
+    "task_cleanup_worktree",
+})
+_MEMORY_SCOPE_IDENTITIES = {
+    "task": "task_id", "session": "session_id", "clone": "clone_id",
+    "worktree": "worktree_id", "branch": "branch",
+}
+_MEMORY_ACTIONS = ("memory_record", "memory_get", "memory_find", "memory_delete", "memory_promote")
 _COORD_ACTIONS = (
     *_COORD_BASE_ACTIONS,
     "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_repair_session",
@@ -489,6 +493,14 @@ _ACTION_SCOPED_FIELDS = {
     },
     "local_ai_coord": {
         "contract": frozenset({"task_create", "task_update"}),
+        "attempt_fence": TASK_FENCE_MUTATION_ACTIONS,
+        "expected_binding_revision": frozenset({"task_checkpoint", "task_resume", "task_complete", "task_transition"}),
+        "client_instance_id": frozenset({"task_claim"}),
+        "session_id": TASK_FENCE_MUTATION_ACTIONS | frozenset({
+            "task_claim", "task_repair_session", "ask", "context_compile",
+            "memory_get", "memory_find", "memory_record", "memory_delete", "memory_promote",
+            "session_briefing", "plan_bind_task",
+        }),
         "expected_revision": frozenset({"task_checkpoint", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_bind_task", "plan_reconcile_steering"}),
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
@@ -516,6 +528,7 @@ _ACTION_SCOPED_FIELDS = {
         "after_ts": frozenset({"pubsub_poll"}),
         "goal": frozenset({"swarm_dispatch", "task_update"}),
         "acceptance_criteria": frozenset({"task_update", "plan_reconcile_steering"}),
+        "execution_patch": frozenset({"plan_reconcile_steering"}),
         "criteria": frozenset({"task_update"}),
         "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list"}),
         "target_paths": frozenset({"swarm_dispatch"}),
@@ -540,6 +553,7 @@ _ACTION_SCOPED_FIELDS = {
         "result": frozenset({"record_native_receipt"}),
         "approver": frozenset(),
         "target_scope": frozenset({"memory_promote"}),
+        "target_scope_id": frozenset({"memory_promote"}),
         "record_id": frozenset({"memory_get", "memory_delete", "memory_promote"}),
         "record": frozenset({"negative_knowledge_preview", "negative_knowledge_record"}),
     },
@@ -838,8 +852,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "baseline_screenshot_artifact_id", "bundle_artifact_id", "dom_artifact_id",
                 "accessibility_artifact_id", "computed_styles_artifact_id", "runtime_artifact_id",
                 "network_artifact_id", "source", "cloud_fallback", "root", "dom", "accessibility",
-                "computed_styles", "runtime", "viewport", "page", "bundle", "html",
-                "accessibility_snapshot", "computed_style_data", "runtime_context", "json_schema", "operation",
+                "computed_styles", "runtime", "viewport", "page", "bundle", "json_schema", "operation",
             ),
             "eval_drift": ("task",),
             "complete_code": ("prompt", "candidate", "max_tokens"),
@@ -881,10 +894,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "quality_pass": {"type": ["boolean", "null"]},
             "test_pass": {"type": ["boolean", "null"]},
             **{name: {"type": ["string", "object"]} for name in (
-                "dom", "accessibility", "computed_styles", "runtime", "bundle", "accessibility_snapshot",
-                "computed_style_data", "runtime_context",
+                "dom", "accessibility", "computed_styles", "runtime", "bundle",
             )},
-            "html": {"type": "string"},
             "viewport": {"type": "object"},
             "page": {"type": "object"},
             "candidate_data": {"type": "object"},
@@ -966,10 +977,11 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_budget_increase": ("root", "task_id", "reason", "budget"),
             "task_resume": (
                 "root", "task_id", "idempotency_key", "expected_binding", "expected_root", "expected_criteria",
+                "session_id", "attempt_fence", "expected_binding_revision",
             ),
             "answer": ("root", "question_id", "answer", "task_id"),
-            "task_cleanup_worktree": ("root", "task_id"),
-            "task_zombie_reap": ("root", "task_id"),
+            "task_cleanup_worktree": ("root", "task_id", "session_id", "attempt_fence"),
+            "task_zombie_reap": ("root", "task_id", "session_id", "attempt_fence"),
             "context_compile": (
                 "root", "task_id", "since_hash", "max_tokens", "paths", "include_diagnostics",
                 "clone_id", "worktree_id", "branch", "repository_id", "session_id",
@@ -1000,12 +1012,12 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "blackboard_delete": ("root", "task_id", "board_id", "section"),
             "pubsub_publish": ("root", "topic", "message", "publisher"),
             "pubsub_poll": ("root", "topic", "after_seq", "limit", "after_ts"),
-            "wait_for_event": ("root", "topic", "timeout", "filter", "filter_payload"),
+            "wait_for_event": ("root", "topic", "timeout", "filter_payload"),
             "semaphore_acquire": ("root", "name", "capacity", "timeout", "ttl_seconds", "purpose", "owner"),
             "semaphore_release": ("root", "name", "lease_id", "owner"),
             "semaphore_status": ("root", "name"),
             "session_briefing": ("root", "session_id", "include"),
-            "task_claim": ("root", "task_id", "owner"),
+            "task_claim": ("root", "task_id", "owner", "session_id", "client_instance_id"),
             "client_status": ("root",),
             "gpu_reservation_status": (),
             "gpu_reservation_release": ("generation", "consent", "audit_reason"),
@@ -1015,15 +1027,16 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_create": ("root", "task_id", "contract"),
             "task_checkpoint": (
                 "root", "task_id", "checkpoint", "expected_revision", "idempotency_key",
-                "expected_binding", "expected_root", "expected_criteria",
+                "expected_binding", "expected_root", "expected_criteria", "session_id", "attempt_fence", "expected_binding_revision",
             ),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
-            "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "session_id"),
-            "memory_record": ("root", "scope", "key", "value", "kind", "status", "confidence", "ttl_seconds", "session_id", "contradicts_record_id", "supersedes_record_id"),
+            "memory_get": ("root", "scope", "record_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "memory_record": ("root", "scope", "key", "value", "kind", "status", "confidence", "ttl_seconds", "task_id", "session_id", "clone_id", "worktree_id", "branch", "contradicts_record_id", "supersedes_record_id"),
             "memory_delete": ("root", "scope", "record_id", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
-            "memory_promote": ("root", "scope", "record_id", "target_scope", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
-            "task_fail": ("root", "task_id", "reason"),
+            "memory_promote": ("root", "scope", "record_id", "target_scope", "target_scope_id", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "task_fail": ("root", "task_id", "reason", "session_id", "attempt_fence"),
             "task_list": ("root", "query", "status", "owner", "limit", "offset", "include_stale"),
             "record_native_receipt": ("root", "task_id", "criterion", "command_id"),
             "plan_init": ("root",),
@@ -1037,7 +1050,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
-            "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary"),
+            "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary", "execution_patch"),
         },
         required={
             "task_create": ("root", "contract"),
@@ -1154,7 +1167,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "summary": {"type": "string", "default": ""},
             "result": {"type": "string", "default": ""},
             **{name: {"type": "string", "default": ""} for name in (
-                "lease_id", "task_id", "key", "value", "query", "command", "command_id", "task", "status", "reason",
+                "lease_id", "task_id", "key", "value", "query", "command", "command_id", "task", "status",
                 "record_id", "target_scope", "approver", "criterion", "board_id", "section", "scope",
                 "scope_id", "clone_id", "worktree_id", "branch", "repository_id", "session_id",
                 "repository_revision", "phase", "preload_profile", "since_hash",
@@ -1163,22 +1176,49 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "target_date", "description", "purpose", "owner",
                 "plan_id", "idempotency_key", "plan_task_id", "steering_id", "spec_rel_path", "spec_content", "expected_spec_revision", "accountable_role",
             )},
+            "reason": {"type": "string"},
             "consent": {"type": "boolean", "default": False},
+            "target_scope_id": {
+                "type": "string",
+                "description": "Explicit destination identity for memory_promote when changing to task, session, clone, worktree or branch scope. Same-scope confirmation retains its current identity; an explicit ID must match it. Global scope has no identity. Source identity fields always identify the existing record.",
+            },
+            "client_instance_id": {"type": "string", "minLength": 1, "maxLength": 128,
+                                   "pattern": "^[A-Za-z0-9_.-]+$",
+                                   "description": "Stable client process identity for claiming a session-bound task."},
+            "attempt_fence": {
+                "type": "object", "additionalProperties": False,
+                "description": "Exact active attempt_fence returned by task_claim or the previous task mutation; required for session-bound task mutations outside the OpenCode metadata channel.",
+                "required": ["resource", "work_id", "attempt_id", "owner_id", "fencing_token", "expires_at", "scope_id"],
+                "properties": {
+                    "resource": {"type": "string", "minLength": 1},
+                    "work_id": {"type": "string", "minLength": 1},
+                    "attempt_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
+                    "owner_id": {"type": "string", "minLength": 1},
+                    "fencing_token": {"type": "integer", "minimum": 1},
+                    "expires_at": {"type": "number"},
+                    "scope_id": {"type": "string", "minLength": 1},
+                },
+            },
             "expected_revision": {"type": "string", "minLength": 1},
+            "expected_binding_revision": {
+                "type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64,
+                "description": "Exact immutable binding_revision from task_get or task_claim. Binds the full contract, owner, session and physical project scope without disclosing contract text; checkpoint writes also require expected_revision.",
+            },
             "expected_binding": {"type": "object", "additionalProperties": False,
-                                 "description": "Exact stored goal and session_id from task_get; required for session-bound task mutations.",
+                                 "description": "Optional explicit check of the stored goal and session_id; must agree with expected_binding_revision when supplied. Without that digest, provide this together with expected_root and expected_criteria for session-bound mutations.",
                                  "required": ["goal", "session_id"], "properties": {
                                      "goal": {"type": "string", "minLength": 1},
                                      "session_id": {"type": "string", "minLength": 1}}},
             "expected_root": {"type": "string", "minLength": 1,
-                               "description": "Exact absolute repository root bound to the task, from task_get."},
+                               "description": "Optional explicit check of the task's absolute repository root; must agree with expected_binding_revision when supplied. Required with expected_binding when no binding digest is provided."},
             "expected_criteria": {"type": "array", "minItems": 1, "uniqueItems": True,
-                                  "description": "Exact ordered acceptance criteria from the stored task contract.",
+                                  "description": "Optional explicit check of the stored contract's exact ordered acceptance criteria; must agree with expected_binding_revision when supplied. Required with expected_binding when no binding digest is provided.",
                                   "items": {"type": "string", "minLength": 1}},
             "lifecycle": {"type": "string", "enum": ["draft", "active", "paused", "completed", "cancelled", "archived"]},
             "default_target_ref": {"type": ["string", "null"]},
             "spec_refs": {"type": "array", "items": {"type": "object"}},
             "task_data": {"type": "object"},
+            "execution_patch": {"type": "object", "description": "Explicit verified_execution graph revision accompanying plan steering; newly added criteria require typed units."},
             "task_offset": {"type": "integer", "minimum": 0, "default": 0},
             "task_limit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64},
             "tasks": {"type": ["object", "null"]},
@@ -1214,7 +1254,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "output_path": {"type": "string", "default": "training_dataset.jsonl"},
             "min_receipts": {"type": "integer", "default": 1},
             "laya_operation": {"type": ["object", "null"], "default": None,
-                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task."},
+                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task. Only actual runtime outcomes can create candidates, with canonical task/session identity and authorized evidence provenance; per-example consent receipts are not required. Reviewed dataset export uses an atomic write."},
             "session_id": {"type": "string", "default": "", "maxLength": 256},
             "question_id": {"type": "string", "default": "", "maxLength": 80},
             "question": {"type": "string", "default": "", "maxLength": 16_384},
@@ -1299,7 +1339,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "timeout": {"type": "number", "minimum": 0, "default": 0},
             "labels": {"type": "array", "items": {"type": "string"}},
             "details": {"type": "object"},
-            "filter": {"type": "object"},
             "filter_payload": {"type": "object"},
             "include": {"type": "array", "items": {"type": "string"}},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
@@ -1496,13 +1535,49 @@ def operation_metadata(tool: str) -> dict[str, Any]:
 
 
 def operation_input_schema(tool: str, action: str, features: Any = None) -> dict[str, Any]:
-    """Return permissive tool arguments narrowed to one registered action."""
+    """Return one action's constraints, preserving conditional requirements."""
     contract = operation_contract(tool)
     if contract is None or action not in contract["actions"]:
         return {"type": "object", "properties": {}}
 
     schema = operation_parameters_schema(tool, features)
     selector = str(contract.get("selector_field", "action"))
+
+    def merge_constraints(target: dict[str, Any], addition: dict[str, Any]) -> None:
+        for key, value in addition.items():
+            if key == "required":
+                target[key] = list(dict.fromkeys([*target.get(key, []), *value]))
+            elif key == "allOf":
+                target.setdefault(key, []).extend(deepcopy(value))
+            elif isinstance(value, dict) and isinstance(target.get(key), dict):
+                merge_constraints(target[key], value)
+            else:
+                target[key] = deepcopy(value)
+
+    # The selector is now fixed. Apply its branch instead of publishing every
+    # other action's clauses, and retain conditions on fields such as guarded.
+    for rule in schema.pop("allOf", []):
+        condition = rule.get("if", {})
+        selected = condition.get("properties", {}).get(selector, {})
+        if not selected or set(condition) - {"properties", "required"}:
+            schema.setdefault("allOf", []).append(rule)
+            continue
+        matches = (action == selected["const"] if "const" in selected
+                   else action in selected["enum"] if "enum" in selected else None)
+        if matches is None:
+            schema.setdefault("allOf", []).append(rule)
+            continue
+        if not matches:
+            merge_constraints(schema, rule.get("else", {}))
+            continue
+        remaining = deepcopy(condition)
+        remaining["properties"].pop(selector, None)
+        remaining["required"] = [field for field in remaining.get("required", []) if field != selector]
+        remaining = {key: value for key, value in remaining.items() if value}
+        if remaining:
+            schema.setdefault("allOf", []).append({**rule, "if": remaining})
+        else:
+            merge_constraints(schema, rule.get("then", {}))
     properties = schema.setdefault("properties", {})
     properties[selector] = {**properties.get(selector, {}), "enum": [action]}
     for field, scoped_actions in _ACTION_SCOPED_FIELDS.get(tool, {}).items():
@@ -1546,7 +1621,7 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         *action_contract.get("required", ()),
         *action_contract.get("non_empty", ()),
     ]
-    schema["required"] = list(dict.fromkeys(required))
+    schema["required"] = list(dict.fromkeys([*schema.get("required", []), *required]))
     if tool == "local_ai_task" and action == "review":
         schema["properties"].setdefault("code", {})["minLength"] = 1
     return schema
@@ -1558,8 +1633,7 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
     if contract is None or not isinstance(action, str) or action not in operation_actions(tool, features):
         return contract_error("unsupported or disabled guide tool/action")
     raw = operation_input_schema(tool, action, features)
-    # Global union conditions are redundant once the selector is fixed.
-    schema = {key: deepcopy(raw[key]) for key in ("type", "properties", "required") if key in raw}
+    schema = {key: deepcopy(raw[key]) for key in ("type", "properties", "required", "allOf") if key in raw}
     schema["additionalProperties"] = False
 
     def example_value(spec: dict[str, Any]) -> Any:
@@ -2302,7 +2376,7 @@ def _cached_operation_parameters_schema(
                             "type": "array", "minItems": 1,
                             "items": {"type": "string", "minLength": 1},
                         },
-                        "scope": {"type": "string"},
+                        "scope": {"type": "string", "enum": ["global", "repository", "clone", "worktree", "branch", "task", "session"]},
                         "non_goals": {"type": "array", "items": {"type": "string"}},
                         "constraints": {"type": "array", "items": {"type": "string"}},
                         "risk_profile": {"type": "string"},
@@ -2313,6 +2387,14 @@ def _cached_operation_parameters_schema(
             },
         })
     if tool == "local_ai_coord":
+        if "task_rollback" in available_actions:
+            parameters.setdefault("allOf", []).append({
+                "if": {"properties": {selector_field: {"const": "task_rollback"}}, "required": [selector_field]},
+                "then": {"properties": {"reason": {
+                    "type": "string", "minLength": 1, "pattern": r"\S", "default": "manual rollback",
+                    "description": "Optional rollback reason. Omission uses manual rollback; an explicitly supplied reason must contain non-whitespace text.",
+                }}},
+            })
         private_memory_scopes = ["global", "clone", "worktree", "branch", "task", "session"]
         for memory_action in ("memory_record", "memory_delete", "memory_promote"):
             if memory_action not in available_actions:
@@ -2331,6 +2413,52 @@ def _cached_operation_parameters_schema(
                 },
                 "then": {"properties": scoped_properties},
             })
+        available_memory_actions = [action for action in _MEMORY_ACTIONS if action in available_actions]
+        if available_memory_actions:
+            for scope_name in ("global", "repository", *_MEMORY_SCOPE_IDENTITIES):
+                identity_field = _MEMORY_SCOPE_IDENTITIES.get(scope_name)
+                identity_properties: dict[str, Any] = {
+                    field: False for field in _MEMORY_SCOPE_IDENTITIES.values()
+                    if field != identity_field
+                }
+                identity_requirements: dict[str, Any] = {"properties": identity_properties}
+                if identity_field:
+                    identity_properties[identity_field] = {"type": "string", "minLength": 1}
+                    identity_requirements["required"] = [identity_field]
+                parameters.setdefault("allOf", []).append({
+                    "if": {
+                        "properties": {
+                            selector_field: {"enum": available_memory_actions}, "scope": {"const": scope_name},
+                        },
+                        "required": [selector_field, "scope"],
+                    },
+                    "then": identity_requirements,
+                })
+        if "memory_promote" in available_actions:
+            for target_scope in _MEMORY_SCOPE_IDENTITIES:
+                parameters.setdefault("allOf", []).append({
+                    "if": {
+                        "properties": {
+                            selector_field: {"const": "memory_promote"},
+                            "target_scope": {"const": target_scope},
+                            "scope": {"not": {"const": target_scope}},
+                        },
+                        "required": [selector_field, "target_scope", "scope"],
+                    },
+                    "then": {
+                        "required": ["target_scope_id"],
+                        "properties": {"target_scope_id": {"type": "string", "minLength": 1}},
+                    },
+                })
+            parameters.setdefault("allOf", []).append({
+                "if": {
+                    "properties": {
+                        selector_field: {"const": "memory_promote"}, "target_scope": {"const": "global"},
+                    },
+                    "required": [selector_field, "target_scope"],
+                },
+                "then": {"properties": {"target_scope_id": {"const": ""}}},
+            })
     if tool == "local_ai_repo" and "hotspots" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2346,6 +2474,13 @@ def _cached_operation_parameters_schema(
         })
     if tool == "local_ai_repo":
         parameters.setdefault("allOf", []).extend((
+            {
+                "if": {
+                    "properties": {selector_field: {"const": "context"}, "guarded": {"const": True}},
+                    "required": [selector_field, "guarded"],
+                },
+                "then": {"required": ["task_id"], "properties": {"task_id": {"minLength": 1}}},
+            },
             {
                 "if": {"properties": {selector_field: {"const": "context"}}, "required": [selector_field]},
                 "then": {"properties": {"mode": {"enum": ["adaptive", "fast"], "default": "adaptive"}}},
@@ -2598,25 +2733,8 @@ def validate_operation_arguments(
         tool, available_actions, enabled_requirements,
     ).get("properties", {})
 
-    def is_empty_noncanonical_scoped_default(field: str) -> bool:
-        scoped_actions = scoped_fields.get(field, ())
-        if action in scoped_actions or field not in arguments:
-            return False
-        value = arguments[field]
-        if field in scoped_fields and value in (None, ""):
-            return True
-        if tool == "local_ai_task" and action == "benchmark" and isinstance(properties, dict):
-            schema = properties.get(field)
-            if isinstance(schema, dict) and "default" in schema:
-                default = schema["default"]
-                return type(value) is type(default) and value == default
-        return False
-
     if isinstance(properties, dict):
-        unknown = sorted(
-            field for field in set(arguments) - set(properties)
-            if not is_empty_noncanonical_scoped_default(field)
-        )
+        unknown = sorted(set(arguments) - set(properties))
         if unknown:
             if tool == "local_ai_task" and action == "compress" and unknown[0] == "input":
                 return "unexpected argument for local_ai_task: input; use text for source and task for instructions"
@@ -2626,14 +2744,11 @@ def validate_operation_arguments(
     allowed = action_contract.get("allowed")
     if allowed is not None:
         common = set(_RESPONSE_BUDGET_PROPERTIES) | {"extra_fields", contract["selector_field"]}
-        unexpected = sorted(
-            field for field in set(arguments) - set(allowed) - common
-            if not is_empty_noncanonical_scoped_default(field)
-        )
+        unexpected = sorted(set(arguments) - set(allowed) - common)
         if unexpected:
             return f"{unexpected[0]} is not valid for action='{action}'"
     for field, scoped_actions in scoped_fields.items():
-        if field in arguments and action not in scoped_actions and not is_empty_noncanonical_scoped_default(field):
+        if field in arguments and action not in scoped_actions:
             scoped_names = sorted(scoped_actions)
             if len(scoped_names) == 1:
                 return f"{field} is only valid for action='{scoped_names[0]}'"
@@ -2677,6 +2792,42 @@ def validate_operation_arguments(
             return "key must be a non-empty string for action='memory_record'"
         if not isinstance(arguments.get("value"), str):
             return "value must be a string for action='memory_record'"
+    if tool == "local_ai_coord" and action in _MEMORY_ACTIONS:
+        scope = arguments.get("scope")
+        if scope not in (None, "", "global", "repository", *_MEMORY_SCOPE_IDENTITIES):
+            return f"scope must use a canonical AgentScope value for action='{action}'"
+        identity_field = _MEMORY_SCOPE_IDENTITIES.get(scope) if isinstance(scope, str) else None
+        if scope in (None, ""):
+            if any(field in arguments for field in _MEMORY_SCOPE_IDENTITIES.values()):
+                return f"scope is required with memory identity fields for action='{action}'"
+        else:
+            for field in _MEMORY_SCOPE_IDENTITIES.values():
+                if field != identity_field and field in arguments:
+                    return f"{field} is not valid for scope='{scope}'"
+            if identity_field:
+                identity = arguments.get(identity_field)
+                if (not isinstance(identity, str) or not identity or identity != identity.strip()
+                        or "\x00" in identity):
+                    return f"{identity_field} must be a non-empty canonical string for scope='{scope}'"
+                if "scope_id" in arguments and arguments["scope_id"] != identity:
+                    return f"scope_id must match {identity_field} for scope='{scope}'"
+            elif "scope_id" in arguments:
+                return f"scope_id is not valid for scope='{scope}'"
+        if action == "memory_promote":
+            target_scope = arguments.get("target_scope")
+            target_id = arguments.get("target_scope_id")
+            if "target_scope_id" in arguments and (
+                not isinstance(target_id, str) or target_id != target_id.strip() or "\x00" in target_id
+            ):
+                return "target_scope_id must be a canonical string for action='memory_promote'"
+            if target_scope in _MEMORY_SCOPE_IDENTITIES:
+                if target_scope != scope and not target_id:
+                    return "target_scope_id is required when changing to a named memory scope"
+                if (target_scope == scope and "target_scope_id" in arguments
+                        and target_id != arguments.get(identity_field or "")):
+                    return "target_scope_id must match the current identity for same-scope confirmation"
+            elif target_scope == "global" and target_id:
+                return "global memory scope cannot have target_scope_id"
     if tool == "local_ai_repo" and action == "knowledge_query":
         query = arguments.get("query")
         limit = arguments.get("limit", 4)
@@ -2712,6 +2863,12 @@ def validate_operation_arguments(
         )
         if bounds_error:
             return bounds_error
+    if tool == "local_ai_coord" and "attempt_fence" in arguments:
+        error = _validate_nested_schema(
+            arguments["attempt_fence"], properties["attempt_fence"], "attempt_fence", action,
+        )
+        if error:
+            return error
     if tool == "local_ai_coord" and action == "task_list":
         bounds_error = pagination_bounds_error(
             arguments.get("limit", properties.get("limit", {}).get("default", 100)),
@@ -2797,6 +2954,12 @@ def validate_operation_arguments(
         if (not isinstance(criteria, list) or not criteria
                 or any(not isinstance(item, str) or not item.strip() for item in criteria)):
             return "task_create requires at least one non-empty acceptance criterion"
+        from .agent_task_models import GoalContract
+
+        try:
+            GoalContract.from_dict(task_contract)
+        except (TypeError, ValueError) as exc:
+            return str(exc)
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]
@@ -2860,6 +3023,9 @@ def validate_operation_arguments(
                 return f"target_action is not supported for target_tool='{target_tool}'"
         elif target_tool or target_action:
             return "target_tool requires adoption_signal='bypassed'"
+    if tool == "local_ai_coord" and action == "task_rollback" and "reason" in arguments:
+        if not isinstance(arguments["reason"], str) or not arguments["reason"].strip():
+            return "reason must be nonempty text for action='task_rollback'"
     if tool == "local_ai_coord" and action == "ask":
         question_id = arguments.get("question_id", "")
         question = arguments.get("question", "")

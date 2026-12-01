@@ -519,6 +519,8 @@ def _local_ai_repo_impl(
             or bool(str(worktree_id).strip()) or bool(str(branch).strip())
             or bool(str(repository_id).strip()) or bool(str(repository_revision).strip())
             or bool(include_diagnostics)
+            or focus is not None or changed_paths is not None or bool(preload_profile)
+            or base != "HEAD" or staged or bool(since_hash) or approval != "" or bool(override_reason)
         )
         configured_tokens = services_module.CFG.get("token_saving", {}).get("default_repo_context_tokens", 8000)
         effective_tokens = token_budget or max_tokens or configured_tokens

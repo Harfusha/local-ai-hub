@@ -26,11 +26,11 @@ Use `local_ai_work` only when the user explicitly requests a closed task delegat
 
 The primary agent plans, audits, implements, reviews, and integrates directly. Local-model calls are optional and advisory; use `local_ai_task` for bounded semantic reasoning or compression after deterministic/indexed evidence when it adds value. Generated text does not replace exact facts, symbols, diffs, or test evidence. Do not delegate audits. Native Codex subagents are only for genuinely independent bounded implementation or explicit user requests; keep scopes disjoint and integrate directly without a handoff bundle.
 
-For every non-trivial repository task, agents should start preprocessing the stable absolute project root once with `local_ai_repo(action="preprocess", root=...)` and continue immediately. Preprocessing is opportunistic: never poll or wait for it.
+On first work in a stable absolute project root, inspect `.local-ai.toml` and derive only evidenced exclusions, uncommon source extensions, pinned documentation, and entry points while preserving defaults. Register an unindexed root with one idempotent `local_ai_repo(action="preprocess", root=...)` call and continue immediately. Reuse fresh sufficient evidence on later tasks; refresh preprocessing only when the root is unindexed or stale. Never poll, wait for, or force-refresh preprocessing.
 
-Adoption gate: Bounded host-native validation commands run after fresh repository evidence exists. After the one-time preprocess call, every non-trivial task must use the cheapest applicable Hub action (`deterministic`, `code_index`, `search` or `context`) before running validation. For implementation, diagnosis, refactoring or complex review, call `local_ai_repo(action="solve")` after evidence and before native edits; after edits, use `impact`, `review_diff`, `security_audit` or `local_ai_artifact` as applicable.
+Use fresh repository evidence to select bounded native validation commands. Exact file and symbol facts can use bounded indexed/source routes directly without preprocessing or compiling adaptive context first. When non-trivial planning, editing, review, or testing lacks sufficient evidence, call `local_ai_repo(action="context", mode="adaptive")` once before broad native discovery. Optional semantic analysis, including `solve`, must be enabled in the live schema and add value to the current task; it is not a universal edit gate.
 
-Before native recursive search/tree/glob or opening many files for discovery, route repository evidence cheapest-first: `deterministic` -> `code_index`/`search` -> Serena `semantic` -> `context` / `solve`; use RAG only for missing bounded retrieval and use `local_ai_task` for semantic generation/reasoning/review after needed evidence. Stop as soon as the required evidence is available. Do not launch overlapping deterministic/search/context/RAG/model calls in parallel for one question; broader layers already compose or reuse cheaper indexes, so only independent questions should be parallelized. Repeatable tests, lint, typecheck, and builds run through the host-native command tool, paired with `local_ai_coord` for Agent OS verification receipts and completion gates.
+Adaptive context already combines the available deterministic, indexed, Serena, bounded lexical, and RAG evidence. Reuse its candidates and exact artifact slices instead of issuing the same question separately to each backend. Stop when evidence is sufficient; parallelize only independent questions. Repeatable tests, lint, typecheck, and builds run through the host-native command tool, paired with `local_ai_coord` for authentic Agent OS verification receipts and completion gates.
 
 When an agent uses `local_ai_repo(action="solve")` with explicit semantic wording such as explore, explain, why, compare or second opinion, the planner keeps one bounded local pass even if exact evidence is already strong. Pure fact lookups still terminate deterministically.
 
@@ -40,9 +40,9 @@ For a direct location or fact question, such as where a project configuration fi
 
 ## Adaptive repository context
 
-Use `local_ai_repo(action="context")` as the default adaptive context pack before non-trivial planning, edit, review or test. Pass the existing task/budget/workspace and guarded fields (`phase`, `focus`, `preload_profile`, `guarded`, `changed_paths`, `since_hash`, `approval`, `override_reason`); omit them to use the single canonical `adaptive` mode. Reuse existing evidence and reuse candidates first, require evidence IDs for factual claims, and treat deterministic/indexed evidence as authoritative. Local models may rank, select or compress structured evidence only; they may not invent repository facts. Scope or drift overrides require an explicit `override_reason` and approval when requested. Responses stay compact and omit raw model/debug fields unless requested through `extra_fields`.
+Use `local_ai_repo(action="context")` as the adaptive context pack when non-trivial planning, editing, review, or testing lacks sufficient fresh evidence. Pass the existing task/budget/workspace and guarded fields (`phase`, `focus`, `preload_profile`, `guarded`, `changed_paths`, `since_hash`, `approval`, `override_reason`) only as supported by the live schema. Reuse existing evidence and candidates first, require evidence IDs for factual claims, and treat deterministic/indexed evidence as authoritative. Local models may rank, select, or compress structured evidence only; they may not invent repository facts. Scope or drift overrides require an explicit `override_reason` and approval when requested. Responses stay compact and omit raw model/debug fields unless requested through `extra_fields`.
 
-When generation is needed, use `qwen2.5-coder:3b` for quick work, `qwen2.5-coder:7b` for ordinary and involved work, and `qwen3.5:9b` for hard reasoning; reserve `qwen2.5-coder:1.5b` for preprocessing. Deterministic/indexed evidence still runs first.
+When generation is needed, follow the active hardware profile and user overrides described in [Model capabilities](MODEL_CAPABILITIES.md), and verify that the selected model is installed and available. The 1.5B model is reserved for preprocessing and the 0.5B model for drafting; neither is a foreground quality fallback.
 
 Use `E…` evidence or artifact slices for exact source, and bounded native reads such as `view_file` for a known path and required slice. Keep recursive search, broad globs and command validation behind Hub-first retrieval and the bounded fallback rules. Fresh Hub discovery and command results should not be repeated natively. `force=true` and `preprocess_refresh` are exceptional controls, not retry mechanisms.
 
@@ -50,12 +50,47 @@ If Serena is unavailable, the hub degrades to built-in indexes. Treat response s
 
 ## Public operation contract notes
 
+- Hub-owned Serena processes disable vendor usage reporting with `SERENA_USAGE_REPORTING=false` and disable both the dashboard server and automatic browser opening. Optional tool installation and repair follow `setup.install_optional_tools`; when enabled, they can download the pinned package. This setting does not provide network isolation for language servers or arbitrary third-party code.
 - `local_ai_status` provides compact readiness using `detail="brief"`; its typed schema also supports `extra_fields`, `max_response_tokens`, `response_profile`, and `reuse_key`. It has no `action`, `root`, or `workspace` selector. Operator decision 2026-10-29 retains this contract.
 - `local_ai_repo(action="pipeline")` accepts closed step objects with a supported action and per-step `id`/`result`; run no more than four steps in parallel.
 - `local_ai_artifact(action="list")` does not require `artifact_id`; `binary` is supported and binary payloads are never inlined.
 - Read repository source with `local_ai_artifact(action="source", root=ABS_ROOT, path=...)`; artifact IDs use `artifact_id` on `get` and `slice`. Each action accepts only its declared fields.
-- `local_ai_coord(action="task_create")` requires one `contract` object with a non-empty `goal`; put scope and acceptance criteria inside it.
+- `local_ai_coord(action="task_create")` requires an explicitly bootstrapped project and one `contract` object with a non-empty `goal`, concrete acceptance criteria, and a versioned `slo_profile.verified_execution` graph declaring an evidence type for every criterion. Put task scope inside the contract; creation does not bootstrap a project or manufacture receipts.
 - `local_ai_coord(action="pubsub_poll")` accepts `after_seq` from 0 through 2^63-1.
+
+### Session-bound task ownership
+
+For an existing task with a persisted `context.session_id`, a generic MCP client must claim the task using that exact session and a stable `client_instance_id` matching `[A-Za-z0-9_.-]{1,128}`. The successful claim returns a public `attempt_fence`; keep the whole object unchanged. After claiming, read `task_get` to obtain the current task, including `binding_revision` and `checkpoint_revision`.
+
+```python
+claim = local_ai_coord(
+    action="task_claim", root=ROOT, task_id=TASK_ID,
+    session_id=STORED_SESSION_ID, client_instance_id=CLIENT_INSTANCE_ID,
+)
+assert claim["success"] is True
+current = local_ai_coord(action="task_get", root=ROOT, task_id=TASK_ID)
+assert current["success"] is True
+task = current["task"]
+result = local_ai_coord(
+    action="task_checkpoint", root=ROOT, task_id=TASK_ID,
+    session_id=STORED_SESSION_ID, attempt_fence=claim["attempt_fence"],
+    expected_binding_revision=task["binding_revision"],
+    expected_revision=task["checkpoint_revision"],
+    checkpoint=CANONICAL_CHECKPOINT, idempotency_key=UNIQUE_OPERATION_ID,
+)
+```
+
+These are MCP call examples: substitute the authorized absolute root, returned task identity, stored session and actual checkpoint. The checkpoint contains `phase`, `next_action`, `affected_paths`, `evidence_ids`, `blockers` and `state_data`, including the required memory audit when supplied memory informed the work. After each successful mutation, retain its renewed `attempt_fence` for the next operation. An expired fence cannot authorize another write.
+
+Checkpoint, fail, transition, complete, rollback, resume, heartbeat, zombie reap and worktree cleanup accept the session and attempt fence. Session-bound checkpoint, resume, completion and cancellation also require a stable `idempotency_key` and `expected_binding_revision` from the current `task_get` response. That opaque digest binds the full stored contract, owner, repository scope and session. The server validates the digest again at persistence before deriving the stored binding; clients do not need private contract fields to construct the request. Checkpoints additionally require `expected_revision` from `checkpoint_revision`. Advanced clients may instead supply the exact explicit `expected_binding`, `expected_root` and `expected_criteria` fields. Read actions do not accept `attempt_fence`. Omit the response budget or use at least 512 tokens for mutations; if the complete claim cannot fit, rejection reports `operation_not_started=true` before allocating an attempt. Resolve binding and ownership conflicts from current task state before another mutation.
+
+Generic MCP `task_create` accepts no `session_id`, `client_instance_id` or `attempt_fence` aliases. A sessionless task does not gain a session by passing one to `task_claim`. Use an already persisted session binding or the exposed, authorized session-repair workflow when its preconditions hold. The OpenCode metadata channel binds its session and retains its attempt fence internally; it rejects conflicting explicit values. Do not extract private fenced-work state from checkpoints or treat withheld fields as missing storage.
+
+### Scoped findings and promotion
+
+Memory actions use an explicit scope and its matching identity: `task_id`, `session_id`, `clone_id`, `worktree_id` or `branch`. Supply the authorized absolute `root` and retain the same identity for reads and writes. Unrelated scope selectors are rejected before dispatch. For a temporary task observation, use `memory_record` with `scope="task"`, the actual `task_id`, `kind="finding"`, `key` and `value`; use the same scope and task ID with `memory_find` or `memory_get`. Reviewed repository knowledge remains in the Git publication workflow.
+
+`memory_promote` identifies the current record with `record_id`, its source `scope` and the source identity field. When changing to a different named scope, it also requires `target_scope_id` for the destination. For example, promoting a task finding into a session uses `scope="task", task_id=TASK_ID, target_scope="session", target_scope_id=DESTINATION_SESSION_ID`. The source lookup never borrows destination identity fields. Same-scope confirmation retains the existing identity; an explicit target ID must match it. Global promotion remains unavailable through HTTP/MCP because those transports cannot authenticate human approval. Repository promotion uses the operator-reviewed Git publication workflow.
 
 ## RAG document and diagram ingestion
 

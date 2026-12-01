@@ -16,7 +16,7 @@ class _Artifacts:
 
 
 class _RepoState:
-    def fingerprint(self, _cwd):
+    def fingerprint(self, _cwd, force=False):
         return {"fingerprint": "stable"}
 
 

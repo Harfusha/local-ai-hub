@@ -17,6 +17,8 @@ from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
 @pytest.fixture
 def incident_rows(tmp_path):
     store = IncidentStore(AgentStateStore(tmp_path / "incidents.sqlite3"))
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "foreign").mkdir()
     root = str(tmp_path / "repo")
     foreign_root = str(tmp_path / "foreign")
     rows = {}
@@ -47,7 +49,8 @@ def test_repository_filter_precedes_limit_and_global_listing_is_preserved(incide
     store, root, _, rows = incident_rows
     assert [r.incident_id for r in store.list_incidents(limit=1)] == [rows["foreign"]]
     assert [r.incident_id for r in store.list_incidents(root=root, limit=1)] == [rows["ignored"]]
-    assert store.list_incidents(root=root + "-missing", limit=1) == []
+    with pytest.raises(FileNotFoundError):
+        store.list_incidents(root=root + "-missing", limit=1)
 
 
 @pytest.mark.parametrize("status,label", [

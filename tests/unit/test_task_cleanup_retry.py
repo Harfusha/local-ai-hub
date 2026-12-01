@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub import git_worktrees
+from tests.agent_fixture_support import bootstrap_project
+
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStore
@@ -15,7 +17,8 @@ from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStore
 def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure(tmp_path, monkeypatch, tamper_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    store = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
+    bootstrap_project(repo)
+    store = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
     monkeypatch.setattr(
         git_worktrees, "prepare_git_worktree",
         lambda root, **kwargs: type("Plan", (), {

@@ -351,7 +351,7 @@ mode="full"
             if status==200: break
             time.sleep(.1)
         status,headers,html=_request(base+"/dashboard")
-        assert status==404 and b'"error":"not found"' in html
+        assert status==404 and b'"error":"Route not found."' in html
         assert headers.get("X-Content-Type-Options") == "nosniff"
         assert _request(base+"/api/status")[0] == 200
         # Wait for the bounded telemetry snapshot itself to warm.

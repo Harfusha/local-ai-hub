@@ -95,7 +95,8 @@ class LlamaCppInterruptibleTransportTests(unittest.TestCase):
                 result.append("cancelled")
 
         worker = threading.Thread(target=call, daemon=True)
-        with patch("local_ai_hub.llama_cpp.socket.getaddrinfo", side_effect=blocked_resolver):
+        with patch("local_ai_hub.llama_cpp.getproxies", return_value={}), \
+             patch("local_ai_hub.llama_cpp.socket.getaddrinfo", side_effect=blocked_resolver):
             worker.start()
             try:
                 self.assertTrue(resolver_started.wait(1))

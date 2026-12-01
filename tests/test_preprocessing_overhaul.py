@@ -175,16 +175,15 @@ def test_stale_codegraph_config_does_not_add_preprocess_phase(mock_repo: Path, t
 
     assert "codegraph" not in pre.PHASES
 
-    # Register project at serena phase
+    # Deterministic indexing advances directly to lexical indexing.
     with pre._db_lock, closing(pre._connect()) as con:
         con.execute(
             "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
-            (str(mock_repo), "test", "registered", "serena", 0.0, 0.0),
+            (str(mock_repo), "test", "registered", "deterministic", 0.0, 0.0),
         )
         con.commit()
 
-    # Step serena phase (with external tools disabled/None, it advances to lexical)
-    stepped = pre._step({"root": str(mock_repo), "workspace": "test", "phase": "serena"})
+    stepped = pre._step({"root": str(mock_repo), "workspace": "test", "phase": "deterministic"})
     assert stepped is True
 
     # Next phase should be lexical directly; no retired intermediate phase remains.

@@ -7,6 +7,8 @@ import time
 import urllib.error
 import urllib.request
 
+import pytest
+
 from local_ai_hub.process_utils import popen_managed, process_identity
 from tools.selftest import ROOT, SRC, _free_port, _get_json, _terminate_selftest_process
 
@@ -40,7 +42,8 @@ def test_hint_directory_candidates_filter_lexically_without_resolving(tmp_path, 
     assert candidates == [inside, root / relative_inside]
 
 
-def test_live_http_search_literal_and_freshness(tmp_path):
+@pytest.mark.parametrize("telemetry_mode", ["off", "full"])
+def test_live_http_search_literal_and_freshness(tmp_path, telemetry_mode):
     root = tmp_path / "repo"
     root.mkdir()
     path = root / "bridge.py"
@@ -57,7 +60,7 @@ def test_live_http_search_literal_and_freshness(tmp_path):
         '[preprocessing]\nenabled=false\nfs_watcher_enabled=false\n'
         '[features]\npreprocessing=false\n[resilience]\nwatchdog_enabled=false\n'
         '[code_intelligence]\nenabled=false\n[observability]\nenabled=false\n'
-        '[telemetry]\nmode="full"\n', encoding="utf-8")
+        f'[telemetry]\nmode={json.dumps(telemetry_mode)}\n', encoding="utf-8")
     env = os.environ.copy()
     env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
     env["LOCAL_AI_CONFIG"] = str(config)
@@ -88,7 +91,7 @@ def test_live_http_search_literal_and_freshness(tmp_path):
         first = search()
         assert first["success"] is True, first.get("error", first)
         assert [item["path"] for item in first["results"]] == ["bridge.py"]
-        assert "phase_timings_ms" not in first
+        assert ("phase_timings_ms" in first) is (telemetry_mode == "full")
         profile_body = json.dumps({"root": str(root), "query": "bridge", "limit": 10}).encode()
         profile_request = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/search",
@@ -98,7 +101,11 @@ def test_live_http_search_literal_and_freshness(tmp_path):
         with urllib.request.urlopen(profile_request, timeout=15) as response:
             profiled = json.load(response)
         assert profiled["success"] is True
-        assert "phase_timings_ms" not in profiled
+        assert ("phase_timings_ms" in profiled) is (telemetry_mode == "full")
+        if telemetry_mode == "full":
+            for response in (first, profiled):
+                assert all(isinstance(value, (int, float)) and value >= 0
+                           for value in response["phase_timings_ms"].values())
         path.write_text("# unrelated bridge\n", encoding="utf-8")
         second = search()
         assert second["success"] is True

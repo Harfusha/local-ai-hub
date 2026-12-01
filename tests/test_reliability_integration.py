@@ -21,6 +21,7 @@ from local_ai_hub.http_server import Handler, LocalAIHTTPServer
 from local_ai_hub.repo_state import RepoStateTracker
 from local_ai_hub.resilience import RecoveryJournal
 from local_ai_hub.scheduler import AffinityScheduler, ModelUnavailableError
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -106,6 +107,8 @@ def test_http_admission_gate_rejects_without_spawning_handler_thread():
 
 
 class _FailingRuntime:
+    resource_status = staticmethod(fresh_gpu_resource)
+
     def loaded_model_details(self):
         return []
 
@@ -253,6 +256,8 @@ def test_sqlite_shared_cache_initializes_same_path_once(tmp_path: Path, monkeypa
 
 
 class _HealthyRuntime:
+    resource_status = staticmethod(fresh_gpu_resource)
+
     def loaded_model_details(self):
         return []
 

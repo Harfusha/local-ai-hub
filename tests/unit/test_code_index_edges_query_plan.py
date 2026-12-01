@@ -171,6 +171,7 @@ def test_stale_edges_schema_is_rejected_for_rebuild(tmp_path):
     with closing(index._connect()) as con:
         con.execute("DROP INDEX idx_edges_root_kind_dst_name")
         con.execute("DROP INDEX idx_edges_root_kind_src_name")
+        con.execute("DROP INDEX idx_edges_dst_name")
         con.execute("ALTER TABLE edges DROP COLUMN src_name")
         con.execute("ALTER TABLE edges DROP COLUMN dst_name")
         con.commit()

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# import copy
-from pathlib import Path, PureWindowsPath
 import re
 import sys
 import time
@@ -132,6 +130,14 @@ def _mcp_wire_view(value: Any, *, structured: bool) -> dict[str, Any]:
 def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diagnostics: bool = False) -> Any:
     """Fit complete adoption advice or explicitly reject its delivery."""
     services_module = _get_services_module()
+    # A rejected preflight has no task memory to project. Preserve its recovery
+    # instruction and explicit no-write outcome before trying task summaries.
+    if value.get("success") is False and value.get("operation_not_started") is True:
+        bounded = services_module._mcp_bounded_error(
+            value, requested, include_budget=include_diagnostics,
+        )
+        if bounded is not None:
+            return bounded
     sanitized_value = services_module._task_private_state_projection(value)
     services_module._restore_checkpoint_projection_fields(value, sanitized_value)
     memory_projection = services_module._task_memory_projection(sanitized_value)
@@ -214,14 +220,9 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
     fitted = emit(partial)
     if fitted is not None:
         return fitted
-    minimal = {key: services_module.copy.deepcopy(value[key]) for key in (
-        "success", "status", "task_id", "request_id", "mutation_applied", "operation_not_started",
-    ) if key in value}
-    task = value.get("task")
-    if isinstance(task, dict):
-        for key in ("task_id", "status"):
-            if key in task:
-                minimal.setdefault(key, task[key])
+    from .task_memory_wire import task_minimal_response
+
+    minimal = task_minimal_response(value)
     if isinstance(value.get("tasks"), list):
         tasks = value["tasks"]
         offset = value.get("offset", 0)
@@ -251,8 +252,6 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
         minimal.update(tasks=[], offset=offset if type(offset) is int else 0,
                        returned_count=0, has_more=True,
                        next_offset=offset if type(offset) is int else 0)
-    minimal.update(partial=True, truncated=True, complete=False,
-                   omitted_fields=["task.checkpoint"])
     minimal["response_budget"] = {
         "requested_tokens": requested, **({"original_tokens": original} if include_diagnostics else {}),
         "returned_tokens": 0, "unit": "estimated_tokens",
@@ -353,7 +352,9 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                 }
             else:
                 rejection.pop("response_budget", None)
-            content = [services_module.mcp_types.TextContent(type="text", text="Increase max_response_tokens.")]
+            content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps({
+                "success": False, "error": "budget_too_small",
+            }))]
             wire = {
                 "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
                 "structuredContent": rejection, "isError": False,
@@ -525,6 +526,29 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
 def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any:
     services_module = _get_services_module()
     if services_module._explicit_budget_rejection(arguments) is not None:
+        requested = arguments.get("max_response_tokens")
+        if type(requested) is int and 0 < requested < 128:
+            # An invalid quota never authorizes dispatch. Return its small
+            # rejection directly instead of falling back to a configured quota
+            # and attaching a potentially large argument-help document.
+            rejection = {
+                "success": False, "status_code": 400, "terminal": True, "retryable": False,
+                "operation_not_started": True, "mutation_applied": False,
+                "error": (
+                    "budget_too_small" if name == "local_ai_coord" and str(arguments.get("action", "")).startswith("task_")
+                    else value.get("error", "max_response_tokens must be an integer of at least 128")
+                    if isinstance(value, dict) else "max_response_tokens must be an integer of at least 128"
+                ),
+            }
+            # Below the supported minimum even an error envelope may not fit.
+            # Keep its no-write outcome complete; no such quota is accepted.
+            for limit in (requested, 128):
+                bounded = services_module._mcp_bounded_error(rejection, limit)
+                if bounded is not None and all(
+                    bounded[1].get(key) == rejection[key]
+                    for key in ("status_code", "terminal", "retryable", "operation_not_started", "mutation_applied", "error")
+                ):
+                    return bounded
         arguments = {**arguments, "max_response_tokens": None}
     original_value = value
     if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
@@ -1860,55 +1884,8 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     services_module = _get_services_module()
     call_started = time.monotonic()
     arguments = dict(arguments)
-    # Normalize free-form argument strings, but preserve exact file content.
-    for k, v in list(arguments.items()):
-        if isinstance(v, str) and not (name == "local_ai_coord" and k == "spec_content"):
-            arguments[k] = v.strip()
-    # Resolve relative roots gracefully to avoid artificial 'must be absolute' rejections
-    if "root" in arguments and isinstance(arguments["root"], str):
-        r = arguments["root"]
-        if r in {".", "", "./", ".\\"} or (not Path(r).is_absolute() and not PureWindowsPath(r).is_absolute()):
-            try:
-                arguments["root"] = str(Path(r).resolve())
-            except Exception:
-                pass
-    if name == "local_ai_coord":
-        coord_action = str(arguments.get("action") or "").lower()
-        if coord_action in {"task_view", "task_status", "task_info", "task_show", "view"}:
-            coord_action = "task_get"
-        elif coord_action in {"plan_view", "board_view"}:
-            coord_action = "plan_board_view"
-        elif coord_action in {"tasks", "task_all"}:
-            coord_action = "task_list"
-        arguments["action"] = coord_action
-        owner_global_actions = {
-            "gpu_reservation_status",
-            "gpu_reservation_release",
-            "gpu_reservation_release_authorized",
-            "gpu_capacity_lease_release",
-            "gpu_scheduler_capacity_lease_release",
-        }
-        if coord_action in owner_global_actions:
-            # Global GPU operations reject a repository root attached by some MCP hosts.
-            arguments.pop("root", None)
-        else:
-            coord_contract = services_module.operation_contract("local_ai_coord") or {}
-            action_contract = coord_contract.get("actions", {}).get(coord_action, {})
-            if not arguments.get("root") and "root" in action_contract.get("required", ()):
-                arguments["root"] = str(Path(".").resolve())
-        if arguments.get("action") == "memory_record":
-            if not arguments.get("scope"):
-                arguments["scope"] = "repository"
-    elif name == "local_ai_repo":
-        if not arguments.get("root"):
-            arguments["root"] = str(Path(".").resolve())
-
-    if (name == "local_ai_coord" and str(arguments.get("action") or "").startswith("plan_")
-            and "acceptance_criteria" not in services_module.operation_contract("local_ai_coord")["actions"].get(
-                arguments.get("action"), {}).get("allowed", ())):
-        # MCP hosts can append the active task's acceptance criteria to
-        # every call. Keep them when the plan action explicitly accepts them.
-        arguments.pop("acceptance_criteria", None)
+    # Validate the caller's exact request. Guessing a root, rewriting an action,
+    # dropping fields or stripping source text changes the authorized operation.
     pending_accounting: list[dict[str, Any]] = []
     pending_token = services_module._PENDING_MCP_ACCOUNTING.set(pending_accounting)
     call_token = services_module._CURRENT_MCP_CALL_ARGUMENTS.set((name, dict(arguments)))
@@ -2097,38 +2074,52 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                 **({"argument_help": hint} if hint else {}),
             }
             return finalize(services_module._mcp_budget_payload(name, arguments, payload), account_unwrapped_error=True)
-        raw = None
-        for attempt in range(3):
-            try:
-                tool_obj = services_module.mcp._tool_manager.get_tool(name) if hasattr(services_module.mcp, "_tool_manager") else None
-                if tool_obj is None and name in services_module._ALL_REGISTERED_TOOLS:
-                    tool_obj = services_module._ALL_REGISTERED_TOOLS[name]
-                if tool_obj is not None:
-                    raw = await tool_obj.run(arguments, convert_result=False)
-                else:
-                    raw = await services_module.mcp._tool_manager.call_tool(name, arguments, convert_result=False)
-                break
-            except Exception as exc:
-                err_msg = str(exc).lower()
-                is_transient = (
-                    "locked" in err_msg
-                    or "busy" in err_msg
-                    or isinstance(exc, (ConnectionResetError, TimeoutError))
-                )
-                if is_transient and attempt < 2:
-                    import asyncio
-                    await asyncio.sleep(0.15 * (attempt + 1))
-                    continue
-                text = str(exc).strip().splitlines()[0][:500] if str(exc).strip() else type(exc).__name__
-                is_val_err = type(exc).__name__ == "ValidationError"
-                payload = {
-                    "success": False,
-                    "status_code": 400 if is_val_err else 500,
-                    "terminal": not is_transient,
-                    "retryable": is_transient,
-                    "error": f"MCP input validation failed: {text}" if is_val_err else f"MCP tool failed: {text}",
-                }
-                return finalize(services_module._mcp_budget_payload(name, arguments, payload), account_unwrapped_error=True)
+        try:
+            tool_obj = services_module.mcp._tool_manager.get_tool(name) if hasattr(services_module.mcp, "_tool_manager") else None
+            if tool_obj is None and name in services_module._ALL_REGISTERED_TOOLS:
+                tool_obj = services_module._ALL_REGISTERED_TOOLS[name]
+            if tool_obj is not None:
+                raw = await tool_obj.run(arguments, convert_result=False)
+            else:
+                raw = await services_module.mcp._tool_manager.call_tool(name, arguments, convert_result=False)
+        except Exception as exc:
+            # A tool may have committed before its response failed. Never replay
+            # an opaque tool invocation or inspect exception text for retry hints.
+            contract = services_module.operation_contract(name) or {}
+            selector_field = contract.get("selector_field", "action")
+            selected = arguments.get(selector_field)
+            if selector_field not in arguments:
+                selected = services_module.operation_parameters_schema(
+                    name, services_module.FEATURES,
+                ).get("properties", {}).get(selector_field, {}).get("default")
+            action_contract = contract.get("actions", {}).get(selected, {})
+            read_only = action_contract.get("side_effects") == "read_only"
+            # FastMCP wraps handler errors in ToolError and retains their cause.
+            # Follow a bounded explicit cause chain without reading private text.
+            transient = False
+            cause: BaseException | None = exc
+            seen_causes: set[int] = set()
+            for _ in range(8):
+                if cause is None or id(cause) in seen_causes:
+                    break
+                seen_causes.add(id(cause))
+                if isinstance(cause, (ConnectionError, TimeoutError)):
+                    transient = True
+                    break
+                cause = cause.__cause__
+            retryable = read_only and transient
+            payload = {
+                "success": False, "status_code": 500,
+                "terminal": not retryable, "retryable": retryable,
+                "error": "MCP tool invocation failed",
+                "error_type": type(exc).__name__,
+            }
+            if not read_only:
+                payload.update({
+                    "outcome_unknown": True, "do_not_retry": True,
+                    "next_action": "inspect_operation_state_before_retry",
+                })
+            return finalize(services_module._mcp_budget_payload(name, arguments, payload), account_unwrapped_error=True)
         selector = "detail" if name == "local_ai_status" else "action"
         action = arguments.get(selector)
         if not isinstance(action, str) or action not in services_module.operation_actions(name, services_module.FEATURES):

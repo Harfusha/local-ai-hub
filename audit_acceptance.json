@@ -1,12 +1,12 @@
 {
   "schema_version": "2.0",
   "audit_name": "Local AI Hub 8.1.0 Critical Audit and Completion (LAH-001–LAH-048, A01–A21, NEW-001–NEW-003, HUB-076–HUB-112)",
-  "generated_at": "2026-11-25T18:33:24Z",
-  "git_head_sha": "0fbed00309d15aab2152c5799052dc035866dc5b",
+  "generated_at": "2026-12-01T06:35:35Z",
+  "git_head_sha": "3bb1321a233eb64b0c79d550a0ffce953edfce73",
   "environment": {
-    "platform": "win32",
-    "os": "Windows-11-10.0.26300-SP0",
-    "python_version": "3.13.2",
+    "platform": "linux",
+    "os": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "python_version": "3.12.14",
     "hardware_profile": null,
     "gpu_target": null
   },
@@ -977,7 +977,7 @@
       "verification_command": "python -m mypy --python-version 3.11; python -m mypy --python-version 3.13",
       "files": [
         "src/local_ai_hub/agent_identity.py",
-        "src/local_ai_hub/dashboard_contracts.py",
+        "src/local_ai_hub/operator_settings_contracts.py",
         "docs/TYPE_SAFETY_ROLLOUT.md",
         ".github/workflows/ci.yml"
       ],

@@ -27,6 +27,8 @@ from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskPage
 from local_ai_hub.client import HubClient
 from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from local_ai_hub.scheduler import AffinityScheduler
+from tests.agent_fixture_support import bootstrap_project, task_contract
+from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 def _urlopen_with_error_body(request):
@@ -38,6 +40,7 @@ def _urlopen_with_error_body(request):
 
 @pytest.fixture
 def running_http_hub(tmp_path):
+    bootstrap_project(tmp_path)
     config_path = tmp_path / "config.toml"
     state_dir = tmp_path / "state"
     config_path.write_text(
@@ -1639,19 +1642,7 @@ def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(runnin
     task_id = "task-gci-live-receipt"
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    app.agent_tasks.create(
-        GoalContract(goal="change tracked source", acceptance_criteria=("pytest",)),
-        ScopeContext(repository_id=str(repo_root), task_id=task_id, session_id=f"session:{task_id}"),
-        task_id=task_id,
-        repo_root=str(repo_root),
-    )
-    task = app.agent_tasks.get(task_id)
-    assert task is not None
-    app.agent_tasks.checkpoint(
-        task_id,
-        TaskCheckpoint(affected_paths=("src/a.py",), state_data=task.checkpoint.state_data),
-        actor=task.owner,
-    )
+    project_id = bootstrap_project(repo_root)
 
     def git(*args):
         subprocess.run(
@@ -1672,6 +1663,21 @@ def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(runnin
     git("add", "test_gci_http_smoke.py")
     git("commit", "-qm", "seed")
     source.write_text("after = True\n", encoding="utf-8")
+
+    app.agent_tasks.create(
+        task_contract("change tracked source", acceptance_criteria=("pytest",)),
+        ScopeContext(repository_id=project_id, task_id=task_id, session_id=f"session:{task_id}"),
+        task_id=task_id,
+        repo_root=str(repo_root),
+    )
+    task = app.agent_tasks.get(task_id)
+    assert task is not None
+    app.agent_tasks.checkpoint(
+        task_id,
+        TaskCheckpoint(affected_paths=("src/a.py",), state_data=task.checkpoint.state_data),
+        actor=task.owner,
+    )
+
 
     app.config.setdefault("commands", {})["enabled"] = True
     command = subprocess.list2cmdline([
@@ -1763,7 +1769,7 @@ def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(runnin
         mcp_candidates = [
             candidate
             for group in response.structuredContent["clusters"]
-            for candidate in group["task_candidates"]
+            for candidate in group.get("task_candidates", [])
             if candidate["task_id"] == task_id
         ]
         assert len(mcp_candidates) == 1
@@ -1812,6 +1818,7 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
 
     runtime = SimpleNamespace(
         loaded_models=lambda: [], prepare_model=lambda _model, **kwargs: [], request=fake_generation,
+        resource_status=fresh_gpu_resource,
     )
     monkeypatch.setattr(app.services, "runtime", runtime)
 

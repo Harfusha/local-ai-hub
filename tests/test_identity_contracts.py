@@ -442,11 +442,11 @@ def test_repository_memory_foreign_id_requires_matching_repository(tmp_path):
 
 def test_global_memory_store_requires_approval_marker_and_then_is_shared(tmp_path):
     store = MemoryStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
-    repository_record = store.record(
+    session_record = store.record(
         MemoryRecord.create(
             kind=MemoryKind.CONVENTION,
-            scope=AgentScope.REPOSITORY,
-            scope_id="repo-a",
+            scope=AgentScope.SESSION,
+            scope_id="session-a",
             key="shared-convention",
             value="format with tool X",
             status=MemoryStatus.CONFIRMED,
@@ -454,19 +454,20 @@ def test_global_memory_store_requires_approval_marker_and_then_is_shared(tmp_pat
             provenance={"root": str(tmp_path / "repo-a"), "repository_id": "repo-a"},
         ),
         actor="user",
-        idempotency_key="repository-convention",
+        idempotency_key="session-convention",
     )
 
     with pytest.raises(PermissionError):
-        store.promote(repository_record.record_id, AgentScope.GLOBAL, approver="agent")
+        store.promote(session_record.record_id, AgentScope.GLOBAL, approver="agent")
 
     # This direct store test checks its approval marker only; it cannot authenticate a human actor.
     shared = store.promote(
-        repository_record.record_id,
+        session_record.record_id,
         AgentScope.GLOBAL,
         approver="user",
         root=str(tmp_path / "repo-a"),
         repository_id="repo-a",
+        session_id="session-a",
     )
     records = store.find_for_context(root=str(tmp_path / "repo-b"))
     assert any(record.record_id == shared.record_id for record in records)

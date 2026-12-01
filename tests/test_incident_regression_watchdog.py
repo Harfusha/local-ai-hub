@@ -119,9 +119,12 @@ def test_regression_lookup_requires_root_and_excludes_foreign_or_unverified_inci
 def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
     from types import SimpleNamespace
     from local_ai_hub.services import LocalAIServices
+    from tests.agent_fixture_support import bootstrap_project
 
     root_a, root_b = str((tmp_path / "a").resolve()), str((tmp_path / "b").resolve())
-    store = IncidentStore(AgentStateStore(tmp_path / "review-scope.sqlite3"))
+    bootstrap_project(root_a)
+    bootstrap_project(root_b)
+    store = IncidentStore(AgentStateStore(tmp_path / "state" / "agent_state.sqlite"))
     local = store.capture(ToolOutcome(
         tool_name="command", error="local failure", exit_code=1,
         affected_paths=("src/common.py",), repository_root=root_a,
@@ -131,8 +134,8 @@ def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
         affected_paths=("src/common.py",), repository_root=root_b,
     ))
     assert local and foreign
-    store.resolve(local.incident_id, verified_fix="local repair")
-    store.resolve(foreign.incident_id, verified_fix="foreign private repair")
+    store.resolve(local.incident_id, verified_fix="local repair", root=root_a)
+    store.resolve(foreign.incident_id, verified_fix="foreign private repair", root=root_b)
     service = SimpleNamespace(
         config={}, incident_store=store,
         repo_diff=lambda *_args, **_kwargs: {"success": True, "diff": "+change", "changed_files": ["src/common.py"]},

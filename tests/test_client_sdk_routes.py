@@ -5,6 +5,32 @@ from pathlib import Path
 
 import pytest
 
+from tests.agent_fixture_support import bootstrap_project
+
+
+@pytest.mark.parametrize("content", [False, 0, "", [], {}, None])
+def test_sdk_blackboard_preserves_json_values_and_task_identity(live_client, tmp_path, content):
+    from local_ai_hub.agent_identity import ScopeContext
+    from tests.agent_fixture_support import task_contract
+
+    app, client = live_client
+    root = tmp_path / "board-project"
+    project_id = bootstrap_project(root)
+    task = app.agent_tasks.create(
+        task_contract("retain the complete board payload"),
+        ScopeContext(repository_id=project_id), task_id="board-task", repo_root=str(root),
+    )
+    identity = {"root": str(root), "task_id": task.task_id, "section": "result"}
+
+    saved = client.coord("blackboard_update", **identity, content=content)
+    assert saved["success"] is True, saved
+    fetched = client.coord("blackboard_get", **identity)
+    assert fetched["success"] is True, fetched
+    assert fetched["board_id"] == task.task_id
+    assert fetched["section"]["content"] == content
+    assert type(fetched["section"]["content"]) is type(content)
+    assert app.agent_blackboard.get("default")["sections"] == {}
+
 
 @pytest.fixture
 def http_post_paths(monkeypatch):
@@ -40,6 +66,8 @@ def live_client(tmp_path, monkeypatch, request):
         f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'
         '[agent_state]\nenabled = true\n'
+        '[code_intelligence]\nenabled = false\nserena_enabled = false\n'
+        '[setup]\ninstall_optional_tools = false\n'
         f'[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'
         f'[hardware]\nprofile = "{hardware_profile}"\n'
         '[features]\nlocal_semantic_analysis = true\n'
@@ -371,6 +399,8 @@ def root_scoped_live_client(tmp_path, monkeypatch):
         f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'
         '[agent_state]\nenabled = true\n'
+        '[code_intelligence]\nenabled = false\nserena_enabled = false\n'
+        '[setup]\ninstall_optional_tools = false\n'
         '[security]\n'
         f'allowed_roots = ["{workspace.as_posix()}"]\n',
         encoding="utf-8",
@@ -393,6 +423,7 @@ def root_scoped_live_client(tmp_path, monkeypatch):
 
 def test_verification_sdk_methods_forward_root_through_allowed_http_route(root_scoped_live_client, tmp_path):
     _app, client, workspace = root_scoped_live_client
+    bootstrap_project(workspace)
     root = str(workspace)
     created = client.create_task(
         {
@@ -648,10 +679,22 @@ def test_context_pack_rejects_invalid_mode_before_http(live_client, tmp_path, ht
 
 
 def test_sdk_resume_and_verification_use_real_agent_state_handlers(live_client, http_post_paths, tmp_path):
+    import hashlib
+
     from local_ai_hub.agent_tasks import TaskCheckpoint, TaskStatus
 
     app, client = live_client
+    bootstrap_project(tmp_path)
     root = str(tmp_path)
+    source = tmp_path / "src" / "example.py"
+    source.parent.mkdir()
+    source.write_text("value = 1\n", encoding="utf-8")
+    checkpoint_evidence_id = app.evidence.put(root, {
+        "path": "src/example.py", "text": "value = 1\n",
+        "file_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "start_line": 1, "end_line": 1,
+    })
+    assert checkpoint_evidence_id and app.evidence.validate_current(checkpoint_evidence_id)
     created = client.create_task(
         {
             "goal": "SDK route flow",
@@ -675,7 +718,7 @@ def test_sdk_resume_and_verification_use_real_agent_state_handlers(live_client, 
         phase="implementation",
         next_action="review changed paths",
         affected_paths=("src/example.py",),
-        evidence_ids=("E-sdk-checkpoint",),
+        evidence_ids=(checkpoint_evidence_id,),
         state_data={"marker": "checkpoint-preserved"},
     )
     app.agent_tasks.checkpoint(

@@ -24,7 +24,21 @@ from .json_utils import dumps as json_dumps
 
 AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
 _MAX_PROJECT_RECORD_FILES = 10000
-_PROJECTION_GENERATION_VERSION = 4
+_PROJECTION_GENERATION_VERSION = 5
+
+
+def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str, Any]) -> bool:
+    """Compare the fields Git owns without treating local evidence as portable."""
+    if any(existing.get(field, "") != canonical.get(field, "") for field in ("phase", "next_action")):
+        return False
+    if existing.get("blockers", []) != canonical.get("blockers", []):
+        return False
+    paths = existing.get("affected_paths", [])
+    return (
+        isinstance(paths, list)
+        and all(isinstance(path, str) for path in paths)
+        and sorted(set(paths)) == canonical.get("affected_paths", [])
+    )
 
 
 def _read_projection_records(store: RepoKnowledgeStore, project_id: str) -> dict[str, list[dict[str, Any]]]:
@@ -169,6 +183,9 @@ def rebuild_agent_state_projection(
             task_id = payload.get("task_id")
             if not task_id:
                 continue
+            from .agent_task_rollback import assert_no_pending_rollback
+
+            assert_no_pending_rollback(task_id, str(root))
             contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
             checkpoint_data = dict(payload.get("checkpoint", {}))
             checkpoint_data["state_data"] = {
@@ -254,6 +271,30 @@ def rebuild_agent_state_projection(
                     if isinstance(local_state_data, dict):
                         refreshed_state_data = dict(local_state_data)
                         current_scope = checkpoint_data["state_data"]["_agent_task_scope"]
+                        # Source IDs belong to this physical checkout's evidence
+                        # store. Retain them across a projection refresh of the
+                        # same task meaning, never import them into another
+                        # checkout or attach them to a changed Git checkpoint.
+                        # A retained reference can be stale: proof consumers must
+                        # still validate its current source hash independently.
+                        local_evidence = existing_checkpoint.get("evidence_ids")
+                        if (
+                            existing_root == str(root)
+                            and type(existing_scope.get("version")) is int
+                            and existing_scope["version"] == 4
+                            and existing_scope.get("worktree_id") == worktree_id
+                            and isinstance(existing_scope.get("snapshot_id"), str)
+                            and existing_scope["snapshot_id"]
+                            and _same_portable_task_checkpoint(existing_checkpoint, checkpoint_data)
+                            and isinstance(local_evidence, list)
+                            and all(isinstance(item, str) for item in local_evidence)
+                        ):
+                            try:
+                                same_contract = json.loads(existing[2] or "{}") == json.loads(contract_json)
+                            except (TypeError, ValueError):
+                                same_contract = False
+                            if same_contract:
+                                checkpoint_data["evidence_ids"] = list(local_evidence)
                         if (
                             existing_root == str(root)
                             and status in {"active", "waiting", "verifying"}

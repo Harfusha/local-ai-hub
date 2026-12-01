@@ -488,7 +488,7 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         revision = original["result"]["file_revision"]
         added = call("plan_task_create", root=str(roots[0]), id="plan_desktop",
                      task_id="task_desktop", revision=revision, title="Task",
-                     description="preserve this description", criteria="first\nsecond",
+                     description="preserve this description", criteria="source_review: first\ntest: second",
                      confirmed=True)
         assert added["ok"], added
         current = call("plan_detail", root=str(roots[0]), id="plan_desktop")
@@ -511,6 +511,8 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         task = own["result"]["plan"]["tasks"]["task_desktop"]
         assert task["title"] == "Task" and task["description"] == "preserve this description"
         assert task["acceptance_criteria"] == ["first", "second"]
+        assert task["verified_execution"]["units"]["first"]["evidence_type"] == "source_review"
+        assert task["verified_execution"]["units"]["second"]["evidence_type"] == "test"
         assert task["next_action"] == "verify"
         assert foreign["result"]["plan"]["description"] == "scope-1"
         assert foreign["result"]["plan"]["tasks"] == {}
@@ -534,6 +536,7 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         execution = call("task_create", root=str(roots[0]), goal="Execute reviewed plan card",
                          criteria="source_review: first\ntest: second", session_id="desktop-binding-session", confirmed=True)
         assert execution["ok"], execution
+        assert execution["result"]["task"]["contract"]["slo_profile"]["verified_execution"] == task["verified_execution"]
         execution_id = execution["result"]["task"]["task_id"]
         assert execution["result"]["task"]["context"]["session_id"] == "desktop-binding-session"
         bind_args = dict(root=str(roots[0]), id="plan_desktop", task_id="task_desktop",
