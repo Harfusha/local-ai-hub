@@ -266,6 +266,7 @@ from . import service_generation as _service_generation
 from .service_generation import ServiceGenerationMixin
 from . import service_delegation as _service_delegation
 from .service_delegation import ServiceDelegationMixin
+from .service_bounded_assist import ServiceBoundedAssistMixin
 from . import service_repository as _service_repository
 from .service_repository import ServiceRepositoryMixin
 from . import service_coordination as _service_coordination
@@ -277,7 +278,7 @@ from .service_review import ServiceReviewMixin
 from . import service_commands as _service_commands
 from .service_commands import ServiceCommandMixin
 
-class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
+class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
     commands: Any = None
     task_store: Any = None
     verification_store: Any = None

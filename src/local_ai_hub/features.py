@@ -140,6 +140,20 @@ class FeatureSet:
                 return default
             return val
 
+        # A local model name or profile gate cannot qualify narrow semantics.
+        # This projection is resolved from verified task and host evidence, and
+        # is rechecked by the service at request time.
+        manifest = clean_cfg.get("_assist_manifest", {})
+        self.assist_manifest: dict[str, Any] = dict(manifest) if isinstance(manifest, dict) else {}
+        manifest_tasks = self.assist_manifest.get("tasks", {})
+        manifest_tasks = manifest_tasks if isinstance(manifest_tasks, dict) else {}
+        self.assist_kinds: tuple[str, ...] = tuple(
+            kind for kind in ("classify", "extract", "summarize")
+            if isinstance(manifest_tasks.get(kind), dict)
+            and manifest_tasks[kind].get("state") == "green"
+            and bool(manifest_tasks[kind].get("routes"))
+        )
+
         # Model names — used in descriptions and routing
         self.fast_model: str = _model_str(mdl.get("fast_code"), "qwen2.5-coder:3b")
         self.smart_model: str = _model_str(mdl.get("heavy_code"), "qwen2.5-coder:3b")
@@ -206,6 +220,15 @@ class FeatureSet:
                 "authority": definition.get("authority", "advisory"),
                 "quality_gate": definition.get("quality_gate", "task_specific_review"),
             }
+        result["bounded_assistance"] = {
+            "available": bool(self.tasks and self.assist_kinds),
+            "state": "qualified" if self.tasks and self.assist_kinds else "unqualified",
+            "minimum_profile": "cpu",
+            "provider_readiness": "measured" if self.assist_kinds else "not_checked",
+            "eligible_kinds": list(self.assist_kinds),
+            "reason": None if self.assist_kinds else "no_qualified_installed_route",
+            "authority": "advisory",
+        }
         # High tier permits discovery of bounded work only. The existing work
         # executor still enforces explicit permissions and task-quality gates.
         if result["bounded_local_work"]["available"]:

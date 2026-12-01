@@ -195,6 +195,12 @@ CAPABILITY_REGISTRY = {
         "quality_gate": "task_specific_review", "feature_gate": "local_semantic_analysis",
         "unavailable_reason": "requires_balanced_profile",
     },
+    "task.bounded_assistance": {
+        "operations": (("local_ai_task", "assist"),), "minimum_profile": "cpu",
+        "backend": "local_model", "authority": "advisory",
+        "quality_gate": "exact_model_task_receipt_and_host_measurement",
+        "unavailable_reason": "no_qualified_bounded_assistance_route",
+    },
     "task.vision": {
         "operations": (("local_ai_task", "vision"),), "minimum_profile": "cpu",
         "backend": "vision_model", "authority": "advisory", "quality_gate": "vision_role_evaluation",
@@ -236,7 +242,7 @@ _CAPABILITY_BY_OPERATION = {
     for operation in definition["operations"]
 }
 _TASK_LOW_TIER_ACTIONS = frozenset({
-    "compress", "route", "benchmark", "hardware_benchmark", "evaluation_record",
+    "assist", "compress", "route", "benchmark", "hardware_benchmark", "evaluation_record",
     "evaluation_report", "status", "wait", "result", "cancel", "transcribe",
     "browser", "candidate_create", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
 })
@@ -298,7 +304,7 @@ _REPO_ACTIONS = (
     "patch", "call_graph", "revert", "find_files", "git_log", "file_info", "source",
 )
 _TASK_ACTIONS = (
-    "delegate", "explore", "reason", "continue", "review", "second_opinion", "compress", "route", "batch",
+    "delegate", "explore", "reason", "continue", "review", "second_opinion", "assist", "compress", "route", "batch",
     "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "submit", "status", "wait",
     "result", "cancel", "candidate_create", "candidate_promote", "speculative_draft", "vision", "transcribe", "browser",
     "eval_suite", "prompt_eval", "eval_drift", "complete_code", "scaffold", "automation",
@@ -437,7 +443,7 @@ _ACTION_SCOPED_FIELDS = {
         "request_id": frozenset({"submit"}),
         "problem": frozenset({"reason"}),
         "question": frozenset({"second_opinion"}),
-        "text": frozenset({"compress"}),
+        "text": frozenset({"compress", "assist"}),
         "code": frozenset({"review", "code_review"}),
         **{
             name: frozenset({"delegate", "explore", "reason", "review", "second_opinion", "compress"})
@@ -820,6 +826,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         feature_requirements=("has_any_model",), action_requirements={"vision": ("vision",)},
         read_only=("status", "wait", "result", "evaluation_report"),
         required={
+            "assist": ("task_kind", "purpose", "text"),
             "review": ("code",),
             "submit": ("task",),
             "automation": ("root", "task_id", "automation"),
@@ -827,6 +834,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "candidate_promote": ("candidate", "approver"),
         },
         non_empty={
+            "assist": ("task_kind", "purpose", "text"),
             "review": ("code",),
             "submit": ("task",),
             "automation": ("root", "task_id"),
@@ -839,6 +847,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "automation": "browser_desktop_mutation",
         },
         allowed={
+            "assist": ("task_kind", "purpose", "text", "labels", "fields", "language", "max_tokens", "model"),
             "benchmark": (),
             "submit": (
                 "job_action", "task", "context", "candidate", "complexity", "max_tokens",
@@ -866,6 +875,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         properties={
             "automation": AUTOMATION_REQUEST_SCHEMA,
             "action": {"type": "string"},
+            "task_kind": {"type": "string", "enum": ["classify", "extract", "summarize"]},
+            "purpose": {"type": "string", "minLength": 2, "maxLength": 64},
+            "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+            "fields": {"type": "object", "maxProperties": 8, "additionalProperties": {"type": "string", "enum": ["string", "integer", "number", "boolean"]}},
             "url": {"type": "string", "maxLength": 4096, "description": "Loopback HTTP(S) URL for bounded DOM and screenshot capture in the shared daemon."},
             "delivery": {"type": "string", "enum": ["sync", "async", "auto"], "default": "sync"},
             "phase": {"type": "string", "default": ""},
@@ -1518,6 +1531,11 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             if not (gate := capability_feature_gate(tool, action))
             or bool(getattr(features, gate_attributes.get(gate, gate), False))
         )
+        if tool == "local_ai_task":
+            actions = tuple(
+                action for action in actions
+                if action != "assist" or bool(getattr(features, "assist_kinds", ()))
+            )
     return actions
 
 
@@ -1734,6 +1752,10 @@ def operation_tool_input_schema(
             then["required"] = list(dict.fromkeys((selector, *required)))
         if tool == "local_ai_task" and action == "review":
             then.setdefault("properties", {}).setdefault("code", {})["minLength"] = 1
+        if tool == "local_ai_task" and action == "assist" and features is not None:
+            then.setdefault("properties", {}).setdefault("task_kind", {})["enum"] = list(
+                getattr(features, "assist_kinds", ())
+            )
         if tool == "local_ai_work" and action == "submit":
             then.setdefault("required", []).append("mode")
             then.setdefault("properties", {})["mode"] = {"type": "string", "enum": ["bounded"]}
