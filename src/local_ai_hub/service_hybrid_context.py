@@ -905,16 +905,6 @@ def _hybrid_context(
     if isinstance(result, dict): result.setdefault("context_source", "adaptive-hybrid" if quality_first else "hybrid")
     return result
 
-@staticmethod
-def _rrf_fuse(lexical_ranked: list[str], vector_ranked: list[str], k: int = 60) -> list[tuple[str, float]]:
-    """Reciprocal Rank Fusion: RRF(d) = sum(1 / (k + rank_i(d)))."""
-    scores: dict[str, float] = {}
-    for rank, item in enumerate(lexical_ranked):
-        scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank + 1)
-    for rank, item in enumerate(vector_ranked):
-        scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank + 1)
-    return sorted(scores.items(), key=lambda x: x[1], reverse=True)
-
 def _external_context_candidates(
     self, root: str, query: str, *, timeout_budget: float | None = None
 ) -> tuple[dict[str, list[str]], list[str], dict[str, str]]:

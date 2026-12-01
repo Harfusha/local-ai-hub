@@ -769,12 +769,15 @@ impl Desktop {
                         open_trace = Some(id.to_owned());
                     }
                 }
-                if self.current() == "Recovery journal" {
+                if matches!(
+                    self.current(),
+                    "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
+                ) {
                     if let Some(request_id) = records::recovery_request_id(record) {
                         if ui
                             .add_enabled(
                                 can_navigate,
-                                egui::Button::new("Find trace events for this request"),
+                                egui::Button::new("Search trace events for this request"),
                             )
                             .clicked()
                         {

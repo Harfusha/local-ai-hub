@@ -64,67 +64,6 @@ def _snapshot_atoms_by_path(result: dict[str, Any]) -> dict[str, tuple[str, ...]
     return {path: tuple(ids) for path, ids in found.items()}
 
 
-def _merge_snapshot_page(target: dict[str, Any], page: dict[str, Any], paths: list[str]) -> None:
-    old = {cluster["files"][0]: cluster for cluster in target.get("clusters", []) if cluster.get("files")}
-    current = {cluster["files"][0]: cluster for cluster in page.get("clusters", []) if cluster.get("files")}
-    for path in paths:
-        if path in current and path in old:
-            cluster_id = old[path].get("cluster_id")
-            old[path].clear()
-            old[path].update(current[path])
-            old[path]["cluster_id"] = cluster_id
-    target["clusters"] = sorted(old.values(), key=lambda item: item.get("files", [""])[0])
-    replaced = set(paths)
-    unavailable = [
-        item for item in target.get("unavailable_patch_scopes", [])
-        if item.get("path") not in replaced
-    ]
-    unavailable.extend(page.get("unavailable_patch_scopes", []))
-    target["unavailable_patch_scopes"] = unavailable
-    target["total_files"] = len(target["clusters"])
-    target["cluster_count"] = len(target["clusters"])
-    target["summary"] = f"{target['total_files']} changed file(s), {target['cluster_count']} proposed component group(s)"
-
-
-def _snapshot_dependency_group(cluster: dict[str, Any]) -> dict[str, Any]:
-    semantic_fields = (
-        "status", "method", "symbols", "imports_after", "imports_before", "imports_truncated",
-        "imports_before_truncated", "declarations_after", "declarations_before",
-        "declarations_truncated", "declarations_before_truncated",
-    )
-    changes = []
-    for change in cluster.get("changes", []):
-        atoms = []
-        for atom in change.get("atoms", []):
-            semantic = atom.get("semantic", {})
-            atoms.append({
-                "scope": atom.get("scope"), "atom_id": atom.get("atom_id"),
-                "semantic": {key: semantic[key] for key in semantic_fields if key in semantic},
-                "hunks": [{key: hunk[key] for key in ("old_start", "old_count", "new_start", "new_count")}
-                          for hunk in atom.get("hunks", [])],
-            })
-        changes.append({"path": change.get("path"), "status": change.get("status"), "atoms": atoms})
-    return {
-        "group_key": cluster["group_key"], "files": list(cluster["files"]),
-        "changes": changes, "risks": list(cluster.get("risks", [])),
-    }
-
-
-def _apply_snapshot_dependency_group(cluster: dict[str, Any], graph_group: dict[str, Any]) -> None:
-    for key in ("dependency_component_keys", "dependency_group_candidates", "dependency_evidence",
-                "dependency_evidence_omitted"):
-        if key in graph_group:
-            cluster[key] = graph_group[key]
-    cluster["risks"] = graph_group["risks"]
-    for change, graph_change in zip(cluster.get("changes", []), graph_group["changes"], strict=True):
-        for atom, graph_atom in zip(change.get("atoms", []), graph_change["atoms"], strict=True):
-            if (atom.get("scope"), atom.get("atom_id")) != (graph_atom.get("scope"), graph_atom.get("atom_id")):
-                raise RuntimeError("Git snapshot dependency projection no longer matches its stored atom")
-            for hunk, graph_hunk in zip(atom.get("hunks", []), graph_atom["hunks"], strict=True):
-                hunk.update({key: graph_hunk[key] for key in
-                             ("symbol_candidates", "symbol_candidates_omitted", "association") if key in graph_hunk})
-
-
 def _finalize_snapshot_result(
     result: dict[str, Any], *, projection_state: dict[str, Any],
 ) -> dict[str, Any]:

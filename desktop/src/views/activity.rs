@@ -4,108 +4,100 @@ use std::collections::BTreeSet;
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Activity" {
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("Home activity");
-                theme::badge(
-                    ui,
-                    if self.activity_follow {
-                        "Following"
-                    } else {
-                        "Paused"
-                    },
-                    if self.activity_follow {
-                        theme::status_color(ui, Some(true))
-                    } else {
-                        theme::muted(ui)
-                    },
-                );
-                ui.small(format!(
-                    "{} events retained in this window",
-                    self.activity_events.len()
-                ));
-            });
-            ui.small(
-                "Follow recent Hub activity. Live updates pause when this window loses focus.",
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Resume after sequence");
-                if ui
-                    .add(egui::DragValue::new(&mut self.activity_after).range(0..=i64::MAX))
-                    .changed()
-                {
-                    self.activity_follow = false;
-                    self.activity_events.clear();
-                    self.activity_gap = None;
-                    self.activity_reset_from = None;
-                    self.snapshot = None;
-                    self.snapshot_view.clear();
-                    self.rows.clear();
-                    self.visible.clear();
-                }
-                if ui.button("Refresh status / replay events").clicked() {
-                    self.activity_follow = false;
-                    self.refresh(ctx);
-                }
-                if ui
-                    .checkbox(
-                        &mut self.activity_follow,
-                        "Follow status and events while focused",
-                    )
-                    .changed()
-                    && self.activity_follow
-                {
-                    self.refresh(ctx);
-                }
-            });
-            if let Some(snapshot) = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Activity")
-            {
-                if snapshot["success"] == false {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        snapshot["error"]
-                            .as_str()
-                            .unwrap_or("Activity status could not be loaded"),
-                    );
-                } else if snapshot.get("watch_status").is_some() {
-                    summary::render_realtime_watch_status(ui, &snapshot["watch_status"]);
-                } else {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "Activity response did not include watch status.",
-                    );
-                }
+            let follow_label = if self.activity_follow {
+                "Following"
             } else {
-                theme::empty_state(
-                    ui,
-                    "Status has not been loaded for this view yet.",
-                    "Refresh to load Hub status and recent events.",
+                "Paused"
+            };
+            egui::CollapsingHeader::new(format!(
+                "Home activity · {follow_label} · {} events retained",
+                self.activity_events.len()
+            ))
+            .id_salt("activity_stream_controls")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.small(
+                    "Live updates pause when this window loses focus.",
                 );
-            }
-            if let Some(previous) = self.activity_reset_from {
-                ui.colored_label(ui.visuals().warn_fg_color,
-                    format!("Hub event sequence reset after {previous}; intervening process history is unavailable."));
-            }
-            if let Some((first, last)) = self.activity_gap {
-                ui.colored_label(ui.visuals().warn_fg_color,
-                    format!("Activity feed gap: sequences {first}–{last} were skipped or are unavailable through this bounded feed."));
-            }
-            if let Some(snapshot) = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Activity")
-            {
-                ui.small(format!(
-                    "Retained sequence {}–{} · current cursor {} · local buffer limit {}",
-                    snapshot["oldest"],
-                    snapshot["cursor"],
-                    self.activity_after,
-                    snapshot["desktop_event_buffer_limit"]
-                ));
-            }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Resume after sequence");
+                    if ui
+                        .add(egui::DragValue::new(&mut self.activity_after).range(0..=i64::MAX))
+                        .changed()
+                    {
+                        self.activity_follow = false;
+                        self.activity_events.clear();
+                        self.activity_gap = None;
+                        self.activity_reset_from = None;
+                        self.snapshot = None;
+                        self.snapshot_view.clear();
+                        self.rows.clear();
+                        self.visible.clear();
+                    }
+                    if ui.button("Refresh status / replay events").clicked() {
+                        self.activity_follow = false;
+                        self.refresh(ctx);
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.activity_follow,
+                            "Follow status and events while focused",
+                        )
+                        .changed()
+                        && self.activity_follow
+                    {
+                        self.refresh(ctx);
+                    }
+                });
+                if let Some(snapshot) = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Activity")
+                {
+                    if snapshot["success"] == false {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            snapshot["error"]
+                                .as_str()
+                                .unwrap_or("Activity status could not be loaded"),
+                        );
+                    } else if snapshot.get("watch_status").is_some() {
+                        summary::render_realtime_watch_status(ui, &snapshot["watch_status"]);
+                    } else {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Activity response did not include watch status.",
+                        );
+                    }
+                } else {
+                    theme::empty_state(
+                        ui,
+                        "Status has not been loaded for this view yet.",
+                        "Refresh to load Hub status and recent events.",
+                    );
+                }
+                if let Some(previous) = self.activity_reset_from {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        format!("Hub event sequence reset after {previous}; intervening process history is unavailable."));
+                }
+                if let Some((first, last)) = self.activity_gap {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        format!("Activity feed gap: sequences {first}–{last} were skipped or are unavailable through this bounded feed."));
+                }
+                if let Some(snapshot) = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Activity")
+                {
+                    ui.small(format!(
+                        "Retained sequence {}–{} · current cursor {} · local buffer limit {}",
+                        snapshot["oldest"],
+                        snapshot["cursor"],
+                        self.activity_after,
+                        snapshot["desktop_event_buffer_limit"]
+                    ));
+                }
+            });
             return;
         }
         if self.current() == "Agent event stream" {

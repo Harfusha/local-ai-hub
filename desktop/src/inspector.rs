@@ -337,6 +337,10 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
         None => None,
     };
     let mut facts = Vec::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs_f64());
     for (label, paths) in [
         ("Project", &["/project", "/project_name"][..]),
         (
@@ -401,7 +405,21 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
         ("Capacity", &["/capacity"]),
         ("Waiting", &["/queue_length"]),
     ] {
-        if let Some(value) = first(&safe, paths) {
+        if let Some((path, value)) = paths.iter().find_map(|path| {
+            safe.pointer(path)
+                .filter(|value| !value.is_null())
+                .map(|value| (*path, value))
+        }) {
+            if label == "HTTP status" && value.as_u64() == Some(0) {
+                continue;
+            }
+            let value = match label {
+                "Created" | "Updated" | "Expires" => {
+                    crate::records::relative_time(path.trim_start_matches('/'), value, now)
+                        .unwrap_or_else(|| crate::records::display(value))
+                }
+                _ => first(&safe, paths).unwrap_or_else(|| crate::records::display(value)),
+            };
             facts.push((label, value));
         }
     }
@@ -789,6 +807,9 @@ mod tests {
             "Activity",
             &json!({
                 "action":"local_ai_task",
+                "status_code":0,
+                "created_at":std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()-30.0,
                 "input":{"prompt":"summarize this", "api_key":"secret"},
                 "output":{"text":"summary"}
             }),
@@ -803,6 +824,14 @@ mod tests {
         assert!(section("Task input").items[0].contains("summarize this"));
         assert!(!section("Task input").items[0].contains("secret"));
         assert!(section("Task output").items[0].contains("summary"));
+        assert!(!detail
+            .facts
+            .iter()
+            .any(|(label, _)| *label == "HTTP status"));
+        assert!(detail
+            .facts
+            .iter()
+            .any(|(label, value)| { *label == "Created" && value.ends_with("sec ago") }));
         assert!(detail
             .sections
             .iter()

@@ -601,11 +601,6 @@ class ServiceContextMixin:
         from .service_hybrid_context import recommend_direct_rag_strategy as _impl_recommend_rag
         return _impl_recommend_rag(self, root, query, workspace=workspace)
 
-    @staticmethod
-    def _rrf_fuse(*args: Any, **kwargs: Any) -> Any:
-        from .service_hybrid_context import _rrf_fuse as _impl_rrf_fuse
-        return _impl_rrf_fuse(*args, **kwargs)
-
     def _external_context_candidates(self, *args: Any, **kwargs: Any) -> Any:
         from .service_hybrid_context import _external_context_candidates as _impl_ext_cand
         return _impl_ext_cand(self, *args, **kwargs)

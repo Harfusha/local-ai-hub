@@ -13,7 +13,6 @@ import weakref
 _CUDA_MODEL_LOCK = threading.RLock()
 _CUDA_MODELS: weakref.WeakSet[Any] = weakref.WeakSet()
 _CUDA_PROCESS_MODELS: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
-_MAX_LOCK_TIMEOUT_SECONDS = 86_400.0
 _METRICS_LOCK = threading.Lock()
 _METRICS: dict[str, Any] = {"lock_wait_seconds": 0.0, "operation_seconds": 0.0,
     "acquire_timeouts": 0, "operations": 0, "active_operation": "", "active_since": 0.0}
