@@ -126,6 +126,7 @@ from tools.embedding_reset import (  # noqa: E402
     apply_embedding_reset, discard_embedding_reset_backup,
 )
 from tools.prepare_release import version_parts  # noqa: E402
+from tools.sync_provider_docs import portable_provider_skills  # noqa: E402
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected  # noqa: E402
 from local_ai_hub.generator import (
     AUTOSETUP_POLICY_BEGIN as AUTOSETUP_BEGIN,
@@ -2308,9 +2309,7 @@ def antigravity_plugin_installed(gemini_dir: Path) -> bool:
 
 
 def generate_provider_plugin_skills() -> None:
-    """Build provider skills and align bundled plugin versions with the Hub release."""
-    providers = ("antigravity", "claude", "codex", "copilot", "cursor", "devin", "gemini")
-    skills = ("local-ai-orchestrator", "plan-led-work", "token-economizer")
+    """Build portable provider skills and align bundled versions with the Hub release."""
     manifests = {
         "antigravity": "plugin.json",
         "claude": ".claude-plugin/plugin.json",
@@ -2324,23 +2323,15 @@ def generate_provider_plugin_skills() -> None:
     version = project.get("project", {}).get("version")
     if not isinstance(version, str) or not version.strip():
         raise RuntimeError("Project version is missing from pyproject.toml")
-    for provider in providers:
+    skills = portable_provider_skills(SOURCE_ROOT)
+    for provider in manifests:
         bundle = SOURCE_ROOT / "plugins" / provider / "local-ai-hub" / "skills"
-        for skill in skills:
-            source = SOURCE_ROOT / "skills" / skill
-            if skill == "local-ai-orchestrator" and not (source / "SKILL.md").is_file():
-                source = SOURCE_ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / skill
-            target = bundle / skill
-            if not source.is_dir():
-                raise RuntimeError(f"Required provider plugin skill is missing: {source}")
-            for source_file in sorted(source.rglob("*")):
-                if not source_file.is_file():
-                    continue
-                target_file = target / source_file.relative_to(source)
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-                if target_file.is_file() and target_file.read_bytes() == source_file.read_bytes():
-                    continue
-                shutil.copy2(source_file, target_file)
+        for name, content in skills.items():
+            target = bundle / name
+            if target.is_file() and target.read_bytes() == content:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
     for provider, relative_manifest in manifests.items():
         manifest_path = SOURCE_ROOT / "plugins" / provider / "local-ai-hub" / relative_manifest
         try:

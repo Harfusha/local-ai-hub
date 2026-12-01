@@ -1493,7 +1493,7 @@ def write_all_generated(
     tok_skill_dir = target_root / "skills" / "token-economizer"
     tok_skill_dir.mkdir(parents=True, exist_ok=True)
     tok_skill_path = tok_skill_dir / "SKILL.md"
-    tok_skill_path.write_text(TOKEN_ECONOMIZER_SKILL_MD, encoding="utf-8")
+    tok_skill_path.write_text(TOKEN_ECONOMIZER_SKILL_MD, encoding="utf-8", newline="\n")
     results["skill"].append(str(tok_skill_path))
 
     # 2. Generated agent policy

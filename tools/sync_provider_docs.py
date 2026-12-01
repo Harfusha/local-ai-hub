@@ -30,8 +30,8 @@ from local_ai_hub.repo_plan.host_adapters import (  # noqa: E402
 PROVIDERS = ("antigravity", "claude", "codex", "copilot", "cursor", "devin", "gemini")
 
 
-def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
-    """Return only tracked, portable documentation outputs, with stable newlines."""
+def portable_provider_skills(root: Path) -> dict[str, bytes]:
+    """Render the shipped skill files from repository defaults and static sources."""
     cfg = tomllib.loads((root / "defaults.toml").read_text(encoding="utf-8"))
     orchestrator = generate_skill_markdown(cfg).rstrip() + "\n"
     references = generate_skill_references(cfg)
@@ -47,7 +47,13 @@ def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
         f"local-ai-orchestrator/references/{name}": (content.rstrip() + "\n").encode()
         for name, content in references.items()
     })
-    result = {root / "skills/token-economizer/SKILL.md": TOKEN_ECONOMIZER_SKILL_MD.encode()}
+    return shared
+
+
+def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
+    """Return only tracked, portable documentation outputs, with stable newlines."""
+    shared = portable_provider_skills(root)
+    result = {root / "skills/token-economizer/SKILL.md": shared["token-economizer/SKILL.md"]}
     result[root / "plugins/antigravity/local-ai-hub/rules/AGENTS.md"] = (
         generate_antigravity_skill_policy().rstrip() + "\n"
     ).encode()

@@ -734,11 +734,20 @@ def test_remove_duplicate_antigravity_hooks_removes_only_exact_generated_group(t
     assert data["custom"] == {"enabled": True, "PreInvocation": []}
 
 
-def test_provider_plugin_skills_are_generated_from_canonical_sources(tmp_path, monkeypatch):
+def test_provider_plugin_skills_ignore_host_generated_profile(tmp_path, monkeypatch):
     import json
 
+    source = setup.SOURCE_ROOT
     monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path)
-    providers = ("antigravity", "claude", "codex", "copilot", "cursor", "devin", "gemini")
+    for name in (
+        "defaults.toml",
+        "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md",
+        "skills/token-economizer/SKILL.md",
+    ):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((source / name).read_bytes())
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nversion = "8.1.0"\n', encoding="utf-8",
     )
@@ -755,38 +764,23 @@ def test_provider_plugin_skills_are_generated_from_canonical_sources(tmp_path, m
         manifest = tmp_path / "plugins" / provider / "local-ai-hub" / relative_manifest
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"name": "local-ai-hub"}), encoding="utf-8")
-    for skill in ("plan-led-work", "token-economizer"):
-        source = tmp_path / "skills" / skill / "references" / "generated.md"
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text(f"canonical {skill}\n", encoding="utf-8")
-    partial = tmp_path / "skills" / "local-ai-orchestrator" / "agents" / "openai.yaml"
-    partial.parent.mkdir(parents=True, exist_ok=True)
-    partial.write_text("partial metadata\n", encoding="utf-8")
-    orchestrator = (
-        tmp_path / "plugins" / "codex" / "local-ai-hub" / "skills"
-        / "local-ai-orchestrator"
-    )
-    (orchestrator / "references").mkdir(parents=True, exist_ok=True)
-    (orchestrator / "SKILL.md").write_text("canonical orchestrator\n", encoding="utf-8")
-    (orchestrator / "references" / "generated.md").write_text(
-        "canonical local-ai-orchestrator\n", encoding="utf-8",
-    )
+
+    setup.write_all_generated({"hardware": {"profile": "high"}}, tmp_path)
+    host_skill = tmp_path / "skills/local-ai-orchestrator/SKILL.md"
+    host_content = host_skill.read_bytes()
+    canonical = source / "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/SKILL.md"
+    assert host_content.replace(b"\r\n", b"\n") != canonical.read_bytes()
 
     setup.generate_provider_plugin_skills()
 
-    for provider in providers:
-        for skill in ("plan-led-work", "token-economizer"):
-            generated = tmp_path / "plugins" / provider / "local-ai-hub" / "skills" / skill / "references" / "generated.md"
-            assert generated.read_text(encoding="utf-8") == f"canonical {skill}\n"
-        generated_orchestrator = (
-            tmp_path / "plugins" / provider / "local-ai-hub" / "skills"
-            / "local-ai-orchestrator"
-        )
-        assert (generated_orchestrator / "SKILL.md").read_text(encoding="utf-8") == "canonical orchestrator\n"
-        assert (generated_orchestrator / "references" / "generated.md").read_text(encoding="utf-8") == (
-            "canonical local-ai-orchestrator\n"
-        )
-        assert not (generated_orchestrator / "agents" / "openai.yaml").exists()
+    for provider in manifests:
+        relative = Path("plugins") / provider / "local-ai-hub" / "skills"
+        for path in (source / relative).rglob("*"):
+            if path.is_file():
+                assert (tmp_path / path.relative_to(source)).read_bytes() == path.read_bytes(), path
+    assert host_skill.read_bytes() == host_content
+    token_skill = Path("skills/token-economizer/SKILL.md")
+    assert (tmp_path / token_skill).read_bytes() == (source / token_skill).read_bytes()
 
 
 def test_antigravity_schema_copy_drops_non_schema_contract_metadata(tmp_path):
@@ -834,14 +828,11 @@ def test_antigravity_plugin_is_native_portable_bundle(tmp_path, monkeypatch):
         assert "${PLUGIN_ROOT}" not in command
     assert (plugin / "README.md").is_file()
     assert (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").is_file()
-    for skill in ("local-ai-orchestrator", "plan-led-work", "token-economizer"):
-        source_files = setup.SOURCE_ROOT.joinpath("skills", skill).rglob("*")
-        for source_file in source_files:
-            if source_file.is_file():
-                packaged_file = plugin / "skills" / skill / source_file.relative_to(
-                    setup.SOURCE_ROOT / "skills" / skill
-                )
-                assert packaged_file.read_bytes() == source_file.read_bytes(), packaged_file
+    from tools.sync_provider_docs import expected_files
+
+    for path, content in expected_files(setup.SOURCE_ROOT).items():
+        if path.is_relative_to(plugin / "skills"):
+            assert path.read_bytes() == content, path
 
     isolated_plugin = tmp_path / "installed-plugin"
     (isolated_plugin / "scripts").mkdir(parents=True)

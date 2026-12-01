@@ -106,10 +106,14 @@ def test_provider_plugin_generation_tracks_current_hub_release_version(tmp_path,
     root = tmp_path / "hub"
     root.mkdir(parents=True)
     (root / "pyproject.toml").write_text('[project]\nversion = "8.1.0"\n', encoding="utf-8")
-    for skill in ("local-ai-orchestrator", "plan-led-work", "token-economizer"):
-        skill_file = root / "skills" / skill / "SKILL.md"
-        skill_file.parent.mkdir(parents=True, exist_ok=True)
-        skill_file.write_text(f"---\nname: {skill}\n---\n", encoding="utf-8")
+    for name in (
+        "defaults.toml",
+        "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md",
+    ):
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((setup.SOURCE_ROOT / name).read_bytes())
     for provider, relative_manifest in provider_manifests.items():
         manifest = root / "plugins" / provider / "local-ai-hub" / relative_manifest
         manifest.parent.mkdir(parents=True, exist_ok=True)

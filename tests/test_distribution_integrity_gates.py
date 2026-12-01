@@ -122,11 +122,14 @@ def test_provider_gate_reports_stale_version_extra_file_and_policy_drift(tmp_pat
     (bundle / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     (bundle / "skills/local-ai-orchestrator/references/retired.md").write_text("old reference", encoding="utf-8")
     (bundle / "skills/token-economizer/SKILL.md").write_text("stale guidance", encoding="utf-8")
-    (tmp_path / "docs/INSTALL_PROMPT.md").write_text("missing managed policies", encoding="utf-8")
+    (tmp_path / "docs/INSTALL_PROMPT.md").write_text("missing operator references", encoding="utf-8")
 
     errors = check_provider_assets.violations(tmp_path)
 
     assert any("release identity differs" in error for error in errors)
     assert any("Unexpected provider skill file" in error for error in errors)
     assert any("Stale provider skill" in error for error in errors)
-    assert sum("Stale or ambiguous generated policy" in error for error in errors) == 2
+    prefix = "Stale or ambiguous generated operator references:"
+    assert [error for error in errors if error.startswith(prefix)] == [
+        f"{prefix} {Path('docs/INSTALL_PROMPT.md')}"
+    ]
