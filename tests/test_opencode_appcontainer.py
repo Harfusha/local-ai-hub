@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import stat
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +15,38 @@ from local_ai_hub.opencode_appcontainer import (
     file_info_identity,
 )
 from local_ai_hub.opencode_workspace import WorkspaceSnapshot, WorkspaceTransferResult
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
+@pytest.mark.parametrize("hardlinked", [False, True])
+def test_stage_cleanup_handles_readonly_files_without_touching_hardlinks(tmp_path, monkeypatch, hardlinked):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    session = ManagedAppContainerProcessSession.__new__(ManagedAppContainerProcessSession)
+    session.profile = SimpleNamespace(name="LAH-OC-" + "A" * 32)
+    session.stage = (tmp_path / "Packages" / session.profile.name / "AC" / "Temp" / ("workspace-" + "b" * 32))
+    blob = session.stage / "project" / ".git" / "objects" / "01" / "object"
+    blob.parent.mkdir(parents=True)
+    original = tmp_path / "outside-stage"
+    if hardlinked:
+        original.write_bytes(b"outside object")
+        os.link(original, blob)
+    else:
+        blob.write_bytes(b"staged object")
+    blob.chmod(stat.S_IREAD)
+
+    try:
+        if hardlinked:
+            with pytest.raises(AppContainerCleanupError, match="stage cleanup could not be confirmed"):
+                session._remove_session_stage(remove=True)
+            assert original.read_bytes() == b"outside object"
+            assert original.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+            assert blob.is_file()
+        else:
+            assert session._remove_session_stage(remove=True)
+            assert not session.stage.exists()
+    finally:
+        if blob.is_file():
+            blob.chmod(stat.S_IWRITE)
 
 
 def test_explicit_environment_block_is_sorted_and_double_terminated():

@@ -782,12 +782,30 @@ class ManagedAppContainerProcessSession:
                 return False
             if not remove:
                 return True
-            shutil.rmtree(self.stage)
+            stage_root = self.stage.resolve(strict=True)
+
+            def unlink_readonly_file(function, filename, error_info):
+                error = error_info[1]
+                if function is not os.unlink or getattr(error, "winerror", None) != 5:
+                    raise error
+                path = Path(filename)
+                info = path.lstat()
+                attrs = info.st_file_attributes
+                # Git makes loose objects read-only. Only clear the attribute on an owned file.
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        or not attrs & stat.FILE_ATTRIBUTE_READONLY
+                        or not path.resolve(strict=True).is_relative_to(stage_root)):
+                    raise error
+                path.chmod(stat.S_IWRITE)
+                path.unlink()
+
+            shutil.rmtree(self.stage, onerror=unlink_readonly_file)
             if self.stage.exists():
                 raise AppContainerCleanupError("session stage removal could not be confirmed")
             return True
         except FileNotFoundError:
-            return True
+            return not self.stage.exists()
         except OSError as exc:
             self.state = "cleanup_failed"
             raise AppContainerCleanupError("session stage cleanup could not be confirmed") from exc
