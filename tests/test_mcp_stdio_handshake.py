@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
 import os
@@ -9,10 +8,9 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from mcp import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
 from local_ai_hub.config import load_config
 from local_ai_hub.generator import generate_mcp_configs
+from mcp_stdio_catalog_support import stdio_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_SPEC = importlib.util.spec_from_file_location("local_ai_hub_setup", ROOT / "tools" / "setup.py")
@@ -30,33 +28,21 @@ EXPECTED_TOOLS = {
 }
 
 
-async def _handshake(manifest_entry: dict[str, object]) -> None:
+def _handshake(manifest_entry: dict[str, object]) -> None:
     env = os.environ.copy()
     env.update(manifest_entry.get("env", {}))
-    params = StdioServerParameters(
-        command=manifest_entry["command"],
-        args=manifest_entry["args"],
-        env=env,
-        cwd=manifest_entry["cwd"],
+    initialized, catalog = stdio_catalog(
+        [manifest_entry["command"], *manifest_entry["args"]],
+        env=env, cwd=Path(manifest_entry["cwd"]), timeout=20,
+        initialize_params={
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "manifest-test", "version": "1"},
+        },
     )
-    async with stdio_client(params) as (read_stream, write_stream):
-        async with ClientSession(read_stream, write_stream) as session:
-            initialized = await asyncio.wait_for(session.initialize(), timeout=20)
-            assert initialized.serverInfo.name == "Local AI Hub (compact)"
-            names: list[str] = []
-            cursor: str | None = None
-            pages = 0
-            while True:
-                page = await asyncio.wait_for(session.list_tools(cursor=cursor), timeout=20)
-                names.extend(tool.name for tool in page.tools)
-                pages += 1
-                if not page.nextCursor:
-                    break
-                assert page.nextCursor != cursor
-                assert pages < 4
-                cursor = page.nextCursor
-            assert set(names) == EXPECTED_TOOLS
-            assert len(names) == len(EXPECTED_TOOLS)
+    assert initialized["serverInfo"]["name"] == "Local AI Hub (compact)"
+    names = [tool["name"] for tool in catalog["tools"]]
+    assert set(names) == EXPECTED_TOOLS
+    assert len(names) == len(EXPECTED_TOOLS)
 
 
 @pytest.mark.parametrize(
@@ -73,6 +59,7 @@ def test_generated_stdio_manifest_performs_initialize_and_complete_tools_list(tm
         f"state_dir = {state_dir}\n"
         "port = 21435\n"
         "auto_start_ollama = true\n\n"
+        '[hardware]\nprofile = "high"\n'
         "[ollama]\n"
         "enabled = true\n",
         encoding="utf-8",
@@ -86,7 +73,7 @@ def test_generated_stdio_manifest_performs_initialize_and_complete_tools_list(tm
     manifest_path.write_text(json.dumps({"mcpServers": {"local-ai": entry}}), encoding="utf-8")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest_entry = manifest["mcpServers"]["local-ai"]
-    asyncio.run(asyncio.wait_for(_handshake(manifest_entry), timeout=45))
+    _handshake(manifest_entry)
 
 
 @pytest.mark.parametrize(
@@ -115,6 +102,7 @@ def test_merged_host_manifest_entry_performs_initialize_and_complete_tools_list(
         f"state_dir = {state_dir}\n"
         "port = 21435\n"
         "auto_start_ollama = true\n\n"
+        '[hardware]\nprofile = "high"\n'
         "[ollama]\n"
         "enabled = true\n",
         encoding="utf-8",
@@ -152,7 +140,7 @@ def test_merged_host_manifest_entry_performs_initialize_and_complete_tools_list(
     assert manifest_entry["env"]["PYTHONPATH"] == str(ROOT / "src")
     assert manifest_entry["env"]["LOCAL_AI_AGENT"] == agent
     assert manifest_entry["env"]["LOCAL_AI_AGENT_PROFILE"] == agent
-    asyncio.run(asyncio.wait_for(_handshake(manifest_entry), timeout=45))
+    _handshake(manifest_entry)
 
 
 def test_gemini_cli_mcp_entries_omit_unsupported_server_options(tmp_path: Path):

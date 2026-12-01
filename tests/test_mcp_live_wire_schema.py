@@ -20,7 +20,7 @@ from local_ai_hub.operation_contracts import (
     operation_tool_input_schema,
     operation_tool_output_schema,
 )
-from mcp_stdio_catalog_support import explicit_catalog_environment
+from mcp_stdio_catalog_support import explicit_catalog_environment, stdio_catalog
 
 
 @pytest.mark.parametrize("agent", ["codex", "opencode"])
@@ -183,6 +183,12 @@ def _isolated_config(tmp_path: Path) -> tuple[Path, Path, int]:
         'bind = "127.0.0.1"\n'
         f"port = {port}\n"
         f'state_dir = "{state_dir.as_posix()}"\n'
+        "[hardware]\n"
+        'profile = "cpu"\n'
+        "[headless]\n"
+        "manage_ollama = false\n"
+        "[llama_cpp]\n"
+        'mode = "off"\n'
         "[client]\n"
         "startup_wait_seconds = 20.0\n"
         "startup_poll_seconds = 0.1\n"
@@ -235,6 +241,30 @@ runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')
         capture_output=True, text=True, timeout=15, check=False,
     )
     assert completed.returncode == 0, completed.stderr[-2000:]
+
+
+def test_stdio_auto_profile_exposes_resolved_hardware_actions(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    env, _ = explicit_catalog_environment(tmp_path, root=root, profile="auto")
+    env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env["PYTHONPATH"]
+    env["LOCAL_AI_AGENT"] = "codex"
+    (tmp_path / "sitecustomize.py").write_text(
+        "from local_ai_hub import hardware\n"
+        "hardware.detect_hardware = lambda profile: {'profile': 'high', 'gpus': []}\n",
+        encoding="utf-8",
+    )
+
+    _, catalog = stdio_catalog(
+        [sys.executable, "-B", "-m", "local_ai_hub.mcp_server"], cwd=root, env=env,
+        initialize_params={
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "auto-profile-test", "version": "1"},
+        },
+    )
+
+    tools = {tool["name"]: tool for tool in catalog["tools"]}
+    actions = tools["local_ai_task"]["inputSchema"]["properties"]["action"]["enum"]
+    assert {"review", "reason", "second_opinion"} <= set(actions)
 
 
 def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None:
@@ -471,21 +501,6 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
                 terminate_tree(process.pid, process_handle=process, grace_seconds=2.0)
                 process.wait(timeout=5)
         stop_env = dict(env)
-        stopped = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                "-c",
-                "from tools import service; service.kill_supervisor(); service.kill_hub()",
-            ],
-            cwd=root,
-            env=stop_env,
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-        assert stopped.returncode == 0, stopped.stderr[-1000:]
         pids: set[int] = set()
         if child_log.is_file():
             pids.update(int(line) for line in child_log.read_text(encoding="ascii").splitlines() if line.strip())
@@ -494,8 +509,20 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
                 pids.add(int((state_dir / name).read_text(encoding="utf-8").strip()))
             except (OSError, ValueError):
                 pass
-        for pid in pids:
-            terminate_tree(pid, grace_seconds=2.0)
+        try:
+            stopped = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "from tools import service; service.kill_supervisor(); service.kill_hub()",
+                ],
+                cwd=root, env=stop_env, capture_output=True, text=True, timeout=20, check=False,
+            )
+            assert stopped.returncode == 0, stopped.stderr[-1000:]
+        finally:
+            for pid in pids:
+                terminate_tree(pid, grace_seconds=2.0)
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and any(pid_alive(pid) for pid in pids):
             time.sleep(0.1)

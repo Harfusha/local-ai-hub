@@ -31,6 +31,11 @@ The retired `features.dashboard` flag is removed during the one-time setup/updat
 
 `[hardware].profile = "auto"` detects OS, architecture, RAM and NVIDIA/AMD/Intel/Apple graphics. Profiles are `cpu`, `integrated`, `low`, `balanced`, `medium`, `high`, and `max`. They tune model choices, context, concurrency and batching; they are presets rather than hardware locks.
 
+MCP resolves `auto` with the same hardware detection as the Hub before
+publishing its tool catalog. This probe can add time to the initial handshake
+and runs independently of the daemon. An explicit profile skips hardware
+detection in the MCP process.
+
 ### Shared-memory iGPU and Intel NPU
 
 The `integrated` profile targets shared-memory graphics and reduces model residency/context/concurrency pressure. It must not be sized from a nominal dedicated-VRAM aperture alone. Model roles and preprocessing are separate; use the current [profile matrix](MODEL_CAPABILITIES.md) rather than a second hard-coded model list here. Explicit overrides remain authoritative. For Intel iGPU generation, see [llama.cpp SYCL](LLAMA_CPP_SYCL.md).

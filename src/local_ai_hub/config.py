@@ -662,23 +662,23 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     # Hardware tuning is an overlay on defaults, then user/runtime overrides.
     # This makes the stock install portable while keeping every knob overridable.
     hardware_cfg = deep_merge(deep_merge(defaults.get("hardware", {}), user.get("hardware", {})), runtime.get("hardware", {}))
+    requested_profile = str(hardware_cfg.get("profile", "auto")).lower()
     try:
         if not probe_hardware:
             # Transport clients read explicit policy/settings without per-client
             # device subprocesses. The shared server owns automatic tuning and
             # model selection; its default full probe/overlay is unchanged.
-            detected = {"profile": str(hardware_cfg.get("profile", "auto")), "inventory_deferred": True}
-            profile = hardware_cfg.get("profile")
-            if bool(hardware_cfg.get("auto_tune", True)) and isinstance(profile, str):
+            detected = {"profile": requested_profile, "inventory_deferred": True}
+            if bool(hardware_cfg.get("auto_tune", True)):
                 from .hardware import PROFILE_OVERRIDES, profile_overrides
 
-                if profile in PROFILE_OVERRIDES:
-                    features = profile_overrides(profile, detected).get("features", {})
+                if requested_profile in PROFILE_OVERRIDES:
+                    features = profile_overrides(requested_profile, detected).get("features", {})
                     if isinstance(features, dict):
                         defaults = deep_merge(defaults, {"features": features})
         else:
             from .hardware import detect_hardware, profile_overrides
-            detected = detect_hardware(str(hardware_cfg.get("profile", "auto")))
+            detected = detect_hardware(requested_profile)
             effective = deep_merge(deep_merge(defaults, user), runtime)
             from .fp4_capabilities import configured_model_provider, static_fp4_routes
             provider = configured_model_provider(effective)
@@ -686,7 +686,7 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
             if bool(hardware_cfg.get("auto_tune", True)):
                 defaults = deep_merge(defaults, profile_overrides(str(detected.get("profile", "balanced")), detected))
     except Exception as exc:
-        detected = {"profile": str(hardware_cfg.get("profile", "auto")), "detection_error": type(exc).__name__}
+        detected = {"profile": requested_profile, "detection_error": type(exc).__name__}
 
     data = _expand(deep_merge(deep_merge(defaults, user), runtime))
     validate_config(data)
@@ -695,3 +695,11 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)
     return data
+
+
+def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    """Resolve the tool catalog's profile without starting the Hub daemon."""
+    config = load_config(path, probe_hardware=False)
+    if config["_hardware"]["profile"] == "auto":
+        return load_config(path)
+    return config

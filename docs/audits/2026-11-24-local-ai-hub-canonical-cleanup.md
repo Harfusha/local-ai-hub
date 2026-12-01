@@ -533,13 +533,16 @@ wire test now finishes initialization before sending calls and keeps stdin
 open until both outstanding responses arrive. The 104-test focused MCP replay
 passed, including the concurrent first tool requests.
 
-Automatic hardware profile parity remains open. With the same `auto` config
-and a reproducible high hardware inventory, daemon generation exposes review
-while stdio registers low and omits it. The native hardware probe took 6.95
-seconds on this Windows host. The fix must keep stdio independent of daemon
-startup while using a consistent effective profile.
+The follow-up automatic hardware profile regression reproduced with one `auto`
+configuration and a high inventory. The daemon exposed review while stdio
+used the low profile and omitted it. The MCP catalog and its verifier now
+use the canonical hardware detection for `auto`. Explicit profiles keep
+their fast path. On Windows, the measured cold handshake and tool list took
+2.47 seconds with explicit high and 7.11 seconds with automatic high. Both
+published review without starting a daemon. The selected hardware, MCP,
+manifest and handshake checks passed 125 cases.
 
-## 2026-12-01 OpenCode integration rebase boundary
+## 2026-12-01 OpenCode integration
 
 Merged the upstream verified binding and attempt-fence fixes. The local pipe
 continues to require canonical session IDs. Read-only calls can use session
@@ -550,3 +553,11 @@ managed session and that both exit when the workspace owner finishes.
 The focused suite passed 200 Python cases and skipped one Windows symlink
 case. The OpenCode JavaScript suite passed 41 cases. Two Windows AppContainer
 checks passed, including a real OpenCode launcher test with a fixture backend.
+
+The named-pipe broker still has two MCP dispatch routes. The main OpenCode
+plugin uses `/mcp` for catalog status, repository status and its typed task
+tool. The bridge and goal plugin use `/api/opencode/mcp` for bounded search
+and verified task actions. The launcher starts the bridge and configures the
+main plugin. References alone do not justify deleting either route. A future
+consolidation has to preserve the transports' fixed repository, caller
+identity, operation allowlist and attempt-fence checks.

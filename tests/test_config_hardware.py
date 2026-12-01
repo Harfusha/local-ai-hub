@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from local_ai_hub.config import ConfigError, load_config, validate_config
+from local_ai_hub.config import ConfigError, load_config, load_mcp_config, validate_config
 from local_ai_hub.hardware import PROFILE_OVERRIDES, choose_profile, profile_overrides
 
 
@@ -43,7 +43,8 @@ def test_hardware_inventory_is_deferred_for_all_transport_configs(
     assert (cfg["models"]["fast_code"] == "tuned:test") is (probe_hardware and auto_tune)
 
 
-def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("requested_profile", ["high", "HIGH"])
+def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: Path, monkeypatch, requested_profile):
     from local_ai_hub import hardware
 
     calls = []
@@ -64,11 +65,11 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
-        '[hardware]\nprofile = "high"\nauto_tune = true\n',
+        f'[hardware]\nprofile = "{requested_profile}"\nauto_tune = true\n',
         encoding="utf-8",
     )
 
-    cfg = load_config(path, probe_hardware=False)
+    cfg = load_mcp_config(path)
 
     assert cfg["features"]["local_semantic_analysis"] is True
     assert cfg["features"]["search_summaries"] is True

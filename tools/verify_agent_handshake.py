@@ -430,7 +430,7 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
         if verifier_source not in sys.path:
             sys.path.insert(0, verifier_source)
         from local_ai_hub.client_adapters.registry import ClientRegistry
-        from local_ai_hub.config import load_config
+        from local_ai_hub.config import load_mcp_config
         from local_ai_hub.features import FeatureSet
 
         async def exchange(parameters: StdioServerParameters) -> set[str]:
@@ -462,7 +462,7 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
                     encoding="utf-8",
                 )
             env["LOCAL_AI_CONFIG"] = str(config)
-            features = FeatureSet.from_config(load_config(config, probe_hardware=False))
+            features = FeatureSet.from_config(load_mcp_config(config))
             adapter = ClientRegistry.get(agent_header=env.get("LOCAL_AI_AGENT"))
             expected = set(adapter.filter_tools(features.enabled_tools))
             names = anyio.run(exchange, StdioServerParameters(

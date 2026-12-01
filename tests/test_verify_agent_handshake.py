@@ -91,7 +91,7 @@ def _interactive_probe_fixture(tmp_path, monkeypatch, *, behavior="complete"):
     config = tmp_path / "config.toml"
     config.write_text(
         "[local_ai_hub]\nconfig_schema_version = 1\n"
-        "[hardware]\nauto_tune = false\n"
+        "[hardware]\nprofile = 'cpu'\nauto_tune = false\n"
         "[features]\nwork_orchestrator = false\n",
         encoding="utf-8",
     )
@@ -110,6 +110,7 @@ def _interactive_probe_fixture(tmp_path, monkeypatch, *, behavior="complete"):
         def read_requests():
             for line in sys.stdin:
                 requests.put(json.loads(line))
+            Path("probe-closed.txt").write_text("closed", encoding="utf-8")
             closed.set()
 
         threading.Thread(target=read_requests, daemon=True).start()
@@ -142,7 +143,6 @@ def _interactive_probe_fixture(tmp_path, monkeypatch, *, behavior="complete"):
             send(listing, {{"tools": [{{"name": name, "inputSchema": {{"type": "object"}}}}
                                      for name in names]}})
         assert closed.wait(3), "client did not close stdin after exchange"
-        Path("probe-closed.txt").write_text("closed", encoding="utf-8")
     '''), encoding="utf-8")
     return tmp_path / "probe-closed.txt"
 
@@ -179,7 +179,7 @@ def test_mcp_probe_rejects_disabled_tools(tmp_path, monkeypatch):
 def test_mcp_probe_deadline_closes_process_without_claiming_handshake(tmp_path, monkeypatch):
     closed = _interactive_probe_fixture(tmp_path, monkeypatch, behavior="stall")
 
-    success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=0.5)
+    success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=2)
 
     assert success is False
     assert "could not complete" in detail

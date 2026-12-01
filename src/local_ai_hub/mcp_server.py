@@ -60,7 +60,7 @@ from local_ai_hub.response_budget import (
 from local_ai_hub.context_ledger import ContextLedger
 from local_ai_hub.budget import RootFamilyBudget
 from local_ai_hub.projection import AgentProjector
-from local_ai_hub.config import load_config
+from local_ai_hub.config import load_config as load_config, load_mcp_config
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.operation_contracts import (
     HARDWARE_PROFILE_ORDER as HARDWARE_PROFILE_ORDER,
@@ -245,7 +245,7 @@ def _operational_mode_rejection(
 
 try:
     CLIENT = _build_mcp_client(CONFIG_PATH)
-    CFG = load_config(CONFIG_PATH, probe_hardware=False)
+    CFG = load_mcp_config(CONFIG_PATH)
     atexit.register(CLIENT.close)
     FEATURES = FeatureSet.from_config(CFG)
     MCP_CFG = CFG.get("mcp", {})

@@ -86,6 +86,15 @@ def stdio_catalog(
                                         types.InitializedNotification(),
                                     ))
                                     listed = await session.list_tools()
+                                    cursor = listed.nextCursor
+                                    seen_cursors = set()
+                                    while cursor:
+                                        assert cursor not in seen_cursors and len(seen_cursors) < 3
+                                        seen_cursors.add(cursor)
+                                        page = await session.list_tools(cursor=cursor)
+                                        listed.tools.extend(page.tools)
+                                        cursor = page.nextCursor
+                                    listed.nextCursor = None
                         assert len(children) == 1, "expected one SDK-owned stdio process"
                         assert children[0].returncode == 0, children[0].returncode
                     finally:
