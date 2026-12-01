@@ -1,41 +1,46 @@
-# Performance Profiling & Regression Budget (HUB-072)
+# Performance regression budgets
 
-## 1. Overview & Workload Baseline
+The executable CPU/database microbenchmark ceilings live in
+[`BUDGETS_MS` in tools/perf_gate.py](../tools/perf_gate.py).
+That dictionary is authoritative; changing a budget requires reviewing its
+workload and evidence, not updating a second independent table here.
 
-This document defines performance budgets and baseline benchmark results for Local AI Hub core operations. Benchmarks are evaluated on Windows 11 / Python 3.13 with SQLite backend, designed for developer workstations with single 16GB VRAM GPUs and multiple concurrent coding agent sessions.
+The gate measures p50/p95 for search-candidate fusion, evidence interval merging,
+AST source outline extraction, idle RAG digest handling and content-hash index
+lookup. Run it in the prepared development environment:
 
----
+```bash
+python tools/perf_gate.py --help
+```
 
-## 2. Measured Baselines & Performance Budgets
+Use the runner's supported arguments and preserve the resulting host, workload
+and timing metadata. The gate's synthetic workloads are not a promise for live
+HTTP/MCP latency, an entire repository or an active GPU model.
 
-| Operation | Metric | Measured Baseline | Regression Budget Ceiling | Tool / Benchmark Target |
-|---|---|---|---|---|
-| **Exact FTS / Code Search** | Cold latency | ~290.4 ms | < 500 ms | `tools/benchmark_exact_search.py` |
-| **Exact FTS / Code Search** | Warm query latency | ~12.5 ms | < 50 ms | `tools/benchmark_exact_search.py` |
-| **Pending RAG Scan** | Median duration (10k items) | 9.20 ms | < 20 ms | `tools/benchmark_preprocess_pending.py` |
-| **Pending RAG Scan (Legacy)**| Median duration | 12.54 ms | - | -26.6% improvement in current architecture |
-| **Idle RAG Step (HUB-091)** | Median duration (digest match) | 0.60 ms | < 10 ms | `tools/perf_gate.py` |
-| **Search Fusion (HUB-083/084)** | Median duration (1k items) | 7.08 ms | < 50 ms | `tools/perf_gate.py` |
-| **Evidence Merge (HUB-085/088)** | Median duration (1k intervals)| 0.22 ms | < 10 ms | `tools/perf_gate.py` |
-| **Source Outline (HUB-089/090)** | Median duration (AST extract) | 4.97 ms | < 30 ms | `tools/perf_gate.py` |
-| **Hash Index Lookup (HUB-082)**| Median duration (5k items) | 0.11 ms | < 10 ms | `tools/perf_gate.py` |
-| **Code Index Inventory** | Bounded batch median | 171.47 ms | < 250 ms | `tools/benchmark_code_index_inventory.py` |
-| **Code Index Inventory** | Bounded batch p95 | 194.18 ms | < 300 ms | `tools/benchmark_code_index_inventory.py` |
-| **Code Index Peak Memory** | Peak Python heap | 7.79 MB | < 12 MB | Bounded batch vs 15.15 MB full materialization (-48.5%) |
-| **Storage Admission** | Physical bytes released | 7.05 MB | Within max | `tools/benchmark_code_index_budget.py` (evicted 6 stale files) |
-| **Response Token Economy** | Serialized envelope | <= 8192 tokens | <= 8192 tokens | Automatic envelope budget clamp (`TokenEconomyPolicy`) |
+## Evaluate an optimization
 
----
+Compare the same workload before and after, including setup/allocation costs
+that occur in production. Record data size, host/interpreter, cache conditions,
+sample independence, quality/parity and latency together. Do not label normal
+filesystem caching as a cold application-cache measurement.
 
-## 3. Concurrency & Resource Isolation Contracts
+Broader benchmark runners include [search quality](SEARCH_BENCHMARK.md) and
+[code-index inventory observations](CODE_INDEX_INVENTORY_CACHE_BENCHMARK.md).
+Their dated measurements describe their recorded experiments. The native
+candidate benchmark has its own sample and tail-latency acceptance requirements;
+see [Testing](TESTING.md).
 
-1. **SQLite Lock Wait Budget**:
-   - Write lock acquisition timeout: <= 5.0 seconds.
-   - Read lock contention wait: 0ms with WAL mode enabled.
-2. **GPU & Accelerator Budget (16GB VRAM Target)**:
-   - Foreground inference target: max 9GB allocated for `qwen2.5-coder:7b` / `qwen3.5:9b`.
-   - Preprocessing target: max 2.2GB for `qwen2.5-coder:1.5b`.
-   - VRAM headroom: >= 4.5GB reserved for OS display and agent context buffers.
-3. **Async Backpressure**:
-   - Queue depth ceiling: 50 concurrent tasks per worker pool.
-   - Cooperative timeouts: all background commands drain child stdout/stderr and terminate process trees on deadline expiration.
+## Runtime limits are configuration, not benchmark results
+
+GPU headroom, queue admission, model context sizes, SQLite wait limits and
+response budgets belong to their current configuration and runtime code. There
+is no universal zero-millisecond SQLite read-wait guarantee, fixed per-model VRAM
+allocation, or single queue-depth ceiling across every worker pool.
+
+Use [Configuration](CONFIGURATION.md), [model capabilities](MODEL_CAPABILITIES.md)
+and [token economy](TOKEN_ECONOMY.md) for those contracts. A routing target does
+not prove that a model fits or is currently resident.
+
+The former mixed table of historical timings and proposed ceilings is preserved
+as [a historical snapshot](history/2026-12-01-performance-budget-snapshot.md).
+It is not a current acceptance result.

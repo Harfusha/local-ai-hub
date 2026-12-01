@@ -1,5 +1,11 @@
 # Local AI Hub 8.1.0 — Final Implementation & Verification Report
 
+> Historical report for the revisions listed below. Its completion claims and
+> pass counts are preserved as originally reported, not revalidated for later
+> commits. Follow the [current documentation](../../README.md) and
+> [testing guide](../../TESTING.md) for the current checkout.
+
+
 **Date:** 2026-11-25  
 **Target:** Local AI Hub 8.1.0 (`master`)  
 **Base Commit:** `718b1eba521069411308b3e6d5e19c6b39db7325`  

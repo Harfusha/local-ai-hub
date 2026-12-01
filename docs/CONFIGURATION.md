@@ -1,12 +1,23 @@
 # Configuration
 
-`defaults.toml` is the authoritative reference. `config.toml` should contain only overrides. User values are merged after the auto-selected hardware profile, so explicit settings always win. Malformed explicit TOML and invalid transport/resource limits fail fast.
+[Documentation index](README.md) · [Installation](INSTALLATION.md) · [Model capabilities](MODEL_CAPABILITIES.md)
+
+[`src/local_ai_hub/defaults.toml`](../src/local_ai_hub/defaults.toml) is the source reference. Installed copies can place `defaults.toml` beside `config.toml`; do not edit defaults to customize an installation. The effective order is defaults → selected hardware profile → user `config.toml` → adjacent `config.runtime.toml`. Runtime overrides can therefore supersede a value in the primary file.
+
+An explicit configuration path wins; otherwise `LOCAL_AI_CONFIG` is used, followed by an existing `~/.local-ai-hub/config.toml`, a source-root `config.toml`, and finally the home path with defaults when no file exists. Use the reported `_config_path`/doctor output to identify the file being used. Malformed explicit TOML and invalid transport/resource limits fail fast. Source implementation: [`config.py`](../src/local_ai_hub/config.py).
+
+The snippets below are override fragments. A complete user/runtime file also needs:
+
+```toml
+[local_ai_hub]
+config_schema_version = 1
+```
 
 Runtime accepts only configuration files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup creates a current-schema file for a fresh installation. When updating an existing installation, Setup migrates config and runtime overrides, verifies adjacent recovery copies, and stamps the current version. A fresh installation rejects unversioned or retired settings; run the updater before starting an existing installation with an unversioned config. Native desktop runtime overrides use the current schema marker.
 
 ## HTTP authentication
 
-The HTTP server accepts loopback peers only and binds to `127.0.0.1`. Hub API credentials do not exist; loopback HTTP/MCP calls need no Hub token. The retired `security.api_token`, `security.supervisor_token`, `security.action_tokens`, and `security.api_token_permissions` keys reject by presence, including empty values. Retired user, tenant, and principal fields also reject by presence. `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations.
+The HTTP server accepts loopback peers only and binds to `127.0.0.1`. Hub API credentials do not exist; loopback HTTP/MCP calls need no Hub token. The retired `security.api_token`, `security.supervisor_token`, `security.action_tokens`, and `security.api_token_permissions` keys reject by presence, including empty values. Retired user, tenant, and principal fields also reject by presence. Explicit repository roots, operation contracts, revision/lease checks and confirmations still apply. `security.allowed_roots` is optional: absent means the local-owner policy, an explicit `[]` denies all roots, and a nonempty list confines root-scoped operations. Root paths must still be absolute, existing and free of redirecting links. See [Security model](SECURITY_MODEL.md).
 
 ## Telemetry and trace detail
 
@@ -14,15 +25,15 @@ The HTTP server accepts loopback peers only and binds to `127.0.0.1`. Hub API cr
 
 The retired `[debug_traces]` and `[observability.debug_traces]` tables are converted during setup/update into `[telemetry]`; each changed config is first copied to a verified adjacent backup. Runtime config loading rejects these retired tables. Run the installer/update before starting a config that still contains them.
 
-The retired `features.dashboard` flag is removed during the one-time setup/update migration and retained in the verified recovery copy. Runtime config loading rejects it. The native desktop is the only supported user interface.
+The retired `features.dashboard` flag is removed during the one-time setup/update migration and retained in the verified recovery copy. Runtime config loading rejects it. The native desktop is the supported graphical operator interface; CLI, HTTP and MCP remain available.
 
 ## Hardware
 
-`[hardware].profile = "auto"` detects OS, architecture, RAM and NVIDIA/AMD/Intel/Apple graphics. Profiles are `cpu`, `integrated`, `low`, `balanced`, `high`, and `max`. They tune model choices, context, concurrency and batching; they are presets rather than hardware locks.
+`[hardware].profile = "auto"` detects OS, architecture, RAM and NVIDIA/AMD/Intel/Apple graphics. Profiles are `cpu`, `integrated`, `low`, `balanced`, `medium`, `high`, and `max`. They tune model choices, context, concurrency and batching; they are presets rather than hardware locks.
 
 ### Shared-memory iGPU and Intel NPU
 
-The `integrated` profile is intentionally conservative. It is designed for iGPUs that borrow system RAM and therefore must not be scheduled from a nominal/dedicated VRAM value. The default integrated profile keeps one foreground LLM/model resident, disables the independent background Ollama runtime, routes preprocessing to the trained Qwen 3B model, quick tasks to 1.5B, complex work to 3B, and the hardest reasoning to 7B; it also reduces context and preprocessing concurrency. For Intel iGPU systems, see [the llama.cpp SYCL setup](LLAMA_CPP_SYCL.md).
+The `integrated` profile targets shared-memory graphics and reduces model residency/context/concurrency pressure. It must not be sized from a nominal dedicated-VRAM aperture alone. Model roles and preprocessing are separate; use the current [profile matrix](MODEL_CAPABILITIES.md) rather than a second hard-coded model list here. Explicit overrides remain authoritative. For Intel iGPU generation, see [llama.cpp SYCL](LLAMA_CPP_SYCL.md).
 
 Embedding and reranker defaults use `*_backend = "auto"` and `*_device = "auto"`. Both probe installed provider runtimes and try supported routes in this order: NPU, dedicated GPU, integrated GPU, CPU. Intel NPU/GPU uses OpenVINO; NVIDIA uses a working PyTorch CUDA runtime; supported AMD ROCm builds use PyTorch's CUDA-compatible device API; and ONNX Runtime DirectML is a Windows fallback for detected DX12 GPUs. AMD Ryzen AI NPU is considered only when its Vitis AI execution provider is installed. Provider packages and drivers are optional and are never installed or model weights downloaded by the router. For ONNX routes, the local model must already be cached; provider/export incompatibility skips to the next route. Active backend/device and route-specific cache identities keep results tied to the selected provider. Set a concrete backend/device to override automatic routing; CPU fallback remains available to `auto`.
 
@@ -30,7 +41,7 @@ File-card enrichment's separate background GPU worker is disabled by default. Se
 
 For Intel integrated graphics, `[openvino]` controls optional retrieval acceleration. The SentenceTransformers wrapper remains on CPU while the underlying Optimum/OpenVINO model is compiled for the selected accelerator, so this path does not require a torch-native NPU device. Explicit device requests fail when that device is unavailable; `cpu_fallback = true` opts into CPU fallback for an explicit OpenVINO route that cannot load.
 
-`[ollama].enabled = false` is the default and prevents setup/service installation, startup, pulls, and health probes. `[ollama].allow_integrated_gpu` and `enable_vulkan` matter only after Ollama is explicitly enabled. With `headless.manage_ollama = true`, the supervisor owns an explicitly enabled Ollama process; otherwise the Hub does not run it. `llama_cpp.mode = "auto"` only probes an existing hardware-appropriate endpoint and never installs a runtime.
+`[ollama].enabled = false` is the default and prevents setup/service installation, startup, pulls, and health probes. `[ollama].allow_integrated_gpu` and `enable_vulkan` matter only after Ollama is explicitly enabled. With `headless.manage_ollama = true`, the supervisor owns an explicitly enabled Ollama process; otherwise the Hub does not run it. `llama_cpp.mode = "auto"` only probes an existing eligible endpoint and never installs a runtime. With Ollama disabled, `llama_cpp.mode = "on"` explicitly selects managed pinned runtime/model provisioning; `"off"` disables llama.cpp. Setup's Ollama provisioning requires `ollama.enabled`, `server.auto_start_ollama` and `llama_cpp.fallback_to_ollama` together; model-pull choices remain separate. An experimental `llama_cpp.managed_with_ollama` route additionally supports explicitly selected managed CUDA alongside Ollama; it requires a pinned logical model and excludes `smart_ollama`. Follow the [mixed-runtime requirements](LLAMA_CPP_SYCL.md) rather than treating this as an automatic fallback.
 
 ## Laya session lifecycle
 
@@ -38,7 +49,7 @@ For Intel integrated graphics, `[openvino]` controls optional retrieval accelera
 
 Idle time starts when an inference finishes. The shared session manager refuses to unload during active inference, serializes reload against closing, and closes the provider session only when its adapter confirms success. When `LayaRuntimeAdapter` is constructed with an unconfigured shared lifecycle, it binds its provider close callback through `LayaSessionLifecycle.bind_close_session` before loading the first session. Its default optional adapter uses Laya's public `Router` API with one local multilingual checkpoint and calls `Router.unload()` on expiry; it passes the pinned file hashes and disables the optional secondary model lane. Injected providers must expose an explicit `close()` result or use an already-configured lifecycle callback; moving parameters to CPU alone is not treated as successful close. If cleanup after a load/device failure is unconfirmed, the adapter stops instead of trying another device while the first session may still be resident. An existing configured provider callback remains authoritative; rebinding a different callback or changing it after load is rejected. Shutdown also waits for in-flight calls and closes the session. No model is loaded during startup. `runtime_verification` remains `NOT_VERIFIED`: source code and fake-provider tests do not prove memory reclamation on NPU/GPU/CPU, and unsupported provider cache APIs must not be reported as supported. The existing scheduler dispatcher polls this lifecycle; no separate timer thread or model service is created. Model weights in disk cache are not deleted.
 
-The optional `laya-runtime` extra pins `laya==0.4.31` and `vegaml==0.16.1` in the isolated `tool-envs/laya` environment. The Hub runtime keeps that ML stack in a managed worker process, separate from OpenVINO/NPU packages in the main environment. Typed active advisory decisions lazily load only a valid pinned checkpoint. The server derives repository/request identity and verifies any supplied task/session identity and evidence. Taskless outcomes provide request telemetry; supervised candidate capture remains limited to verified task/session outcomes. Ordinary context packing does not queue background Laya evaluation, while eligible request entrypoints may explicitly invoke typed advice. Training and benchmarks remain separate opt-in work.
+The optional `laya-runtime` extra pins `laya==0.4.31` and `vegaml==0.16.1`; managed setup installs it in the isolated `tool-envs/laya` environment. A local checkpoint uses `checkpoint_path`, `revision` and `expected_sha256`. The defaults also declare a pinned Hugging Face repository/revision/hash map. Setup checks local/cache availability without downloading that checkpoint; runtime model-download policy is separate and controlled by `models.allow_hf_downloads`. Check actual readiness instead of assuming either source is present. The Hub runtime keeps that ML stack in a managed worker process, separate from OpenVINO/NPU packages in the main environment. Typed active advisory decisions lazily load only a valid pinned checkpoint. The server derives repository/request identity and verifies any supplied task/session identity and evidence. Taskless outcomes provide request telemetry; supervised candidate capture remains limited to verified task/session outcomes. Ordinary context packing does not queue background Laya evaluation, while eligible request entrypoints may explicitly invoke typed advice. Training and benchmarks remain separate opt-in work.
 
 The normal Hub status response includes `laya_runtime` lifecycle metadata, and the existing diagnostics ZIP includes the same metadata at `laya/report.json.runtime`. These fields report session availability, whether provider close is configured, in-flight calls, timeout and close errors. `runtime_verification` remains `NOT_VERIFIED` until a connected provider independently verifies placement and release; these status fields do not claim device support or reclaimed memory.
 
@@ -68,7 +79,7 @@ Laya candidate capture stores actual outputs from active typed advisory/runtime 
 
 ## Adaptive context guard
 
-For non-trivial repository work, `local_ai_repo(action="context")` is the adaptive-only guarded context flow. Supply `task_id` or `phase`, or set `guarded = true`, to receive an adaptive context pack. The pack is bounded and revision-aware; omitted `mode` uses `adaptive`, while every other explicit mode rejects.
+For non-trivial repository work, use `local_ai_repo(action="context", mode="adaptive")` with the actual `task_id` or a canonical `phase` to request guarded, revision-aware context. Explicit `guarded=true` on the MCP action additionally requires a nonempty `task_id`; use `phase` for taskless repository context. Omitted `mode` selects `adaptive`. Both MCP and HTTP accept `fast` for bounded deterministic retrieval, while path controls require `adaptive`. A task or phase still selects the guarded handler, so `mode="fast"` does not bypass task scope or verification. See [HTTP context contracts](HTTP_API.md#repository-retrieval-and-context).
 
 `[context.preloads]` configures optional, bounded preload inputs. Preloads are indexed and fingerprinted; their full contents are not copied into every response. Missing files or empty patterns are soft fallbacks, not configuration failures.
 
@@ -83,7 +94,7 @@ max_bytes = 120000
 
 Use `preload_profile` to select a named project profile. Defaults have no mandatory project file, so repositories without optional preload paths still receive deterministic context.
 
-The guard uses these phase values: `plan` (contract, scope, unknowns), `edit` (reuse candidates and exact symbols), `review` (drift and changed paths), `test` (receipts and affected tests), and `handoff` (decisions, checkpoints, and next actions). Each deterministic fact carries an opaque `evidence_id`; retain and cite those IDs when composing or validating work. `repo_revision`, `stale`, and `context_id` identify freshness and pack identity.
+Typical guard phases are `plan` (contract, scope, unknowns), `edit` (reuse candidates and exact symbols), `review` (drift and changed paths), `test` (receipts and affected tests), and `handoff` (decisions, checkpoints, and next actions). The complete accepted set is defined in [context_phases.py](../src/local_ai_hub/context_phases.py) and listed in the [HTTP context contract](HTTP_API.md#repository-retrieval-and-context); retired aliases reject. Each deterministic fact carries an opaque `evidence_id`; retain and cite those IDs when composing or validating work. `repo_revision`, `stale`, and `context_id` identify freshness and pack identity.
 
 Guard warnings are machine-readable objects with `severity`, `code`, `message`, `evidence_ids`, `affected_paths`, `recommended_action`, and `requires_approval`. Context-compiler fallback warnings are smaller objects with `code`, `message`, and relevant path/error details. Canonical soft-stop severities are `info`, `warning`, `boundary`, and `high-risk`. `info` does not interrupt; `warning` needs a concise override reason; `boundary` and `high-risk` move an active task to recoverable waiting/approval until an authorized approval is present. Warnings never delete edits or rewrite history.
 
@@ -109,11 +120,37 @@ Deterministic/indexed evidence is authoritative. Local-model passes may rank evi
 
 ## Optional tiered local runtime
 
-`[smart_ollama]` is disabled by default and remains unavailable while `[ollama].enabled = false`. The Hub does not start a user-managed server or sidecar implicitly. Use an existing llama.cpp endpoint only when `llama_cpp.mode = "auto"` detects the required hardware route and the endpoint is healthy.
+`[smart_ollama]` is disabled by default and remains unavailable while `[ollama].enabled = false`. The Hub does not start a user-managed server or sidecar implicitly. For llama.cpp, `mode = "auto"` requires an existing eligible endpoint; `mode = "on"` is the explicit managed-runtime route described above. A disabled/unavailable route remains visible rather than silently selecting another provider.
 
 ## Agent integration
 
 `[agents]` enables per-host setup for Codex, Claude, Gemini/Antigravity, Cursor, Windsurf Cascade, Devin Local, VS Code/Copilot, and OpenCode. Devin uses the setup-managed global MCP route by default. Set `agents.devin_plugin_route=true` to select the bundled Devin Agent Plugin MCP/skills route instead; setup skips adding Devin's global MCP and reports any existing duplicate route for review. Install the plugin manually with Devin's CLI and review host trust. `extra_mcp_json_paths` and `extra_vscode_mcp_paths` can target additional MCP hosts without hardcoding vendor directories. Setup preserves unrelated configuration and writes portable manifests under `generated/`. `[agent_output.*]` controls compact host-specific projections after canonical local work, so expensive caches remain shared rather than fragmented by client.
+
+### Optional Codex HTTP MCP transport
+
+Generated MCP clients use stdio by default. The optional `[mcp_http]` section
+enables the [supervisor](../src/local_ai_hub/supervisor.py)'s separate loopback
+Streamable HTTP listener implemented in [mcp_http.py](../src/local_ai_hub/mcp_http.py):
+
+```toml
+[mcp_http]
+enabled = true
+port = 11436
+```
+
+When explicitly enabled, setup's `build_codex_mcp_entries` can select
+`http://127.0.0.1:11436/mcp` for the setup-managed Codex entry. This is separate
+from the REST API at port `11435`; pointing an MCP client at that REST service
+does not provide an MCP handshake. Setup requires a successful bounded MCP
+initialization handshake before switching a managed Codex configuration and
+refuses the switch if the listener is unavailable. A native Codex plugin route
+has its own manifest and is not rewritten into this setup-managed entry.
+
+The supervisor logs listener startup failures while continuing its service
+lifecycle. A flag, port setting or generated URL therefore does not establish a
+running MCP listener. Verify the selected transport on the actual installation;
+the checked-out runtime blockers in the [documentation baseline](history/2026-12-01-documentation-baseline.md)
+also prevent treating this optional path as accepted on every revision.
 
 ## Headless supervisor
 
@@ -125,23 +162,11 @@ Deterministic/indexed evidence is authoritative. Local-model passes may rank evi
 
 ## Agent Operating System state
 
-`[agent_state]` controls the local agent operating system state layer. It is enabled by default (`enabled = true`). When enabled, state is stored in `agent_state.sqlite` under `server.state_dir`.
-- `event_retention_days = 30`: Retention period for agent-state events and snapshots.
-- `max_payload_bytes = 65536`: Event payload size ceiling.
-- `snapshot_interval_events = 50`: Periodic state snapshot interval.
-- `cleanup_batch_size = 100`: Maximum cleanup batch size.
-- `[agent_state.problem_reviewers]`: Up to 64 reviewer IDs mapped to unique
-  base64-encoded raw Ed25519 public keys (32 bytes). Keep private keys outside
-  Hub configuration. Dispositions require a valid signature from one of these
-  reviewers; the reporter cannot review their own problem. Changing the key
-  under an ID rotates that identity for new decisions.
+`[agent_state]` controls the local Agent OS layer and defaults to enabled. Its `agent_state.sqlite` database is under `server.state_dir`. For Git-backed projects, canonical portable records live in `.local-ai-hub/agent-os/`, plans in `.local-ai-hub/plans/`, and reviewed knowledge in `.local-ai-hub/knowledge/`. SQLite contains projections **and** local operational records; rebuilding project projections does not make the entire database disposable.
 
-```toml
-[agent_state.problem_reviewers]
-reviewer-1 = "BASE64_RAW_ED25519_PUBLIC_KEY"
-```
+The default retention/payload settings are `event_retention_days = 30`, `max_payload_bytes = 65536`, `snapshot_interval_events = 50`, and `cleanup_batch_size = 100`. These controls do not authorize deleting canonical project records or fabricating completion evidence. See [Operations](OPERATIONS.md#storage-ownership-and-backups) and [Verified execution](VERIFIED_EXECUTION.md).
 
-- Governed promotion: Global memory and learned policy promotion strictly require explicit user approval.
+`[agent_state.problem_reviewers]` maps configured reviewer IDs to base64-encoded raw Ed25519 public keys. Keep private keys outside Hub configuration. Signed problem dispositions must satisfy the current task/reviewer rules; they are separate from normal local-owner access. Consult the verified-execution contract before changing this mapping.
 
 ## Runtime override sidecar
 Runtime overrides live in `config.runtime.toml` next to the active primary configuration. Desktop and CLI controls write only this sidecar; they do not rewrite `config.toml`, preserving comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a Hub restart to take effect. Removing the sidecar resets only runtime overrides.
@@ -172,7 +197,7 @@ When a feature is disabled:
 
 ### Regenerating Artifacts
 
-Generated skills, policies, MCP manifests, and schemas are installation artifacts. They are written to the selected installation/target directory and are intentionally ignored by Git; the generator source and static companion skills are the repository source of truth.
+Generated installation skills, policies, MCP manifests and schemas are written to the selected target. Their source is the generator and shared policy/registry code; static companion skills and checked-in provider bundles also live in the repository. Regenerate owned outputs from that source instead of editing one generated copy. See [documentation maintenance](DOCUMENTATION.md) and [MCP and agents](MCP_AND_AGENTS.md).
 
 Whenever you change feature toggles or models in `config.toml`:
 

@@ -1,38 +1,69 @@
 # Troubleshooting
 
+[Documentation index](README.md) · [Operations](OPERATIONS.md) · [Installer recovery](INSTALLER_RECOVERY.md)
+
+Start with the actual installation, configured Python and current revision. Run from the installation with its `.venv` activated:
+
+```sh
+python tools/hubctl.py service-status
+python tools/hubctl.py status --json
+python tools/doctor.py --json
+```
+
+Keep the exact error and distinguish a source defect, configuration error, unavailable dependency and offline service. The [main README](../README.md) records current development-checkout limitations.
+
 ## Hub will not start
-Run `local-ai-hub --version`, `python tools/hubctl.py service-status`, then `python tools/doctor.py`. Invalid TOML now fails fast; fix the reported file/key instead of deleting state blindly. Check that the configured loopback port is free. There should be only one per-user Hub daemon; do not launch one manually for each agent.
 
-## Agent MCP proxy cannot reach the shared daemon
-Check `python tools/hubctl.py status` and `/health` first. Start or restart the single user service with `python tools/hubctl.py start` or `restart`, then reconnect the agent. All chats and worktrees under this OS account reuse that service; do not launch another Hub for an MCP client. After reboot, the service starts when the user session is available; a skipped service registration needs manual startup each session. For a wrong-repository or root-scope denial, check that every global repository, task, or memory request sets `root` to the caller's project root and preserves task context; `cwd=install_dir` is the Hub installation, not the repository. Root must be absolute, existing, symlink-free, and inside `security.allowed_roots` (maximum 32; empty default denies). Both MCP API and `HubClient` pass caller root explicitly. See [Security model](SECURITY_MODEL.md) for credential, route-permission, and root-boundary behavior.
+Check the service status, stderr/log output, active configuration path and selected loopback port. A syntax/import error is a source/dependency failure; it is not fixed by deleting state or launching more daemons. Use an accepted matching revision or the identified repair. Invalid TOML reports the affected file/key; existing configuration requires `local_ai_hub.config_schema_version = 1` and supported migrations.
 
-If the daemon is offline, MCP requests return a structured error (`request_not_sent` or `outcome_unknown`). The per-user supervisor owns managed restart and recovery; MCP proxies must not start a competing daemon. `HubClient` may use only bounded, lock-guarded autostart when no managed supervisor or listener owns the installation. If setup reports `detached-fallback`, reboot persistence is unverified; do not launch another Hub. Use the platform service identity and acceptance checks in [Operations](OPERATIONS.md).
+There should be one per-user Hub daemon. Stop/restart its existing service through `hubctl`; do not start a manual daemon alongside a warming managed supervisor. `/health` can be alive while `/ready` or a dependency reports unavailable.
 
-## Serena unavailable
-Check `hubctl status`, CLI controls, or the native desktop's code-intelligence status; rediscover executables, then reset sessions. Setup can reinstall isolated tool environments. Deterministic/code-index/search operations should continue while these backends are degraded.
+If installation used `--skip-service`, setup deliberately skipped registration and restart. It may have stopped the previous runtime while replacing files. Inspect the existing service registration, then start the intended installation explicitly; rerunning setup with the same skip flag will not start it.
 
-## Context references a deleted temp repository
-Use a stable project root. The API returns a structured stale/degraded result rather than crashing; callers should discard the obsolete root.
+## MCP cannot reach the service
 
-## Commands are blocked
-Validation and test commands should be run using the agent host's native command execution. For Hub work orchestration, unknown, mutating, install/deploy/publish/clean and unsafe formatter commands are denied by default. Run intentional mutation directly under user control rather than weakening the hub policy.
+For a stdio entry, inspect its generated command, interpreter, `LOCAL_AI_CONFIG` and adapter stderr. For an explicitly enabled Codex HTTP MCP entry, inspect its `/mcp` URL, the supervisor's MCP listener and the setup handshake result; REST `/health` on port 11435 does not prove MCP is listening on port 11436. After changing the integration, reconnect the client so it reloads the manifest and schema. Multiple stdio adapter processes are normal and do not establish duplicate daemons.
 
-## Local operator access
-Use the native desktop or CLI controls; launch the desktop with `python tools/hubctl.py desktop`. Loopback HTTP/MCP calls use the local service and need no Hub credential. No remote Hub access/control mode exists. HTTP and HubClient use only `127.0.0.1`; remote host, client-host and origin overrides are rejected. Non-loopback binds are unsupported. `/health` and `/ready` provide liveness and readiness checks.
-# Frontend vision review
+If offline, recover the single service rather than adding a service for the client. `request_not_sent` and `outcome_unknown` are different transport states: an unknown outcome must be inspected before replaying a mutation. See [MCP and agents](MCP_AND_AGENTS.md) for the bounded retry/fallback contract.
 
-## Offline fixture test fails
+## Wrong project or rejected root
 
-Run `python -m pytest -q tests/test_frontend_review_e2e.py`. It is deliberately independent of Ollama, a GPU, a browser, login state, and network access. If it fails after changing the fixture, preserve the stable `data-testid` hooks and the `element_id` mapping used by the test; do not replace it with a live-browser smoke test.
+Pass the caller's explicit absolute project `root`. An adapter working directory can be the Hub installation; it does not identify the project. Root must exist and avoid redirecting symlink/junction components. Preserve task/session context when resuming work.
+
+In the current source, omitted `security.allowed_roots` uses the local-owner policy, explicit `[]` denies all roots, and a nonempty list restricts roots. Check the effective setting before changing it. A stale/deleted temporary repository must be replaced with the intended stable root, not treated as an empty successful search.
+
+## Desktop does not open
+
+`python tools/hubctl.py desktop` requires a version-matched installed binary or a release build under that same Hub root. A Python package install alone does not create it. Inspect the final source-setup console output or the managed updater's separate desktop result; the source setup report is written before desktop installation. An unreleased commit may have no official asset. A persistent `.desktop-disabled` marker also suppresses automatic desktop downloads.
+
+For source builds, follow [Desktop build and launch](DESKTOP.md#build-and-launch). On Linux, check the documented X11/Wayland, XKB and OpenGL/EGL runtime dependencies. Do not restore the retired HTTP dashboard as a fallback.
+
+## Empty request traces, thinking or logs
+
+Inspect the source, current filter/page, recording mode and retention. Detailed content exists only if captured when the request ran. A backend may not emit a thinking field. An empty or unavailable source is different from a measured zero; enabling recording cannot recreate past events.
+
+The desktop reads Hub-managed log sources and the configured agent recorder, not arbitrary OS/provider logs. Cursor history can become invalid after rotation or truncation; reload Latest. After a failed live read, inspect the error and refresh explicitly. See [Desktop observability](DESKTOP.md#inspect-the-hub-from-one-place).
 
 ## Local model unavailable
 
-The offline contract still runs without a local generation backend. For live review, use an already configured llama.cpp vision route only when the Intel hardware/profile requires it; the Hub never installs or starts llama.cpp automatically, and never starts Ollama under the default policy. Verify the vision route with `python tools/doctor.py`. A missing model should be reported as a bounded capability/dependency failure, not silently replaced with a cloud call.
+Inspect the effective hardware profile, provider settings and installed/loaded model inventory. Ollama is disabled by default. With Ollama disabled, `llama_cpp.mode = "auto"` discovers an existing eligible endpoint, `"on"` opts into managed provisioning and `"off"` disables it. No default Ollama installation or implicit provider substitution should be inferred.
 
-## Current-tab capture errors
+Embeddings, reranking, preprocessing, foreground generation and Laya have separate models and dependencies. A configured target or HTTP success is not a quality measurement. Use a short known-answer check for the selected route; preserve a useful deterministic result when an optional inference route is unavailable. [Configuration](CONFIGURATION.md) and [Model capabilities](MODEL_CAPABILITIES.md) describe the supported choices.
 
-Capture is explicit and current-tab bound. Keep the target tab open and on the expected origin, grant only the requested local extension permission, and retry from that tab. The bridge must not navigate, submit forms, perform login, collect cookies, or capture network request bodies. A timeout, navigation race, closed tab, or origin mismatch is expected to fail closed.
+## Serena or indexing is degraded
 
-## Findings do not map to source
+Inspect code-intelligence status and its isolated tool environment. Reinstall/rediscover the selected tool only when the reported error calls for it. Built-in code-index/text paths can still provide evidence while Serena is unavailable. Use a stable registered project root, inspect bounded preprocessing status, and avoid repeated forced refreshes or reindexing unchanged repositories.
 
-Check that the bundle contains `redaction: "none"`, unique stable DOM `element_id` values, accessibility/computed-style evidence, and bounded runtime references. The coder packet intentionally contains the relevant DOM elements plus their ancestors and only the repository files selected by the repository context step; oversized or malformed context must be fixed at the producer.
+## Commands, task completion or commits are blocked
+
+Read the exact gate. Host-native validation runs under the host's permissions. Hub work/mutation operations additionally require their declared paths, current revision, owner/session/fence and real evidence. A plan-validity check, semantic review or checkpoint is not a test receipt.
+
+For Git publication use the current staging/ordered-sequence flow; stale trees and missing receipts require fresh observation or verification. Do not bypass the gate with a removed single-commit action. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md) and [Verified execution](VERIFIED_EXECUTION.md).
+
+## An update or migration failed
+
+Preserve `setup-report.json`, updater reports, retained attempt/recovery directories and the verified backups. Do not edit state-version markers, erase databases or run older code against newer state. Follow [Installer recovery](INSTALLER_RECOVERY.md) and [matched rollback](OPERATIONS.md#rollback-and-durable-state-recovery).
+
+## Browser or frontend review fails
+
+Browser automation and current-tab capture are separate explicitly enabled capabilities. Inspect the selected target, origin, bridge permission and exact returned error; do not navigate or perform login as an implicit retry. See [Browser automation](BROWSER_AUTOMATION.md). An offline fixture check can validate a wire contract without proving live browser/model behavior.

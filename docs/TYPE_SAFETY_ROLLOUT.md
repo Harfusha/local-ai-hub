@@ -1,34 +1,23 @@
-# Type safety rollout
+# Type safety scope
 
-CI runs `python -m mypy` with `strict = true` on 14 extracted boundary modules
-listed in `pyproject.toml` across supported Python versions (3.11 and 3.13).
-Add every new extracted API boundary to that list before merging its slice.
-The development extra provides the checker.
+`python -m mypy` uses `strict = true` for the explicit `tool.mypy.files` set in
+[pyproject.toml](../pyproject.toml). That list is the maintained source of truth;
+it currently selects 24 modules, not the entire application. The `typing` job in
+[CI](../.github/workflows/ci.yml) runs the configured set on Python 3.11 and 3.13.
 
-The strict set includes:
-1. `source_outline.py`
-2. `mcp_lifecycle_contracts.py`
-3. `command_redaction.py`
-4. `evidence_merge.py`
-5. `http_event_cursor.py`
-6. `external_candidate_paths.py`
-7. `agent_event_pages.py`
-8. `command_patch_paths.py`
-9. `mcp_normalization.py`
-10. `python_shell_injection.py`
-11. `search_fusion.py`
-12. `repository_scope.py`
-13. `operator_settings_contracts.py`
-14. `operation_contracts.py`
+Install the development extra, then run from the repository root:
 
-Import boundaries: Boundary modules must not import heavy runtime-only
-dependencies (such as NumPy) directly or transitively. Shared enums (e.g.
-`MemoryKind` in `agent_identity.py`) are kept isolated from heavy engine
-modules (`agent_memory.py`) so boundary type-checking remains pure, fast,
-and strictly compatible with Python 3.11 syntax without requiring external
-stub packages.
+```bash
+python -m mypy
+```
 
-The legacy backlog remains explicit: `services.py`, `deterministic.py`,
-`http_server.py`, `commands.py`, and `mcp_server.py` are not yet under strict
-mypy. Expand coverage by boundary as those monoliths are split; do not treat
-the targeted gate as whole-repository typing acceptance.
+When extracting a new API boundary, add its path to `tool.mypy.files` and verify
+the configured gate. Keep lightweight contracts independent of heavy runtime
+imports where possible; shared identity enums should not require importing the
+application engine.
+
+A passing result establishes the checked modules' static typing under the
+selected configuration. It does not establish whole-repository type coverage,
+runtime correctness, or the health of an installed Hub. Some large service and
+transport modules remain outside the configured strict set. See
+[testing](TESTING.md) for the other checks.

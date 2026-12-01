@@ -1,56 +1,68 @@
 ---
 name: plan-led-work
-description: "Substantial multi-step work: track tasks, progress, blockers in Local AI Hub plans. Superpowers specs aligned."
+description: "Track substantial multi-step work in an available Local AI Hub project plan, keeping specifications, progress, blockers and verification aligned."
 ---
 
 # Plan-led work
 
-Approved spec and live Hub plan stay aligned throughout work.
+Use the installed Hub's supported project-plan interface. Inspect the active
+schema first; a repository checkout alone does not provide MCP tools. If a
+required plan action is unavailable, report the missing capability, preserve
+existing state and stop mutations that depend on it. Do not edit plan JSON or
+invent successful synchronization. Follow the repository's contributor workflow
+for authorized work outside a connected Hub.
 
-## 0. Mandatory First Entrypoint Protocol (Never Skip)
-- **First action on any task or turn:** Call `local_ai_coord(action="plan_list", root=ABS_ROOT)` or `local_ai_coord(action="plan_board_view", plan_id=..., root=ABS_ROOT)`.
-- Never guess or rediscover state from scratch: the active Hub plan is the authoritative single source of truth for what is completed, in-progress, or blocked.
-- Trust verified tasks: do not re-audit or re-implement completed items unless explicit regressions are detected.
+## Start and resume
 
-## 1. Superpowers Plans & Specs Linking
-- Every plan and task must maintain bidirectional traceability with Superpowers artifacts:
-  - Superpowers specifications: `docs/superpowers/specs/<spec-name>-design.md`
-  - Superpowers implementation plans: `docs/superpowers/plans/<date>-<topic>.md`
-- Attach spec paths to `spec_refs` in plan metadata and tasks:
-  `spec_refs: [{"path": "docs/superpowers/specs/...", "revision": {"kind": "working"}}]`
-- Always reference clickable `file:///` links to the corresponding Superpowers plan and spec in task summaries and chat responses so agents and humans can immediately inspect exact requirements.
+- Resolve the absolute repository root and inspect `plan_list`, or
+  `plan_board_view` with a known `plan_id`, before starting Hub-managed work.
+- Reuse the relevant plan and task. Use `session_briefing`, `plan_get` and task
+  lookup to recover progress; do not create another board for the same work.
+- Recheck completed items only when changed code, requirements or evidence
+  makes the earlier verification stale. A historical report is not current
+  acceptance evidence.
 
-## 2. Intake and Traceability
-- Single source of truth: one Hub plan per project. Reuse active plan; never duplicate.
-- Every user request/clarification -> plan task, criterion, or scope record before action. Link requirements to tasks.
-- Unresolved questions/deferred items: record with owner or revisit condition.
-- User constraints, priorities, acceptance criteria: preserve verbatim.
+## Requirements and specification links
 
-## 3. Real-Time Status Lifecycle (Zero Stale State)
-- **Start work:** Immediately update task status to `work_status="in_progress"` via `plan_task_edit(expected_revision=...)`.
-- **Blocked:** Immediately mark `work_status="blocked"`, set `blocker="concrete reason"`, and define `next_action`.
-- **Completed:** When tests pass, immediately update `work_status="completed"` with verification evidence. Never leave completed tasks in `in_progress` or `todo`.
-- **Checkpoints:** Run `local_ai_coord(action="task_checkpoint", ...)` at every milestone with format `Done / Next / Blocked`.
+- Keep durable task state in `.local-ai-hub/plans/<plan-id>.plan.json` through
+  supported interfaces. Specifications and design documents explain that state;
+  they are not competing task boards.
+- Preserve user constraints, priorities and acceptance criteria. Record new
+  requirements or scope changes before dependent edits.
+- Use `spec_refs` to link the relevant specification and implementation design.
+  Existing Superpowers documents live in `docs/superpowers/specs/` and
+  `docs/superpowers/plans/`; do not assume the Superpowers skill is installed.
+- Use repository-relative Markdown links in checked-in documentation and the
+  current host's supported file links in chat. Do not assume `file:///` works.
 
-## 4. Hub Workflow
-- Schema-first: check active MCP schema; call operations only when exposed. Unavailable: record blocker, stop dependent edits.
-- Scope change: reconcile with `plan_reconcile_steering(expected_revision=..., steering_id=..., summary=..., acceptance_criteria=...)`. Spec change: pass `expected_spec_revision`, `spec_rel_path`, `spec_content`.
-- Task detail change: `plan_task_edit(expected_revision=...)`. No duplicate tasks.
-- Bind task: `plan_bind_task(task_id=..., plan_id=..., plan_task_id=..., root=..., session_id=..., expected_revision=...)`.
-- Resume: `session_briefing`, task lookup, `plan_get`, `plan_board_view`. Recheck only changed items.
-- Completion gate: authentic verification evidence for each criterion. Receipt-gate actions for Agent OS completion. `plan_validate` checks plan validity.
+## Status and steering
 
+- Update plan tasks with `plan_task_edit` and the current `expected_revision`.
+  Set `work_status="in_progress"` when starting. Record a concrete `blocker`
+  and `next_action` when blocked.
+- Reconcile changed requirements with `plan_reconcile_steering`, using a stable
+  `steering_id`, current plan/spec revisions, summary and acceptance criteria.
+  Use only fields accepted by the installed schema.
+- Bind Agent OS work with `plan_bind_task`. Checkpoint milestones with
+  `task_checkpoint`, passing the explicit `root`, `task_id` and a `checkpoint`
+  object containing `phase`, `next_action`, `affected_paths`, `evidence_ids`,
+  `blockers` and `state_data`. Keep those fields inside `checkpoint`.
+- If checkpoint storage succeeded but plan synchronization failed, resolve the
+  conflict, reread the plan revision and rebind the same task/session. Only
+  `checkpoint_sync="reconciled"` confirms pending progress was applied;
+  `not_pending` does not prove agreement. Never repeat a persisted mutation.
 
-## 5. Verified execution for substantial work
-- When the installed Hub supports verified execution, create the Agent OS
-  GoalContract with `slo_profile.verified_execution` metadata, including
-  independent criteria, dimensions and dependencies. For reviews and large
-  collections, use the declared resource/check matrix from deterministic
-  inventory; partition oversized scopes rather than silently skipping items.
-- Use `verify_completion` after material changes and context recovery;
-  follow its next obligation and keep unresolved issues visible. Record
-  discoveries using `task_checkpoint` state_data.execution_problem_report.
-  A source read or self-reported success is not verification evidence.
-- Do not call a plan or project complete until mandatory criteria and
-  blocking reports are verified. If work is blocked, report the actual
-  remaining obligations. See `docs/VERIFIED_EXECUTION.md`.
+## Verification and completion
+
+New Agent OS tasks require `slo_profile.verified_execution` with `version: 1`
+and an explicit supported `evidence_type` for every acceptance criterion.
+Use independent criteria and dependencies; declared resource/check matrices can
+cover larger inventories. Partition oversized scopes instead of omitting work.
+
+Run actual relevant checks and attach their authentic receipts. `plan_validate`
+checks plan structure, not implementation correctness. `verify_completion`
+checks the task's required evidence and remaining obligations before
+`task_complete`; source reading, model prose and self-reported progress do not
+substitute for receipts. Preserve blockers and next actions when interrupted.
+Only record `work_status="completed"` after the task's applicable acceptance
+requirements are satisfied. See the repository's `docs/VERIFIED_EXECUTION.md`.

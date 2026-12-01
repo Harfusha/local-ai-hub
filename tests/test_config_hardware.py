@@ -279,11 +279,8 @@ def test_model_routes_match_install_update_prompts_and_capability_matrix():
     roles = ("background_code", "fast_code", "heavy_code", "reasoning", "general", "vision")
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
         prompt = (root / "docs" / name).read_text(encoding="utf-8")
-        for profile in PROFILE_OVERRIDES:
-            route = "/".join(PROFILE_OVERRIDES[profile]["models"][role] for role in roles)
-            preprocess_model = PROFILE_OVERRIDES[profile].get("preprocessing", {}).get("model", "<default>")
-            assert f"{profile}={route}" in prompt
-            assert f"{profile}={preprocess_model}" in prompt
+        assert "(MODEL_CAPABILITIES.md)" in prompt
+        assert "from the active configuration" in prompt
 
     capability_doc = (root / "docs" / "MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
     for profile in PROFILE_OVERRIDES:

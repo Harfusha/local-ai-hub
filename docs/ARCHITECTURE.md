@@ -1,27 +1,86 @@
 # Architecture
 
-Local AI Hub is a local deterministic-first service between coding agents and repository/model tooling. The design goal is to reduce cloud-context duplication while keeping expensive or failure-prone work bounded.
+Local AI Hub is a local service between coding agents and repository/model
+tooling. MCP, HTTP, the Python client, CLI and native desktop share the same
+service contracts. The desktop is written in Rust; the service and adapters
+remain Python. See the [documentation index](README.md) for task-oriented guides.
 
-## Layers
+## Runtime layers
 
-1. **Compact MCP surface** — seven public tools in `src/local_ai_hub/mcp_server.py` (`local_ai_status`, `local_ai_task`, `local_ai_repo`, `local_ai_rag`, `local_ai_coord`, `local_ai_work`, `local_ai_artifact`); agent-specific projection and result compaction happen before responses leave the hub.
-2. **HTTP service** — loopback API with Host/Origin checks, request limits, recovery journal, telemetry and desktop bridge.
-3. **Deterministic repository layer** — inventory/search, code index, AST/facts, dependency/security/test/git analysis, evidence and artifacts.
-4. **Code intelligence** — the built-in Tree-sitter/SQLite index provides deterministic symbols and call relationships; optional Serena adds semantic navigation. Serena runs in timeout-bounded per-project sessions with LRU/TTL eviction and circuit failure handling. CodeGraphContext/KuzuDB are not Hub backends.
-5. **Retrieval** — lexical search, semantic cache, embeddings/reranking and RAG; deterministic sources are preferred before semantic retrieval.
-6. **Local inference** — Ollama scheduler with background/fast/smart roles selected by configuration/hardware profiles.
-7. **Preprocessing** — checkpointed pipeline that warms indexes and cards without blocking interactive requests.
+| Layer | Responsibility | Source |
+| --- | --- | --- |
+| MCP adapter | Seven tool families, profile-aware action discovery, argument validation and bounded response projection. Stdio is the default; the supervisor can host a separate optional loopback Streamable HTTP listener. | [mcp_server.py](../src/local_ai_hub/mcp_server.py), [mcp_http.py](../src/local_ai_hub/mcp_http.py), [operation_contracts.py](../src/local_ai_hub/operation_contracts.py) |
+| HTTP daemon | Same-machine transport, root binding, Host/Origin validation, request limits, operation journals and diagnostics. | [http_server.py](../src/local_ai_hub/http_server.py), [http_route_registry.py](../src/local_ai_hub/http_route_registry.py) |
+| Native operator UI | Rust desktop views call the Python bridge and loopback service; no browser frontend is required. | [desktop/src](../desktop/src), [tools/desktop.py](../tools/desktop.py), [desktop guide](DESKTOP.md) |
+| Repository tools | Confined inventory/search, deterministic facts, AST and code relationships, exact evidence and artifacts. | [code-index guide](CODE_INDEX.md), [project configuration](PROJECT_CONFIGURATION.md) |
+| Optional analysis and retrieval | Serena adds semantic navigation; embeddings and reranking supplement lexical evidence. Backend failure and incomplete coverage remain visible. | [features.py](../src/local_ai_hub/features.py), [capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) |
+| Model execution | Configured llama.cpp and Ollama routes share scheduling, admission, timeout and quality controls. | [defaults.toml](../src/local_ai_hub/defaults.toml), [model capabilities](MODEL_CAPABILITIES.md) |
+| Background preprocessing | Checkpointed indexing and card preparation under the selected operating mode, path policy and resource budget. | [preprocess.py](../src/local_ai_hub/preprocess.py), [operations](OPERATIONS.md) |
 
-## Local-only control boundary
+The shipped backend policy is `llama_cpp.mode="auto"` and
+`ollama.enabled=false`. Auto mode can discover configured existing loopback
+llama.cpp endpoints; explicit managed mode and setup have separate provisioning
+behavior. A configured route does not prove that a server is running or a model
+is installed. Hardware profiles and user overrides choose effective routes.
 
-Local AI Hub has no remote-use or remote-control mode. The HTTP daemon binds only to `127.0.0.1`; `HubClient`, CLI, native desktop and supervisor probes target that address directly. The stdio MCP adapter uses loopback HTTP only as same-machine internal transport. `server.client_host`, `security.allow_remote`, and non-empty `security.allowed_hosts` or `security.allowed_origins` are removed and rejected. Credentials do not enable remote access. Same-machine Browser Bridge support is separate from remote Hub access.
+## Durable and local state
 
-## Task context and model boundary
+| Data | Authority and location |
+| --- | --- |
+| Project identity | `.local-ai-hub/project.json`, initialized through the supported project/knowledge interface. |
+| Project plans | `.local-ai-hub/plans/<plan-id>.plan.json`; mutate through revision-checked plan operations. Markdown specifications explain requirements, not a competing task board. |
+| Shared knowledge | Git-managed `.local-ai-hub/knowledge/` records with provenance and review/publication controls. |
+| Portable Agent OS records | `.local-ai-hub/agent-os/` tasks, memory, incidents, questions, handoffs and verification records. |
+| Local projections and execution data | SQLite projections, sessions, leases, journals, caches, indexes, logs and traces under configured `server.state_dir`. Not every local database is disposable: preserve execution journals, unexported state and migration backups. |
+| Host configuration | Installation/user `config.toml` plus runtime override file; project policy remains in `.local-ai.toml` and its documented worktree layers. |
 
-`/api/agent-state/context` is the unified task-context contract. It joins Agent OS state (goal, checkpoint, receipts, memories, leases and incidents) with the revision-bound repository context pack. `context_id` and `etag` identify the bounded result; stale or mismatched revisions are partial and cannot establish completion. `local_ai_task(task_id=...)` consumes this contract before semantic inference, while deterministic facts and validation remain authoritative.
+[repo_agent_state.py](../src/local_ai_hub/repo_agent_state.py) reconciles canonical
+Git records into local projections. [The ownership ADR](adr/0001-canonical-git-first-ownership.md)
+defines the boundary. Git-backed records and an in-memory/SQLite projection must
+not be presented as independent sources of project truth. Rebuilding projections
+does not itself establish receipt freshness or successful current-revision
+execution.
 
-Local-model responses pass a deterministic quality assessment for empty, queued, malformed, error and unrelated-path output. Every result stays visible and advisory; weak results carry `semantic_quality`, `quality_warning` and a bounded bypass reason instead of being discarded or converted into a task failure. Model candidates require reproducible evaluation receipts and a quality floor before promotion.
+## Task, context and verification
 
-## Failure model
+New tasks require a nonempty `slo_profile.verified_execution` graph with an
+explicit evidence type for every acceptance criterion. Plan progress,
+checkpoints, semantic advice and completed subprocesses without accepted
+receipts do not establish task completion. The [verified execution guide](VERIFIED_EXECUTION.md)
+explains graph validation, inventory bounds, proof and resumption.
 
-Derived state is rebuildable. External tools and local models are optional dependencies: failures degrade the affected layer instead of blocking deterministic repository operations. Timeouts exist at HTTP, command, scheduler and MCP subprocess boundaries.
+`POST /api/agent-state/context` compiles task/checkpoint, memory, incident,
+lease and repository evidence. Repository context is revision-bound; stale,
+partial or missing input cannot prove completion. Generic SDK helpers must still
+supply the root and task/session fields required by the endpoint.
+
+Local-model results are advisory. Quality metadata reports weak or malformed
+semantic output; deterministic evidence, operation permissions and verification
+gates retain authority. Laya provides typed suggestions for eligible decisions;
+it is enabled in shipped defaults, loads its configured checkpoint lazily and
+cannot grant permission or fabricate evidence. See [model distribution](MODEL_DISTRIBUTION.md).
+
+## Local control boundary
+
+The REST service binds to `127.0.0.1` (default port `11435`). CLI, SDK, desktop and
+the stdio MCP adapter use that same-machine service. Optional HTTP MCP uses its
+own listener and `/mcp` endpoint (default port `11436`); it is not a REST route.
+See [transport configuration](CONFIGURATION.md#optional-codex-http-mcp-transport).
+There is no supported remote
+Hub mode, Hub API token or tenant partition. Host/Origin and repository-root
+checks are separate from operation-specific confirmations, leases and task
+fences. Browser Bridge has its own exact extension-origin/capability flow;
+it does not enable remote Hub access. See [security](SECURITY_MODEL.md).
+
+## Failure and acceptance
+
+Derived caches/indexes can be rebuilt through supported maintenance workflows;
+canonical Git records and execution journals must be preserved. Optional backend
+failure should be reported at the affected layer. Timeouts, incomplete inventories
+and unknown mutation outcomes remain explicit, and uncertain mutations need
+state reconciliation before retry.
+
+These are source-level contracts, not an assertion that the consolidated branch
+passes runtime, packaging or cross-platform acceptance. Check the current
+[release status](../README.md), [testing guide](TESTING.md) and actual candidate
+checks. Historical test logs do not validate a newer commit.

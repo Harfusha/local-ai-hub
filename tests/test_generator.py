@@ -75,12 +75,16 @@ class TestSkillGeneration:
         assert "Local advisory subagents" in skill
 
     def test_checkpoint_example_contains_complete_canonical_payload(self):
+        from local_ai_hub.operation_contracts import validate_operation_call
+
         skill = generate_skill_markdown({"ollama": {"enabled": True}})
         line = next(line for line in skill.splitlines() if 'local_ai_coord(action="task_checkpoint"' in line)
         call = ast.parse(line.strip().strip("`"), mode="eval").body
-        checkpoint = ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "checkpoint"))
+        arguments = {arg.arg: ast.literal_eval(arg.value) for arg in call.keywords}
+        assert validate_operation_call("local_ai_coord", arguments) is None
+        checkpoint = arguments["checkpoint"]
         assert set(checkpoint) == {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}
-        assert ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "root"))
+        assert arguments["root"]
         assert checkpoint["state_data"]["memory_audit"]["not_used_reason"]
 
     def test_skill_without_rag(self):
@@ -184,18 +188,6 @@ class TestSkillReferences:
         assert "local_ai_command" not in refs["tools.md"]
         assert "preprocessing.md" not in refs
 
-    def test_references_semantic_delegation_on_demand(self):
-        cfg = {"ollama": {"enabled": True}}
-        refs = generate_skill_references(cfg)
-        skill = generate_skill_markdown(cfg)
-
-        for generated in (skill, refs["workflows.md"]):
-            normalized = generated.lower()
-            assert "semantic delegation is on-demand" in normalized
-            assert "after deterministic/indexed evidence" in normalized
-            assert "never blocked by mandatory local handoffs" in normalized
-        assert "local_ai_status" in skill
-
     def test_references_gate_status_wording(self):
         cfg = {"features": {"status": False}, "ollama": {"enabled": True}}
         refs = generate_skill_references(cfg)
@@ -204,8 +196,8 @@ class TestSkillReferences:
 
         for generated in (skill, refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
-            assert "semantic delegation is on-demand" in normalized
-            assert "never blocked by mandatory local handoffs" in normalized
+            assert "required semantic second pass" in normalized
+            assert "semantic output is advisory" in normalized
             assert "local_ai_status" not in generated
         assert "local_ai_status" not in policy
 
@@ -222,14 +214,13 @@ class TestSkillReferences:
         for generated in (refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
             assert "deterministic/indexed evidence only" in normalized
-            assert "semantic delegation is on-demand" not in normalized
-            assert "local_ai_task" not in generated or "semantic delegation is on-demand" not in normalized
+            assert "required semantic second pass" not in normalized
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
-        assert "semantic delegation is on-demand" in refs["tools.md"].lower()
-        assert "never blocked by mandatory local handoffs" in refs["tools.md"].lower()
+        assert "required semantic second pass" in refs["tools.md"].lower()
+        assert "semantic output is advisory" in refs["tools.md"].lower()
 
     def test_references_required_semantic_second_pass(self):
         cfg = {"ollama": {"enabled": True}}
@@ -282,14 +273,9 @@ class TestGlobalPolicyGeneration:
     def test_canonical_prompts_share_hardware_tier_policy(self):
         install = (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
         update = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
-        section_title = "## Hardware-tiered local-model capabilities"
-
-        assert section_title in install and section_title in update
-        install_section = install.split(section_title, 1)[1].split("\n## ", 1)[0]
-        update_section = update.split(section_title, 1)[1].split("\n## ", 1)[0]
-        assert install_section == update_section
-        assert "features.search_summaries=true" in install_section
-        assert 'mode="bounded"' in install_section
+        assert "(MODEL_CAPABILITIES.md)" in install and "(MODEL_CAPABILITIES.md)" in update
+        assert install.split("## Agent instructions", 1)[1] == update.split("## Agent instructions", 1)[1]
+        assert "Do not copy a static catalog or a hardware-profile model table" in install
 
     def test_tiered_instructions_promote_only_exposed_actions(self):
         low = generate_skill_markdown({"hardware": {"profile": "low"}})
@@ -299,7 +285,7 @@ class TestGlobalPolicyGeneration:
         assert 'local_ai_task(action="compress")' in low
         assert 'local_ai_task(action="reason")' not in low
         assert 'summarize_results=true' not in low
-        assert 'local_ai_task(action="reason")' in balanced
+        assert 'local_ai_task(action="reason", problem=' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
         assert 'local_ai_work(action="submit"' in high
@@ -332,14 +318,6 @@ class TestGlobalPolicyGeneration:
         assert "exact-match once" in policy
         assert "rolls back write failures" in policy
         assert "no auto-commit" in policy
-
-    def test_policy_semantic_delegation_on_demand(self):
-        policy = generate_skill_markdown({"ollama": {"enabled": True}})
-        normalized = policy.lower()
-
-        assert "semantic delegation is on-demand" in normalized
-        assert "never blocked by mandatory local handoffs" in normalized
-        assert "local_ai_task" in policy
 
     def test_disabled_local_tasks_do_not_claim_mandatory_local_execution(self):
         policy = generate_global_policy({"features": {"tasks": False}})
@@ -515,15 +493,15 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
-            assert "semantic delegation is on-demand" in normalized
-            assert "never blocked by mandatory local handoffs" in normalized
+            assert "required semantic second pass" in normalized
+            assert "semantic output is advisory" in normalized
 
     def test_schema_handoff_contract_respects_status_gate(self):
         schemas = generate_mcp_tool_schemas({"features": {"status": False}, "ollama": {"enabled": True}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
-            assert "semantic delegation is on-demand" in description.lower()
+            assert "required semantic second pass" in description.lower()
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(
@@ -538,7 +516,7 @@ class TestMcpSchemasGeneration:
 
         normalized = schemas["local_ai_repo"]["description"].lower()
         assert "deterministic/indexed evidence only" in normalized
-        assert "semantic delegation is on-demand" not in normalized
+        assert "required semantic second pass" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
 

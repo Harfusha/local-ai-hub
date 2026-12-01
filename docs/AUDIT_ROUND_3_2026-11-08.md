@@ -1,5 +1,13 @@
 # Local AI Hub — Třetí kolo hloubkového auditu & Nápravný plán
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 **Datum:** 8. listopadu 2026  
 **Cílová revize:** `master` · Commit `2176b0e210cbd64fb2260f721f8546d5365b463f`  
 **Hub Plan ID:** `plan_audit_round3_fixes_20261108`  

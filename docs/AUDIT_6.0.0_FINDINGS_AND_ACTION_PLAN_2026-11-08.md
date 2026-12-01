@@ -1,5 +1,13 @@
 # Detailní technický audit Local AI Hub v6.0.0 a akční plán prioritních oprav
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 **Datum auditu:** 8. listopadu 2026  
 **Verze systému:** 6.0.0  
 **Analyzovaný commit:** `2176b0e210cbd64fb2260f721f8546d5365b463f` (`master`)  

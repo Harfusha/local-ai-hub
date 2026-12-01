@@ -1,8 +1,10 @@
 # Local AI Hub for Claude Code
 
 Plugin packages Hub skills, MCP tools, and native Claude Code lifecycle hooks.
-Install Local AI Hub separately. The launcher uses `LOCAL_AI_HUB_DIR` when set,
-otherwise `~/.local-ai-hub`, then supports running from a source checkout.
+Install Local AI Hub separately. The launcher checks `LOCAL_AI_HUB_DIR`, a
+setup-recorded installation path in the plugin manifest, then standard/source
+locations including `~/.local-ai-hub`. A valid root needs `config.toml` and
+`src/local_ai_hub/mcp_server.py`; a bare clone is not sufficient.
 
 The plugin and setup-managed global MCP/hooks provide the same capabilities.
 Choose one route per Claude profile to avoid duplicate MCP servers and hook

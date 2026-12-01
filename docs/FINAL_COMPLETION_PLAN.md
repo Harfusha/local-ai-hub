@@ -1,5 +1,13 @@
 # Historický plán dokončení Local AI Hub — 2026-11-17
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 > Jde o historický snapshot stavu k 19. 11. 2026, nikoli o aktuální plán nebo akceptaci. Aktuální GCI práci sleduje Agent OS plán `.local-ai-hub/plans/plan_git_change_intelligence_completion.plan.json`. Dřívější verze, stavy a PASS níže nejsou důkazem současného dokončení.
 
 ## Checklist dokončení — stav k 19. 11. 2026

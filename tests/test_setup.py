@@ -187,10 +187,8 @@ def test_setup_generation_refreshes_managed_policy_blocks_in_install_prompts(tmp
     prompts = ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md")
     for name in prompts:
         (docs / name).write_text(
-            "before\n<!-- BEGIN LOCAL AI HUB TOOL POLICY -->\nstale\n"
-            "<!-- END LOCAL AI HUB TOOL POLICY -->\nmiddle\n"
-            "<!-- BEGIN TOKEN ECONOMY POLICY -->\nstale\n"
-            "<!-- END TOKEN ECONOMY POLICY -->\nafter\n",
+            f"before\n{setup.OPERATOR_PROMPT_BEGIN}\nstale\n"
+            f"{setup.OPERATOR_PROMPT_END}\nafter\n",
             encoding="utf-8",
         )
     monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path)
@@ -199,9 +197,36 @@ def test_setup_generation_refreshes_managed_policy_blocks_in_install_prompts(tmp
 
     for name in prompts:
         text = (docs / name).read_text(encoding="utf-8")
-        assert setup.generate_global_policy({}) in text
-        assert setup.generate_token_economy_policy({}) in text
-        assert "\nstale\n" not in text
+        assert text == f"before\n{setup.generate_operator_prompt_guidance()}\nafter\n"
+        assert setup.GLOBAL_POLICY_BEGIN not in text
+        assert setup.TOKEN_ECONOMY_POLICY_BEGIN not in text
+
+
+@pytest.mark.parametrize(
+    "invalid_block",
+    [
+        "No managed reference block.\n",
+        f"{setup.OPERATOR_PROMPT_BEGIN}\nstale\n",
+        setup.generate_operator_prompt_guidance() * 2,
+        f"{setup.OPERATOR_PROMPT_END}\n{setup.OPERATOR_PROMPT_BEGIN}\n",
+        f"{setup.OPERATOR_PROMPT_END}\n{setup.generate_operator_prompt_guidance()}",
+        f"{setup.generate_operator_prompt_guidance()}\n{setup.generate_global_policy({})}",
+        f"{setup.generate_operator_prompt_guidance()}\n{setup.generate_token_economy_policy({})}",
+    ],
+    ids=["missing", "unclosed", "duplicate", "reversed", "extra-end", "full-agent-policy", "full-token-policy"],
+)
+def test_setup_generation_rejects_invalid_operator_prompt_blocks(tmp_path, invalid_block):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    paths = [docs / name for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md")]
+    for path in paths:
+        path.write_text(invalid_block, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="[Oo]perator"):
+        setup.sync_generated_prompt_policies(tmp_path)
+
+    for path in paths:
+        assert path.read_text(encoding="utf-8") == invalid_block
 
 
 def test_setup_wizard_exposes_opencode_and_plugin_route_independently():
@@ -1944,10 +1969,12 @@ def test_global_policy_has_explicit_read_only_and_fallback_contract() -> None:
         "git worktree add",
         "terminal=true",
         "retryable=false",
-        "sandbox",
-        "allow_write",
-        "Codex controls each subagent's scope",
-        "Native `multi_agent_v1__spawn_agent` is used only for useful independent bounded work",
+        "Use the host's advertised native subagent tools and permissions",
+        "do not assume a tool name or parameter signature",
+        "Bound each task's scope, write access and isolation",
+        "preserving existing user authorization and approval boundaries",
+        "Use native subagents only for independent bounded implementation or an explicit user request",
+        "Authorized independent subagents remain permission- and scope-controlled; main agent integrates",
     ):
         assert phrase in policy
 
@@ -1955,8 +1982,7 @@ def test_global_policy_has_explicit_read_only_and_fallback_contract() -> None:
 @pytest.mark.parametrize("relative_path", ["docs/INSTALL_PROMPT.md", "docs/UPDATE_PROMPT.md"])
 def test_instruction_policy_blocks_match_generated_policy_sources(relative_path: str) -> None:
     text = (ROOT / relative_path).read_text(encoding="utf-8")
-    expected_agent = setup.generate_global_policy({})
-    expected_token = setup.generate_token_economy_policy({})
+    expected = setup.generate_operator_prompt_guidance()
 
     def block(begin: str, end: str) -> str:
         start = text.find(begin)
@@ -1964,10 +1990,12 @@ def test_instruction_policy_blocks_match_generated_policy_sources(relative_path:
         assert text.find(begin, start + len(begin)) < 0, f"{relative_path} repeats {begin}"
         finish = text.find(end, start + len(begin))
         assert finish >= 0, f"{relative_path} missing {end}"
+        assert text.count(end) == 1, f"{relative_path} repeats {end}"
         return text[start:finish + len(end)]
 
-    assert block(setup.GLOBAL_POLICY_BEGIN, setup.GLOBAL_POLICY_END) == expected_agent
-    assert block(setup.TOKEN_ECONOMY_POLICY_BEGIN, setup.TOKEN_ECONOMY_POLICY_END) == expected_token
+    assert block(setup.OPERATOR_PROMPT_BEGIN, setup.OPERATOR_PROMPT_END) == expected
+    assert setup.GLOBAL_POLICY_BEGIN not in text
+    assert setup.TOKEN_ECONOMY_POLICY_BEGIN not in text
 
 
 def test_direct_serena_is_explicit_opt_in(tmp_path: Path):

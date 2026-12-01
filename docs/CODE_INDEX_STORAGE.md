@@ -1,54 +1,65 @@
-# Code-index storage and cleanup
+# Code-index storage cleanup
 
-The configured `code_index.max_index_bytes` bounds the shared derived SQLite
-index. The current default is 536,870,912 bytes (512 MiB). Check the active
-configuration before changing it; usage signals and least-recently-used/oldest
-file records guide eviction. Parse blobs are shared across roots and are not
-deleted by stale-file or orphan-trigram cleanup.
+Cleanup removes eligible derived rows from the shared code-index database.
+It does not delete source files, projects or worktrees. For admission and the
+512 MiB default budget, see [code-index coverage](CODE_INDEX.md); for physical
+page reclamation, see [compaction](CODE_INDEX_MAINTENANCE.md).
 
-## Inspect and clean derived data
+## Inspect before applying
 
-Run cleanup only while the Hub is offline. The command refuses online or
-unknown Hub state, requires a readable preprocessing root snapshot, skips
-currently running roots and roots with a `.git` marker in their ancestry, and
-touches only code-index trigram rows with no matching symbol row. It never
-removes project files or worktrees.
+The [cleanup command](../tools/cleanup_code_index.py) defaults to a read-only dry
+run. It opens the existing database without initializing a new schema and can
+inspect it while the Hub is online:
 
-```powershell
-python tools/cleanup_code_index.py --dry-run
-python tools/cleanup_code_index.py --apply --batches 32 --max-rows 100000
-python tools/cleanup_code_index.py --apply --batches 32 --max-rows 100000 --compact
+```bash
+python tools/cleanup_code_index.py --dry-run --max-roots 16 --max-paths-per-root 20000
 ```
 
-`--apply` commits at most 100,000 rows per transaction. Runs are repeatable;
-`has_more=true` means another bounded run can continue. `--compact` performs a
-verified offline SQLite compaction after cleanup. For stale file records, use
-`CodeIndex.cleanup_stale_files(dry_run=True)` first; its apply path preserves
-active Git roots and shared parse blobs. Inspect both dry-run reports before
-mutation.
+Inspect `success`, `hub_online`, orphan-trigram candidates, protected roots,
+stale-file candidates, physical size and reusable pages. Active preprocessing
+roots and roots protected by a Git marker remain excluded from destructive
+cleanup. A readable active-root snapshot is required for safe candidate selection;
+unknown state is not an instruction to remove protection.
 
-## Measured installation cleanup
+The stale-file scan is bounded per root. Oversized roots are reported and skipped.
+`next_stale_root` is a keyset cursor: pass it as `--after-root` to continue a
+subsequent bounded scan. The displayed stale paths are examples, not a complete
+inventory of all candidates.
 
-On 2026-11-05, the installed code-index database measured 4,073,857,024 bytes
-with 853,422 free pages. The table inventory showed zero `files`, `symbols`,
-`refs`, `edges`, and `parse_blobs`, but 2,627,510 `symbol_trigrams`; a read-only
-anti-join confirmed all trigram rows lacked an owning symbol. This stale derived
-data, not live source content, caused the excess allocation.
+## Apply bounded cleanup offline
 
-After a verified VACUUM, dry-run classified 2,620,606 rows as eligible across
-two inactive/non-Git roots and protected 6,904 rows from Git roots. The bounded
-cleanup removed exactly those 2,620,606 orphan rows. SQLite integrity check
-passed; other row counts were unchanged. Final VACUUM reduced physical size
-from 573,362,176 to 1,814,528 bytes and released 571,547,648 bytes. The Hub
-subsequently repopulated indexes for current roots; a later observation showed
-490,483,712 bytes, below the configured 536,870,912-byte cap. P23's usage data
-was not part of the cleanup and remains preserved.
+Apply requires the Hub to be confirmed offline. An online or ambiguous probe
+rejects the mutation. Stop the configured service, inspect the dry-run result,
+then apply only the maintenance you intended:
 
-## Synthetic eviction benchmark — 2026-11-06
+```bash
+python tools/hubctl.py stop
+python tools/cleanup_code_index.py --dry-run
+python tools/cleanup_code_index.py --apply --batches 1 --max-rows 100000
+python tools/hubctl.py start
+python tools/hubctl.py status
+```
 
-`python tools/benchmark_code_index_budget.py` indexed 16 generated files, marked
-one hot, then applied a 12,056,576-byte limit. It evicted 6 cold files and
-reduced physical SQLite size from 17,223,680 to 10,170,368 bytes (7,053,312
-bytes released); the hot file remained. A subsequent write was admitted within
-its 16,437,247-byte limit. This temporary-repository result verifies eviction
-and physical reclamation mechanics; it does not predict production savings.
+Each orphan-row batch is bounded by `--max-rows` (maximum 100,000); `--batches`
+is limited to 32. The command also performs its bounded stale-file cleanup.
+`has_more=true` means another pass or root page remains; inspect the returned
+cursor and protected/skipped roots rather than looping blindly.
+
+The implementation removes orphan trigrams and file-derived rows for eligible
+missing source paths while preserving shared parse blobs. `rows_pruned`,
+`files_pruned` and `logical_source_bytes` describe logical cleanup. Physical
+bytes may stay allocated for SQLite reuse. `--compact` is accepted only with
+`--apply` and runs offline compaction after successful cleanup; it is a separate,
+potentially longer operation with its own result.
+
+Do not remove the SQLite database or its WAL by hand to force a smaller number.
+Use the supported command and retain its actual success/failure report. These
+maintenance paths do not establish that the whole installation or every state
+store is disposable.
+
+## Earlier evidence
+
+The [historical storage snapshot](history/2026-12-01-code-index-storage.md)
+preserves the 2026-11-05 cleanup and 2026-11-06 synthetic eviction measurements.
+Those results are tied to their original databases and fixtures. They do not
+measure the current installation or validate this revision.

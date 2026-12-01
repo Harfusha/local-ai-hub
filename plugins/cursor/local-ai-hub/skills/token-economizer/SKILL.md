@@ -37,7 +37,7 @@ Avoid dumping source files longer than 80 lines; prefer precise, bounded slices
 and scoped indexed search. Use `tokcount` to measure actual token use and
 `trim-run` only for supported read-only or summary-producing commands.
 
-## Safe response handling
+## Response budget and safe fallback
 
 - `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
 - Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
@@ -54,7 +54,7 @@ and scoped indexed search. Use `tokcount` to measure actual token use and
 - `local_ai_rag`: retrieve cross-file semantic context when lexical navigation is
   insufficient, while checking document freshness.
 - `local_ai_coord`: record checkpoints and verification receipts; do not write
-  the Hub's internal task database directly.
+  canonical Git task/receipt records or disposable database projections directly.
 
 Do not claim that a task or test passed based on cached narrative alone.
 Do not enable an autonomous workflow or download a model without permission.
