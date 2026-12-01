@@ -700,7 +700,8 @@ def test_e2e_ups_13_offline_clones_publish_and_later_detect_competing_attempts(t
                    check=True, timeout=15)
     subprocess.run(["git", "-C", str(clone_b), "fetch", "--quiet", "developer-c", "main"],
                    check=True, timeout=15)
-    subprocess.run(["git", "-C", str(clone_b), "merge", "--quiet", "--no-edit", "FETCH_HEAD"],
+    subprocess.run(["git", "-C", str(clone_b), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "merge", "--quiet", "--no-edit", "FETCH_HEAD"],
                    check=True, timeout=15)
     state_dir = tmp_path / "developer-b-state"
     assert rebuild_agent_state_projection(clone_b, state_dir)["success"] is True

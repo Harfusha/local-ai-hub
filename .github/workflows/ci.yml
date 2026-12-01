@@ -402,6 +402,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         if: ${{ env.RUN_FULL_SUITE == 'true' }}
+        with:
+          # Historical benchmark cases verify pinned Git ranges.
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         if: ${{ env.RUN_FULL_SUITE == 'true' }}
         with:
