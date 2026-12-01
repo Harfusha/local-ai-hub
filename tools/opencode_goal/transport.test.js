@@ -8,6 +8,18 @@ function taskScope(repoRoot) {
   return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
 }
 
+function confirmedFence({ task_id, session_id, client_instance_id }) {
+  return {
+    resource: "project-owned-fence",
+    work_id: task_id,
+    attempt_id: "a".repeat(32),
+    owner_id: `opencode-local:${client_instance_id}`,
+    fencing_token: 1,
+    expires_at: 9_999_999_999,
+    scope_id: `project:${session_id}`,
+  }
+}
+
 test("task creation rejects a response without the v4 task-scope binding", async () => {
   const root = "C:\\workspace"
   const state = { ...createGoal({
@@ -47,6 +59,7 @@ test("task creation accepts the confirmed v4 task-scope binding", async () => {
     task_id: state.taskId,
     status: "planned",
     owner: "opencode-local",
+    repo_root: root,
     context: { session_id: "session-2" },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
     checkpoint: { state_data: { _agent_task_scope: taskScope(root) } },
@@ -54,7 +67,13 @@ test("task creation accepts the confirmed v4 task-scope binding", async () => {
 
   const result = await createTask(state, "session-2", {
     baseURL: "http://127.0.0.1:28894",
-    fetchImpl: async () => new Response(JSON.stringify({ success: true, task }), { status: 200 }),
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(init.body)
+      const result = payload.action === "claim"
+        ? { success: true, attempt_fence: confirmedFence(payload) }
+        : { success: true, task }
+      return new Response(JSON.stringify(result), { status: 200 })
+    },
   })
 
   assert.equal(result.success, true)
@@ -84,7 +103,11 @@ test("task cancellation sends the exact binding and accepts only its confirmed t
   const result = await cancelTask(state, sessionId, {
     baseURL: "http://127.0.0.1:28894",
     fetchImpl: async (url, init) => {
-      request = { url, init, payload: JSON.parse(init.body) }
+      const payload = JSON.parse(init.body)
+      if (payload.action === "claim") {
+        return new Response(JSON.stringify({ success: true, attempt_fence: confirmedFence(payload) }), { status: 200 })
+      }
+      request = { url, init, payload }
       return new Response(JSON.stringify({ success: true, task }), { status: 200 })
     },
   })
@@ -147,7 +170,7 @@ test("completed-task recovery requires fresh receipts for the exact task binding
   assert.equal(requests.length, 2)
   assert.equal(requests[0].payload.action, "get")
   assert.deepEqual(requests[0].payload, { action: "get", root, task_id: state.taskId, session_id: sessionId })
-  assert.deepEqual(requests[1].payload, { action: "completion", root, task_id: state.taskId })
+  assert.deepEqual(requests[1].payload, { action: "completion", root, task_id: state.taskId, session_id: sessionId })
 })
 
 test("completed-task recovery rejects another session before checking receipts", async () => {

@@ -587,3 +587,17 @@ before it exercised this action. Its task fixture predates the required
 typed execution contract and bootstrapped Git project identity. The dedicated
 HTTP check and the two earlier managed AppContainer checks have independent
 evidence.
+
+## 2026-12-01 authenticated managed OpenCode integration
+
+Integrated the upstream authenticated managed goal route over `/mcp`. The
+controller reads the canonical 64-character checkpoint revision and rejects
+the retired timestamp precondition. The fixed repository and the host-only
+Hub token stay with the broker. The launcher continues to grant OpenCode an
+isolated Git workspace and requires an explicit patch export to transfer edits.
+
+The focused broker, dispatcher, AppContainer and launcher suites passed 142
+Python tests with one platform-specific skip. All 66 JavaScript tests passed.
+The real loopback task request persisted a checkpoint. Windows tests passed
+the profile boundary, receipt and cancellation scenarios, two patch export
+scenarios, and the real OpenCode launcher round trip against a fixture backend.

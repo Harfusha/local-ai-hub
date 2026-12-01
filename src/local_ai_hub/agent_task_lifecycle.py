@@ -902,7 +902,7 @@ class TaskLifecycleMixin:
                 if attempt is not None:
                     fencing_store.release_attempt(attempt)
 
-    def claim(self, task_id: str, new_owner: str, *, actor: str) -> TaskState:
+    def claim(self, task_id: str, new_owner: str, *, actor: str, same_owner_only: bool = False) -> TaskState:
         """Adopt or claim task ownership by an authorized agent on this single-owner installation."""
         current = self._task_for_mutation(task_id)
         if not current:
@@ -912,6 +912,8 @@ class TaskLifecycleMixin:
         owner_name = str(new_owner or actor or "").strip()
         if not owner_name:
             raise ValueError("new_owner cannot be empty")
+        if same_owner_only and (current.owner != actor or owner_name != actor):
+            raise PermissionError("task must still belong to the authenticated owner")
         if current.owner == owner_name:
             return current
         sd = dict(current.checkpoint.state_data or {})

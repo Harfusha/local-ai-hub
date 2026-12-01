@@ -42,6 +42,21 @@ actions. Six core families and optional work lifecycle support depend on that
 schema; hardware/profile gates still apply to individual actions. The plugin
 must not widen host permissions or manufacture task verification receipts.
 
+## Start a verified goal
+
+When the goal plugin is enabled in the OpenCode profile, `/goal` can bind an
+existing Agent OS task by `taskId` or create a task. For a new task, declare an
+explicit evidence type for each acceptance criterion. The evidence types are
+`source_review`, `test`, and `benchmark`.
+
+```text
+/goal {"goal":"Verify the API contract","criteria":["api-contract"],"verified_execution":{"version":1,"units":{"api-contract":{"evidence_type":"test"}}}}
+```
+
+Run `goal_verify` with a configured verification alias to record a receipt.
+Completion requires fresh receipts for the bound task. If a pause checkpoint has
+an unknown outcome, the goal stays blocked until Agent OS confirms that pause.
+
 ## Inspect configuration and runtime separately
 
 From the Hub source/installation directory, using its Python environment:

@@ -605,6 +605,7 @@ class ManagedAppContainerProcessSession:
             raise RuntimeError("pipe listener exited during startup") from self.pipe_error
 
     def start_pipe_listener(self, *, hub_port: int,
+                            hub_api_token: str | None = None,
                             mcp_status_handler=None,
                             mcp_repo_search_handler=None,
                             mcp_goal_handler=None, mcp_goal_root: str | None = None,
@@ -621,6 +622,7 @@ class ManagedAppContainerProcessSession:
             windows_session_id=self.windows_session_id,
             secret=self.secret,
             hub_port=hub_port,
+            hub_api_token=hub_api_token,
             repository_root=repository_root,
             mcp_status_handler=mcp_status_handler,
             mcp_repo_search_handler=mcp_repo_search_handler,
@@ -744,27 +746,28 @@ class ManagedAppContainerProcessSession:
                 return True
             stage_root = self.stage.resolve(strict=True)
 
-            def remove_readonly_file(operation, path, exception_info):
-                error = exception_info[1]
-                candidate = Path(path)
-                if operation is not os.unlink or not isinstance(error, PermissionError):
+            def unlink_readonly_file(function, filename, error_info):
+                error = error_info[1]
+                if function is not os.unlink or getattr(error, "winerror", None) != 5:
                     raise error
-                file_info = candidate.lstat()
-                attributes = getattr(file_info, "st_file_attributes", 0)
-                if (not stat.S_ISREG(file_info.st_mode)
-                        or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                        or not attributes & stat.FILE_ATTRIBUTE_READONLY
-                        or not candidate.resolve(strict=True).is_relative_to(stage_root)):
+                path = Path(filename)
+                info = path.lstat()
+                attrs = info.st_file_attributes
+                # Git makes loose objects read-only. Only clear the attribute on an owned file.
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        or not attrs & stat.FILE_ATTRIBUTE_READONLY
+                        or not path.resolve(strict=True).is_relative_to(stage_root)):
                     raise error
-                candidate.chmod(stat.S_IWRITE)
-                operation(candidate)
+                path.chmod(stat.S_IWRITE)
+                path.unlink()
 
-            shutil.rmtree(self.stage, onerror=remove_readonly_file)
+            shutil.rmtree(self.stage, onerror=unlink_readonly_file)
             if self.stage.exists():
                 raise AppContainerCleanupError("session stage removal could not be confirmed")
             return True
         except FileNotFoundError:
-            return True
+            return not self.stage.exists()
         except OSError as exc:
             self.state = "cleanup_failed"
             raise AppContainerCleanupError("session stage cleanup could not be confirmed") from exc

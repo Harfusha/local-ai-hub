@@ -383,7 +383,7 @@ test("a separate controller recovers goal state from the Hub task checkpoint", a
       task = {
         task_id: payload.task_id,
         status: "planned",
-        updated_at: 0,
+        checkpoint_revision: "0".repeat(64),
         owner: actor,
         repo_root: payload.root,
         context: payload.context,
@@ -417,12 +417,12 @@ test("a separate controller recovers goal state from the Hub task checkpoint", a
       if (payload.expected_root !== task.repo_root || payload.expected_binding?.goal !== task.contract.goal ||
           payload.expected_binding?.session_id !== task.context.session_id ||
           JSON.stringify(payload.expected_criteria) !== JSON.stringify(task.contract.acceptance_criteria) ||
-          payload.expected_revision !== task.updated_at) {
+          payload.expected_revision !== task.checkpoint_revision) {
         return new Response(JSON.stringify({ success: false, error: "task binding changed" }), { status: 409 })
       }
       task.checkpoint = payload.checkpoint
-      task.updated_at += 1
       checkpointWrites += 1
+      task.checkpoint_revision = checkpointWrites.toString(16).padStart(64, "0")
       return new Response(JSON.stringify({ success: true, task }), { status: 200 })
     }
     return new Response(JSON.stringify({ success: false, error: "unsupported action" }), { status: 400 })

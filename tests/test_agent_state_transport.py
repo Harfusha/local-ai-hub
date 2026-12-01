@@ -1719,7 +1719,6 @@ def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: P
         )
         app = LocalAIApp(str(config))
         monkeypatch.setattr(http_server, "APP", app)
-        monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
         task_id, session_id = "direct-opencode-task", "ses_direct_opencode"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -1735,18 +1734,34 @@ def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: P
                 "phase": "working", "next_action": "continue the task", "affected_paths": [],
                 "evidence_ids": [], "blockers": [], "state_data": {},
             }
-            reply = broker.dispatch_managed_mcp_request(
-                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                    "name": "local_ai_goal_task",
-                    "arguments": {"action": "checkpoint", "task_id": task_id, "checkpoint": checkpoint},
-                    "_meta": {"ai.opencode/sessionID": session_id, "ai.opencode/clientInstanceID": "c" * 32},
-                }},
-                lambda _: {}, session_state={"initialized": True}, repository_root=str(root),
-                goal_task_handler=broker._call_local_ai_goal_task,
+            goal_handler = broker._make_managed_goal_task_handler(
+                hub_port=server.server_address[1], repository_root=str(root), api_token=None, timeout=30,
             )
-            payload = json.loads(reply["result"]["content"][0]["text"])
+
+            def call(action, **fields):
+                reply = broker.dispatch_managed_mcp_request(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": "local_ai_goal_task",
+                        "arguments": {"action": action, "root": str(root), "task_id": task_id, **fields},
+                        "_meta": {"ai.opencode/sessionID": session_id, "ai.opencode/clientInstanceID": "c" * 32},
+                    }},
+                    lambda _: {}, session_state={"initialized": True}, repository_root=str(root),
+                    goal_task_handler=goal_handler,
+                )
+                return json.loads(reply["result"]["content"][0]["text"])
+
+            read = call("get")
+            claim = call("claim")
+            assert read["success"] is True, read
+            assert claim["success"] is True, claim
+            payload = call(
+                "checkpoint", checkpoint=checkpoint, expected_revision=read["task"]["checkpoint_revision"],
+                expected_binding={"goal": "Checkpoint through the OpenCode broker", "session_id": session_id},
+                expected_root=str(root), expected_criteria=["test"], idempotency_key="direct-opencode-checkpoint",
+                attempt_fence=claim["attempt_fence"],
+            )
             assert payload["success"] is True, payload
-            assert "attempt_fence" not in payload
+            assert payload["attempt_fence"]["owner_id"] == f"opencode-local:{'c' * 32}"
             assert app.agent_tasks.get(task_id).checkpoint.next_action == "continue the task"
         finally:
             server.shutdown()

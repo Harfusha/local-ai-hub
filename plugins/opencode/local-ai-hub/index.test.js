@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
+import path from "node:path"
 import test from "node:test"
 import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodeMcpCallParams, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
+const repositoryRoot = path.resolve("repo")
+const editedFile = path.join(repositoryRoot, "file.py")
 
 test("OpenCode exposes local work only when the live Hub schema advertises it", () => {
   const coreCatalog = coreTools.map(tool)
@@ -26,16 +29,16 @@ test("OpenCode adds the canonical root to explicit and auto Hub model requests",
     body: JSON.stringify({ model: "gemma4:12b-128k", messages: [] }),
   })
   const explicitEvent = { model: { id: "gemma4:12b-128k", providerID: "local-ai-hub" }, request: explicitRequest }
-  assert.equal(await routeHubModelRequest(explicitEvent, "C:\\repo", "http://127.0.0.1:11435"), true)
-  assert.deepEqual(await explicitEvent.request.json(), { model: "gemma4:12b-128k", messages: [], root: "C:\\repo" })
+  assert.equal(await routeHubModelRequest(explicitEvent, repositoryRoot, "http://127.0.0.1:11435"), true)
+  assert.deepEqual(await explicitEvent.request.json(), { model: "gemma4:12b-128k", messages: [], root: repositoryRoot })
   const request = new Request("http://127.0.0.1:11435/api/chat/completions", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "auto", messages: [] }),
   })
   const event = { model: { id: "auto", providerID: "local-ai-hub" }, request }
-  assert.equal(await routeHubAutoModelRequest(event, "C:\\repo", "http://127.0.0.1:11435"), true)
-  assert.deepEqual(await event.request.json(), { model: "auto", messages: [], root: "C:\\repo" })
-  assert.equal(await routeHubAutoModelRequest({ model: { id: "gemma4:12b", providerID: "local-ai-hub" }, request }, "C:\\repo", "http://127.0.0.1:11435"), false)
+  assert.equal(await routeHubAutoModelRequest(event, repositoryRoot, "http://127.0.0.1:11435"), true)
+  assert.deepEqual(await event.request.json(), { model: "auto", messages: [], root: repositoryRoot })
+  assert.equal(await routeHubAutoModelRequest({ model: { id: "gemma4:12b", providerID: "local-ai-hub" }, request }, repositoryRoot, "http://127.0.0.1:11435"), false)
 })
 
 test("OpenCode rejects conflicting roots, non-JSON requests, and mismatched models", async () => {
@@ -43,19 +46,19 @@ test("OpenCode rejects conflicting roots, non-JSON requests, and mismatched mode
     method: "POST", headers: { "content-type": contentType }, body,
   })
   const event = body => ({ model: { id: "auto", providerID: "local-ai-hub" }, request: body })
-  await assert.rejects(routeHubModelRequest(event(request(JSON.stringify({ model: "auto", root: "C:\\other" }))), "C:\\repo", "http://127.0.0.1:11435"), /different repository root/)
-  await assert.rejects(routeHubModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
-  await assert.rejects(routeHubAutoModelRequest(event(request("{}", "text/plain")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubModelRequest(event(request(JSON.stringify({ model: "auto", root: path.resolve("other") }))), repositoryRoot, "http://127.0.0.1:11435"), /different repository root/)
+  await assert.rejects(routeHubModelRequest(event(request("{}", "application/jsonp")), repositoryRoot, "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubAutoModelRequest(event(request("{}", "text/plain")), repositoryRoot, "http://127.0.0.1:11435"), /requires a JSON request/)
   await assert.rejects(routeHubAutoModelRequest(
     event(new Request("http://127.0.0.1:11435/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "auto" }) })),
-    "C:\\repo", "http://127.0.0.1:11435",
+    repositoryRoot, "http://127.0.0.1:11435",
   ), /endpoint did not match/)
   await assert.rejects(routeHubAutoModelRequest(
     event(request(JSON.stringify({ model: "auto", padding: "x".repeat(8 * 1024 * 1024) }))),
-    "C:\\repo", "http://127.0.0.1:11435",
+    repositoryRoot, "http://127.0.0.1:11435",
   ), /exceeds the size limit/)
-  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), "C:\\repo", "http://localhost:11435"), /IPv4 loopback origin/)
-  await assert.rejects(routeHubModelRequest({ model: { id: "gemma4:12b-128k", providerID: "local-ai-hub" }, request: request(JSON.stringify({ model: "auto" })) }, "C:\\repo", "http://127.0.0.1:11435"), /model did not match/)
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), repositoryRoot, "http://localhost:11435"), /IPv4 loopback origin/)
+  await assert.rejects(routeHubModelRequest({ model: { id: "gemma4:12b-128k", providerID: "local-ai-hub" }, request: request(JSON.stringify({ model: "auto" })) }, repositoryRoot, "http://127.0.0.1:11435"), /model did not match/)
 })
 
 test("OpenCode scopes the routing hook to its Hub provider and disposes it", async () => {
@@ -64,7 +67,7 @@ test("OpenCode scopes the routing hook to its Hub provider and disposes it", asy
   const cleanup = await plugin.setup({
     options: { server: { nativeMcp: true }, hubURL: "http://127.0.0.1:11435" },
     storage: { get: async () => undefined },
-    location: { project: { canonical: "C:\\repo" } },
+    location: { project: { canonical: repositoryRoot } },
     session: { hook: async (...args) => {
       registrations.push(args)
       return { dispose: async () => disposed.push(args[0]) }
@@ -80,7 +83,7 @@ test("OpenCode scopes the routing hook to its Hub provider and disposes it", asy
     }),
   }
   await route[1](event)
-  assert.equal((await event.request.json()).root, "C:\\repo")
+  assert.equal((await event.request.json()).root, repositoryRoot)
   await cleanup()
   assert.ok(disposed.includes("http.request"))
 })
@@ -112,7 +115,7 @@ test("managed OpenCode context hook gives accurate static guidance without proje
   assert.match(event.system.at(-1).text, /local_ai_status/)
   assert.match(event.system.at(-1).text, /local_ai_repo.*git_status/)
   assert.match(event.system.at(-1).text, /local_ai_goal_task.*tasks bound to this OpenCode session/)
-  assert.match(event.system.at(-1).text, /verify.*Hub-configured command alias.*authentic receipts/)
+  assert.match(event.system.at(-1).text, /project_command.*Hub-configured command alias.*authentic receipts/)
   assert.match(event.system.at(-1).text, /Completion remains receipt-gated/)
   assert.equal(event.system.some(part => part.text.includes("Laya")), false)
 })
@@ -236,10 +239,10 @@ test("managed MCP pipe stop aborts pending acknowledgement and cleans up", async
 })
 
 test("OpenCode static hook accepts only bounded absolute edit paths", () => {
-  assert.equal(opencodeEditedPath("edit", { filePath: "C:\\repo\\file.py", newString: "secret" }), "C:\\repo\\file.py")
-  assert.equal(opencodeEditedPath("read", { filePath: "C:\\repo\\file.py" }), null)
+  assert.equal(opencodeEditedPath("edit", { filePath: editedFile, newString: "secret" }), editedFile)
+  assert.equal(opencodeEditedPath("read", { filePath: editedFile }), null)
   assert.equal(opencodeEditedPath("edit", { filePath: "relative.py" }), null)
-  assert.equal(opencodeEditedPath("edit", { filePath: `C:\\repo\\${"a".repeat(4100)}` }), null)
+  assert.equal(opencodeEditedPath("edit", { filePath: path.join(repositoryRoot, "a".repeat(4100)) }), null)
 })
 
 test("OpenCode static findings append as tool context only", () => {
@@ -292,9 +295,9 @@ test("OpenCode proactive plan context injects active project context into system
 test("OpenCode pre-tool target extracts shell command and bounded edit file paths", () => {
   assert.deepEqual(opencodePreToolTarget("bash", { command: "python -m pytest -q" }), { type: "command", target: "python -m pytest -q" })
   assert.deepEqual(opencodePreToolTarget("shell", { cmd: "git status" }), { type: "command", target: "git status" })
-  assert.deepEqual(opencodePreToolTarget("edit", { filePath: "C:\\repo\\file.py" }), { type: "file", target: "C:\\repo\\file.py" })
+  assert.deepEqual(opencodePreToolTarget("edit", { filePath: editedFile }), { type: "file", target: editedFile })
   assert.equal(opencodePreToolTarget("edit", { filePath: "relative.py" }), null)
-  assert.equal(opencodePreToolTarget("read", { filePath: "C:\\repo\\file.py" }), null)
+  assert.equal(opencodePreToolTarget("read", { filePath: editedFile }), null)
   assert.equal(opencodePreToolTarget("bash", { command: "" }), null)
   assert.equal(opencodePreToolTarget("bash", { command: "a".repeat(5000) }), null)
 })

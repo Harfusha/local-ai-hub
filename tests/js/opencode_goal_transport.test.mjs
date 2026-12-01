@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { completeTask, createTask, getBoundTask, runProjectCommand } from "../../tools/opencode_goal/transport.js"
+import { completeTask, createTask, getBoundTask, getCompletedTask, runProjectCommand } from "../../tools/opencode_goal/transport.js"
 
 const state = {
   goal: "Run configured validation",
@@ -167,7 +167,7 @@ test("goal checkpoint uses the bound task revision and attempt fence without sto
   const sessionID = "ses-opencode-checkpoint"
   const current = {
     ...task("active", sessionID),
-    updated_at: 41,
+    checkpoint_revision: "a".repeat(64),
     checkpoint: {
       phase: "implementation",
       next_action: "continue",
@@ -207,7 +207,7 @@ test("goal checkpoint uses the bound task revision and attempt fence without sto
 
   assert.equal(result.success, true)
   const saved = calls.find((payload) => payload.action === "checkpoint")
-  assert.equal(saved.expected_revision, current.updated_at)
+  assert.equal(saved.expected_revision, current.checkpoint_revision)
   assert.equal(saved.session_id, sessionID)
   assert.deepEqual(saved.expected_binding, { goal: state.goal, session_id: sessionID })
   assert.equal(saved.expected_root, state.root)
@@ -228,7 +228,7 @@ test("goal transport adopts a renewed fence from an error response without expos
   Date.now = () => now * 1000
   let current = {
     ...task("active", sessionID),
-    updated_at: 21,
+    checkpoint_revision: "b".repeat(64),
     checkpoint: {
       phase: "implementation", next_action: "continue", affected_paths: [],
       evidence_ids: [], blockers: [],
@@ -264,7 +264,7 @@ test("goal transport adopts a renewed fence from an error response without expos
           attempt_fence: { ...payload.attempt_fence, expires_at: now + 300 },
         }), { status: 409 })
       }
-      current = { ...current, updated_at: 22, checkpoint: payload.checkpoint }
+      current = { ...current, checkpoint_revision: "c".repeat(64), checkpoint: payload.checkpoint }
       return new Response(JSON.stringify({
         success: true, task: current,
         attempt_fence: { ...payload.attempt_fence, expires_at: now + 300 },
@@ -317,7 +317,7 @@ test("managed goal transport uses task MCP and the same client instance fence", 
 
   assert.equal(result.success, true)
   assert.deepEqual(calls, [
-    { arguments: { action: "get", root: state.root, task_id: state.taskId, session_id: sessionID }, sessionID },
+    { arguments: { action: "get", root: state.root, task_id: state.taskId }, sessionID },
     { arguments: { action: "claim", root: state.root, task_id: state.taskId }, sessionID },
   ])
 })
@@ -349,9 +349,74 @@ test("managed project verification sends request ID inside the bounded MCP call"
   assert.deepEqual(calls[1], {
     arguments: {
       action: "project_command", root: state.root, task_id: state.taskId,
-      session_id: sessionID, alias: "test", request_id: requestID, attempt_fence: calls[1].arguments.attempt_fence,
+      alias: "test", request_id: requestID, attempt_fence: calls[1].arguments.attempt_fence,
     },
     sessionID,
   })
   assert.equal(calls[1].arguments.attempt_fence.fencing_token, 1)
+})
+
+test("managed completion recovery verifies receipts using the exact session", async () => {
+  const sessionID = "ses-managed-completion-recovery"
+  const calls = []
+  const result = await getCompletedTask(state, sessionID, {
+    goalMcpCall: async (arguments_, receivedSessionID) => {
+      calls.push({ arguments: arguments_, sessionID: receivedSessionID })
+      const structuredContent = arguments_.action === "get"
+        ? { success: true, task: task("completed", sessionID) }
+        : { success: true, completion: {
+          task_id: state.taskId, complete: true, satisfied_criteria: state.criteria,
+          unsatisfied_criteria: [], stale_criteria: [],
+        } }
+      return { structuredContent }
+    },
+  })
+  assert.equal(result.success, true)
+  assert.deepEqual(calls, ["get", "completion"].map(action => ({
+    arguments: { action, root: state.root, task_id: state.taskId }, sessionID,
+  })))
+})
+
+test("managed verification adopts the matching renewed fence and refuses another client", async () => {
+  const sessionID = "ses-managed-renewed-fence"
+  const clientInstanceID = "1".repeat(32)
+  const requestId = "2".repeat(32)
+  const fence = {
+    resource: "project-owned-fence",
+    work_id: state.taskId,
+    attempt_id: "3".repeat(32),
+    owner_id: `opencode-local:${clientInstanceID}`,
+    fencing_token: 4,
+    expires_at: 9_999_999_999,
+    scope_id: `project:${sessionID}`,
+  }
+  const renewed = { ...fence, expires_at: fence.expires_at + 1 }
+  const calls = []
+  const options = {
+    clientInstanceID,
+    goalMcpCall: async (arguments_, receivedSessionID) => {
+      assert.equal(receivedSessionID, sessionID)
+      calls.push(arguments_)
+      if (arguments_.action === "claim") return { structuredContent: { success: true, attempt_fence: fence } }
+      return calls.length === 2
+        ? { structuredContent: { success: false, status_code: 409, attempt_fence: renewed } }
+        : { structuredContent: { success: true, receipt: "configured-test" } }
+    },
+  }
+
+  const conflict = await runProjectCommand(state, sessionID, "test", requestId, options)
+  assert.deepEqual(conflict, { success: false, status_code: 409 })
+  const verified = await runProjectCommand(state, sessionID, "test", requestId, options)
+  assert.equal(verified.success, true)
+  assert.deepEqual(calls.map(call => call.action), ["claim", "project_command", "project_command"])
+  assert.deepEqual(calls.slice(1).map(call => call.request_id), [requestId, requestId])
+  assert.deepEqual(calls.slice(1).map(call => call.attempt_fence), [fence, renewed])
+
+  const foreign = await runProjectCommand(state, sessionID, "test", requestId, {
+    ...options, clientInstanceID: "4".repeat(32),
+  })
+  assert.equal(foreign.success, false)
+  assert.equal(foreign.verification_unavailable, true)
+  assert.equal(calls.at(-1).action, "claim")
+  assert.equal(calls.length, 4)
 })

@@ -622,7 +622,7 @@ function appendManagedHubContextGuidance(event) {
   event.system.push({
     type: "text",
     text: lifecycleAvailable
-      ? "Managed Local AI Hub guidance: `local_ai_status` reads brief readiness; `local_ai_repo` supports only read-only `git_status`; `local_ai_goal_task` manages tasks bound to this OpenCode session and fixed project. Its `verify` action runs only a Hub-configured command alias and records authentic receipts. Completion remains receipt-gated by Hub; do not claim success until Hub confirms it."
+      ? "Managed Local AI Hub guidance: `local_ai_status` reads brief readiness; `local_ai_repo` supports only read-only `git_status`; `local_ai_goal_task` manages tasks bound to this OpenCode session and fixed project. Its `project_command` action runs only a Hub-configured command alias and records authentic receipts. Completion remains receipt-gated by Hub; do not claim success until Hub confirms it."
       : "Managed Local AI Hub guidance: available tools are `local_ai_status` for brief readiness and `local_ai_repo` with only read-only `git_status`. Task lifecycle and receipts are unavailable in this managed MCP transport; do not claim those actions.",
   })
   return true

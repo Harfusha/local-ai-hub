@@ -259,6 +259,7 @@ def test_mcp_wire_failure_preserves_incomplete_scope_at_small_budget(monkeypatch
     request = mcp_types.CallToolRequest(method='tools/call', params=mcp_types.CallToolRequestParams(
         name='local_ai_repo', arguments={'action': 'review_diff', 'root': str(tmp_path), 'path': 'new_test.py', 'max_response_tokens': budget}))
     response = asyncio.run(mcp_server.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)).root
+    assert captured, response.model_dump()
     assert captured[0].get('review_scope_complete') is False, captured
     assert response.structuredContent['success'] is False
     assert response.structuredContent.get('review_scope_complete') is False
