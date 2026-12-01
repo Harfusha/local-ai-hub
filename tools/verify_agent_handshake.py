@@ -413,7 +413,7 @@ def check_opencode_config(config_dir: Path) -> tuple[str, str]:
 
 
 def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[bool, str]:
-    """Launch the bundled MCP server and verify the real initialize/tools/list exchange."""
+    """Verify the bundled MCP server against the selected configuration and client adapter."""
     root = repo_root.resolve()
     env = os.environ.copy()
     source_path = str(root / "src")
@@ -421,18 +421,19 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (source_path, existing_pythonpath) if part
     )
-    env.setdefault("LOCAL_AI_CONFIG", str(root / "config.toml"))
     try:
         import anyio
         from mcp import ClientSession, types
         from mcp.client.stdio import StdioServerParameters, stdio_client
 
-        parameters = StdioServerParameters(
-            command=sys.executable, args=["-m", "local_ai_hub.mcp_server"],
-            cwd=str(root), env=env,
-        )
+        verifier_source = str(Path(__file__).resolve().parents[1] / "src")
+        if verifier_source not in sys.path:
+            sys.path.insert(0, verifier_source)
+        from local_ai_hub.client_adapters.registry import ClientRegistry
+        from local_ai_hub.config import load_config
+        from local_ai_hub.features import FeatureSet
 
-        async def exchange() -> list[str]:
+        async def exchange(parameters: StdioServerParameters) -> set[str]:
             # Closing stdin with communicate(input=...) races the asynchronous
             # tools/list response. The SDK observes initialize before sending
             # initialized and keeps the transport open until the catalog arrives.
@@ -447,19 +448,36 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
                         with anyio.fail_after(timeout_seconds):
                             await session.initialize()
                             listing = await session.list_tools()
-                            return sorted(tool.name for tool in listing.tools)
+                            return {tool.name for tool in listing.tools}
 
-        names = anyio.run(exchange)
+        with tempfile.TemporaryDirectory(prefix="local-ai-hub-handshake-") as temporary:
+            explicit_config = env.get("LOCAL_AI_CONFIG")
+            config = root / Path(explicit_config).expanduser() if explicit_config else root / "config.toml"
+            if not explicit_config and not config.is_file():
+                scratch = Path(temporary)
+                config = scratch / "config.toml"
+                config.write_text(
+                    "[local_ai_hub]\nconfig_schema_version = 1\n"
+                    "[server]\nstate_dir = " + json.dumps((scratch / "state").as_posix()) + "\n",
+                    encoding="utf-8",
+                )
+            env["LOCAL_AI_CONFIG"] = str(config)
+            features = FeatureSet.from_config(load_config(config, probe_hardware=False))
+            adapter = ClientRegistry.get(agent_header=env.get("LOCAL_AI_AGENT"))
+            expected = set(adapter.filter_tools(features.enabled_tools))
+            names = anyio.run(exchange, StdioServerParameters(
+                command=sys.executable, args=["-m", "local_ai_hub.mcp_server"],
+                cwd=str(root), env=env,
+            ))
     except Exception as exc:
         return False, f"MCP stdio handshake could not complete ({type(exc).__name__})"
-    required = {
-        "local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag",
-        "local_ai_coord", "local_ai_artifact",
-    }
-    missing = sorted(required - set(names))
+    missing = sorted(expected - names)
     if missing:
         return False, f"MCP handshake omitted required tools: {', '.join(missing)}"
-    return True, f"MCP stdio handshake OK ({len(names)} tools: {', '.join(names)})"
+    unexpected = sorted(names - expected)
+    if unexpected:
+        return False, f"MCP handshake advertised disabled tools: {', '.join(unexpected)}"
+    return True, f"MCP stdio handshake OK ({len(names)} tools: {', '.join(sorted(names))})"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Inspect provider configuration and optionally probe Hub/MCP readiness.")
@@ -471,7 +489,7 @@ def main() -> int:
     parser.add_argument(
         "--probe-mcp",
         action="store_true",
-        help="Launch the bundled MCP stdio server and require initialize plus the six core tools.",
+        help="Launch bundled MCP stdio and verify the tool catalog for the effective configuration.",
     )
     args = parser.parse_args(sys.argv[1:])
 

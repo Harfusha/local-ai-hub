@@ -1682,14 +1682,22 @@ def operation_argument_hint(tool: str, action: str, features: Any = None) -> dic
             "required_arguments": schema.get("required", [])}
 
 
-def operation_tool_input_schema(tool: str, features: Any = None) -> dict[str, Any]:
-    """Return the MCP tool schema with action-specific requirements encoded."""
+def operation_tool_input_schema(
+    tool: str, features: Any = None, *, compact: bool = False,
+) -> dict[str, Any]:
+    """Return the feature-aware MCP schema for the client's catalog."""
     contract = operation_contract(tool)
     if contract is None:
         return {"type": "object", "properties": {}, "additionalProperties": False}
 
-    actions = operation_actions(tool, features)
     schema = operation_parameters_schema(tool, features)
+    schema["additionalProperties"] = False
+    if compact:
+        # Dispatch still validates action-specific arguments against the full contract.
+        schema.pop("allOf", None)
+        return schema
+
+    actions = operation_actions(tool, features)
     selector = str(contract.get("selector_field", "action"))
     properties = schema.setdefault("properties", {})
     if tool == "local_ai_coord" and "receipt" in properties:
@@ -1705,7 +1713,6 @@ def operation_tool_input_schema(tool: str, features: Any = None) -> dict[str, An
             )
     selector_schema = properties.setdefault(selector, {"type": "string"})
     selector_schema["enum"] = list(actions)
-    schema["additionalProperties"] = False
 
     conditions: list[dict[str, Any]] = []
     for action in actions:

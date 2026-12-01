@@ -54,6 +54,7 @@ def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsy
 
 def test_mcp_probe_performs_stdio_initialize_and_lists_tools(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("LOCAL_AI_CONFIG", raising=False)
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py", "--probe-mcp"])
 
     assert verify_agent_handshake.main() == 0
@@ -63,9 +64,38 @@ def test_mcp_probe_performs_stdio_initialize_and_lists_tools(tmp_path, monkeypat
     assert "local_ai_artifact" in output
 
 
-def _interactive_probe_fixture(tmp_path, *, behavior="complete"):
+def test_mcp_probe_uses_the_configured_catalog(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    config = tmp_path / "cpu.toml"
+    config.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n"
+        "[server]\nstate_dir = " + json.dumps((tmp_path / "state").as_posix()) + "\n"
+        "[hardware]\nprofile = 'cpu'\n"
+        "[features]\nlocal_models = false\nrag = false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
+    monkeypatch.setenv("LOCAL_AI_AGENT", "opencode")
+
+    success, detail = verify_agent_handshake.probe_mcp_stdio(root)
+
+    assert success is True, detail
+    assert "local_ai_status" in detail
+    assert "local_ai_task" not in detail
+    assert "local_ai_rag" not in detail
+
+
+def _interactive_probe_fixture(tmp_path, monkeypatch, *, behavior="complete"):
     package = tmp_path / "src" / "local_ai_hub"
     package.mkdir(parents=True)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n"
+        "[hardware]\nauto_tune = false\n"
+        "[features]\nwork_orchestrator = false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "mcp_server.py").write_text(textwrap.dedent(f'''
         import json
@@ -107,6 +137,8 @@ def _interactive_probe_fixture(tmp_path, *, behavior="complete"):
         if behavior != "stall":
             if behavior == "missing":
                 names.remove("local_ai_artifact")
+            if behavior == "unexpected":
+                names.append("local_ai_work")
             send(listing, {{"tools": [{{"name": name, "inputSchema": {{"type": "object"}}}}
                                      for name in names]}})
         assert closed.wait(3), "client did not close stdin after exchange"
@@ -115,8 +147,8 @@ def _interactive_probe_fixture(tmp_path, *, behavior="complete"):
     return tmp_path / "probe-closed.txt"
 
 
-def test_mcp_probe_keeps_stdin_open_until_catalog_response(tmp_path):
-    closed = _interactive_probe_fixture(tmp_path)
+def test_mcp_probe_keeps_stdin_open_until_catalog_response(tmp_path, monkeypatch):
+    closed = _interactive_probe_fixture(tmp_path, monkeypatch)
 
     success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
 
@@ -125,8 +157,8 @@ def test_mcp_probe_keeps_stdin_open_until_catalog_response(tmp_path):
     assert closed.read_text(encoding="utf-8") == "closed"
 
 
-def test_mcp_probe_rejects_missing_required_tool_and_closes_process(tmp_path):
-    closed = _interactive_probe_fixture(tmp_path, behavior="missing")
+def test_mcp_probe_rejects_missing_required_tool_and_closes_process(tmp_path, monkeypatch):
+    closed = _interactive_probe_fixture(tmp_path, monkeypatch, behavior="missing")
 
     success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
 
@@ -135,8 +167,17 @@ def test_mcp_probe_rejects_missing_required_tool_and_closes_process(tmp_path):
     assert closed.read_text(encoding="utf-8") == "closed"
 
 
-def test_mcp_probe_deadline_closes_process_without_claiming_handshake(tmp_path):
-    closed = _interactive_probe_fixture(tmp_path, behavior="stall")
+def test_mcp_probe_rejects_disabled_tools(tmp_path, monkeypatch):
+    _interactive_probe_fixture(tmp_path, monkeypatch, behavior="unexpected")
+
+    success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
+
+    assert success is False
+    assert "advertised disabled tools: local_ai_work" in detail
+
+
+def test_mcp_probe_deadline_closes_process_without_claiming_handshake(tmp_path, monkeypatch):
+    closed = _interactive_probe_fixture(tmp_path, monkeypatch, behavior="stall")
 
     success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=0.5)
 

@@ -459,3 +459,25 @@ The updater moves the retired embedding provenance keys in both TOML files
 and keeps verified adjacent backups. Conflicting pins in one file require
 operator resolution. Embedding initialization and RAG fingerprinting now read
 the explicit embedding keys. Configuration migration passed 22 tests.
+
+## 2026-12-01 generated MCP catalog and handshake
+
+OpenCode's compact projection had made `local_ai_status.detail` and
+`local_ai_artifact.action` mandatory despite their registered defaults. The
+shared MCP schema builder now owns both projections. The compact catalog
+still omits the large action-conditional union, and dispatch still enforces
+action-specific arguments. The regression reproduced on real MCP `tools/list`.
+
+The handshake verifier now checks the tool set selected by the effective
+configuration and client adapter. When a clean source checkout has no config,
+it uses defaults with an isolated state directory. Missing and unexpectedly
+advertised tools both fail the probe. The previous probe falsely rejected
+intentional CPU configurations with local model and RAG tools disabled.
+
+Provider and generator baseline checks passed 869 tests. After the changes,
+137 focused tests passed, including real stdio exchanges for Codex and OpenCode
+across all seven hardware profiles, generated versus observed action enums,
+and the isolated loopback Hub cold start. A previous cold-start run failed
+before the isolated rerun and final focused run passed. Provider snapshots
+matched all 59 checked files. The stdio matrix exercises server adapters. Real
+provider applications and model-backed calls are separate acceptance checks.

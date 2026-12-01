@@ -10,7 +10,12 @@ from queue import Queue
 import time
 from pathlib import Path
 
+import pytest
+
+from local_ai_hub.config import load_config
+from local_ai_hub.generator import generate_mcp_tool_schemas
 from local_ai_hub.operation_contracts import (
+    HARDWARE_PROFILE_ORDER,
     OPERATION_CONTRACTS,
     operation_tool_input_schema,
     operation_tool_output_schema,
@@ -18,11 +23,16 @@ from local_ai_hub.operation_contracts import (
 from mcp_stdio_catalog_support import explicit_catalog_environment
 
 
-def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(tmp_path: Path) -> None:
+@pytest.mark.parametrize("agent", ["codex", "opencode"])
+@pytest.mark.parametrize("profile", HARDWARE_PROFILE_ORDER)
+def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(
+    tmp_path: Path, agent: str, profile: str,
+) -> None:
     from local_ai_hub import mcp_server
 
     root = Path(__file__).resolve().parents[1]
-    env, features = explicit_catalog_environment(tmp_path, root=root)
+    env, features = explicit_catalog_environment(tmp_path, root=root, profile=profile)
+    env["LOCAL_AI_AGENT"] = agent
     messages = [
         {
             "jsonrpc": "2.0",
@@ -123,44 +133,41 @@ def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(tmp_pat
     wire_tools = {tool["name"]: tool for tool in tool_list["result"]["tools"]}
     enabled_tools = set(features.enabled_tools)
     assert set(wire_tools) == enabled_tools
+    generated = generate_mcp_tool_schemas(load_config(env["LOCAL_AI_CONFIG"], probe_hardware=False))
+    assert set(generated) == enabled_tools
 
-    from unittest.mock import patch
+    for name, selector, default in (
+        ("local_ai_status", "detail", "brief"),
+        ("local_ai_artifact", "action", "get"),
+    ):
+        schema = wire_tools[name]["inputSchema"]
+        assert selector not in schema.get("required", []), name
+        assert schema["properties"][selector]["default"] == default
 
-    with patch.object(mcp_server, "FEATURES", features):
-        for name in enabled_tools:
-            expected_input = operation_tool_input_schema(name, features)
-            if name == "local_ai_task":
-                expected_input["properties"]["request_id"] = {
-                    "type": "string", "default": "",
-                    "description": "Stable async-job idempotency key and request correlation ID.",
-                }
-                non_async_actions = sorted(set(mcp_server.operation_actions(name, features)) - {"submit", "status", "wait", "result", "cancel"})
+    if agent == "opencode":
+        schema = wire_tools["local_ai_coord"]["inputSchema"]
+        assert "allOf" not in schema and "then" not in schema
+        assert len(json.dumps(schema, separators=(",", ":"))) < 40000
+
+    for name in enabled_tools:
+        selector = OPERATION_CONTRACTS[name]["selector_field"]
+        selector_schema = wire_tools[name]["inputSchema"]["properties"][selector]
+        assert selector_schema["enum"] == generated[name]["parameters"]["properties"][selector]["enum"]
+        expected_input = operation_tool_input_schema(name, features, compact=agent == "opencode")
+        if name == "local_ai_task":
+            expected_input["properties"]["request_id"] = {
+                "type": "string", "default": "",
+                "description": "Stable async-job idempotency key and request correlation ID.",
+            }
+            non_async_actions = sorted(set(mcp_server.operation_actions(name, features)) - {"submit", "status", "wait", "result", "cancel"})
+            if non_async_actions:
                 expected_input.setdefault("if", {})
                 expected_input.setdefault("then", {}).setdefault("allOf", []).append({
                     "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
                     "then": {"not": {"required": ["request_id"]}},
                 })
-            assert wire_tools[name]["inputSchema"] == expected_input, name
-            assert wire_tools[name]["outputSchema"] == operation_tool_output_schema(
-                name, features
-            ), name
-
-
-def test_opencode_mcp_schema_keeps_action_enum_but_omits_large_conditional_union() -> None:
-    from types import SimpleNamespace
-    from unittest.mock import patch
-    from local_ai_hub import mcp_server
-
-    adapter = SimpleNamespace(capabilities=SimpleNamespace(compact_mcp_schemas=True))
-    with patch.object(mcp_server, "_client_adapter", adapter):
-        schema = mcp_server._mcp_input_schema_for_client("local_ai_coord")
-
-    assert schema["properties"]["action"]["enum"] == list(mcp_server.operation_actions(
-        "local_ai_coord", mcp_server.FEATURES
-    ))
-    assert "allOf" not in schema
-    assert schema["additionalProperties"] is False
-    assert len(json.dumps(schema, separators=(",", ":"))) < 40000
+        assert wire_tools[name]["inputSchema"] == expected_input, name
+        assert wire_tools[name]["outputSchema"] == operation_tool_output_schema(name, features), name
 
 
 def _isolated_config(tmp_path: Path) -> tuple[Path, Path, int]:

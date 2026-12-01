@@ -17,7 +17,7 @@ from local_ai_hub.features import FeatureSet
 
 
 def explicit_catalog_environment(
-    tmp_path: Path, *, root: Path, base_env: dict[str, str] | None = None,
+    tmp_path: Path, *, root: Path, base_env: dict[str, str] | None = None, profile: str = "high",
 ) -> tuple[dict[str, str], FeatureSet]:
     """Give the stdio child and parent schema expectations one fixed feature config."""
     config = tmp_path / "stdio-catalog.toml"
@@ -26,7 +26,7 @@ def explicit_catalog_environment(
         "[server]\n"
         "state_dir = " + json.dumps((tmp_path / "stdio-catalog-state").as_posix()) + "\n"
         "auto_start_ollama = true\n"
-        "[hardware]\nprofile = \"high\"\n"
+        "[hardware]\nprofile = " + json.dumps(profile) + "\n"
         "[features]\n"
         "status = true\nrepo = true\ncommands = true\ncoord = true\n"
         "artifacts = true\nrag = true\ntasks = true\nlocal_models = true\n"
@@ -41,7 +41,7 @@ def explicit_catalog_environment(
     env["PYTHONPATH"] = os.pathsep.join(
         value for value in (str(root / "src"), env.get("PYTHONPATH", "")) if value
     )
-    return env, FeatureSet.from_config(load_config(config))
+    return env, FeatureSet.from_config(load_config(config, probe_hardware=False))
 
 
 def stdio_catalog(
