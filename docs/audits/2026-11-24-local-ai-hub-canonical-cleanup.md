@@ -678,3 +678,11 @@ Current-source confirmation: `python -B tools/check_desktop_cutover.py`
 passes on this candidate. `git show v5.1.4:src/local_ai_hub/async_jobs.py`
 has the same `async_jobs` and progress columns as current startup checks; the
 column-order guard is for unknown layouts and does not provide a legacy read.
+
+## 2026-12-01 orphaned utility removal
+
+Repository-wide exact-reference search found `dead_code_pruner.py` referenced
+only by its own implementation and two isolated tests. It was not exported,
+registered as a command, or called by runtime/tool code. Removed the unused
+AST rewriting utility and its tests; the live read-only reachability report is
+separate and remains available. No persisted data or current API is affected.
