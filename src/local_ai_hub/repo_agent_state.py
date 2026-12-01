@@ -407,7 +407,8 @@ def rebuild_agent_state_projection(
                 con.rollback()
                 return {"success": False, "error": f"Unsupported canonical memory kind: {record_id}"}
             value_val = payload.get("value")
-            value_str = json.dumps(value_val, ensure_ascii=False)
+            # Unmarked projection rows are adopted only when their stored value text matches.
+            value_str = json.dumps(value_val, ensure_ascii=False, separators=(", ", ": "))
             runtime_sensitivity = "normal"
             provenance = json.dumps({
                 "repository_id": project_id,
@@ -417,7 +418,7 @@ def rebuild_agent_state_projection(
                 "_agent_project_scope": {
                     "version": 2, "repo_root": str(root), "project_id": project_id,
                 },
-            })
+            }, separators=(",", ":"))
             existing = con.execute(
                 """SELECT kind, scope, scope_id, key, value, provenance
                    FROM agent_memory_records WHERE record_id=?""",
@@ -561,7 +562,7 @@ def rebuild_agent_state_projection(
                     1 if payload.get("resolved") else 0,
                     payload.get("redacted_message", ""), payload.get("root_cause", ""),
                     payload.get("verified_fix", ""), payload.get("confidence", 1.0),
-                    json.dumps(payload.get("affected_paths", []), ensure_ascii=False),
+                    json.dumps(payload.get("affected_paths", []), ensure_ascii=False, separators=(",", ":")),
                     payload.get("created_at", now),
                     payload.get("updated_at", now),
                     payload.get("state_revision", ""),

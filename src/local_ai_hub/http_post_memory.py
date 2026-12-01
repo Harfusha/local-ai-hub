@@ -35,7 +35,10 @@ def _canonical_project_memory(
         if (scope and record_scope != scope) or (scope_id and record_scope_id != scope_id):
             continue
         value = payload.get("value")
-        rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+        # Queries match the rendered value, including spaces in its JSON representation.
+        rendered = value if isinstance(value, str) else json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(", ", ": ")
+        )
         if key and payload.get("key") != key:
             continue
         if query and query.casefold() not in f"{payload.get('key', '')} {rendered}".casefold():

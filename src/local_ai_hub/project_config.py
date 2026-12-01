@@ -972,7 +972,7 @@ def _toml_literal(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float) and math.isfinite(value):
@@ -981,7 +981,7 @@ def _toml_literal(value: Any) -> str:
         return "[" + ", ".join(_toml_literal(item) for item in value) + "]"
     if isinstance(value, dict) and all(isinstance(key, str) for key in value):
         return "{ " + ", ".join(
-            f"{key if _KEY.fullmatch(key) else json.dumps(key)} = {_toml_literal(item)}"
+            f"{key if _KEY.fullmatch(key) else json.dumps(key, separators=(',', ':'))} = {_toml_literal(item)}"
             for key, item in value.items()
         ) + " }"
     raise ProjectConfigError("invalid_config")

@@ -764,7 +764,8 @@ def migrate_project_state_on_update(
                     }[kind]
                     record_field = {"task": "task_id", "memory": "record_id", "incident": "incident_id"}[kind]
                     details = ", ".join(
-                        f"{json.dumps(item.get(identity_field) or item.get(record_field) or 'unknown', ensure_ascii=True)}={item['state']}"
+                        f"{json.dumps(item.get(identity_field) or item.get(record_field) or 'unknown', ensure_ascii=True, separators=(',', ':'))}"
+                        f"={item['state']}"
                         for item in blocked[:_MAX_BATCH]
                     )
                     if not allow_partial:
@@ -1016,7 +1017,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                     status = "blocked"
                 con.execute(
                     "UPDATE agent_tasks_projection SET status=?,lease_id='',heartbeat_expires_at=0,checkpoint=?,updated_at=? WHERE task_id=?",
-                    (status, json.dumps(checkpoint, ensure_ascii=False), time.time(), task_id),
+                    (status, json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":")), time.time(), task_id),
                 )
                 converted += 1
             except (OSError, RuntimeError, TypeError, ValueError):
