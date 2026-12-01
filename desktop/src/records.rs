@@ -615,13 +615,7 @@ pub fn workspace_availability(item: &Value) -> &'static str {
     match item["root_available"].as_bool() {
         Some(true) => "available",
         Some(false) => "missing",
-        None if item["root"]
-            .as_str()
-            .or_else(|| item["repository_root"].as_str())
-            .is_some_and(|root| !root.is_empty()) =>
-        {
-            "unverified"
-        }
+        None if item["root"].as_str().is_some_and(|root| !root.is_empty()) => "unverified",
         None => "unknown",
     }
 }
@@ -1379,6 +1373,10 @@ mod tests {
             "unverified"
         );
         assert_eq!(workspace_availability(&json!({})), "unknown");
+        assert_eq!(
+            workspace_availability(&json!({"repository_root":"/retired"})),
+            "unknown"
+        );
         assert_eq!(
             workspace_availability(&json!({"root_available":true})),
             "available"

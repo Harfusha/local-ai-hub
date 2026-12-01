@@ -35,18 +35,10 @@ fn evaluation_result_select(ui: &mut egui::Ui, label: &str, value: &mut Option<b
 fn workspace_matches(item: &Value, query: &str, availability: &str) -> bool {
     (availability.trim().is_empty() || workspace_status(item) == availability)
         && (query.trim().is_empty()
-            || [
-                "root",
-                "repository_root",
-                "path",
-                "status",
-                "state",
-                "model",
-                "embedding_model",
-            ]
-            .iter()
-            .filter_map(|key| item[*key].as_str())
-            .any(|value| value.to_lowercase().contains(&query.trim().to_lowercase())))
+            || ["root", "status", "state", "model", "embedding_model"]
+                .iter()
+                .filter_map(|key| item[*key].as_str())
+                .any(|value| value.to_lowercase().contains(&query.trim().to_lowercase())))
 }
 
 fn workspace_status(item: &Value) -> &'static str {
@@ -63,8 +55,6 @@ fn workspace_status(item: &Value) -> &'static str {
 fn workspace_root_label(item: &Value) -> &str {
     item["root"]
         .as_str()
-        .or_else(|| item["repository_root"].as_str())
-        .or_else(|| item["path"].as_str())
         .unwrap_or(match item["registration_status"].as_str() {
             Some("unregistered") => "Unregistered project (RAG index only)",
             Some("unknown") => "Project root unknown",
@@ -1005,6 +995,10 @@ mod tests {
         assert!(!workspace_matches(&unregistered, "private-id", ""));
         let unknown = json!({"registration_status":"unknown"});
         assert_eq!(workspace_root_label(&unknown), "Project root unknown");
+        let retired = json!({"repository_root":"/retired", "path":"/obsolete"});
+        assert_eq!(workspace_root_label(&retired), "Root not reported");
+        assert!(!workspace_matches(&retired, "retired", ""));
+        assert!(!workspace_matches(&retired, "obsolete", ""));
         let registered = json!({
             "workspace":"project-abcdef123456",
             "root":"/repo/project",
