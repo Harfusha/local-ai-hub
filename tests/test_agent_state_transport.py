@@ -1698,6 +1698,62 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
         app.close()
 
 
+def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: Path, monkeypatch):
+    import json
+    import threading
+
+    from local_ai_hub import http_server, opencode_pipe_broker as broker
+    from local_ai_hub.project_config import resolve_project_context
+    from local_ai_hub.state_paths import configured_state_dir
+
+    root = tmp_path / "project"
+    root.mkdir()
+    _init_git_project(root, "9082e537-ce7e-4858-8efe-c567690476bd")
+    with http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler) as server:
+        config = tmp_path / "config.toml"
+        config.write_text(
+            "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
+            f'bind = "127.0.0.1"\nport = {server.server_address[1]}\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+            f'[hardware]\nprofile = "cpu"\n[security]\nallowed_roots = ["{root.as_posix()}"]\n',
+            encoding="utf-8",
+        )
+        app = LocalAIApp(str(config))
+        monkeypatch.setattr(http_server, "APP", app)
+        monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
+        task_id, session_id = "direct-opencode-task", "ses_direct_opencode"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            repository_id = resolve_project_context(root, configured_state_dir(app.config)).coordination_id
+            app.agent_tasks.create(
+                _transport_contract("Checkpoint through the OpenCode broker", "test"),
+                ScopeContext(task_id=task_id, repository_id=repository_id, session_id=session_id),
+                task_id=task_id, repo_root=str(root), actor="opencode-local",
+            )
+            assert app.agent_tasks.get(task_id).context.session_id == session_id
+            checkpoint = {
+                "phase": "working", "next_action": "continue the task", "affected_paths": [],
+                "evidence_ids": [], "blockers": [], "state_data": {},
+            }
+            reply = broker.dispatch_managed_mcp_request(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "local_ai_goal_task",
+                    "arguments": {"action": "checkpoint", "task_id": task_id, "checkpoint": checkpoint},
+                    "_meta": {"ai.opencode/sessionID": session_id, "ai.opencode/clientInstanceID": "c" * 32},
+                }},
+                lambda _: {}, session_state={"initialized": True}, repository_root=str(root),
+                goal_task_handler=broker._call_local_ai_goal_task,
+            )
+            payload = json.loads(reply["result"]["content"][0]["text"])
+            assert payload["success"] is True, payload
+            assert "attempt_fence" not in payload
+            assert app.agent_tasks.get(task_id).checkpoint.next_action == "continue the task"
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+            app.close()
+
+
 def test_http_project_command_requires_current_task_attempt_fence(tmp_path: Path, monkeypatch):
     import json
     import threading

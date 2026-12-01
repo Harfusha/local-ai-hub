@@ -74,12 +74,13 @@ def persist_git_project_id(repo_root: str | Path, project_id: str) -> None:
         if existing != canonical_id:
             raise ValueError("Git project identity conflicts with project manifest")
         return
-    from .process_utils import clean_git_env, hidden_run_kwargs
+    from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
 
     try:
         subprocess.run(
             ["git", "-C", str(root), "config", "--local", "--replace-all", _GIT_PROJECT_ID_KEY, canonical_id],
-            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+            capture_output=True, text=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
+            env=clean_git_env(), **hidden_run_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Git project identity could not be saved") from exc

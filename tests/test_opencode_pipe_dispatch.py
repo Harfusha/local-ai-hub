@@ -105,7 +105,7 @@ def test_managed_mcp_dispatch_binds_goal_task_call_to_host_session_and_fixed_roo
         lambda _: {},
         session_state=initialized_state(),
         repository_root=r"C:\workspace",
-        goal_task_handler=lambda arguments, session_id, root: (
+        goal_task_handler=lambda arguments, session_id, root, _client_instance_id: (
             calls.append((arguments, session_id, root)) or {"success": True}
         ),
     )
@@ -182,6 +182,8 @@ def _bound_task(root, session_id, *, status="active", goal="goal", criteria=None
         "status": status,
         "owner": "opencode-local",
         "repo_root": root,
+        "binding_revision": "b" * 64,
+        "checkpoint_revision": "c" * 64,
         "context": {"session_id": session_id},
         "contract": {"goal": goal, "acceptance_criteria": criteria or ["criterion"]},
         "checkpoint": {"state_data": {"_agent_task_scope": {
@@ -266,7 +268,7 @@ def test_goal_task_handler_create_binds_task_to_host_session_and_fixed_root(monk
         "action": "create", "task_id": "task-123", "goal": "Implement feature",
         "acceptance_criteria": list(execution["units"]),
     }
-    assert _call_local_ai_goal_task(arguments, session_id, root)["terminal"] is True
+    assert _call_local_ai_goal_task(arguments, session_id, root, "a" * 32)["terminal"] is True
     assert captured == []
 
     response = dispatch_managed_mcp_request(
@@ -312,6 +314,7 @@ def test_goal_task_handler_never_mutates_task_bound_to_another_session(monkeypat
     monkeypatch.setattr(client_module, "HubClient", FakeHubClient)
     result = _call_local_ai_goal_task(
         {"action": "cancel", "task_id": "task-123"}, "ses_opencode_123", r"C:\workspace",
+        "a" * 32,
     )
 
     assert result["success"] is False
@@ -319,10 +322,11 @@ def test_goal_task_handler_never_mutates_task_bound_to_another_session(monkeypat
     assert calls == ["task_get"]
 
 
-def test_goal_task_cancel_and_complete_send_exact_binding_without_waiver(monkeypatch):
+def test_goal_task_mutations_send_claimed_fence_and_current_revisions(monkeypatch):
     from local_ai_hub import client as client_module
 
     calls = []
+    attempt = {"attempt_id": "d" * 32, "fencing_token": 7}
 
     class FakeHubClient:
         max_request_timeout = 1800.0
@@ -332,12 +336,12 @@ def test_goal_task_cancel_and_complete_send_exact_binding_without_waiver(monkeyp
 
         def coord(self, action, **kwargs):
             calls.append((action, kwargs))
-            if action == "task_get":
+            if action in {"task_get", "task_claim"}:
                 task = _bound_task(kwargs["root"], "ses_opencode_123")
             else:
                 status = "cancelled" if action == "task_transition" else "completed"
                 task = _bound_task(kwargs["root"], "ses_opencode_123", status=status)
-            return {"success": True, "task": task}
+            return {"success": True, "task": task, "attempt_fence": attempt}
 
         def close(self):
             pass
@@ -360,16 +364,24 @@ def test_goal_task_cancel_and_complete_send_exact_binding_without_waiver(monkeyp
         ({"action": "complete", "task_id": "task-123"}, "task_complete", "completed"),
     )
     for arguments, api_action, status in operations:
-        result = _call_local_ai_goal_task(arguments, session_id, root)
+        result = _call_local_ai_goal_task(arguments, session_id, root, "a" * 32)
         assert result["success"] is True
+        assert "attempt_fence" not in result
+        claim_action, claim = calls[-2]
+        assert claim_action == "task_claim"
+        assert claim["client_instance_id"] == "a" * 32
+        assert claim["owner"] == "opencode-local"
+        assert claim["session_id"] == session_id
         sent_action, payload = calls[-1]
         assert sent_action == api_action
-        assert payload["expected_binding"] == {"goal": "goal", "session_id": session_id}
-        assert payload["expected_criteria"] == ["criterion"]
-        assert payload["expected_root"] == root
+        assert payload["expected_binding_revision"] == "b" * 64
+        assert payload["session_id"] == session_id
+        assert payload["attempt_fence"] == attempt
         assert payload["root"] == root
         assert payload["response_budget_tokens"] == 3072
         assert "operator_waiver" not in payload
+        if api_action == "task_checkpoint":
+            assert payload["expected_revision"] == "c" * 64
         if status is not None:
             assert result["task"]["status"] == status
 
@@ -379,6 +391,7 @@ def test_goal_task_verify_uses_fixed_alias_endpoint_and_checkpoint_scoped_reques
 
     calls = []
     task = _bound_task(r"C:\workspace", "ses_opencode_123")
+    attempt = {"attempt_id": "d" * 32, "fencing_token": 7}
 
     class FakeHubClient:
         max_request_timeout = 1800.0
@@ -388,11 +401,11 @@ def test_goal_task_verify_uses_fixed_alias_endpoint_and_checkpoint_scoped_reques
 
         def coord(self, action, **kwargs):
             calls.append(("coord", action, kwargs))
-            return {"success": True, "task": task}
+            return {"success": True, "task": task, "attempt_fence": attempt}
 
         def post(self, path, payload, *, timeout, request_id):
             calls.append(("post", path, payload, timeout, request_id))
-            return {"success": True, "receipt": {"criterion": "criterion", "passed": True}}
+            return {"success": True, "receipt": {"criterion": "criterion", "passed": True}, "attempt_fence": attempt}
 
         def close(self):
             pass
@@ -400,15 +413,16 @@ def test_goal_task_verify_uses_fixed_alias_endpoint_and_checkpoint_scoped_reques
     monkeypatch.setattr(client_module, "HubClient", FakeHubClient)
     arguments = {"action": "verify", "task_id": "task-123", "alias": "pytest-critical"}
     for _ in range(2):
-        result = _call_local_ai_goal_task(arguments, "ses_opencode_123", r"C:\workspace")
+        result = _call_local_ai_goal_task(arguments, "ses_opencode_123", r"C:\workspace", "a" * 32)
         assert result["success"] is True
+        assert "attempt_fence" not in result
 
     posts = [call for call in calls if call[0] == "post"]
     assert len(posts) == 2
     assert posts[0][1] == "/api/agent-state/verification"
     assert posts[0][2] == {
         "action": "project_command", "root": r"C:\workspace", "task_id": "task-123",
-        "session_id": "ses_opencode_123", "alias": "pytest-critical",
+        "session_id": "ses_opencode_123", "alias": "pytest-critical", "attempt_fence": attempt,
     }
     assert posts[0][4] == posts[1][4]
     assert len(posts[0][4]) == 32

@@ -561,3 +561,29 @@ and verified task actions. The launcher starts the bridge and configures the
 main plugin. References alone do not justify deleting either route. A future
 consolidation has to preserve the transports' fixed repository, caller
 identity, operation allowlist and attempt-fence checks.
+
+## 2026-12-01 direct OpenCode task mutation and package acceptance
+
+Candidate `0e8e5e33726fa022494b562ba265ae6ef4cde68b` passed the candidate
+release gate, all 59 provider snapshots, 677 API rows, package contents and
+the installed-wheel smoke. Wheel SHA-256 was
+`c79b47d7b5e4389ff16251211197f2e57df23bb42b5bd327e2281dfe31ea1bac`.
+Codex and OpenCode 2.2.5 established real automatic-profile handshakes from
+that wheel. Codex exposed review and both existing selector defaults.
+
+The model-facing `local_ai_goal_task` tool remains used by the managed
+OpenCode plugin. Its direct checkpoint had forwarded the old binding fields
+without the revision required by the current HTTP handler. Mutations now pass
+the exact session and immutable binding revision, claim the active attempt
+using the host client identifier, and forward the returned fence. Checkpoint
+also sends the current checkpoint revision. The fence is stripped from the
+model-facing reply. A loopback test with a real bootstrapped project and local
+Agent OS store accepted and persisted the direct checkpoint. The Git identity
+write uses the shared metadata deadline, matching identity reads. Another
+139 focused broker, project identity and HTTP authorization tests passed.
+
+The older full AppContainer profile-boundary fixture stopped during setup
+before it exercised this action. Its task fixture predates the required
+typed execution contract and bootstrapped Git project identity. The dedicated
+HTTP check and the two earlier managed AppContainer checks have independent
+evidence.

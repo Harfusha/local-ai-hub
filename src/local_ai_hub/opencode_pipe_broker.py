@@ -153,15 +153,20 @@ def _task_operation_key(action: str, task_id: str, session_id: str, root: str, p
     return "opencode-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, repository_root: str) -> dict[str, Any]:
+def _call_local_ai_goal_task(
+    arguments: dict[str, Any], session_id: str, repository_root: str, client_instance_id: str | None = None,
+) -> dict[str, Any]:
     """Run a typed task API operation without starting the Hub service."""
     action = arguments.get("action") if isinstance(arguments, dict) else ""
     if (not _valid_goal_task_arguments(arguments) or not isinstance(session_id, str)
-            or not session_id or session_id != session_id.strip() or "\x00" in session_id
-            or len(session_id) > 128 or not _is_local_absolute_windows_path(repository_root)):
+            or _OPENCODE_SESSION_ID.fullmatch(session_id) is None
+            or not _is_local_absolute_windows_path(repository_root)):
         return {"success": False, "error": "invalid managed task request", "terminal": True, "retryable": False}
     task_id = arguments["task_id"]
     mutating = action != "get"
+    if mutating and (not isinstance(client_instance_id, str)
+                     or _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(client_instance_id) is None):
+        return {"success": False, "error": "managed task mutation requires client identity", "terminal": True, "retryable": False}
     client = None
     try:
         from .client import HubClient
@@ -196,52 +201,54 @@ def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, reposit
                 return {"success": False, "error": "task/session binding did not match", "terminal": True, "retryable": False}
             if action == "get":
                 return current_result
+            binding_revision = current.get("binding_revision")
+            checkpoint_revision = current.get("checkpoint_revision")
+            if (not isinstance(binding_revision, str) or re.fullmatch(r"[a-f0-9]{64}", binding_revision) is None
+                    or (action == "checkpoint" and (not isinstance(checkpoint_revision, str)
+                                                     or re.fullmatch(r"[a-f0-9]{64}", checkpoint_revision) is None))):
+                return {"success": False, "error": "Hub task revisions are unavailable", "terminal": True, "retryable": False}
+            scope = {"root": repository_root, "task_id": task_id, "session_id": session_id}
+            claim = client.coord(
+                action="task_claim", owner=client.agent, client_instance_id=client_instance_id,
+                response_budget_tokens=3072, **scope,
+            )
+            if isinstance(claim, dict) and claim.get("success") is not True:
+                return {field: value for field, value in claim.items() if field != "attempt_fence"}
+            attempt = claim.get("attempt_fence") if isinstance(claim, dict) else None
+            claimed_task = claim.get("task") if isinstance(claim, dict) else None
+            if (not isinstance(attempt, dict) or not attempt or not _task_is_bound_to_opencode_session(
+                    claimed_task, task_id=task_id, session_id=session_id, repository_root=repository_root,
+            ) or claimed_task.get("binding_revision") != binding_revision):
+                return {"success": False, "error": "Hub did not confirm the current task attempt", "terminal": True, "retryable": False}
             key = _task_operation_key(action, task_id, session_id, repository_root, arguments, current)
             if action == "verify":
                 # shortcut: attempts deduplicate per checkpoint; record a new checkpoint before rerunning an alias.
                 request_id = hashlib.sha256(key.encode("ascii")).hexdigest()[:32]
-                return client.post(
+                result = client.post(
                     "/api/agent-state/verification",
-                    {"action": "project_command", "root": repository_root, "task_id": task_id,
-                     "session_id": session_id, "alias": arguments["alias"]},
+                    {"action": "project_command", **scope, "alias": arguments["alias"], "attempt_fence": attempt},
                     timeout=30.0, request_id=request_id,
                 )
-            elif action == "checkpoint":
+                return {field: value for field, value in result.items() if field != "attempt_fence"}
+            mutation = {**scope, "attempt_fence": attempt, "expected_binding_revision": binding_revision,
+                        "idempotency_key": key, "response_budget_tokens": 3072}
+            if action == "checkpoint":
                 result = client.coord(
-                    action="task_checkpoint", root=repository_root, task_id=task_id,
-                    checkpoint=arguments["checkpoint"], idempotency_key=key, response_budget_tokens=3072,
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
+                    action="task_checkpoint", checkpoint=arguments["checkpoint"], expected_revision=checkpoint_revision,
+                    **mutation,
                 )
                 expected_status = None
             elif action == "resume":
-                result = client.coord(
-                    action="task_resume", root=repository_root, task_id=task_id,
-                    idempotency_key=key, response_budget_tokens=3072,
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                )
+                result = client.coord(action="task_resume", **mutation)
                 expected_status = None
             elif action == "cancel":
-                result = client.coord(
-                    action="task_transition", root=repository_root, task_id=task_id, status="cancelled",
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                    idempotency_key=key, response_budget_tokens=3072,
-                )
+                result = client.coord(action="task_transition", status="cancelled", **mutation)
                 expected_status = "cancelled"
             else:
-                result = client.coord(
-                    action="task_complete", root=repository_root, task_id=task_id,
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                    idempotency_key=key, response_budget_tokens=3072,
-                )
+                result = client.coord(action="task_complete", **mutation)
                 expected_status = "completed"
+        if isinstance(result, dict) and result.get("success") is False:
+            return {field: value for field, value in result.items() if field != "attempt_fence"}
         task = result.get("task") if isinstance(result, dict) else None
         if (not isinstance(result, dict) or result.get("success") is not True
                 or not _task_is_bound_to_opencode_session(
@@ -249,7 +256,7 @@ def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, reposit
                 ) or (expected_status is not None and task.get("status") != expected_status)):
             return {"success": False, "outcome_unknown": mutating,
                     "error": "Hub task operation was not confirmed against the bound session"}
-        return result
+        return {field: value for field, value in result.items() if field != "attempt_fence"}
     except Exception:
         return {"success": False, "outcome_unknown": mutating, "error": "Hub task operation was not confirmed"}
     finally:
@@ -647,7 +654,7 @@ def dispatch_managed_mcp_request(
     payload: dict[str, Any], status_handler: Callable[[dict[str, Any]], Any],
     *, session_state: dict[str, Any] | None = None,
     repo_status_handler: Callable[[str], Any] | None = None,
-    goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
+    goal_task_handler: Callable[[dict[str, Any], str, str, str | None], Any] | None = None,
     repository_root: str | None = None,
 ) -> dict[str, Any] | None:
     """Implement a deliberately narrow MCP surface for one managed session.
@@ -773,7 +780,7 @@ def dispatch_managed_mcp_request(
                     or (arguments.get("action") != "get" and client_instance_id is None)):
                 return {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32602, "message": "Invalid or unavailable session-bound task request"}}
-            handler = lambda safe: goal_task_handler(safe, opencode_session_id, repository_root)
+            handler = lambda safe: goal_task_handler(safe, opencode_session_id, repository_root, client_instance_id)
             safe_arguments = dict(arguments)
             error_label = MCP_GOAL_TASK_TOOL_NAME
         else:
@@ -1277,7 +1284,7 @@ class WindowsOpenCodePipeListener:
         mcp_status_handler: Callable[[], Any] | None = None,
         mcp_status_arguments_handler: Callable[[dict[str, Any]], Any] | None = None,
         mcp_repo_status_handler: Callable[[str], Any] | None = None,
-        mcp_goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
+        mcp_goal_task_handler: Callable[[dict[str, Any], str, str, str | None], Any] | None = None,
         mcp_repo_search_handler: Callable[..., Any] | None = None,
         mcp_goal_handler: Callable[..., Any] | None = None,
         mcp_goal_root: str | None = None,
