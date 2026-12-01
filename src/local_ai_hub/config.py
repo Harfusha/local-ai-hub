@@ -133,6 +133,11 @@ def validate_config(data: dict[str, Any]) -> None:
     monitoring = data.get("monitoring", {})
     if isinstance(monitoring, dict) and "dashboard_enabled" in monitoring:
         raise ConfigError("monitoring.dashboard_enabled is retired; run the Local AI Hub updater to remove it")
+    models = data.get("models")
+    if isinstance(models, dict):
+        for old, current in (("model_digest", "embedding_digest"), ("model_revision", "embedding_revision")):
+            if old in models:
+                raise ConfigError(f"models.{old} is retired; run the Local AI Hub updater to migrate it to models.{current}")
 
     for name in ("server", "security", "hardware", "monitoring", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
         if name in data and not isinstance(data[name], dict):

@@ -188,6 +188,30 @@ def _remove_retired_dashboard_settings(text: str, data: dict[str, Any], path: Pa
     return migrated
 
 
+def _migrate_embedding_provenance(text: str, data: dict[str, Any], path: Path) -> str:
+    models = data.get("models")
+    if not isinstance(models, dict):
+        return text
+    expected = dict(models)
+    lines = text.splitlines(keepends=True)
+    for old, current in (("model_digest", "embedding_digest"), ("model_revision", "embedding_revision")):
+        if old not in expected:
+            continue
+        value = expected.pop(old)
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigMigrationError(f"models.{old} needs a nonempty string before migration")
+        if current in expected and expected[current] != value:
+            raise ConfigMigrationError(f"conflicting embedding provenance in models.{old} and models.{current}; config unchanged")
+        if current not in expected:
+            _set_table_value(lines, "models", current, value)
+        expected[current] = value
+        _remove_table_key(lines, "models", old)
+    migrated = "".join(lines)
+    if models != expected and _parse(migrated, path) != {**data, "models": expected}:
+        raise ConfigMigrationError("could not safely rewrite retired embedding provenance settings")
+    return migrated
+
+
 def _backup(path: Path, source_version: int) -> Path:
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup = path.with_name(f"{path.name}.backup-config-v{source_version}-{stamp}")
@@ -228,12 +252,14 @@ def _migrate_config_file(config_path: Path | str) -> dict[str, Any]:
     if raw_version == CURRENT_CONFIG_VERSION:
         if has_legacy:
             raise ConfigMigrationError("current config schema contains retired debug_traces tables; config unchanged")
-        if has_retired_dashboard:
-            migrated = _remove_retired_dashboard_settings(text, data, path)
-        else:
-            return {"status": "current", "version": CURRENT_CONFIG_VERSION, "backups": []}
+        migrated = _remove_retired_dashboard_settings(text, data, path) if has_retired_dashboard else text
     else:
         migrated = _migrate_v0_to_v1(text, data, path)
+    migrated = _migrate_embedding_provenance(
+        migrated, data if migrated == text else _parse(migrated, path), path,
+    )
+    if migrated == text:
+        return {"status": "current", "version": CURRENT_CONFIG_VERSION, "backups": []}
     backup: Path | None = None
     try:
         backup = _backup(path, raw_version)

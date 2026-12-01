@@ -454,3 +454,8 @@ compaction can convert an existing code index. The incremental vacuum call now
 consumes its full bounded batch instead of stopping after the first page.
 Storage and cleanup checks passed 114 tests. Write-actor and wheel startup
 checks passed another 43.
+
+The updater moves the retired embedding provenance keys in both TOML files
+and keeps verified adjacent backups. Conflicting pins in one file require
+operator resolution. Embedding initialization and RAG fingerprinting now read
+the explicit embedding keys. Configuration migration passed 22 tests.

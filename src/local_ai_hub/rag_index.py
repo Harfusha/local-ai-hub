@@ -595,8 +595,7 @@ class RAGIndexMixin:
             return False
         models = self.config.get("models", {})
         return bool(
-            models.get("embedding_digest") or models.get("model_digest")
-            or models.get("embedding_revision") or models.get("model_revision")
+            models.get("embedding_digest") or models.get("embedding_revision")
         )
 
     def _embedding_space_cache_identity_known(self) -> bool:
@@ -649,8 +648,8 @@ class RAGIndexMixin:
         payload = {
             "backend": backend,
             "model": model,
-            "digest": (result or {}).get("model_digest") or models.get("embedding_digest") or models.get("model_digest"),
-            "revision": (result or {}).get("model_revision") or models.get("embedding_revision") or models.get("model_revision"),
+            "digest": (result or {}).get("model_digest") or models.get("embedding_digest"),
+            "revision": (result or {}).get("model_revision") or models.get("embedding_revision"),
             "device": (result or {}).get("device") or models.get("embedding_device"),
             "dimension": result_dimension,
             "normalized": normalized,

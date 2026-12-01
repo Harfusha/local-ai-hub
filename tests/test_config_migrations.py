@@ -91,6 +91,45 @@ def test_runtime_rejects_retired_dashboard_monitoring_toggle_until_update_migrat
         load_config(path, probe_hardware=False)
 
 
+@pytest.mark.parametrize("versioned", [False, True])
+def test_update_canonicalizes_embedding_provenance_in_both_configs(tmp_path, versioned):
+    base = tmp_path / "config.toml"
+    runtime = tmp_path / "config.runtime.toml"
+    marker = "[local_ai_hub]\nconfig_schema_version = 1\n\n" if versioned else ""
+    base_source = marker + '[models]\nmodel_digest = "sha256:example"\nembedding = "local"\n'
+    runtime_source = marker + '[models]\nmodel_revision = "pinned"\n'
+    base.write_text(base_source, encoding="utf-8")
+    runtime.write_text(runtime_source, encoding="utf-8")
+
+    if versioned:
+        with pytest.raises(ConfigError, match=r"models\.model_digest.*retired"):
+            load_config(base, probe_hardware=False)
+
+    update = run_config_migrations(base)
+    assert update["status"] == "migrated"
+    assert [Path(path).read_text(encoding="utf-8") for path in update["backups"]] == [base_source, runtime_source]
+    models = load_config(base, probe_hardware=False)["models"]
+    assert models["embedding"] == "local"
+    assert models["embedding_digest"] == "sha256:example"
+    assert models["embedding_revision"] == "pinned"
+    assert "model_digest" not in models and "model_revision" not in models
+    assert run_config_migrations(base)["status"] == "current"
+
+
+def test_update_refuses_conflicting_embedding_provenance(tmp_path):
+    path = tmp_path / "config.toml"
+    source = (
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[models]\nmodel_revision = "old"\nembedding_revision = "current"\n'
+    )
+    path.write_text(source, encoding="utf-8")
+
+    with pytest.raises(ConfigMigrationError, match="conflicting embedding provenance"):
+        run_config_migrations(path)
+
+    assert path.read_text(encoding="utf-8") == source
+
+
 def test_default_configs_do_not_reintroduce_retired_dashboard_feature():
     root = Path(__file__).resolve().parents[1]
     for path in (

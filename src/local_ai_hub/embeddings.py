@@ -309,8 +309,8 @@ class EmbeddingModel:
                     return known
         models = self.config.get("models", {})
         return {
-            "revision": models.get("embedding_revision") or models.get("model_revision"),
-            "digest": models.get("embedding_digest") or models.get("model_digest"),
+            "revision": models.get("embedding_revision"),
+            "digest": models.get("embedding_digest"),
         }
 
     def _identity_cacheable(self, identity: str | None) -> bool:
@@ -323,8 +323,8 @@ class EmbeddingModel:
                 provenance = dict(known)
             else:
                 models = self.config.get("models", {})
-                provenance = {"revision": models.get("embedding_revision") or models.get("model_revision"),
-                              "digest": models.get("embedding_digest") or models.get("model_digest")}
+                provenance = {"revision": models.get("embedding_revision"),
+                              "digest": models.get("embedding_digest")}
             for key in ("revision", "digest"):
                 value = known.get(key) if isinstance(known, dict) else None
                 if isinstance(value, str):
@@ -552,7 +552,7 @@ class EmbeddingModel:
                 "trust_remote_code": self.trust_remote_code,
             }
             models = self.config.get("models", {})
-            configured_revision = models.get("embedding_revision") or models.get("model_revision")
+            configured_revision = models.get("embedding_revision")
             resolved_model_name = self.model_name
             if self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
                 from .trained_models import download_trained_model
@@ -1496,8 +1496,8 @@ class EmbeddingModel:
         provenance = self._model_provenance(response_cache_identity)
         if used_backend == "ollama":
             models = self.config.get("models", {})
-            model_digest = models.get("embedding_digest") or models.get("model_digest")
-            model_revision = models.get("embedding_revision") or models.get("model_revision")
+            model_digest = models.get("embedding_digest")
+            model_revision = models.get("embedding_revision")
             result_device = "ollama"
         else:
             model_digest = (

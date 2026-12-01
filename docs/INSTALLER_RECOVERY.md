@@ -80,7 +80,7 @@ Before restore, the updater verifies the complete backup inventory, file sizes a
 
 The consolidated state migration moves a retired `agent_state.sqlite3` into `archives/agent-state-filename-v1/` only if the database is empty or matches the updater’s one-time receipt in the canonical database. A changed source, an unproven collision or an existing archive blocks conversion. Preserve the reported backup and both histories in that case.
 
-Configuration migration is separate: unversioned user/runtime TOML must be converted by the supported updater, with adjacent recovery copies, before runtime accepts it. Deprecated `[debug_traces]`, old telemetry settings and the former dashboard flag are not current configuration instructions.
+Configuration migration handles the user and runtime TOML files and retains adjacent recovery copies. The updater converts unversioned TOML, retired telemetry settings and the former dashboard flags. It moves `models.model_digest` and `models.model_revision` to `models.embedding_digest` and `models.embedding_revision`. Conflicting values in one file require an explicit resolution before that file can be updated.
 
 Project intelligence also has repository-backed canonical records. Preserve `.local-ai-hub/` in affected projects as well as the complete installation state; see [storage ownership](OPERATIONS.md#storage-ownership-and-backups). A migration of local databases does not replace a backup of uncommitted project records.
 
