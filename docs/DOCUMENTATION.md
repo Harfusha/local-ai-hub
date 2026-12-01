@@ -56,9 +56,10 @@ python tools/surface_inventory.py --check
 
 The lightweight documentation CI job checks maintained links/anchors, release
 wording, generated instruction drift, the source-derived API catalog, typed task
-examples and SDK helper names. It installs only pytest and exercises pure
-contract validators without starting the Hub or loading models. API registration
-and source evidence are not behavioral acceptance.
+examples, SDK helper names and the installer's prompt synchronization path. It
+installs only pytest and exercises contract validators and temporary prompt files
+without starting the Hub or loading models. API registration and source evidence
+are not behavioral acceptance.
 
 It also validates the source anchors in the search benchmark fixture. When a
 guide heading or example changes, review the affected labels in

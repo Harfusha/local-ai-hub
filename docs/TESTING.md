@@ -60,6 +60,11 @@ python tools/sync_prompt_policies.py --check
 python tools/surface_inventory.py --check
 python -m unittest discover -s tests -p test_documentation_checks.py
 python -m pytest --no-cache -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py tests/unit/test_live_search_benchmark.py
+python -m pytest --no-cache -q \
+  tests/test_setup.py::test_setup_generation_refreshes_managed_policy_blocks_in_install_prompts \
+  tests/test_setup.py::test_setup_generation_rejects_invalid_operator_prompt_blocks \
+  tests/test_setup.py::test_instruction_policy_blocks_match_generated_policy_sources \
+  tests/test_setup.py::test_global_policy_has_explicit_read_only_and_fallback_contract
 ```
 
 [Documentation maintenance](DOCUMENTATION.md) explains regeneration and the

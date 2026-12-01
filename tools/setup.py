@@ -132,11 +132,14 @@ from local_ai_hub.generator import (
     AUTOSETUP_POLICY_END as AUTOSETUP_END,
     GLOBAL_POLICY_BEGIN,
     GLOBAL_POLICY_END,
+    OPERATOR_PROMPT_BEGIN,
+    OPERATOR_PROMPT_END,
     TOKEN_ECONOMY_POLICY_BEGIN,
     TOKEN_ECONOMY_POLICY_END,
     generate_antigravity_skill_policy,
     generate_autosetup_policy,
     generate_global_policy,
+    generate_operator_prompt_guidance,
     generate_token_economy_policy,
     write_all_generated,
 )  # noqa: E402
@@ -2381,37 +2384,26 @@ def sync_packaged_defaults(root: Path | None = None) -> bool:
 
 
 def sync_generated_prompt_policies(root: Path | None = None) -> None:
-    """Keep source install/update prompts aligned with canonical generated policies."""
+    """Refresh concise operator references without embedding runtime policies."""
     source_root = root or SOURCE_ROOT
-    expected_blocks = (
-        (GLOBAL_POLICY_BEGIN, GLOBAL_POLICY_END, generate_global_policy({})),
-        (
-            TOKEN_ECONOMY_POLICY_BEGIN,
-            TOKEN_ECONOMY_POLICY_END,
-            generate_token_economy_policy({}),
-        ),
-    )
+    generated = generate_operator_prompt_guidance()
+    begin, end = OPERATOR_PROMPT_BEGIN, OPERATOR_PROMPT_END
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
         path = source_root / "docs" / name
         try:
             original = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise RuntimeError(f"Cannot safely read generated policy prompt {path}: {exc}") from exc
-        updated = original
-        for begin, end, generated in expected_blocks:
-            start = updated.find(begin)
-            finish = updated.find(end, start + len(begin)) if start >= 0 else -1
-            if (
-                start < 0
-                or finish < 0
-                or updated.find(begin, start + len(begin)) >= 0
-                or updated.find(end, finish + len(end)) >= 0
-            ):
-                raise RuntimeError(f"Generated policy markers are missing or duplicated in {path}")
-            updated = updated[:start] + generated + updated[finish + len(end):]
+        if GLOBAL_POLICY_BEGIN in original or TOKEN_ECONOMY_POLICY_BEGIN in original:
+            raise RuntimeError(f"Full runtime policies must not be embedded in operator prompt {path}")
+        start = original.find(begin)
+        finish = original.find(end, start + len(begin)) if start >= 0 else -1
+        if original.count(begin) != 1 or original.count(end) != 1 or finish < 0:
+            raise RuntimeError(f"Operator reference markers are missing, duplicated, or out of order in {path}")
+        updated = original[:start] + generated + original[finish + len(end):]
         if updated != original:
             path.write_text(updated, encoding="utf-8")
-            log(f"Synchronized generated policy blocks: {path}")
+            log(f"Synchronized operator reference block: {path}")
 
 
 def sync_antigravity_plugin_bundle(
