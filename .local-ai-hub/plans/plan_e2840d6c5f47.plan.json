@@ -36,7 +36,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. Explicitly reconcile stale duplicate draft plan_a543955bee5d, whose tasks carry HUB-001–015, HUB-016–024, HUB-025–026 and HUB-027–030; verify every criterion against current source and receipts, then archive the duplicate board after transfer. Preserve plan_8a8d211b8ccc as the current HUB-001–030 audit board, including HUB-002 blocked.",
       "kind": "code",
-      "next_action": "Continue on master. Commit 5054da23 contains MCP contract, persisted JSON, SQLite concurrency, release baseline, and test fixes; 9238454c regenerates the verified API coverage artifact. The full isolated Linux run and candidate CI still need final results. The installed 8.2.1 Hub again serves HTTP and MCP; forward state migration preflight is blocked on an absent original checkout, and task receipt binding remains unverified. Keep platform, host and GPU checks open until actual evidence exists.",
+      "next_action": "Continue on master. Exact e7d07faf passed Windows wheel installation and MCP smoke plus the full WSL suite (21,635 passed, 270 skipped). Local Qwen 3B prep generated on CUDA and unloaded; the Hub benchmark was diagnostics-gated. GitHub Windows critical coverage exposed equivalent NTFS ACL descriptors being rejected during rollback. Verify the rollback fix and final CI before publishing master. Installed state migration still needs the unavailable original checkout; Codex Stop is blocked by hook trust.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
