@@ -696,21 +696,21 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
             root=str(repo_one), repository_id=repo_one_id, key="shared", semantic=False,
         )
         assert [record.value for record in scoped_task_records] == ["task-one"]
-        task_result = get(scope="task", scope_id="task-one", key="shared", root=str(repo_one), )
+        task_result = get(scope="task", task_id="task-one", key="shared", root=str(repo_one), )
         assert [item["value"] for item in task_result["records"]] == ["task-one", "repo-one"]
         assert all(item["value"] != "other-task-private" for item in task_result["records"])
         task_direct = get(
-            record_id="mem-task-one-policy", scope="task", scope_id="task-one",
+            record_id="mem-task-one-policy", scope="task",
             task_id="task-one", root=str(repo_one),
         )
         assert task_direct["record"]["value"] == "canonical-task-value"
         task_post_get = post({
             "action": "get", "record_id": "mem-task-one-policy", "scope": "task",
-            "scope_id": "task-one", "task_id": "task-one", "root": str(repo_one),
+            "task_id": "task-one", "root": str(repo_one),
         })
         assert task_post_get["record"]["value"] == "canonical-task-value"
         branch_direct = get(
-            record_id="mem-main-branch-policy", scope="branch", scope_id="main",
+            record_id="mem-main-branch-policy", scope="branch",
             branch="main", root=str(repo_one),
         )
         assert branch_direct["record"]["value"] == "canonical-branch-value"
@@ -718,7 +718,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
             with pytest.raises(urllib.error.HTTPError) as conflicting_session:
                 get(scope_id="session-one", session_id="session-two", **scope_arguments)
             assert conflicting_session.value.code == 400
-        session_result = get(scope="session", scope_id="session-one", key="shared", )
+        session_result = get(scope="session", session_id="session-one", key="shared", )
         assert [item["value"] for item in session_result["records"]] == ["session-one"]
         task_without_scope = get(task_id="task-one", key="shared", root=str(repo_one), )
         assert [item["value"] for item in task_without_scope["records"]] == ["task-one", "repo-one"]
@@ -754,7 +754,6 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
             "action": "get",
             "record_id": rich_record.record_id,
             "scope": "task",
-            "scope_id": "task-rich",
             "task_id": "task-rich",
             "root": str(repo_one),
             "repository_id": repo_one_id,
@@ -800,7 +799,6 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
         session_rich = post({
             "action": "find",
             "scope": "session",
-            "scope_id": "session-rich",
             "session_id": "session-rich",
             "root": str(repo_one),
             "clone_id": "clone-session",
@@ -815,7 +813,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
             "action": "get",
             "record_id": records[0].record_id,
             "scope": "task",
-            "scope_id": "task-one",
+            "task_id": "task-one",
             "root": str(repo_one),
         })
         assert direct["record"]["value"] == "task-one"
@@ -831,7 +829,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
                 "action": "get",
                 "record_id": records[0].record_id,
                 "scope": "task",
-                "scope_id": "task-two",
+                "task_id": "task-two",
                 "root": str(repo_one),
             })
         assert mismatch.value.code == 404
@@ -886,7 +884,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
             mcp_client.close()
         quarantined = post({
             "action": "quarantine", "record_id": rich_record.record_id,
-            "scope": "task", "scope_id": "task-rich", "task_id": "task-rich",
+            "scope": "task", "task_id": "task-rich",
             "root": str(repo_one),
             "repository_id": repo_one_id, "reason": "fixture quarantine",
         })
@@ -897,7 +895,7 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
                 "action": "delete",
                 "record_id": rich_record.record_id,
                 "scope": "task",
-                "scope_id": "another-task",
+                "task_id": "another-task",
                 "root": str(repo_one),
             })
         assert delete_mismatch.value.code == 404
@@ -905,7 +903,6 @@ _transport_contract("Memory scope fixture", *["Isolate records by task and proje
             "action": "delete",
             "record_id": records[0].record_id,
             "scope": "task",
-            "scope_id": "task-one",
             "task_id": "task-one",
             "root": str(repo_one),
         })
@@ -1093,7 +1090,6 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
                 "action": "delete",
                 "record_id": scoped_record.record_id,
                 "scope": "worktree",
-                "scope_id": "worktree-one",
                 "root": str(repo_root),
                 "worktree_id": "worktree-one",
             })

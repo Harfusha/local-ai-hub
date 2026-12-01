@@ -468,11 +468,8 @@ def test_client_cannot_override_repository_scope_for_memory_find(
     assert result["success"] is False, result
     assert result["status_code"] == 400
     assert result.get("records", []) == []
-    assert len(env.requests) == 1
-    request_path, request_payload = env.requests[0]
-    assert request_path == "/api/agent-state/memory"
-    assert request_payload["root"] == str(attacker.root)
-    assert {"repository_id", "coordination_id", "scope_id"}.isdisjoint(request_payload)
+    assert "coordination_id" in result["error"]
+    assert env.requests == []
 
 
 def test_client_session_memory_requests_leave_repository_identity_to_server(
@@ -486,18 +483,19 @@ def test_client_session_memory_requests_leave_repository_identity_to_server(
         return {"success": True}
 
     monkeypatch.setattr(client, "post", capture_post)
-    result = HubClient.coord(
-        client,
-        "memory_record",
-        root="C:/repo",
-        scope="session",
-        session_id="session-a",
-        repository_id="forged-repository",
-        coordination_id="forged-coordination",
-        key="identity-rule",
-        value="must use server identity",
+    request = {
+        "root": "C:/repo", "scope": "session", "session_id": "session-a",
+        "key": "identity-rule", "value": "must use server identity",
+    }
+    rejected = client.coord(
+        "memory_record", repository_id="forged-repository", coordination_id="forged-coordination",
+        **request,
     )
+    assert rejected["success"] is False
+    assert rejected["status_code"] == 400
+    assert captured == {}
 
+    result = client.coord("memory_record", **request)
     assert result["success"] is True, result
     assert captured["path"] == "/api/agent-state/memory"
     payload = captured["payload"]

@@ -1479,13 +1479,6 @@ class HubClient:
             reject_retired_tenancy_fields(kwargs)
         except RepositoryScopeError as exc:
             return self._identity_preflight(str(exc), exc.code)
-        if act.startswith("memory_"):
-            # Memory identity is resolved from the authorized root by the Hub.
-            # Drop client-supplied repository selectors before action validation.
-            kwargs.pop("repository_id", None)
-            kwargs.pop("coordination_id", None)
-            if kwargs.get("scope") == "repository":
-                kwargs.pop("scope_id", None)
         if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find"}:
             try:
                 reject_retired_tenancy_fields(kwargs)
@@ -1527,25 +1520,8 @@ class HubClient:
             if response_budget_tokens is not None:
                 payload["response_budget_tokens"] = response_budget_tokens
             return self.post("/api/agent-state/tasks", payload)
-        if act.startswith("memory_") and act != "memory_reap":
-            mem_action = act.replace("memory_", "")
-            payload = dict(kwargs)
-            # The server resolves repository identity from the authorized root.
-            for identity_field in ("repository_id", "coordination_id"):
-                payload.pop(identity_field, None)
-            record = payload.get("record")
-            repository_scope = payload.get("scope") == "repository"
-            if repository_scope:
-                payload.pop("scope_id", None)
-            if isinstance(record, dict):
-                record = dict(record)
-                for identity_field in ("repository_id", "coordination_id"):
-                    record.pop(identity_field, None)
-                if repository_scope or record.get("scope") == "repository":
-                    record.pop("scope_id", None)
-                payload["record"] = record
-            payload["action"] = mem_action
-            return self.post("/api/agent-state/memory", payload)
+        if act.startswith("memory_"):
+            return self.post("/api/agent-state/memory", {**kwargs, "action": act.removeprefix("memory_")})
         if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find"}:
             validation_error = validate_operation_arguments(
                 "local_ai_coord",
@@ -1648,7 +1624,7 @@ class HubClient:
             return self.post("/api/agent-state/incidents", {
                 "action": "record", "root": kwargs["root"], **kwargs["record"],
             })
-        if act in ("claim", "claim_batch"):
+        if act == "claim":
             if "value" in kwargs:
                 raise ValueError("lease claim accepts purpose; value is not an alias")
             return self.post("/api/leases/claim_batch", {

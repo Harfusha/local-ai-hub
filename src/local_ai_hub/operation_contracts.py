@@ -1033,8 +1033,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "memory_get": ("root", "scope", "record_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
             "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
             "memory_record": ("root", "scope", "key", "value", "kind", "status", "confidence", "ttl_seconds", "task_id", "session_id", "clone_id", "worktree_id", "branch", "contradicts_record_id", "supersedes_record_id"),
-            "memory_delete": ("root", "scope", "record_id", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
-            "memory_promote": ("root", "scope", "record_id", "target_scope", "target_scope_id", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "memory_delete": ("root", "scope", "record_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "memory_promote": ("root", "scope", "record_id", "target_scope", "target_scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
             "task_fail": ("root", "task_id", "reason", "session_id", "attempt_fence"),
             "task_list": ("root", "query", "status", "owner", "limit", "offset", "include_stale"),
             "record_native_receipt": ("root", "task_id", "criterion", "command_id"),
@@ -1174,7 +1174,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             **{name: {"type": "string", "default": ""} for name in (
                 "lease_id", "task_id", "key", "value", "query", "command", "command_id", "task", "status",
                 "record_id", "target_scope", "approver", "criterion", "board_id", "section", "scope",
-                "scope_id", "clone_id", "worktree_id", "branch", "repository_id", "session_id",
+                "clone_id", "worktree_id", "branch", "repository_id", "session_id",
                 "repository_revision", "phase", "preload_profile", "since_hash",
                 "question_id", "question", "answer", "state_revision", "generation", "audit_reason",
                 "name", "item_id", "title", "priority", "assignee", "milestone", "linked_task_id",
@@ -2814,10 +2814,6 @@ def validate_operation_arguments(
                 if (not isinstance(identity, str) or not identity or identity != identity.strip()
                         or "\x00" in identity):
                     return f"{identity_field} must be a non-empty canonical string for scope='{scope}'"
-                if "scope_id" in arguments and arguments["scope_id"] != identity:
-                    return f"scope_id must match {identity_field} for scope='{scope}'"
-            elif "scope_id" in arguments:
-                return f"scope_id is not valid for scope='{scope}'"
         if action == "memory_promote":
             target_scope = arguments.get("target_scope")
             target_id = arguments.get("target_scope_id")

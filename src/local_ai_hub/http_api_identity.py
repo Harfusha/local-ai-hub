@@ -71,6 +71,12 @@ class HttpIdentityMixin:
         if not self._reject_identity_fields(payload):
             return False
         record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        if "scope_id" in payload or "scope_id" in record:
+            self._send(400, {
+                "success": False, "error": "scope_id is retired; use the named scope identity",
+                "terminal": True, "retryable": False,
+            })
+            return False
         containers = [payload, record]
         for item in tuple(containers):
             provenance = item.get("provenance")
@@ -120,8 +126,6 @@ class HttpIdentityMixin:
                 if "root" in item:
                     item["root"] = canonical_root
             task_ids = [item.get("task_id") for item in containers if item.get("task_id") not in (None, "")]
-            if scope is services_module.AgentScope.TASK:
-                task_ids.extend(item.get("scope_id") for item in (payload, record) if item.get("scope_id") not in (None, ""))
             if not self._validate_memory_task_identity(canonical_root, task_ids):
                 return False
             if destination_task and not self._validate_memory_task_identity(
@@ -130,8 +134,8 @@ class HttpIdentityMixin:
                 return False
         if scope is services_module.AgentScope.SESSION:
             identities = [
-                item[name] for item in (payload, record)
-                for name in ("session_id", "scope_id") if name in item and item[name] != ""
+                item["session_id"] for item in (payload, record)
+                if "session_id" in item and item["session_id"] != ""
             ]
             if not identities or any(
                 not isinstance(value, str) or not value or value != value.strip() or "\x00" in value
@@ -139,9 +143,9 @@ class HttpIdentityMixin:
             ) or len(set(identities)) != 1:
                 self._send(400, {"success": False, "error": "explicit matching session identity is required", "terminal": True, "retryable": False})
                 return False
-            payload.update(session_id=identities[0], scope_id=identities[0])
+            payload["session_id"] = identities[0]
             if record:
-                record.update(session_id=identities[0], scope_id=identities[0])
+                record["session_id"] = identities[0]
         return True
 
     def _bind_memory_query(self, query: dict[str, list[str]]) -> bool:
@@ -167,7 +171,7 @@ class HttpIdentityMixin:
                 scalar[name] = values[0]
         if not self._bind_memory_payload(scalar):
             return False
-        for name in ("root", "session_id", "scope_id"):
+        for name in ("root", "session_id"):
             if name in scalar:
                 query[name] = [scalar[name]]
         return True

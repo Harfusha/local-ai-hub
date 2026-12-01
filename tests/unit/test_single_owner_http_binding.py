@@ -145,6 +145,20 @@ def test_task_projection_failure_returns_bounded_terminal_error(bound_handler, m
     })
 
 
+@pytest.mark.parametrize("source", ["payload", "record", "query"])
+def test_memory_rejects_redundant_scope_id_before_binding(bound_handler, source):
+    selectors = {"scope": "session", "session_id": "chat-one", "scope_id": "chat-one"}
+    if source == "query":
+        accepted = bound_handler._bind_memory_query({key: [value] for key, value in selectors.items()})
+    else:
+        body = {"action": "record", "record": selectors} if source == "record" else {"action": "find", **selectors}
+        accepted = bound_handler._bind_memory_payload(body)
+
+    assert accepted is False
+    assert bound_handler.responses[-1][0] == 400
+    assert "scope_id" in bound_handler.responses[-1][1]["error"]
+
+
 def test_session_memory_requires_explicit_session_id(bound_handler):
     assert not bound_handler._bind_memory_payload({"action": "find", "scope": "session"})
     assert bound_handler.responses[-1][0] == 400
@@ -153,7 +167,7 @@ def test_session_memory_requires_explicit_session_id(bound_handler):
 def test_session_memory_preserves_explicit_session(bound_handler):
     payload = {"action": "find", "scope": "session", "session_id": "chat-two"}
     assert bound_handler._bind_memory_payload(payload)
-    assert payload["scope_id"] == "chat-two"
+    assert "scope_id" not in payload
     assert "tenant" not in payload
 
 

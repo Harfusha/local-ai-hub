@@ -1129,9 +1129,10 @@ def test_global_memory_stays_owner_global_and_session_scope_is_explicit(monkeypa
     assert http_server.Handler._bind_memory_query(query_handler, query) is True
     assert query == {"scope": ["global"]}
 
-    session = {"scope": "session", "session_id": "session-actual", "scope_id": "session-actual"}
+    session = {"scope": "session", "session_id": "session-actual"}
     assert http_server.Handler._bind_memory_payload(_handler({}), session) is True
-    assert session["session_id"] == session["scope_id"] == "session-actual"
+    assert session["session_id"] == "session-actual"
+    assert "scope_id" not in session
 
     denied = _handler({})
     responses = []

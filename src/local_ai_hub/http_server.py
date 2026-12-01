@@ -674,8 +674,10 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "gaming_read"
     if path == "/api/agent-state/tasks" and action in {"get", "list"}:
         return "gaming_read"
-    if path == "/api/agent-state/memory" and action in {"get", "list", "search"}:
-        return "gaming_read"
+    if path == "/api/agent-state/memory":
+        if action == "get" or (action == "find" and not (payload or {}).get("query")):
+            return "gaming_read"
+        return "blocked"
     if path == "/api/agent-state/incidents" and action in {"get", "list", "inventory"}:
         return "gaming_read"
     if path == "/api/agent-state/verification" and action in {"get", "list", "status"}:

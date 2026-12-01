@@ -134,7 +134,6 @@ def local_ai_coord(
     board_id: str = "",
     section: str = "",
     scope: str = "",
-    scope_id: str = "",
     target_scope: str = "",
     target_scope_id: str | None = None,
     approver: str = "",
@@ -556,7 +555,7 @@ def local_ai_coord(
             "question": question, "answer": answer, "contract": contract,
             "receipt": receipt, "checkpoint": checkpoint, "status": status,
             "reason": reason, "record": record, "record_id": record_id,
-            "criterion": criterion, "scope": scope, "scope_id": scope_id,
+            "criterion": criterion, "scope": scope,
             "target_scope": target_scope, "approver": approver,
             "fingerprint": fingerprint, "tool_outcome": tool_outcome,
             "include_diagnostics": include_diagnostics, "include_stale": include_stale,
@@ -1138,7 +1137,7 @@ def local_ai_coord(
                 supplied["target_scope_id"] = target_scope_id
         for field, field_value in (
             ("task_id", task_id), ("session_id", session_id), ("clone_id", clone_id),
-            ("worktree_id", worktree_id), ("branch", branch), ("scope_id", scope_id),
+            ("worktree_id", worktree_id), ("branch", branch),
         ):
             if field_value:
                 supplied[field] = field_value
@@ -1155,11 +1154,11 @@ def local_ai_coord(
         mem_include_all = True if (action == "memory_find" and not requested_root and not scope) else False
         memory_kwargs = {"action": action, "root": mem_root}
         for field, field_value in (
-            ("scope", scope), ("scope_id", scope_id), ("task_id", task_id),
+            ("scope", scope), ("task_id", task_id),
             ("session_id", session_id), ("clone_id", clone_id),
             ("worktree_id", worktree_id), ("branch", branch),
         ):
-            if field_value and not (action == "memory_record" and field == "scope_id"):
+            if field_value:
                 memory_kwargs[field] = field_value
         if action == "memory_record":
             memory_kwargs.update(key=key, value=value)
