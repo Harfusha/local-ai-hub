@@ -17,7 +17,9 @@ On a weaker host, the Hub should obtain more value from exact tools, incremental
 indexes, reusable preprocessing and compact evidence. Local models should still
 handle short semantic tasks for which their quality and execution cost are
 appropriate. On a stronger host, more substantial local analysis becomes
-eligible. Exact work should remain exact on every host.
+eligible. By `high`, the full family of advanced local workflows is available
+subject to task qualification and resources; `max` expands their feasible scale
+and throughput. Exact work should remain exact on every host.
 
 The controlling rule is:
 
@@ -161,8 +163,8 @@ participate in admission.
 | `low` | Deterministic preparation plus selective enrichment | Bounded assistance; broader analysis only through an already permitted action and matching qualification | A CPU-only machine classified `low` still receives CPU-aware admission; no automatic heavy path from RAM capacity alone |
 | `balanced` | Exact work plus selective, qualified scoped analysis | Focused review/explanation, selective summaries and retrieval enrichment | No blanket model processing of every search result; multistage work only when useful and budgeted |
 | `medium` | Qualified component analysis and repository synthesis within the available evidence envelope | Broader analysis and `solve` where its existing gates and qualification pass | No inference beyond measured context, memory or task competence |
-| `high` | Wider qualified analysis; controlled reasoning and separately authorized bounded work | Stronger synthesis and a useful second pass when justified | Residency, cold load, current resource ownership and task quality still control admission |
-| `max` | The broadest locally qualified envelope supported by the actual host | Larger connected tasks and measured beneficial concurrency | No automatic maximum model, maximum context, extra critic or unrestricted autonomy |
+| `high` | Full advanced local workflows within the host's qualified execution envelope | Complex grounded reasoning, cross-file review, architectural analysis, useful verification/refinement passes and separately authorized bounded/tool-assisted work | Task quality, context fit, total budget and current resource ownership control admission; no advanced task family is reserved for `max` |
+| `max` | The same advanced task families, with additional measured capacity | Larger connected instances, wider model/context options and greater useful concurrency where the actual host supports them | Extra capacity does not force larger models, longer answers, additional passes or broader authority |
 
 This is a default strategy, not a promise about any particular model tag. A high
 profile with only an unqualified small model cannot complete a complex task. A
@@ -175,6 +177,35 @@ A stronger integrated accelerator can outperform another nominal tier. An NPU
 may make embeddings, classification or reranking useful without making
 generative reasoning eligible. Report observed devices and providers, including
 unsupported or unmeasured states; do not infer them from TOPS or model names.
+
+### High and max share advanced capabilities
+
+`high` is the full advanced profile. Both `high` and `max` can perform qualified
+complex reasoning, review relationships across files, analyze architectural
+tradeoffs, diagnose a bounded root cause and use the existing permitted tool
+and bounded-work workflows. No new advanced action should require `max` merely
+to create a feature distinction between the two profiles.
+
+The difference is the size and cost of an eligible instance:
+
+| Dimension | `high` | `max` |
+| --- | --- | --- |
+| Task families and quality requirements | Full advanced task families with the task's required quality | The same task families and quality requirements |
+| Evidence and connected scope | Fits the qualified model/context envelope; reuse retrieval and safe decomposition | Can retain more connected evidence when a larger qualified envelope is actually available |
+| Model selection | Choose a model that meets the task and fits current memory/time constraints | More capacity may admit additional qualified models; a larger model is not automatically preferable |
+| Execution and concurrency | Serialize or limit concurrent work when that best uses available resources | More useful concurrency or fewer resource-induced waits, only when measured and admitted |
+| Tools, bounded work and permissions | Available through the existing explicit gates and task scope | The same authority and operation boundaries |
+
+For the same advanced task that fits qualified routes on both profiles, both
+should admit the operation. `max` may process a larger instance or more work in
+parallel. A failure on `high` must name the actual missing qualification,
+context, time or resource capacity instead of a generic requirement to upgrade
+to `max`.
+
+This is parity of supported work, not a promise that every installed model gives
+identical answers or that every task fits both machines. A qualified `high`
+route can be suitable when an unqualified `max` installation is not. Memory
+needed by a particular model or workload remains a real constraint.
 
 ## 6. Make small semantic tasks reachable
 
@@ -365,6 +396,13 @@ the acceptance workloads before adopting defaults.
 | `medium` | 45 s | 2 | 8,192 | 1,536 |
 | `high` | 60 s | 3 | 16,384 | 2,048 |
 | `max` | 60 s | 3 | 16,384 | 3,072 |
+
+The shared `high`/`max` time, call and input ceilings target a responsive default
+interactive request. They are not the maximum supported context or workflow
+size of either profile. Explicitly budgeted longer jobs on both profiles use
+their measured execution envelope. The provisional output-token difference is
+a calibration choice, not a reasoning capability boundary or a requirement for
+`max` to produce more text.
 
 These are maxima, not instructions to fill a context or spend every token.
 Packed input includes all system/template text, tool schemas, evidence and
@@ -606,7 +644,7 @@ project planner owns progress, dependencies and completion state.
 | 4. Unified runtime enforcement | Wire service delegation/review/generation, `model_policy.py`, pipeline, tool/work/critic stages, retrieval, vision/transcription, automation model steps, Laya, resident selection, async and fallback | All inference candidates obey the same task/quality/budget decision and their modality contracts; cancellation and deadlines survive nesting |
 | 5. Preprocessing and resource integration | Constrain `preprocess_controls.py` role graphs; reuse card/index phases and scheduler admission | Weak enrichment cannot escalate silently; exact products remain useful; foreground work is protected |
 | 6. Operator surfaces and instructions | Extend existing Models/request/preprocessing views, telemetry and canonical generated guidance | UI/CLI/MCP/HTTP describe the same decision and expose useful low-tier actions without inflated capability claims |
-| 7. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | Useful small CPU inference and broader high-tier work are demonstrated at the same quality standard; no unmeasured acceleration claim |
+| 7. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | Useful small CPU inference and full advanced work on `high` are demonstrated; `high`/`max` share task families and quality requirements, with measured capacity differences |
 
 Rollout must include at least one supported, recommended CPU assistance route
 that passes real task-quality and host-latency acceptance. Shipping only
@@ -668,6 +706,7 @@ These are future tests/measurements, not claims that they ran for this PR.
 | A27 | Cached semantic result from stale source or incompatible identity | Cache cannot bypass freshness, task scope or qualification; a valid exact-match result can return without loading a model |
 | A28 | A timed-out mutation has unknown outcome | Existing reconciliation contract is preserved; no performance fallback replays the operation |
 | A29 | Vision, transcription or retrieval route is offered a text-task qualification | Qualification is rejected for the wrong modality/task; genuine modality-specific routes retain their permissions and shared resource budgets |
+| A30 | An advanced task fits qualified routes on both `high` and `max` | Both admit the same operation family and required quality; `max` may admit larger instances or useful concurrency, but `high` is not rejected solely to reserve advanced features for `max` |
 
 ### Tests and live measurements
 
