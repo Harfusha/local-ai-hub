@@ -1215,7 +1215,7 @@ def test_semaphore_release_uses_owner_and_checks_release():
                 "name": "gpu", "id": "lease_a", "owner": "worker", "confirmed": True,
             }})
         post.assert_called_once_with(control, "/api/coord/semaphore_release",
-                                     {"name": "gpu", "lease_id": "lease_a", "owner": "worker"})
+                                     {"name": "gpu", "lease_id": "lease_a", "owner": "worker"}, timeout=120.0)
 
 
 def test_semaphore_acquire_preserves_ttl_and_wait_timeout():
@@ -1228,7 +1228,7 @@ def test_semaphore_acquire_preserves_ttl_and_wait_timeout():
         post.assert_called_once_with(control, "/api/coord/semaphore_acquire", {
             "name": "gpu", "owner": "worker", "capacity": 3,
             "ttl_seconds": 45, "timeout": 12,
-        })
+        }, timeout=120.0)
 
 
 @pytest.mark.parametrize(

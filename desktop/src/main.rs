@@ -179,6 +179,13 @@ struct TaskSearchState {
 }
 
 #[derive(Clone)]
+struct TelemetryPageState {
+    before: i64,
+    back: Vec<i64>,
+    limit: i64,
+}
+
+#[derive(Clone)]
 struct CachedView {
     snapshot: Option<Value>,
     inventory_loaded_at: Option<Instant>,
@@ -208,6 +215,7 @@ struct CachedView {
     settings_draft: settings::Draft,
     task_form: TaskFormState,
     task_search: Option<TaskSearchState>,
+    telemetry_page: Option<TelemetryPageState>,
     plan_task: String,
     plan_execution_id: String,
     changes: views::changes::State,
@@ -252,6 +260,10 @@ impl CachedView {
                     + search.status.len()
                     + search.back.len() * std::mem::size_of::<i64>()
             })
+            + self
+                .telemetry_page
+                .as_ref()
+                .map_or(0, |page| page.back.len() * std::mem::size_of::<i64>())
             + self.task_form.lists.as_ref().map_or(0, |lists| {
                 json_bytes(&lists.observed_task)
                     + lists
@@ -403,6 +415,14 @@ fn retained_result_status(label: &str, outcome: &str, previous_scope: bool) -> S
         format!("{label} {outcome} for a previous view; result retained.")
     }
 }
+
+fn result_outcome_unknown(result: &Result<Value, String>) -> bool {
+    match result {
+        Ok(value) => value["outcome_unknown"] == true || value["error_type"] == "outcome_unknown",
+        Err(error) => error.to_ascii_lowercase().contains("outcome unknown"),
+    }
+}
+
 struct Desktop {
     install: Install,
     page: usize,
@@ -969,6 +989,13 @@ impl Desktop {
                         history_cursor: self.history_cursor,
                     }
                 }),
+                telemetry_page: matches!(self.current(), "Requests" | "Telemetry history").then(
+                    || TelemetryPageState {
+                        before: self.telemetry_before,
+                        back: self.telemetry_page_back.clone(),
+                        limit: self.telemetry_limit,
+                    },
+                ),
                 plan_task: self.plan_task.clone(),
                 plan_execution_id: self.plan_execution_id.clone(),
                 changes: self.changes.clone(),
@@ -1051,6 +1078,10 @@ impl Desktop {
             self.task_query.clear();
             self.history_cursor = 0;
         }
+        if matches!(target, "Requests" | "Telemetry history") {
+            self.reset_telemetry_paging();
+            self.telemetry_limit = 100;
+        }
         let Some(index) = self
             .view_cache
             .iter()
@@ -1118,6 +1149,11 @@ impl Desktop {
             self.task_status = search.status;
             self.task_query = search.query;
             self.history_cursor = search.history_cursor;
+        }
+        if let Some(page) = cached.telemetry_page {
+            self.telemetry_before = page.before;
+            self.telemetry_page_back = page.back;
+            self.telemetry_limit = page.limit;
         }
         self.plan_task = cached.plan_task;
         self.plan_execution_id = cached.plan_execution_id;
@@ -1352,15 +1388,15 @@ impl Desktop {
             return;
         }
         if done.scope_id != self.scope_id {
-            self.retain_background_result(done.clone());
             let outcome = match &done.result {
+                result if result_outcome_unknown(result) => "has unknown outcome",
                 Ok(value) if value["success"] == true => "completed successfully",
                 Ok(value) if value["success"] == false => "returned a failure",
                 Ok(_) => "returned a response",
-                Err(error) if error.contains("outcome unknown") => "has unknown outcome",
                 Err(_) => "failed",
             };
             self.status = retained_result_status(&done.label, outcome, true);
+            self.retain_background_result(done);
             return;
         }
         if operation.mutating {
@@ -1380,15 +1416,15 @@ impl Desktop {
             );
         }
         if done.view_id != self.view_id && !done.probe {
-            self.retain_background_result(done.clone());
             let outcome = match &done.result {
+                result if result_outcome_unknown(result) => "has unknown outcome",
                 Ok(value) if value["success"] == true => "completed successfully",
                 Ok(value) if value["success"] == false => "returned a failure",
                 Ok(_) => "returned a response",
-                Err(error) if error.contains("outcome unknown") => "has unknown outcome",
                 Err(_) => "failed",
             };
             self.status = retained_result_status(&done.label, outcome, false);
+            self.retain_background_result(done);
             return;
         }
         if !operation.mutating
@@ -2479,6 +2515,31 @@ mod bounded_adapter_tests {
         assert!(
             transport::adapter_timeout(&request("plan_bind_task", json!({})))
                 > Duration::from_secs(240)
+        );
+        // These are the actual HTTP budgets in the Python bridge. The IPC
+        // watchdog must leave time for startup, health checks and the receipt.
+        for (op, args, http_budget) in [
+            ("change_plan", json!({"mode":"semantic"}), 1800),
+            ("benchmark_run", json!({}), 900),
+            ("eval_suite", json!({}), 900),
+            ("eval_drift", json!({}), 900),
+            ("evaluation_report", json!({}), 120),
+            ("evaluation_record", json!({}), 120),
+            ("prompt_eval", json!({}), 60),
+            ("semaphore_acquire", json!({"timeout":600}), 630),
+        ] {
+            assert!(
+                transport::adapter_timeout(&request(op, args)) > Duration::from_secs(http_budget),
+                "{op} must outlive its valid bridge request"
+            );
+        }
+        assert_eq!(
+            transport::adapter_timeout(&request("change_plan", json!({"mode":"summary"}))),
+            Duration::from_secs(300),
+        );
+        assert_eq!(
+            transport::adapter_timeout(&request("semaphore_acquire", json!({"timeout":u64::MAX}))),
+            Duration::from_secs(660),
         );
     }
 
