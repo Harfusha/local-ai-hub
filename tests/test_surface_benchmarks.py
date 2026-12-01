@@ -2373,20 +2373,6 @@ def test_compare_records_pairs_shuffled_observations_by_explicit_id() -> None:
     baseline_stage["sample_ids_by_regime"]["cold"] = ["sample-a", "sample-b", "sample-c"]
     candidate_stage["samples_by_regime"]["cold"] = [35.0, 30.0, 15.0]
     candidate_stage["sample_ids_by_regime"]["cold"] = ["sample-c", "sample-a", "sample-b"]
-    baseline_by_id, _, baseline_ids_valid = surface_benchmarks._sample_values_by_id(
-        baseline_stage["samples_by_regime"]["cold"],
-        baseline_stage["sample_ids_by_regime"]["cold"],
-    )
-    candidate_by_id, _, candidate_ids_valid = surface_benchmarks._sample_values_by_id(
-        candidate_stage["samples_by_regime"]["cold"],
-        candidate_stage["sample_ids_by_regime"]["cold"],
-    )
-    assert baseline_ids_valid and candidate_ids_valid
-    assert surface_benchmarks._paired_delta_pct_by_id(baseline_by_id, candidate_by_id) == {
-        "sample-a": 200.0,
-        "sample-b": -25.0,
-        "sample-c": -12.5,
-    }
     baseline = {"success": True, "metadata": metadata, "stages": baseline_stages}
     candidate = {
         "success": True, "metadata": json.loads(json.dumps(metadata)), "stages": candidate_stages,

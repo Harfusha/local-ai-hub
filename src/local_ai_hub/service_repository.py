@@ -173,23 +173,6 @@ _EMBEDDING_LOAD_WAIT_CAP_SECONDS = 8.0
 
 
 class ServiceRepositoryMixin:
-    @staticmethod
-    def _embedding_key(text: str, *, backend: str, model: str, query: bool) -> str:
-        return stable_hash({
-            "kind": "embedding",
-            "backend": backend,
-            "model": model,
-            "query": bool(query),
-            "text": str(text),
-            "app_version": __version__,
-        })
-
-    @staticmethod
-    def _json_embedding(vector: Any) -> list[float]:
-        if hasattr(vector, "tolist"):
-            vector = vector.tolist()
-        return [float(value) for value in vector]
-
     def _encode_openvino_bounded(
         self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
     ) -> dict[str, Any]:

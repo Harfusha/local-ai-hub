@@ -270,22 +270,6 @@ def load_dispositions(path, *, source_sha256):
     return DispositionManifest(source_sha256, tuple(entries), _MANIFEST_SEAL)
 
 
-def _canonical_root(value):
-    if (not isinstance(value, str) or not value or value != value.strip()
-            or any(ord(char) < 32 for char in value) or not Path(value).is_absolute()):
-        raise DispositionError("task scope root must be absolute")
-    try:
-        candidate = Path(value)
-        canonical = str(candidate.resolve(strict=True))
-    except (OSError, RuntimeError) as exc:
-        raise DispositionError("task scope root must resolve to existing physical root") from exc
-    if canonical != value or not candidate.is_dir():
-        raise DispositionError("task scope root must already be canonical")
-    if any(parent.is_symlink() for parent in (candidate, *candidate.parents)):
-        raise DispositionError("task scope root cannot include symlinked directories")
-    return canonical
-
-
 def _is_reparse_or_symlink(path: Path) -> bool:
     try:
         info = path.lstat()

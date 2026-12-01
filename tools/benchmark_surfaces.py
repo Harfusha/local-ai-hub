@@ -100,9 +100,6 @@ _QUEUE_REASONS = frozenset({
 _QUEUE_PRESSURE_LEVELS = frozenset({"nominal", "moderate", "high", "critical"})
 
 
-def _safe_queue_label(value: object, allowed: frozenset[str]) -> str:
-    return value if isinstance(value, str) and value in allowed else "unknown"
-
 _REQUIRED_LIGHT_SAMPLE_STAGES = {
     "transport", "hub_health", "hub_validation", "hub_queue_admission",
 }
@@ -575,18 +572,6 @@ def _sample_values_by_id(samples: Any, sample_ids: Any) -> tuple[dict[str, float
     if not valid:
         return {}, unique_ids, False
     return {sample_id: float(value) for sample_id, value in zip(sample_ids, samples)}, unique_ids, True
-
-
-def _paired_delta_pct_by_id(
-    baseline_by_id: dict[str, float], candidate_by_id: dict[str, float],
-) -> dict[str, float | None]:
-    return {
-        sample_id: (
-            (candidate_by_id[sample_id] - baseline_by_id[sample_id]) / baseline_by_id[sample_id] * 100.0
-            if baseline_by_id[sample_id] > 0 else None
-        )
-        for sample_id in sorted(set(baseline_by_id) & set(candidate_by_id))
-    }
 
 
 def _paired_mean_delta_pct_summary(pairs: list[tuple[float, float]]) -> dict[str, Any]:
@@ -2548,16 +2533,6 @@ def _ast_index(files: list[Path]) -> dict[str, str]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 index[node.name] = path.name
     return index
-
-
-def _call_graph(path: Path) -> set[tuple[str, str]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=path.name)
-    edges: set[tuple[str, str]] = set()
-    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
-        for node in ast.walk(function):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                edges.add((function.name, node.func.id))
-    return edges
 
 
 def _retrieve_relevant(corpus_path: Path, query: str) -> list[int]:

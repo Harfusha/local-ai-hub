@@ -26,18 +26,11 @@ import subprocess
 import sys
 from collections import deque
 from pathlib import Path
-from functools import lru_cache
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
 
 from local_ai_hub.process_utils import hidden_run_kwargs, popen_managed
-
-@lru_cache(maxsize=1)
-def _encodings():
-    # Neither import nor counting may fetch tokenizer files implicitly.
-    from local_ai_hub.code_tokens import offline_encoding
-    return offline_encoding("o200k_base"), offline_encoding("cl100k_base")
 
 ANSI_REGEX = re.compile(
     r"\x1b(?:\][^\x07\x1b]*?(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|\([A-Za-z0-9]|[@-Z\\-_])"

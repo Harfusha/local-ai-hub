@@ -3672,19 +3672,6 @@ def render_coverage_artifact(inventory: dict[str, Any], task_id: str | None = No
     return json.dumps(artifact, separators=(",", ":"), sort_keys=True) + "\n"
 
 
-def _coverage_table(text: str) -> list[str]:
-    lines = text.splitlines()
-    start = next((index for index, line in enumerate(lines) if line.startswith("| Surface |")), None)
-    if start is None:
-        return []
-    rows = []
-    for line in lines[start:]:
-        if not line.startswith("|"):
-            break
-        rows.append(line)
-    return rows
-
-
 def _coverage_task_id(text: str) -> str | None:
     marker = re.search(r"<!-- coverage-task-id: ([^>]*) -->", text)
     if marker:

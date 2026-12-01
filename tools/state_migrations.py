@@ -1867,18 +1867,6 @@ def _migrate_preprocess_schema_13_to_14(state: Path) -> None:
             raise RuntimeError("preprocessing database failed integrity check after 13->14 migration")
 
 
-def _migrate_preprocess_schema_13_to_14_checked(state: Path) -> None:
-    _migrate_preprocess_schema_13_to_14(state)
-    if not _state_schema_v14(state):
-        raise RuntimeError("preprocessing error migration failed verification")
-
-
-def _migrate_problem_dispositions_12_to_13_checked(state: Path) -> None:
-    _migrate_problem_dispositions_12_to_13(state)
-    if not _state_schema_v13(state):
-        raise RuntimeError("execution problem disposition migration failed verification")
-
-
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
     database = state / "agent_state.sqlite"
     if database.exists():

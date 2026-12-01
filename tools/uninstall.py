@@ -156,28 +156,6 @@ class StopResult:
         return self.status in {"stopped", "already_stopped"}
 
 
-def _entry_references_install(entry: Any, install_dir: Path) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    root = os.path.normcase(os.path.abspath(os.fspath(install_dir)))
-    values: list[str] = []
-    for field in ("command", "cwd", "args", "env"):
-        value = entry.get(field)
-        if isinstance(value, str):
-            values.append(value)
-        elif isinstance(value, dict):
-            values.extend(item for item in value.values() if isinstance(item, str))
-        elif isinstance(value, list):
-            values.extend(item for item in value if isinstance(item, str))
-    for value in values:
-        if not os.path.isabs(value):
-            continue
-        normalized = os.path.normcase(os.path.abspath(value))
-        if normalized == root or normalized.startswith(root + os.sep):
-            return True
-    return False
-
-
 def clean_json(path: Path, install_dir: Path | None = None) -> None:
     if not path.is_file():
         return
