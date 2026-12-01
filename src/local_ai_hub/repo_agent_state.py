@@ -198,6 +198,7 @@ def rebuild_agent_state_projection(
         if manifest["project_id"] != project_id:
             raise RepoPlanValidationError("Project identity changed during projection rebuild")
         records, task_identities = _read_projection_records(store, project_id)
+        task_source_snapshot = repository_snapshot_id(root) if records["tasks"] else ""
         store.require_read_epoch(publication_epoch)
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}
@@ -219,6 +220,7 @@ def rebuild_agent_state_projection(
         MemoryStore(local_state)
         IncidentStore(local_state)
     counts = {"tasks": 0, "memory": 0, "incidents": 0}
+    retained_runtime_tasks: set[str] = set()
     now = time.time()
 
     with closing(sqlite3.connect(str(db_path))) as con:
@@ -248,7 +250,7 @@ def rebuild_agent_state_projection(
                     "project_id": project_id,
                     "worktree_id": worktree_id,
                     "repo_root": str(root),
-                    "snapshot_id": repository_snapshot_id(root),
+                    "snapshot_id": task_source_snapshot,
                 }
             }
             if task_id in competing_attempts:
@@ -297,12 +299,16 @@ def rebuild_agent_state_projection(
                     (str(root), task_id),
                 ).fetchone()
                 if not owned and existing[1] != "canonical-git":
+                    if existing_scope.get("version") == 4 and existing_project_id == project_id:
+                        # Keep a local attempt and its lease even when another checkout projects the same task.
+                        retained_runtime_tasks.add(task_id)
+                        continue
                     con.rollback()
                     return {"success": False, "error": f"Task ID belongs to live runtime state and cannot be overwritten: {task_id}"}
                 if existing_root and existing_root != str(root):
                     existing_checkpoint["state_data"]["_agent_task_scope"]["repo_root"] = str(root)
                     existing_checkpoint["state_data"]["_agent_task_scope"]["worktree_id"] = worktree_id
-                    existing_checkpoint["state_data"]["_agent_task_scope"]["snapshot_id"] = repository_snapshot_id(root)
+                    existing_checkpoint["state_data"]["_agent_task_scope"]["snapshot_id"] = task_source_snapshot
                     try:
                         existing_checkpoint_fields = {
                             key: value for key, value in existing_checkpoint.items() if key != "state_data"
@@ -578,7 +584,7 @@ def rebuild_agent_state_projection(
         task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks}
         memory_ids = {str(row.get("payload", {}).get("record_id")) for row in memory_records}
         incident_ids = {str(row.get("payload", {}).get("incident_id")) for row in incidents}
-        current_ids = {"task": task_ids, "memory": memory_ids, "incident": incident_ids}
+        current_ids = {"task": task_ids - retained_runtime_tasks, "memory": memory_ids, "incident": incident_ids}
         for record_kind, record_id in con.execute(
             "SELECT record_kind, record_id FROM agent_project_projection_records WHERE repo_root=?",
             (str(root),),
@@ -648,6 +654,7 @@ def rebuild_agent_state_projection(
     return {
         "success": True,
         "rebuilt": counts,
+        "retained_runtime_tasks": len(retained_runtime_tasks),
         "repo_root": str(root),
         "state_dir": str(state_dir),
     }

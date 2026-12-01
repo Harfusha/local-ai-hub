@@ -1,4 +1,5 @@
 import importlib
+import json
 import os
 import threading
 from dataclasses import replace
@@ -47,7 +48,7 @@ class FakeModel:
     def __init__(self, device, output=None, entered=None, release=None):
         self.parameter = FakeParameter(device)
         self.output = output or {
-            "answers": {"source": {"choice": "artifact"}},
+            "answers": {"context_source": {"choice": "artifact"}},
             "usage": {"input_tokens": 31, "output_tokens": 4},
         }
         self.entered = entered
@@ -156,6 +157,7 @@ def candidate(device, device_class="dgpu", *, quality_passed=None):
 def adapter(
     tmp_path, loader, *, devices=None, enabled=True,
     capacity_manager=None, capacity_request_bytes=None,
+    qualify_devices=False,
 ):
     return LayaRuntimeAdapter(
         checkpoint_path=make_checkpoint(tmp_path),
@@ -166,6 +168,7 @@ def adapter(
         loader=loader,
         capacity_manager=capacity_manager,
         capacity_request_bytes=capacity_request_bytes,
+        qualify_devices=qualify_devices,
     )
 
 
@@ -180,7 +183,7 @@ def test_runtime_adapter_evaluates_standalone_typed_decision_with_redacted_train
     def load(_path, *, device, expected_sha256):
         holder["agent"] = FakeAgent(
             device,
-            output={"answers": {"source": {"choice": "run_test"}}, "usage": {}},
+            output={"answers": {"next_step": {"choice": "run_test"}}, "usage": {}},
         )
         return holder["agent"]
 
@@ -214,7 +217,7 @@ def test_runtime_adapter_evaluates_standalone_typed_decision_with_redacted_train
 
     assert result.decision.suggestion == "run_test"
     assert result.runtime is not None
-    body = holder["agent"].model.seen[0]["body"]
+    body = holder["agent"].model.seen[0]
     assert "raw_task_input" in body
     assert "raw_model_response" in body
     assert "raw_tool_output_excerpt" in body
@@ -371,6 +374,28 @@ def test_device_selection_requires_quality_passed_device():
     assert select_laya_device([gpu, npu]).device == "npu:0"
 
 
+def test_managed_device_must_pass_a_prediction_before_use(tmp_path):
+    calls = []
+
+    class ProbeAgent(FakeAgent):
+        def predict(self, state, questions):
+            calls.append(self.model.parameter.device)
+            answer = super().predict(state, questions)
+            if "model_route" in questions:
+                complexity = json.loads(state)["complexity"]
+                choice = "smart" if self.model.parameter.device == "cuda:0" or complexity == "heavy" else "fast"
+                return {"answers": {"model_route": {"choice": choice}}}
+            return answer
+
+    model = adapter(
+        tmp_path, lambda _path, *, device, expected_sha256: ProbeAgent(device),
+        devices=[candidate("cuda:0"), candidate("cpu", "cpu")], qualify_devices=True,
+    )
+    request, evidence = request_and_evidence()
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert result.decision.suggestion == "artifact"
+    assert result.runtime.device == "cpu"
+    assert calls == ["cuda:0", "cpu", "cpu", "cpu"]
 def test_disabled_adapter_does_not_load_or_infer(tmp_path):
     calls = []
     model = adapter(tmp_path, lambda *args, **kwargs: calls.append((args, kwargs)), enabled=False)
@@ -420,12 +445,12 @@ def test_context_source_uses_redacted_training_content_and_returns_unverified_ru
     assert result.decision.suggestion == "artifact"
     assert holder["args"] == ("cuda:0", HASHES)
     state, questions = holder["agent"].model.seen
-    assert "ev-artifact" in state["body"]
-    assert "Find parser behavior for token=[REDACTED]" in state["body"]
-    assert "parser.py checks the requested route" in state["body"]
-    assert "secret-value" not in state["body"]
-    assert questions["source"]["type"] == "choice"
-    assert set(questions["source"]["criteria"]) == {"indexed", "artifact"}
+    assert "ev-artifact" in state
+    assert "Find parser behavior for token=[REDACTED]" in state
+    assert "parser.py checks the requested route" in state
+    assert "secret-value" not in state
+    assert questions["context_source"]["type"] == "choice"
+    assert set(questions["context_source"]["criteria"]) == {"indexed", "artifact"}
     assert result.runtime.execution_verification == "NOT_VERIFIED"
     assert result.runtime.quality_status == "NOT_EVALUATED"
     assert result.runtime.input_tokens == 31
@@ -434,7 +459,7 @@ def test_context_source_uses_redacted_training_content_and_returns_unverified_ru
 
 def test_invalid_output_is_rejected_without_exposing_raw_result(tmp_path):
     def load(_path, *, device, expected_sha256):
-        return FakeAgent(device, {"answers": {"source": {"choice": "execute_tool"}}, "private": "never return"})
+        return FakeAgent(device, {"answers": {"context_source": {"choice": "execute_tool"}}, "private": "never return"})
 
     model = adapter(tmp_path, load)
     request, evidence = request_and_evidence()

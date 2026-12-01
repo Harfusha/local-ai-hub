@@ -1,0 +1,33 @@
+{
+  "evidence": [],
+  "id": "task_pr10_ux_foundation",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [],
+      "blockers": [],
+      "next_action": "",
+      "phase": ""
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Keep all native destinations and scoped operations reachable.",
+        "Improve hierarchy, wording and empty states for the daily operator workflows.",
+        "Verify the resulting desktop with fresh Rust checks, the Python bridge and an isolated native Windows instance."
+      ],
+      "constraints": [],
+      "description": "Execution for the existing plan_pr10_native_desktop/task_pr10_ux_foundation plan item. User requested direct master editing.",
+      "goal": "Audit and improve the native desktop UX and copy directly on master",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "planned",
+    "task_id": "task_pr10_ux_foundation"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
+- Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
+- Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.
+- Reuse a single source snapshot when rebuilding the task list.
+- Keep plan review visible while scrolling and preserve task context when verification is loading or fails.
+
 ## 8.2.1 — 2026-11-26
 
 - [Changes in v8.2.1](https://github.com/Harfusha/local-ai-hub/releases/tag/v8.2.1)

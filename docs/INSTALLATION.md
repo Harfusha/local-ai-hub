@@ -4,6 +4,9 @@
 
 These instructions describe the checked-in installer. The current `master` is a release candidate with consolidation repairs tracked in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13); it is not an accepted production upgrade. Select a release or exact commit with the required passing checks before changing a working installation.
 
+On Windows x64, see the [graphical setup executable](#windows-setup-executable).
+The following requirements and commands cover source installations.
+
 ## Requirements
 
 - Windows, macOS or Linux; Python 3.11 or newer with `venv`.
@@ -97,7 +100,7 @@ python tools/setup.py --expected-revision '<verified-commit-sha>' --non-interact
 
 Run this from the clean verified checkout with Python 3.11 or newer. The command still uses the selected service, agent and model choices; headless means no desktop, not no service or model downloads. Neither bootstrap wrapper currently forwards `--skip-desktop`.
 
-With an expected revision supplied and no headless marker, setup attempts a verified desktop asset for the exact version/revision. A failed asset lookup is printed after the main setup report is written; inspect the final installer output as well as `setup-report.json`. An unreleased development commit may have no matching asset even if the service installation succeeds. For source builds and manually verified binary installation, see [Desktop](DESKTOP.md).
+With an expected revision supplied and no headless marker, setup attempts a verified desktop asset for the exact version/revision. The desktop result appears in the final installer output and in `setup-report.json`. An unreleased development commit may have no matching asset even if the service installation succeeds. For source builds and manually verified binary installation, see [Desktop](DESKTOP.md).
 
 ## Agent instructions
 
@@ -152,3 +155,71 @@ CodeGraphContext is a separate tool with no Hub backend or installer integration
 For optional tests that use PyTorch or Pillow, install the `ml-tests` extra in a separate environment. See [Testing](TESTING.md) for the selection.
 
 For programmatic use of the Hub, see the [Python SDK](PYTHON_SDK.md).
+## Windows setup executable
+
+For a tagged stable release on Windows x64, download the Authenticode-signed
+`LocalAIHub-Setup.exe` from that release's assets. The wizard can install missing
+Git and Python through Windows App Installer and fetches the exact commit
+embedded in the executable. It uses the managed installer for both clean
+installation and repair.
+
+The first screen reads the Windows processor, memory and graphics inventory
+before downloading anything. Leave the hardware profile on Automatic or select
+it manually. During preparation, the Hub checks the available accelerators and
+builds the recommended selection for that profile.
+
+Recommended setup installs the Hub and desktop, offers to connect detected
+coding agents, and preselects local inference and semantic search on fresh
+default installations. Downloads start when you confirm the review. The
+optional components follow their prerequisites, hardware profile and detected
+coding agents. For example, OpenVINO follows the configured Intel route and
+Laya is selected on every hardware profile when enabled and configured.
+Setup can download its pinned weights separately from the search models and
+verifies a CPU route. Profiling and the optional style policy
+remain user choices. Custom setup adds paths, ports, service, hardware and
+backends, individual Ollama downloads, model IDs by role, optional tooling,
+per-agent integrations and Hub feature switches. Standalone Codex HTTP,
+local diagnostics, image understanding and audio transcription have dedicated
+controls. Import a TOML file for additional settings such as model devices,
+indexing rules and execution limits.
+
+On the Coding agents page, pick the profile directory the client actually
+reads. Claude's user MCP JSON and Devin's global instructions can be selected
+separately. For portable VS Code, a specific VS Code profile, or another MCP
+client, add the exact configuration file on the **Other MCP files** tab and
+select its JSON format. Review the resolved paths before installing. Setup
+merges Hub entries and keeps unrelated settings. Some native plugins still
+require activation from the selected client after setup.
+The extra-file merge requires standard JSON. Review flags configurations with
+comments or invalid structure before setup touches them.
+
+The audio option configures the Hub's transcription feature. The wizard reports
+a missing Whisper CLI as a prerequisite.
+
+The review shows the hardware profile, backend rationale, selected and skipped
+components, planned models and free space. Sizes appear where the Hub catalog
+provides them. Setup displays the current phase separately from the detailed log.
+
+Review the changes before installing. The final screen shows the setup log,
+the outcome of the service readiness probe when selected, and any manual steps.
+Rerun the same wizard to repair or retry. Resume reloads the choices from the
+last attempted installation for that release so you can review them again.
+Existing data directories stay in place.
+Use [Installer recovery](INSTALLER_RECOVERY.md) for rollback or a confirmed
+full reinstall.
+
+Developers can build the installer with the .NET 10 SDK. Use a clean, published
+release commit containing both the wizard and its Python setup adapter for a
+real install. An unsigned local build is suitable for the CI-style render check.
+The wizard does not perform an installation during that check.
+
+Release CI also runs setup on a disposable Windows runner. It installs the
+core with the CPU profile and model downloads disabled, verifies readiness
+through a generated portable MCP configuration, and runs repair to check that
+state and the client's existing MCP entries survive. The release includes the
+acceptance receipt for its exact commit. Installing the desktop from a
+published release and activating individual clients are separate checks.
+
+```powershell
+dotnet publish windows-installer/LocalAiHub.Setup.csproj -c Release "-p:HubRevision=$(git rev-parse HEAD)" --artifacts-path "$env:TEMP/local-ai-hub-setup-build" -o "$env:TEMP/local-ai-hub-setup"
+```

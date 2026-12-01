@@ -4,7 +4,7 @@ const PROJECT_PAGE_SIZE: usize = 100;
 
 fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     match state {
-        "error" | "failed" => ui.visuals().error_fg_color,
+        "error" | "failed" | "missing" => ui.visuals().error_fg_color,
         "running" | "indexing" => theme::accent(ui),
         "ready" | "complete" | "completed" | "idle" => theme::status_color(ui, Some(true)),
         "waiting" | "paused" => ui.visuals().warn_fg_color,
@@ -41,16 +41,23 @@ impl Desktop {
             self.project_configuration(ui, ctx);
             return;
         }
-        self.project_library_toolbar(ui);
+        if self.project_library_toolbar(ui) {
+            let (page, view) =
+                view_destination("Search workspaces").expect("Search workspaces view");
+            self.open_destination(ctx, page, view);
+            return;
+        }
         let snapshot = self
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == "Projects")
             .cloned();
         let Some(snapshot) = snapshot else {
-            if self.operations.iter().any(|operation| {
-                operation.scope_id == self.scope_id && operation.label == "Projects"
-            }) {
+            if self.inventory_prefetch_pending()
+                || self.operations.iter().any(|operation| {
+                    operation.scope_id == self.scope_id && operation.label == "Projects"
+                })
+            {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Loading your projects…");
@@ -58,8 +65,8 @@ impl Desktop {
             } else {
                 theme::empty_state(
                     ui,
-                    "Your projects are one step away",
-                    "Load the registered repositories, or choose a project folder to get started.",
+                    "Project list not loaded",
+                    "Load registered repositories or open a local folder.",
                 );
                 if theme::primary_button(ui, "Load projects").clicked() {
                     self.refresh(ctx);
@@ -99,29 +106,54 @@ impl Desktop {
             .iter()
             .filter(|project| records::project_state(project) == "error")
             .count();
+        let missing = projects
+            .iter()
+            .filter(|project| project["root_available"] == false)
+            .count();
         ui.horizontal_wrapped(|ui| {
             ui.small(format!(
                 "{} projects loaded · {running} indexing · {errors} need attention",
                 projects.len()
             ));
-            let enabled = match snapshot["enabled"].as_bool() {
-                Some(true) => "Indexing enabled",
-                Some(false) => "Indexing disabled",
-                None => "Indexing state unknown",
-            };
-            theme::badge(ui, enabled, theme::muted(ui));
-            match snapshot["paused"].as_bool() {
-                Some(true) => {
-                    theme::badge(ui, "Paused", ui.visuals().warn_fg_color);
-                }
-                Some(false) => {
-                    theme::badge(ui, "Active", theme::status_color(ui, Some(true)));
-                }
-                None => {
-                    theme::badge(ui, "Pause state unknown", theme::muted(ui));
-                }
+            if missing > 0 {
+                theme::badge(
+                    ui,
+                    &format!("{missing} missing folders"),
+                    ui.visuals().error_fg_color,
+                );
             }
+            let (indexing, color) =
+                match (snapshot["enabled"].as_bool(), snapshot["paused"].as_bool()) {
+                    (Some(false), _) => ("Indexing disabled", theme::muted(ui)),
+                    (Some(true), Some(true)) => ("Indexing paused", ui.visuals().warn_fg_color),
+                    (Some(true), Some(false)) => {
+                        ("Indexing enabled", theme::status_color(ui, Some(true)))
+                    }
+                    _ => ("Indexing state unknown", theme::muted(ui)),
+                };
+            theme::badge(ui, indexing, color);
         });
+        if projects.is_empty() {
+            theme::empty_state(
+                ui,
+                "No registered projects yet",
+                "Open a folder to use its plans, tasks and knowledge. Register it to index its files.",
+            );
+            if !self.repo.trim().is_empty()
+                && theme::primary_button(ui, "Register selected project")
+                    .on_hover_text(&self.repo)
+                    .clicked()
+            {
+                self.confirm(
+                    "Register selected project",
+                    request(
+                        "project",
+                        json!({"root":self.repo, "action":"register", "confirmed":true}),
+                    ),
+                );
+            }
+            return;
+        }
         ui.add_space(3.0);
         let previous = (
             self.filter.clone(),
@@ -145,6 +177,7 @@ impl Desktop {
                         ("running", "Indexing"),
                         ("waiting", "Waiting"),
                         ("error", "Needs attention"),
+                        ("missing", "Folder missing"),
                         ("paused", "Paused"),
                         ("ready", "Ready"),
                     ] {
@@ -155,7 +188,7 @@ impl Desktop {
                         );
                     }
                 });
-            ui.menu_button("View", |ui| {
+            ui.menu_button("Sort & group", |ui| {
                 ui.label("Sort projects");
                 for (value, label) in [
                     ("priority", "Operational priority"),
@@ -206,32 +239,15 @@ impl Desktop {
         let project_count: usize = matching.iter().map(Vec::len).sum();
         if project_count == 0 {
             ui.add_space(8.0);
-            if projects.is_empty() {
-                theme::empty_state(ui, "No registered projects yet", "Choose a repository folder to open its plans, tasks and knowledge. Register it when you want the Hub to index its files.");
-                if !self.repo.trim().is_empty()
-                    && theme::primary_button(ui, "Register selected project")
-                        .on_hover_text(&self.repo)
-                        .clicked()
-                {
-                    self.confirm(
-                        "Register selected project",
-                        request(
-                            "project",
-                            json!({"root":self.repo, "action":"register", "confirmed":true}),
-                        ),
-                    );
-                }
-            } else {
-                theme::empty_state(
-                    ui,
-                    "No matching projects",
-                    "Try another name or path, or clear the current filters.",
-                );
-                if theme::quiet_button(ui, "Clear project filters").clicked() {
-                    self.filter.clear();
-                    self.project_status_filter = "all".into();
-                    self.project_page = 0;
-                }
+            theme::empty_state(
+                ui,
+                "No matching projects",
+                "Try another name or path, or clear the current filters.",
+            );
+            if theme::quiet_button(ui, "Clear project filters").clicked() {
+                self.filter.clear();
+                self.project_status_filter = "all".into();
+                self.project_page = 0;
             }
             return;
         }
@@ -294,7 +310,7 @@ impl Desktop {
         }
     }
 
-    fn project_library_toolbar(&mut self, ui: &mut egui::Ui) {
+    fn project_library_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Choose project…").clicked() {
                 self.choose_repository();
@@ -356,7 +372,11 @@ impl Desktop {
                     }
                 }
             });
-        });
+            ui.add_enabled(self.can_navigate(), egui::Button::new("Search indexes"))
+                .on_hover_text("View indexed files and search chunks across all workspaces.")
+                .clicked()
+        })
+        .inner
     }
 
     fn project_entry(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Value) {
@@ -369,16 +389,16 @@ impl Desktop {
             .as_str()
             .filter(|name| !name.is_empty())
             .unwrap_or("Project");
-        let state = project["status"].as_str().unwrap_or("unknown");
+        let state = records::project_state(project);
         let phase = project["phase"].as_str().unwrap_or("Phase not reported");
         let progress = (project["phase_progress_measured"].as_bool() == Some(true))
             .then(|| project["overall_progress_pct"].as_f64())
             .flatten()
             .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
         ui.push_id(&root, |ui| {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
+            theme::card(ui).inner_margin(18).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().item_spacing.y = 10.0;
                 let wide = ui.available_width() >= 620.0;
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -390,7 +410,8 @@ impl Desktop {
                             let label = match state {
                                 "complete" | "completed" | "ready" => "Ready".into(),
                                 "running" => "Indexing".into(),
-                                "error" | "failed" => "Needs attention".into(),
+                                "error" => "Needs attention".into(),
+                                "missing" => "Folder missing".into(),
                                 "paused" => "Paused".into(),
                                 "waiting" => "Waiting".into(),
                                 "queued" => "Queued".into(),
@@ -440,7 +461,8 @@ impl Desktop {
                     for (label, key) in [
                         ("files", "files"),
                         ("file summaries", "file_cards"),
-                        ("search indexed", "rag_files"),
+                        ("searchable files", "rag_indexed_files"),
+                        ("search chunks", "rag_chunks"),
                     ] {
                         if let Some(count) = project[key].as_u64() {
                             ui.small(format!("{count} {label}"));
@@ -468,8 +490,12 @@ impl Desktop {
                     ("waiting_reason", "Waiting", ui.visuals().warn_fg_color),
                     (
                         "last_error_short",
-                        "Needs attention",
-                        ui.visuals().error_fg_color,
+                        "Last indexing error",
+                        if state == "error" {
+                            ui.visuals().error_fg_color
+                        } else {
+                            theme::muted(ui)
+                        },
                     ),
                 ] {
                     if let Some(value) = project[key].as_str().filter(|value| !value.is_empty()) {
@@ -497,12 +523,17 @@ impl Desktop {
         root: &str,
     ) {
         ui.horizontal_wrapped(|ui| {
-            let response = theme::primary_button(ui, "Open workspace").on_hover_text(root);
+            let available = project["root_available"] != false;
+            let response = ui
+                .add_enabled_ui(available, |ui| theme::primary_button(ui, "Open project"))
+                .inner
+                .on_hover_text(root)
+                .on_disabled_hover_text("This registered folder is missing.");
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     ui.is_enabled(),
-                    format!("Open workspace: {name} — {root}"),
+                    format!("Open project: {name} — {root}"),
                 )
             });
             if response.clicked() {
@@ -519,7 +550,10 @@ impl Desktop {
                     ("Worktrees", "Worktrees"),
                     ("Endpoint analytics", "Endpoint analytics"),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui
+                        .add_enabled(available, egui::Button::new(label))
+                        .clicked()
+                    {
                         self.open_project_view(ctx, root.into(), target);
                         ui.close();
                     }
@@ -535,7 +569,8 @@ impl Desktop {
                                 ("Files", "files"),
                                 ("File summaries", "file_cards"),
                                 ("Hashed files", "hashed_files"),
-                                ("Search indexed", "rag_files"),
+                                ("Searchable files", "rag_indexed_files"),
+                                ("Search chunks", "rag_chunks"),
                                 ("Speed", "speed_str"),
                                 ("Time remaining", "eta_str"),
                                 ("Progress age (seconds)", "progress_age_seconds"),
@@ -740,6 +775,7 @@ fn project_filter_label(value: &str) -> &'static str {
         "running" => "Indexing",
         "waiting" => "Waiting",
         "error" => "Needs attention",
+        "missing" => "Folder missing",
         "paused" => "Paused",
         "ready" => "Ready",
         _ => "All states",
@@ -749,6 +785,27 @@ fn project_filter_label(value: &str) -> &'static str {
 #[cfg(test)]
 mod project_context_tests {
     use super::*;
+
+    #[test]
+    fn empty_project_library_hides_filters_and_reports_indexing_disabled() {
+        let mut app = fixture();
+        app.snapshot =
+            Some(json!({"success": true, "projects": [], "enabled": false, "paused": false}));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let _ = frame(&mut app, &ctx, egui::vec2(800.0, 500.0), true, vec![]);
+        let output = frame(&mut app, &ctx, egui::vec2(800.0, 500.0), true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Indexing disabled"));
+        assert!(!labels.contains(&"Active"));
+        assert!(!labels.contains(&"Find project"));
+    }
 
     fn fixture() -> Desktop {
         let mut app = Desktop::new();
@@ -761,8 +818,8 @@ mod project_context_tests {
         app.project_group_worktrees = false;
         app.snapshot = Some(
             json!({"success":true,"enabled":true,"paused":false,"projects":[
-                {"project":"Shared","root":"/repo/alpha/shared","status":"running","phase":"files","phase_progress_measured":true,"overall_progress_pct":40.0,"files":20,"file_cards":8,"rag_files":8},
-                {"project":"Shared","root":"/repo/beta/shared","status":"complete","phase":"complete","files":12,"file_cards":12,"rag_files":12}
+                {"project":"Shared","root":"/repo/alpha/shared","status":"running","phase":"files","phase_progress_measured":true,"overall_progress_pct":40.0,"files":20,"file_cards":8,"rag_indexed_files":8,"rag_chunks":47},
+                {"project":"Shared","root":"/repo/beta/shared","status":"complete","phase":"complete","files":12,"file_cards":12,"rag_indexed_files":12}
             ]}),
         );
         app
@@ -804,7 +861,8 @@ mod project_context_tests {
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
         for label in [
             "Choose project…",
-            "Open workspace: Shared — /repo/alpha/shared",
+            "Search indexes",
+            "Open project: Shared — /repo/alpha/shared",
         ] {
             let bounds = tree
                 .nodes
@@ -845,7 +903,32 @@ mod project_context_tests {
                 .any(|(_, node)| node.label() == Some("Previous page")),
             "One-page inventories should not spend space on pagination"
         );
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.job.text == "47 search chunks"
+                    && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+        }));
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn missing_project_remains_visible_without_enabling_workspace_navigation() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0]["root_available"] = json!(false);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 500.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Open project: Shared — /repo/alpha/shared") && node.is_disabled()
+        }));
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.job.text == "Folder missing")
+        }));
     }
 
     #[test]
@@ -865,7 +948,7 @@ mod project_context_tests {
                 node.role() == egui::accesskit::Role::Button
                     && node
                         .label()
-                        .is_some_and(|label| label.starts_with("Open workspace: Shared — "))
+                        .is_some_and(|label| label.starts_with("Open project: Shared — "))
             })
             .collect::<Vec<_>>();
         assert_eq!(buttons.len(), 2);
@@ -875,7 +958,7 @@ mod project_context_tests {
         );
         let bounds = buttons
             .iter()
-            .find(|(_, node)| node.label() == Some("Open workspace: Shared — /repo/beta/shared"))
+            .find(|(_, node)| node.label() == Some("Open project: Shared — /repo/beta/shared"))
             .and_then(|(_, node)| node.bounds())
             .unwrap();
         let pos = egui::pos2(

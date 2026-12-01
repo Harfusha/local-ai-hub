@@ -291,7 +291,7 @@ impl Desktop {
             }
         });
         if !self.knowledge_workflow.editor.loaded {
-            theme::empty_state(ui, "Start with the repository catalog", "Refresh the catalog to select a declaration or write a new one. Repository setup is available under Advanced.");
+            theme::empty_state(ui, "Declarations not loaded", "Load the catalog to select or write a declaration. Find repository setup under Advanced.");
         }
         if let Some(notice) = &self.knowledge_workflow.editor.notice {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
@@ -544,6 +544,15 @@ impl Desktop {
                 .pending_selection_title()
                 .is_none();
         let search = self.knowledge_workflow.search_result.as_ref();
+        if search.is_some_and(|result| result["success"] == false || !result["records"].is_array())
+        {
+            theme::empty_state(
+                ui,
+                "Search results unavailable",
+                "Run another search or choose Browse all to load the catalog.",
+            );
+            return;
+        }
         let rows = if let Some(search) = search {
             search["records"].as_array().cloned().unwrap_or_default()
         } else {
@@ -560,15 +569,26 @@ impl Desktop {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(if search.is_some() { "Search results" } else { "Repository declarations" }, 17.0));
-            ui.small(format!("{} returned", rows.len()))
+            ui.small(format!("{} loaded", rows.len()))
                 .on_hover_text("Declarations describe intended, observed or interpreted behavior. Source freshness and runtime verification are separate.");
         });
         if rows.is_empty() {
-            theme::empty_state(
-                ui,
-                "No declarations are present in this response.",
-                "Try another topic, browse all records, or create a declaration under Declarations.",
-            );
+            let (title, detail) = match search {
+                Some(result) if result["complete"] != true || result["truncated"] == true => (
+                    "No declarations in these results",
+                    "The search was incomplete. Try a more specific query.",
+                ),
+                Some(_) => (
+                    "No matching declarations",
+                    "Try a different query or choose Browse all.",
+                ),
+                None => (
+                    "No declarations yet",
+                    "Open Declarations to write the first record for this project.",
+                ),
+            };
+            theme::empty_state(ui, title, detail);
+            return;
         }
         if search.is_some_and(|search| search["complete"] != true || search["truncated"] == true) {
             ui.colored_label(ui.visuals().warn_fg_color, "Results are bounded or incomplete. Refine the search to inspect other declarations.");

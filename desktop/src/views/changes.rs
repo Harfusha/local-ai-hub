@@ -2,6 +2,14 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+const REVIEW_MODES: &[(&str, &str)] = &[
+    ("summary", "Change groups"),
+    ("details", "Files & hunks"),
+    ("semantic", "Suggested commit messages"),
+    ("pr", "Pull request summary"),
+    ("release", "Release summary"),
+];
+
 #[derive(Clone, Default)]
 struct CommitStepUi {
     paths: Vec<String>,
@@ -454,15 +462,18 @@ impl Desktop {
     }
 
     pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label("Commit planning and explicitly approved local Git transactions.");
+        let mode_name = REVIEW_MODES
+            .iter()
+            .find_map(|&(value, label)| (self.changes.change_mode == value).then_some(label))
+            .unwrap_or("Change groups");
         ui.horizontal_wrapped(|ui| {
-            if egui::ComboBox::from_label("View")
-                .selected_text(&self.changes.change_mode)
+            if egui::ComboBox::from_label("Review mode")
+                .selected_text(mode_name)
                 .show_ui(ui, |ui| {
                     let mut changed = false;
-                    for mode in ["summary", "details", "semantic", "pr", "release"] {
+                    for &(mode, label) in REVIEW_MODES {
                         changed |= ui
-                            .selectable_value(&mut self.changes.change_mode, mode.into(), mode)
+                            .selectable_value(&mut self.changes.change_mode, mode.into(), label)
                             .changed();
                     }
                     changed
@@ -490,7 +501,7 @@ impl Desktop {
         });
         if labelled_input(
             ui,
-            "Optional repository-relative file (details)",
+            "File path (optional, for Files & hunks)",
             &mut self.entity,
         )
         .changed()
@@ -501,7 +512,7 @@ impl Desktop {
             self.clear_response();
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Refresh plan").clicked() {
+            if theme::primary_button(ui, "Load changes").clicked() {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
                 self.refresh(ctx);
@@ -509,7 +520,7 @@ impl Desktop {
             if ui
                 .add_enabled(
                     !self.repo.trim().is_empty(),
-                    egui::Button::new("List repository worktrees"),
+                    egui::Button::new("Show worktrees"),
                 )
                 .clicked()
             {
@@ -532,7 +543,7 @@ impl Desktop {
             if ui
                 .add_enabled(
                     next.is_some() && !revision.is_empty(),
-                    egui::Button::new("Next groups"),
+                    egui::Button::new("Next change groups"),
                 )
                 .clicked()
             {
@@ -543,13 +554,15 @@ impl Desktop {
                 }
             }
         });
-        ui.small("For PR/release choose the explicit base. Semantic mode uses local advisory messages only. Refresh after any repository edit.");
+        if matches!(self.changes.change_mode.as_str(), "pr" | "release") {
+            ui.small("Enter the base ref to compare with Head.");
+        }
         ui.separator();
         ui.collapsing("Stage and commit reviewed changes", |ui| {
             ui.small("Local only. No push. Confirm the exact paths, revision and tree; a successful transaction is not proof of verification.");
             ui.label("Select observed repository paths");
             if self.changes.change_path_catalog.is_empty() {
-                ui.small("Refresh Details to load paths and selectable hunks.");
+                ui.small("Choose Files & hunks and select Load changes to review paths for staging.");
             }
             let path_catalog = self.changes.change_path_catalog.clone();
             let mut selection_changed = false;

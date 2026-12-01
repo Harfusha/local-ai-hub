@@ -230,6 +230,7 @@ class ProjectContext:
     root: Path
     resolution: ProjectConfigResolution
     _hint_store: ProjectPathHintStore = field(repr=False, compare=False)
+    _coordination_ready: bool = field(default=True, repr=False)
 
     @property
     def settings(self) -> ProjectSettings:
@@ -247,7 +248,7 @@ class ProjectContext:
         database. Invalid configuration must not silently join a default
         namespace when a caller expected a different scope.
         """
-        if self.resolution.error_codes:
+        if self.resolution.error_codes or not self._coordination_ready:
             return None
         return self._hint_store.project_id
 
@@ -1368,10 +1369,13 @@ def resolve_project_context(
         shared_namespace=resolution.settings.shared_namespace,
         git_common_dir=common_dir,
     )
-    context = ProjectContext(project_root, resolution, hint_store)
+    coordination_ready = common_dir is not None or not (git_marker.exists() or git_marker.is_symlink())
+    context = ProjectContext(project_root, resolution, hint_store, _coordination_ready=coordination_ready)
 
-    with _PROJECT_CONTEXT_CACHE_LOCK:
-        _PROJECT_CONTEXT_CACHE[cache_key] = (config_sig, context, common_dir, primary_root)
+    # A Git probe can fail temporarily. Avoid persisting a path-local namespace for its checkout.
+    if coordination_ready:
+        with _PROJECT_CONTEXT_CACHE_LOCK:
+            _PROJECT_CONTEXT_CACHE[cache_key] = (config_sig, context, common_dir, primary_root)
 
     return context
 

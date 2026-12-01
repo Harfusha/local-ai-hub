@@ -904,7 +904,41 @@ impl Desktop {
                 self.logs.tail_request(self.log_lines),
             );
         }
-        if let Some(error) = &self.logs.sources_error {
+        let requires_telemetry = |error: &str| error.starts_with("detailed_diagnostics_disabled:");
+        let telemetry_required = [
+            self.logs.sources_error.as_deref(),
+            self.logs.error.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(requires_telemetry);
+        if telemetry_required
+            && theme::card(ui)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    theme::section_heading(
+                    ui,
+                    "Detailed telemetry is off",
+                    "Enable Detailed telemetry to read these logs. It can retain request content.",
+                );
+                    ui.add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new("Open telemetry settings"),
+                    )
+                    .clicked()
+                })
+                .inner
+        {
+            let (page, view) = view_destination("Settings").unwrap();
+            self.open_destination(ctx, page, view);
+            return;
+        }
+        if let Some(error) = self
+            .logs
+            .sources_error
+            .as_deref()
+            .filter(|error| !requires_telemetry(error))
+        {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(error)
@@ -914,7 +948,12 @@ impl Desktop {
                 .wrap(),
             );
         }
-        if let Some(error) = &self.logs.error {
+        if let Some(error) = self
+            .logs
+            .error
+            .as_deref()
+            .filter(|error| !requires_telemetry(error))
+        {
             ui.add_space(5.0);
             theme::card(ui).inner_margin(10).show(ui, |ui| {
                 ui.label(
@@ -931,8 +970,20 @@ impl Desktop {
         }
         ui.add_space(2.0);
         let Some(page) = &self.logs.page else {
+            if telemetry_required {
+                return;
+            }
             theme::card(ui).show(ui, |ui| {
-                theme::section_heading(ui, if pending { "Reading the selected log…" } else { "Ready to inspect operational logs" }, "Choose a source and load Latest. Each read is a bounded page; older retained content stays available through Older and the source picker.");
+                if pending {
+                    ui.spinner();
+                    ui.label("Reading the selected log…");
+                } else {
+                    theme::section_heading(
+                        ui,
+                        "No log page loaded",
+                        "Choose a source and select Latest. Use Older to browse retained entries.",
+                    );
+                }
             });
             return;
         };
@@ -1443,6 +1494,36 @@ mod tests {
             },
             |ui| app.log_workspace(ui, ctx),
         )
+    }
+
+    #[test]
+    fn disabled_diagnostics_offers_a_route_to_telemetry_settings() {
+        let mut app = app();
+        app.logs.page = None;
+        app.logs.sources_error = Some(
+            "detailed_diagnostics_disabled: Enable detailed diagnostics in Local AI Hub Desktop settings to use this operator diagnostic.".into(),
+        );
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let settings = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Open telemetry settings"))
+                .then_some(node)
+            })
+            .expect("Logs must link to the setting that controls diagnostics access");
+        let bounds = settings.bounds().unwrap();
+        assert!(bounds.y1 <= 480.0, "{bounds:?}");
+        assert!(
+            app.operations.is_empty(),
+            "Diagnostics access must not be changed automatically"
+        );
     }
 
     #[test]

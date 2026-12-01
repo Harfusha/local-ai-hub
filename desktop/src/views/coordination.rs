@@ -74,6 +74,47 @@ impl NewPlanItem {
 }
 
 impl Desktop {
+    pub(crate) fn plan_review_action(&mut self, ui: &mut egui::Ui) {
+        if !matches!(self.current(), "Plans" | "Plan board") {
+            return;
+        }
+        let Some(draft) = self
+            .plan_draft
+            .as_ref()
+            .filter(|draft| draft.plan_id == self.entity && draft.task_id == self.plan_task)
+        else {
+            return;
+        };
+        let mut changes = draft.patch();
+        let enabled = self.can_edit_context()
+            && !self.repo.trim().is_empty()
+            && !changes.is_empty()
+            && !self.revision.is_empty()
+            && draft.revision == self.revision
+            && draft.validation_error().is_none();
+        if !ui
+            .add_enabled_ui(enabled, |ui| theme::primary_button(ui, "Review changes"))
+            .inner
+            .on_disabled_hover_text(
+                "Edit a plan or task with a current revision to review its changes.",
+            )
+            .clicked()
+        {
+            return;
+        }
+        let (title, op) = if draft.task_id.is_empty() {
+            ("Update plan", "plan_update")
+        } else {
+            ("Edit plan task", "plan_task_edit")
+        };
+        changes.insert("root".into(), json!(self.repo));
+        changes.insert("id".into(), json!(draft.plan_id));
+        changes.insert("task_id".into(), json!(draft.task_id));
+        changes.insert("revision".into(), json!(draft.revision));
+        changes.insert("confirmed".into(), json!(true));
+        self.confirm(title, request(op, Value::Object(changes)));
+    }
+
     pub(super) fn coordination(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Semaphores" {
             theme::section_heading(
@@ -160,9 +201,7 @@ impl Desktop {
             return;
         }
         if self.current() == "Session briefing" {
-            ui.small(
-                "Repository-scoped summary of plans, board and active tasks. Use Load / refresh.",
-            );
+            ui.small("Refresh to see this project's plans, active tasks and next steps.");
             return;
         }
         ui.small(format!(
@@ -174,10 +213,24 @@ impl Desktop {
             }
         ));
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Server-side search");
-            ui.text_edit_singleline(&mut self.plan_query)
+            let plans = self.current() == "Plans";
+            let label = ui.label(if plans {
+                "Find plans"
+            } else {
+                "Find board items"
+            });
+            let search = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.plan_query).hint_text(if plans {
+                        "Plan title or ID…"
+                    } else {
+                        "Plan or task…"
+                    }),
+                )
                 .labelled_by(label.id);
-            if self.current() == "Plans" {
+            let submit_search =
+                search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if plans {
                 egui::ComboBox::from_label("Plan lifecycle")
                     .selected_text(if self.plan_lifecycle.is_empty() {
                         "All lifecycles"
@@ -218,9 +271,9 @@ impl Desktop {
                     });
             } else {
                 ui.label(if self.board_plan_filter.is_empty() {
-                    "Board shows tasks from all non-archived, non-cancelled plans."
+                    "Showing all current plans."
                 } else {
-                    "Board is filtered to the plan selected from the Plans list."
+                    "Showing the selected plan."
                 });
                 if !self.board_plan_filter.is_empty() && ui.button("Show all plans").clicked() {
                     self.board_plan_filter.clear();
@@ -228,13 +281,13 @@ impl Desktop {
                     self.refresh(ctx);
                 }
             }
-            if ui
+            let apply = ui
                 .add_enabled(
                     !self.repo.trim().is_empty(),
                     egui::Button::new("Apply plan filters"),
                 )
-                .clicked()
-            {
+                .clicked();
+            if !self.repo.trim().is_empty() && (apply || submit_search) {
                 self.clear_response();
                 self.refresh(ctx);
             }
@@ -352,7 +405,9 @@ impl Desktop {
         if !matches!(self.current(), "Plans" | "Plan board") {
             return;
         }
-        let mut edit_request = None;
+        if !self.shell.expanded_actions {
+            self.plan_review_action(ui);
+        }
         let mut discard_and_reload = false;
         if let Some(draft) = self
             .plan_draft
@@ -373,37 +428,7 @@ impl Desktop {
                     if ui.button("Discard draft and reload latest").clicked() { discard_and_reload = true; }
                 }
                 draft.render(ui);
-                let changes = draft.patch();
-                let title = if draft.task_id.is_empty() {
-                    "Update plan"
-                } else {
-                    "Edit plan task"
-                };
-                if ui
-                    .add_enabled(
-                        !self.repo.trim().is_empty() && !changes.is_empty() && current_revision
-                            && draft.validation_error().is_none(),
-                        egui::Button::new(title),
-                    )
-                    .clicked()
-                {
-                    let op = if draft.task_id.is_empty() {
-                        "plan_update"
-                    } else {
-                        "plan_task_edit"
-                    };
-                    let mut args = changes;
-                    args.insert("root".into(), json!(self.repo));
-                    args.insert("id".into(), json!(draft.plan_id));
-                    args.insert("task_id".into(), json!(draft.task_id));
-                    args.insert("revision".into(), json!(draft.revision));
-                    args.insert("confirmed".into(), json!(true));
-                    edit_request = Some((title, request(op, Value::Object(args))));
-                }
             });
-        }
-        if let Some((title, payload)) = edit_request {
-            self.confirm(title, payload);
         }
         if discard_and_reload {
             self.plan_draft = None;
@@ -680,6 +705,89 @@ mod plan_navigation_tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn plan_review_is_visible_before_the_editor_scrolls() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Plan board").unwrap();
+        app.entity = "plan_exact".into();
+        app.plan_task = "planned_task_exact".into();
+        app.revision = "observed_plan_revision".into();
+        app.plan_draft = PlanDraft::from_response(
+            &json!({"success":true,"file_revision":"observed_plan_revision",
+            "plan":{"id":"plan_exact","title":"Desktop release",
+                "tasks":{"planned_task_exact":{"title":"Polish the workspace",
+                    "description":"Inspect the result in the desktop.",
+                    "next_action":"Review the result"}}}}),
+            "plan_exact",
+            "planned_task_exact",
+        );
+        app.plan_draft
+            .as_mut()
+            .unwrap()
+            .edited
+            .insert("next_action".into(), json!("Confirm desktop result"));
+        app.shell.expanded_actions = true;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let render = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = render(&mut app, vec![]);
+        let output = render(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let review = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Review changes"))
+                .then_some(node)
+            })
+            .expect("Review action belongs in the editor toolbar");
+        let bounds = review.bounds().unwrap();
+        assert!(!review.is_disabled() && bounds.y1 <= 210.0, "{bounds:?}");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = render(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let review = app.pending.unwrap();
+        assert_eq!(review.label, "Edit plan task");
+        assert_eq!(review.payload["args"]["revision"], "observed_plan_revision");
+        assert_eq!(
+            review.payload["args"]["next_action"],
+            "Confirm desktop result"
+        );
+        assert!(app.operations.is_empty());
     }
 
     #[test]

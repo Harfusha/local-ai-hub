@@ -389,7 +389,7 @@ pub(super) fn render(
     let state_id = egui::Id::unique("activity_center_preferences");
     let mut state = ctx.data_mut(|data| data.get_temp::<State>(state_id).unwrap_or_default());
     let available = ctx.input(|input| input.content_rect());
-    egui::Window::new("Activity results")
+    egui::Window::new("Operations")
         .open(open)
         .collapsible(false)
         .resizable(true)
@@ -684,9 +684,8 @@ mod tests {
             .nodes
             .iter()
             .find_map(|(_, node)| {
-                (node.role() == egui::accesskit::Role::Window
-                    && node.label() == Some("Activity results"))
-                .then_some(node)
+                (node.role() == egui::accesskit::Role::Window && node.label() == Some("Operations"))
+                    .then_some(node)
             })
             .expect("accessible activity window");
         let bounds = window.bounds().unwrap();

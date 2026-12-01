@@ -39,7 +39,7 @@ class _RagWorkspaceIndex:
     def __init__(self) -> None:
         self.stats_calls = 0
 
-    def workspace_stats(self, workspaces: list[str]) -> dict[str, dict[str, int]]:
+    def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool = True) -> dict[str, dict[str, int]]:
         self.stats_calls += 1
         assert workspaces == [f"workspace-{index:03}" for index in range(70)]
         return {
@@ -221,6 +221,17 @@ def test_status_batches_registered_project_counts_and_reuses_index_connections(t
         assert "group by root" in file_queries[0].lower()
 
 
+def test_status_keeps_missing_folders_registered(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path)
+    Path(roots[1]).rmdir()
+
+    by_root = {row["root"]: row for row in pre.status()["projects"]}
+
+    assert len(by_root) == len(roots)
+    assert by_root[roots[0]]["root_available"] is True
+    assert by_root[roots[1]]["root_available"] is False
+
+
 def test_status_snapshot_cache_avoids_reopening_large_indexes_for_three_seconds(tmp_path: Path) -> None:
     pre, _, _ = _status_preprocessor(tmp_path, project_count=2)
     original_connect = pre._connect
@@ -313,6 +324,15 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
         if sql.lower().startswith("select key, value from rag_meta where key in (")
     ]
     assert len(metadata_selects) == 1
+
+
+    queries.clear()
+    observed = rag.workspace_stats(["wanted"], include_vector_coverage=False)
+    assert observed == {"wanted": {
+        "chunks": 3, "files": 3, "chunked_files": 2,
+        "index_generation": 7, "read_uncertain_files": 2,
+    }}
+    assert all("embedding" not in sql.lower() for sql in queries)
 
 
 def test_file_card_generation_respects_configured_batch_limit():

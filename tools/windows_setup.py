@@ -1,0 +1,541 @@
+"""Read-only planning and deterministic setup invocation for the Windows wizard."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "src")]
+
+from local_ai_hub.config import deep_merge, load_config
+from local_ai_hub.llama_cpp_runtime import MODEL_FILENAME, llama_cpp_backend_selection, llama_cpp_managed_selected
+from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+from local_ai_hub.trained_models import laya_downloads_allowed
+from tools import setup, setup_wizard
+from tools.config_migrations import _set_table_value
+from tools.update_transaction import _has_link_component
+
+BACKENDS = ("preserve", "off", "external", "managed", "ollama")
+OPTION_LABELS = {
+    "pull_ollama_models": "Download models for selected Ollama routes",
+    "download_hf_models": "Allow pinned Hugging Face model downloads",
+    "local_nlp": "Local embeddings and reranking dependencies",
+    "openvino": "OpenVINO for compatible Intel hardware",
+    "laya_runtime": "Laya runtime dependencies",
+    "ast_index": "Tree-sitter language packages",
+    "performance": "Performance packages and Cython",
+    "profiling": "Diagnostics with py-spy and Scalene",
+    "serena": "Serena code intelligence",
+    "token_economy": "Token Economy tools",
+    "agent_config": "Configure selected coding agents",
+    "service": "Start Hub automatically at sign-in",
+    "companion_skills": "Companion skills and supported Superpowers",
+    "antigravity_style_policy": "Apply the optional Gemini and Antigravity style policy",
+    "agent_opencode_plugin": "Use the native OpenCode plugin",
+    "agent_devin_plugin_route": "Use the local Devin plugin route",
+}
+AGENT_NAMES = {
+    "codex": "Codex", "claude": "Claude Code", "gemini": "Gemini CLI",
+    "antigravity": "Antigravity", "opencode": "OpenCode", "cursor": "Cursor",
+    "windsurf": "Windsurf", "copilot": "VS Code / Copilot", "devin": "Devin Local",
+}
+INSTALLER_SETTINGS = {
+    "semantic_search": ("features", "rag", True, "Search by meaning", "Use local embeddings to find relevant project files."),
+    "search_reranking": ("features", "reranker", True, "Improve search ranking", "Use a second local model to rank search results."),
+    "background_indexing": ("features", "preprocessing", True, "Prepare project indexes in the background", "Index explicitly registered projects while the Hub is idle."),
+    "local_ai_tasks": ("features", "tasks", True, "Local model tools for coding agents", "Expose the Hub's local model tools to configured coding agents."),
+    "image_analysis": ("features", "vision", True, "Analyze screenshots and images", "Enable the local vision tool and include its configured model in the Ollama recommendations."),
+    "transcription": ("transcription", "enabled", False, "Transcribe audio locally", "Enable CPU transcription. Model download permission is separate."),
+    "transcription_downloads": ("transcription", "allow_model_downloads", False, "Allow audio-model downloads", "Allow Whisper to download missing verified weights when first used."),
+    "laya": ("laya", "enabled", True, "Enable Laya assistance", "Run eligible local advisories on a qualified accelerator or CPU."),
+    "laya_downloads": ("models", "allow_laya_downloads", False, "Allow the Laya checkpoint download", "Download the pinned Laya model independently of search models."),
+    "diagnostics": ("telemetry", "mode", ("off", "minimal", "full"), "Local diagnostics detail", "Full diagnostics can keep more request details on this PC."),
+    "codex_http": ("mcp_http", "enabled", False, "Enable local HTTP for standalone Codex", "Standalone Codex can connect to a loopback MCP endpoint."),
+    "codex_http_port": ("mcp_http", "port", 11436, "Standalone Codex HTTP port", "Choose a separate port for the loopback MCP endpoint."),
+}
+MODEL_ROLES = {
+    "background_code": "Background work", "fast_code": "Fast code", "heavy_code": "Heavy code",
+    "reasoning": "Reasoning", "general": "General", "opencode": "OpenCode", "vision": "Vision",
+    "embedding": "Embeddings", "reranker": "Search ranking", "draft_code": "Draft code",
+}
+
+
+def _settings_schema() -> dict[str, tuple]:
+    return {
+        **INSTALLER_SETTINGS,
+        **{
+            f"model_{key}": ("models", key, "", label, "Model ID for this role.")
+            for key, label in MODEL_ROLES.items()
+            if key not in {"embedding", "reranker"}
+        },
+        "model_preprocessing": ("preprocessing", "model", "", "Repository preprocessing", "Model ID for background preprocessing."),
+    }
+
+
+def _settings_changes(selected: Any) -> dict[str, Any]:
+    if not isinstance(selected, dict):
+        raise ValueError("Invalid installer setting selection.")
+    schema = _settings_schema()
+    changes: dict[str, Any] = {}
+    for key, value in selected.items():
+        if key not in schema:
+            raise ValueError(f"Unknown installer setting: {key}")
+        table, field, default, _label, _help = schema[key]
+        if isinstance(default, tuple):
+            valid = isinstance(value, str) and value in default
+        elif type(default) is int:
+            valid = type(value) is int and 1 <= value <= 65535
+        elif isinstance(default, str):
+            valid = isinstance(value, str) and 0 < len(value) <= 256 and not any(c.isspace() or ord(c) < 32 for c in value)
+        else:
+            valid = type(value) is bool
+        if not valid:
+            raise ValueError(f"Invalid installer setting: {key}")
+        changes.setdefault(table, {})[field] = value
+    return changes
+
+
+def _effective_settings(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    values, descriptions = {}, {}
+    for key, (table, field, default, label, help_text) in _settings_schema().items():
+        options = default if isinstance(default, tuple) else None
+        values[key] = cfg.get(table, {}).get(field, "minimal" if options else default)
+        if key == "laya_downloads":
+            values[key] = laya_downloads_allowed(cfg.get("models", {}))
+        descriptions[key] = {"label": label, "help": help_text, "options": options}
+    return values, descriptions
+
+
+def option_labels() -> dict[str, str]:
+    parts = {"mcp": "MCP connection", "skills": "Hub skills", "instructions": "Global instructions"}
+    return {
+        **OPTION_LABELS,
+        **{key: AGENT_NAMES[agent] for key, agent in setup_wizard.AGENT_CHOICE_KEYS.items()},
+        **{key: parts[part] for key, (_agent, part) in setup_wizard.AGENT_COMPONENT_CHOICE_KEYS.items()},
+        **{key: "Host hooks" for key in setup_wizard.AGENT_HOOK_CHOICE_KEYS},
+    }
+
+
+def _agents() -> dict[str, bool]:
+    home = Path.home()
+    appdata = Path(os.environ.get("APPDATA") or home)
+    paths = {
+        "codex": (home / ".codex",), "claude": (home / ".claude",),
+        "gemini": (home / ".gemini",), "antigravity": (home / ".gemini" / "antigravity",),
+        "opencode": (home / ".config" / "opencode", appdata / "OpenCode"),
+        "cursor": (home / ".cursor", appdata / "Cursor"),
+        "windsurf": (home / ".codeium" / "windsurf", appdata / "Windsurf"),
+        "copilot": (appdata / "Code", home / ".vscode"),
+        "devin": (home / ".devin", appdata / "Devin"),
+    }
+    return {
+        agent: bool(shutil.which(exe) or any(path.is_dir() for path in paths[agent]))
+        for agent, exe in (
+            ("codex", "codex"), ("claude", "claude"), ("gemini", "gemini"),
+            ("antigravity", "antigravity"), ("opencode", "opencode"), ("cursor", "cursor"),
+            ("windsurf", "windsurf"), ("copilot", "code"), ("devin", "devin"),
+        )
+    }
+
+
+def _read_optional(path: Path) -> bytes | None:
+    if _has_link_component(path):
+        raise ValueError(f"Configuration must be a regular file: {path}")
+    return path.read_bytes() if path.exists() else None
+
+
+def _directory(value: Any) -> Path:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError("Choose an absolute directory path.")
+    path = Path(os.path.expandvars(value)).expanduser()
+    if not path.is_absolute() or path == path.parent:
+        raise ValueError(f"Choose an absolute path below a drive root: {path}")
+    if _has_link_component(path):
+        raise ValueError(f"Choose a location without links or junctions: {path}")
+    return path
+
+
+def _disk_free(path: Path) -> int | None:
+    for parent in (path, *path.parents):
+        if parent.is_dir():
+            try:
+                return shutil.disk_usage(parent).free
+            except OSError:
+                return None
+    return None
+
+
+def _write_config(path: Path, text: str, changes: dict[str, Any]) -> None:
+    original = tomllib.loads(text)
+    lines = text.splitlines(keepends=True)
+    for table, names in changes.items():
+        for key, value in names.items():
+            if original.get(table, {}).get(key) != value:
+                _set_table_value(lines, table, key, value)
+    rendered = "".join(lines)
+    if tomllib.loads(rendered) != deep_merge(original, changes):
+        raise ValueError("Unable to preserve this TOML layout. Edit the conflicting settings in the config file and reload it.")
+    path.write_bytes(rendered.encode("utf-8"))
+
+
+def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, str, bool]:
+    default_root = Path.home() / ".local-ai-hub"
+    imported = request.get("config")
+    imported_bytes = _read_optional(Path(imported).expanduser()) if imported else None
+    if imported and imported_bytes is None:
+        raise ValueError(f"Config file not found: {imported}")
+    imported_config = tomllib.loads(imported_bytes.decode("utf-8")) if imported_bytes else {}
+    target_config = imported_config
+    requested_root = request.get("install_dir")
+    if not requested_root and not imported:
+        default_bytes = _read_optional(default_root / "config.toml")
+        target_config = tomllib.loads(default_bytes.decode("utf-8")) if default_bytes else {}
+    configured_root = target_config.get("setup", {}).get("install_dir", str(default_root))
+    root = _directory(requested_root or configured_root)
+    installed = _read_optional(root / "config.toml")
+    runtime = _read_optional(root / "config.runtime.toml")
+    existing = installed is not None and (root / "tools" / "service.py").is_file()
+    explicit_config = imported_bytes if imported else installed
+    baseline = explicit_config.decode("utf-8") if explicit_config is not None else "[local_ai_hub]\nconfig_schema_version = 1\n"
+    raw = tomllib.loads(baseline)
+    default_state = (default_root if existing else root) / "state"
+    raw_state = raw.get("server", {}).get("state_dir", str(default_state))
+    effective_existing = tomllib.loads(installed.decode("utf-8")) if installed else {}
+    runtime_config = tomllib.loads(runtime.decode("utf-8")) if runtime else {}
+    current_state = deep_merge(effective_existing, runtime_config).get("server", {}).get("state_dir", str(default_state))
+    state_dir = _directory(request.get("state_dir") or runtime_config.get("server", {}).get("state_dir") or raw_state)
+    if existing and state_dir.resolve() != _directory(current_state).resolve():
+        raise ValueError("The state directory of an existing installation must be moved separately before running setup.")
+    if state_dir.resolve() == root.resolve() or state_dir.resolve() in root.resolve().parents:
+        raise ValueError("The Hub state directory must be separate from the installation root.")
+    if not installed and root.is_dir() and any(root.iterdir()):
+        raise ValueError("Choose an empty directory or an existing Hub installation.")
+
+    changes: dict[str, Any] = {"setup": {"install_dir": str(root)}, "server": {"state_dir": str(state_dir)}}
+    profile = request.get("profile")
+    if profile is not None:
+        if profile not in setup_wizard.PROFILES:
+            raise ValueError("Unknown hardware profile.")
+        changes["hardware"] = {"profile": profile}
+    port = request.get("port")
+    if port is not None:
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("The loopback port must be between 1 and 65535.")
+        changes["server"]["port"] = port
+    choices = setup_wizard.parse_explicit_choices(request.get("choices", {}))
+    if "download_hf_models" in choices:
+        changes["models"] = {"allow_hf_downloads": choices["download_hf_models"]}
+    if "service" in choices:
+        changes["setup"]["install_service"] = choices["service"]
+        changes["headless"] = {"enabled": choices["service"]}
+    if "pull_ollama_models" in choices:
+        changes["features"] = {"pull_models_during_setup": choices["pull_ollama_models"]}
+    backend = request.get("backend", "preserve")
+    if backend not in BACKENDS:
+        raise ValueError("Unknown inference backend.")
+    if backend != "preserve":
+        changes["ollama"] = {"enabled": backend == "ollama"}
+        changes["server"]["auto_start_ollama"] = backend == "ollama"
+        changes["llama_cpp"] = {
+            "mode": {"off": "off", "external": "auto", "managed": "on", "ollama": "off"}[backend],
+            "fallback_to_ollama": backend == "ollama",
+        }
+    changes = deep_merge(changes, _settings_changes(request.get("settings", {})))
+    if "agent_paths" in request:
+        changes["agent_paths"] = setup.normalize_agent_paths(request["agent_paths"])
+    if "extra_agent_files" in request:
+        extras = setup.normalize_extra_agent_files(request["extra_agent_files"])
+        if extras:
+            changes["agents"] = extras
+    for table, values in changes.items():
+        for key, value in values.items():
+            override = runtime_config.get(table, {})
+            if key in override and override[key] != value:
+                if key in {"install_dir", "state_dir"} and _directory(override[key]) == _directory(value):
+                    continue
+                raise ValueError(f"An active runtime override controls {table}.{key}. Change it in the Hub before rerunning setup.")
+
+    config_path = work / "config.toml"
+    runtime_path = work / "config.runtime.toml"
+    if runtime is None:
+        runtime_path.unlink(missing_ok=True)
+    else:
+        runtime_path.write_bytes(runtime)
+    _write_config(config_path, baseline, changes)
+    cfg = load_config(config_path)
+    if "extra_agent_files" in request:
+        agents = cfg["agents"]
+        standard = {os.path.normcase(path) for path in agents.get("extra_mcp_json_paths", [])}
+        vscode = {os.path.normcase(path) for path in agents.get("extra_vscode_mcp_paths", [])}
+        if standard & vscode:
+            raise ValueError("An agent configuration file must use one MCP format. Choose standard MCP or VS Code.")
+    if cfg.get("mcp_http", {}).get("enabled") and cfg["mcp_http"].get("port", 11436) == cfg["server"]["port"]:
+        raise ValueError("The installer setting for standalone Codex must use a different local port from the Hub.")
+    fingerprint = hashlib.sha256()
+    for item in (config_path.read_bytes(), explicit_config or b"", installed or b"", runtime or b""):
+        fingerprint.update(len(item).to_bytes(8, "big"))
+        fingerprint.update(item)
+    return cfg, fingerprint.hexdigest(), setup.install_config_revision(installed, runtime), existing
+
+
+def _selection(request: dict[str, Any], cfg: dict[str, Any], existing: bool, agents: dict[str, bool]) -> dict[str, Any]:
+    choices = setup_wizard.defaults_from_config(cfg)
+    if existing:
+        choices.update(setup_wizard.load_preferences())
+    elif not request.get("config"):
+        choices.update({f"agent_{agent}": detected for agent, detected in agents.items()})
+    choices.update({"profile": cfg["hardware"]["profile"], "download_hf_models": False, "pull_ollama_models": False})
+    choices.update(setup_wizard.parse_explicit_choices(request.get("choices", {})))
+    choices["profile"] = cfg["hardware"]["profile"]
+    return choices
+
+
+def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str, dict[str, bool], dict[str, str]]:
+    defaults = setup_wizard.defaults_from_config(cfg)
+    hardware = cfg["_hardware"]
+    profile = hardware.get("profile")
+    dedicated = [gpu for gpu in hardware.get("gpus", []) if not gpu.get("integrated")]
+    vram = max((gpu.get("vram_mb", 0) or 0 for gpu in dedicated), default=0)
+    backend = "ollama" if profile in {"balanced", "medium", "high", "max"} and vram >= 6144 else "managed"
+    ov_cfg = cfg.get("openvino", {})
+    openvino = (
+        defaults["openvino"] and setup.needs_openvino_for_setup(cfg)
+        and ov_cfg.get("enabled", True) and ov_cfg.get("auto_install", True)
+    )
+    laya_cfg = cfg.get("laya", {})
+    laya = defaults["laya_runtime"] and laya_cfg.get("enabled", True)
+    search = bool(cfg["features"].get("rag", True) or cfg["features"].get("reranker", True))
+    companion = defaults["companion_skills"] and any(agents.values())
+    choices = {
+        "pull_ollama_models": backend == "ollama", "download_hf_models": search,
+        "local_nlp": search and defaults["local_nlp"], "openvino": bool(openvino), "laya_runtime": bool(laya),
+        "ast_index": defaults["ast_index"], "performance": defaults["performance"], "profiling": False,
+        "serena": defaults["serena"], "token_economy": defaults["token_economy"],
+        "companion_skills": companion, "antigravity_style_policy": defaults["antigravity_style_policy"],
+    }
+    reasons = {
+        "backend": (
+            f"The {profile} profile and {vram / 1024:.1f} GiB of dedicated video memory favor Ollama."
+            if backend == "ollama" else "The selected profile or available graphics memory favors the smaller managed llama.cpp model."
+        ),
+        "pull_ollama_models": "Prepare the model roles selected by the hardware profile when using Ollama.",
+        "download_hf_models": "Prepare the models for semantic search and result ranking." if search else "Semantic search and reranking are disabled.",
+        "local_nlp": "Install dependencies for local search and ranking when those features are enabled.",
+        "openvino": "Selected for the Intel accelerator or the configured backend." if openvino else "No enabled OpenVINO route for this hardware and profile.",
+        "laya_runtime": "Available on all profiles. Setup verifies the pinned model on CPU when CPU use is permitted." if laya else "Laya is disabled or has no configured checkpoint.",
+        "ast_index": "Adds language-aware code navigation.",
+        "performance": "Installs optional packages that speed up Hub operations.",
+        "profiling": "Diagnostics for performance investigations. Leave off for everyday use.",
+        "serena": "Adds semantic code navigation for supported languages.",
+        "token_economy": "Adds helpers for smaller command output and agent context.",
+        "companion_skills": "Adds supported companion skills for detected clients." if companion else "Recommended when a compatible coding client is detected.",
+        "antigravity_style_policy": "Changes writing instructions for Gemini and Antigravity. Choose it if you want that behavior.",
+    }
+    return backend, choices, reasons
+
+
+def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any]) -> list[dict[str, Any]]:
+    models: list[dict[str, Any]] = []
+    def add(model: str, source: str, purpose: str, selected: bool, size: int | None = None) -> None:
+        if model:
+            models.append({"model": model, "source": source, "purpose": purpose, "selected": selected, "bytes": size})
+
+    pulls = setup.configured_ollama_models(cfg) if setup.ollama_setup_required(cfg) else []
+    requested = request.get("ollama_models", pulls)
+    if not isinstance(requested, list) or not all(isinstance(item, str) and item in pulls for item in requested):
+        raise ValueError("A selected Ollama model is outside the configured profile. Refresh the model selection.")
+    for model in pulls:
+        size = DISTRIBUTION_REGISTRY.get(model, {}).get("size_bytes")
+        purposes = [role for key, role in MODEL_ROLES.items() if cfg["models"].get(key) == model]
+        if cfg.get("preprocessing", {}).get("model") == model:
+            purposes.append("Repository preprocessing")
+        add(model, "Ollama", ", ".join(purposes) or "Agent model", choices["pull_ollama_models"] and model in requested, size)
+    local_preload = not request.get("skip_local_nlp_preload", False)
+    for key, feature, purpose in (("embedding", "rag", "Semantic search"), ("reranker", "reranker", "Search ranking")):
+        add(str(cfg["models"].get(key, "")), "Hugging Face", purpose,
+            local_preload and choices["download_hf_models"] and cfg["features"].get(feature, True)
+            and cfg["models"].get(f"{key}_backend") != "ollama" and (choices["local_nlp"] or choices["openvino"]))
+    if llama_cpp_managed_selected(cfg):
+        add(MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
+    laya = cfg.get("laya", {})
+    runtime = laya.get("runtime", {})
+    if laya.get("enabled", True) and not runtime.get("checkpoint_path"):
+        add(str(runtime.get("hf_repo_id", "")), "Laya", "Pinned local advisory model",
+            choices["laya_runtime"] and laya_downloads_allowed(cfg["models"]))
+    return models
+
+
+def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
+    cfg, fingerprint, install_config_revision, existing = _config(request, work)
+    agents = _agents()
+    locations = setup.agent_path_overrides(cfg)
+    defaults = setup.default_agent_paths()
+    location_fields = {
+        key: {"agent": agent, "label": label, "kind": kind, "default": str(defaults[key]),
+              "path": str(locations.get(key, defaults[key])), "custom": key in locations}
+        for key, (agent, label, kind) in setup.AGENT_PATH_FIELDS.items()
+    }
+    for key, path in {**defaults, **locations}.items():
+        if path.exists():
+            agents[setup.AGENT_PATH_FIELDS[key][0]] = True
+    choices = _selection(request, cfg, existing, agents)
+    root = Path(cfg["setup"]["install_dir"])
+    state = Path(cfg["server"]["state_dir"])
+    hardware = cfg["_hardware"]
+    settings, setting_options = _effective_settings(cfg)
+    recommended_backend, recommended_choices, reasons = _recommendations(cfg, agents)
+    return {
+        "existing": existing, "install_dir": str(root), "state_dir": str(state),
+        "profile": choices["profile"], "port": cfg["server"]["port"], "service": choices["service"],
+        "desktop": request.get("desktop", not (root / ".desktop-disabled").exists()),
+        "ollama_installed": bool(setup.find_ollama_executable()),
+        "whisper_available": bool(shutil.which("whisper")),
+        "backend": request.get("backend", "preserve" if existing or request.get("config") else "off"),
+        "effective_backend": llama_cpp_backend_selection(cfg),
+        "recommended_backend": recommended_backend, "recommended_choices": recommended_choices,
+        "recommendation_reasons": reasons,
+        "hardware": {key: hardware[key] for key in ("profile", "cpu", "ram", "gpus", "npus", "detection_error") if key in hardware},
+        "disk_free": _disk_free(root), "state_disk_free": _disk_free(state),
+        "choices": choices, "options": option_labels(), "agents": agents, "agent_names": AGENT_NAMES,
+        "agent_locations": location_fields,
+        "extra_agent_files": {key: cfg["agents"].get(key, []) for key in setup.EXTRA_AGENT_FILE_FIELDS},
+        "extra_agent_fields": setup.EXTRA_AGENT_FILE_FIELDS,
+        "settings": settings, "setting_options": setting_options,
+        "models": _models(cfg, choices, request), "config_fingerprint": fingerprint,
+        "install_config_revision": install_config_revision,
+    }
+
+
+def review_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
+    for option in ("desktop", "skip_ollama_install", "skip_local_nlp_preload"):
+        if option in request and type(request[option]) is not bool:
+            raise ValueError(f"Invalid option: {option}")
+    result = inspect_installation(request, work)
+    if result["choices"]["agent_config"]:
+        extra_files = result["extra_agent_files"]
+        for field, container in (("extra_mcp_json_paths", "mcpServers"), ("extra_vscode_mcp_paths", "servers")):
+            for value in extra_files[field]:
+                path = Path(value)
+                raw = _read_optional(path)
+                if not raw or not raw.strip():
+                    continue
+                try:
+                    data = json.loads(raw.decode("utf-8-sig"))
+                except (ValueError, UnicodeError) as exc:
+                    raise ValueError(f"{path} requires standard JSON for automatic setup. Review its comments or syntax before continuing.") from exc
+                if not isinstance(data, dict) or not isinstance(data.get(container, {}), dict):
+                    raise ValueError(f"{path} must be a JSON object with an object-valued {container} section.")
+    payload = {key: value for key, value in request.items() if key != "review_id"}
+    payload["config_fingerprint"] = result.pop("config_fingerprint")
+    payload["effective_profile"] = result["hardware"].get("profile")
+    payload["agent_locations"] = result["agent_locations"]
+    payload["models"] = result["models"]
+    result["review_id"] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return result
+
+
+def verify_review(request: dict[str, Any], work: Path) -> dict[str, Any]:
+    plan = review_installation(request, work)
+    if plan["review_id"] != request.get("review_id"):
+        raise ValueError("The installation plan changed. Go back and review it again.")
+    return plan
+
+
+def _service_ready(port: int) -> bool:
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/ready", timeout=5) as response:
+            return response.status == 200 and json.load(response).get("ready") is True
+    except (OSError, ValueError):
+        return False
+
+
+def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any]:
+    plan = verify_review(request, work)
+    plan["choices"]["pull_ollama_models"] = any(
+        model["source"] == "Ollama" and model["selected"] for model in plan["models"]
+    )
+    choices = work / "choices.json"
+    choices.write_text(json.dumps(plan["choices"]), encoding="utf-8")
+    report_path = Path(plan["install_dir"]) / "setup-report.json"
+    previous_report = _read_optional(report_path)
+    command = [
+        sys.executable, "-u", str(ROOT / "tools" / "setup.py"), "--non-interactive",
+        "--progress-events",
+        "--expected-revision", revision, "--config", str(work / "config.toml"),
+        "--expected-install-config", plan["install_config_revision"],
+        "--setup-choices", str(choices), "--with-desktop" if plan["desktop"] else "--skip-desktop",
+    ]
+    for option in ("skip_ollama_install", "skip_local_nlp_preload"):
+        if request.get(option):
+            command.append("--" + option.replace("_", "-"))
+    for model in plan["models"]:
+        if model["source"] == "Ollama" and model["selected"]:
+            command.append(f"--ollama-model={model['model']}")
+    code = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, check=False).returncode
+    current = _read_optional(report_path)
+    report = json.loads(current) if current and current != previous_report else {}
+    status = report.get("status", "missing_report") if code == 0 else "failed"
+    manual = list(report.get("manual_actions") or [])
+    if code == 0 and status not in {"completed", "completed_with_manual_steps"}:
+        code = 1
+        if status == "missing_report":
+            manual.append("Setup did not write a fresh result report. Review the installation log before retrying.")
+        elif not manual:
+            manual.append("Setup did not complete successfully. Review the result report and installation log before retrying.")
+    ready = None
+    if code == 0 and plan["service"]:
+        print("LOCAL_AI_HUB_SETUP_STAGE\tChecking that the Hub service is ready", flush=True)
+        ready = _service_ready(plan["port"])
+    if ready is False:
+        manual.append("The service readiness check failed. Review the installation report and log.")
+    if plan["settings"]["transcription"] and not plan["whisper_available"]:
+        manual.append("Audio transcription needs the Whisper CLI on PATH. Add it and restart the Hub before using transcription.")
+    if code == 0 and report:
+        try:
+            setup_wizard.save_preferences(plan["choices"])
+        except OSError as exc:
+            manual.append(f"Could not save your installation preferences: {exc}")
+    if manual and status == "completed":
+        status = "completed_with_manual_steps"
+    return {
+        "status": status, "exit_code": code, "report": str(report_path) if report else "",
+        "ready": ready, "manual_actions": manual, "desktop": report.get("desktop", {}),
+        "laya_cpu_verified": report.get("model_provisioning", {}).get("laya_cpu_verified"),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("inspect", "review", "install"))
+    parser.add_argument("request", type=Path)
+    parser.add_argument("result", type=Path)
+    parser.add_argument("--revision", default="")
+    args = parser.parse_args()
+    try:
+        request = json.loads(args.request.read_text(encoding="utf-8-sig"))
+        work = args.request.parent
+        if args.action == "inspect":
+            result = inspect_installation(request, work)
+        elif args.action == "review":
+            result = review_installation(request, work)
+        else:
+            result = install(request, work, args.revision)
+    except (ValueError, OSError, RuntimeError) as exc:
+        result = {"error": str(exc)}
+    args.result.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return 1 if "error" in result or result.get("exit_code", 0) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

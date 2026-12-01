@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .process_utils import hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs
 
 
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
@@ -31,6 +31,25 @@ def _check_release(command: list[str]) -> dict:
     if result.returncode or not isinstance(payload, dict) or payload.get("success") is not True:
         raise ValueError(payload.get("error", "Release check failed.") if isinstance(payload, dict) else "Invalid release check result.")
     return payload
+
+
+def _check_checkout(root: Path) -> dict:
+    response = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), "status", "--porcelain=v2", "--branch", "-uno"],
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=10,
+        env=clean_git_env(), **hidden_run_kwargs(),
+    )
+    if response.returncode:
+        raise ValueError("The Git checkout status could not be read.")
+    status = {"status": "checkout", "upstream": "", "ahead": None, "behind": None}
+    for line in response.stdout.splitlines():
+        if line.startswith("# branch.upstream "):
+            status["upstream"] = line.removeprefix("# branch.upstream ")
+        elif line.startswith("# branch.ab "):
+            counts = re.fullmatch(r"\+(\d+) -(\d+)", line.removeprefix("# branch.ab "))
+            if counts:
+                status["ahead"], status["behind"] = (int(value) for value in counts.groups())
+    return status
 
 
 def _launch(root: Path, command: list[str], job: str) -> None:
@@ -75,11 +94,13 @@ class DesktopUpdates:
         if os.name == "nt" and python.name.lower() == "pythonw.exe":
             python = python.with_name("python.exe")
         self._command = [str(python), "-I", "-B", str(script)]
+        self._git_checkout = False
         try:
+            local_config = prefix.name == ".venv" and Path(config_path or "").absolute() == self.root / "config.toml"
+            self._git_checkout = local_config and (self.root / ".git").exists()
             self._eligible = (
-                prefix.name == ".venv"
+                local_config
                 and not any((directory / ".git").exists() for directory in (self.root, *self.root.parents))
-                and Path(config_path or "").absolute() == self.root / "config.toml"
                 and script.resolve(strict=True) == script
                 and script.is_file()
                 and python.is_file()
@@ -120,17 +141,17 @@ class DesktopUpdates:
 
     def _run_check(self) -> None:
         try:
-            result = _check_release(self._command)
+            result = _check_checkout(self.root) if self._git_checkout else _check_release(self._command)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             result = {"status": "check_failed", "error": str(exc)[:1000]}
         with self._lock:
             self._check = result
 
     def status(self, *, check: bool = True, refresh: bool = False) -> dict:
-        if not self._eligible:
+        if not self._eligible and not self._git_checkout:
             return {"success": True, "eligible": False, "check": {"status": "unavailable"}}
         with self._lock:
-            report = self._report()
+            report = self._report() if self._eligible else {}
             busy = self._busy(report)
             elapsed = time.monotonic() - self._checked
             if check and not busy and (self._thread is None or not self._thread.is_alive()) and (
@@ -140,7 +161,8 @@ class DesktopUpdates:
                 self._checked = time.monotonic()
                 self._thread = threading.Thread(target=self._run_check, name="desktop-release-check", daemon=True)
                 self._thread.start()
-            return {"success": True, "eligible": True, "check": dict(self._check), "report": report, "busy": busy}
+            return {"success": True, "eligible": self._eligible, "git_checkout": self._git_checkout,
+                    "check": dict(self._check), "report": report, "busy": busy}
 
     def install(self, version: str, revision: str) -> dict:
         if not self._eligible:

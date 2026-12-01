@@ -384,7 +384,7 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "The bounded observability completion passes 394 Rust tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 760 Python bridge/source/policy/pagination/packaging tests, and working-checkout release checks. Actual Linux native interaction at 1200x760 and 800x500 is recorded in docs/DESKTOP_PARITY.md and docs/images/native-observability. Coverage includes five fixed log families, cursor history, structured agent telemetry, degraded health, workflow outcomes, repair coverage, capabilities, repository swarms, task blackboard and task-owned process inspection. Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "next_action": "Restore Tasks, Run history and Updates, link live search indexes, mark missing project folders, and verify offline state migration with data preservation before live cutover.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

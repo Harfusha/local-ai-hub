@@ -1,6 +1,9 @@
 pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Home", &["Overview", "Activity", "Agent event stream"]),
-    ("Projects", &["Projects", "Project config"]),
+    (
+        "Projects",
+        &["Projects", "Search workspaces", "Project config"],
+    ),
     (
         "Work",
         &[
@@ -38,7 +41,6 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
         "Models",
         &[
             "Models & search",
-            "Search workspaces",
             "Hardware",
             "GPU",
             "Model configuration",
@@ -134,6 +136,8 @@ pub(super) fn view_label(view: &str) -> &str {
     match view {
         "Requests" => "Request history",
         "Trace index" => "Request traces",
+        "Project config" => "Project settings",
+        "Search workspaces" => "Search indexes",
         "Telemetry report" => "Token usage",
         "Runtime health" => "Observability",
         "Service health" => "Service logs",
@@ -156,18 +160,21 @@ pub(super) fn view_label(view: &str) -> &str {
 
 pub(super) fn view_group(view: &str) -> &'static str {
     match view {
-        "Tasks" | "Work Center" | "Plan execution" | "Plans" | "Plan board" | "Run history"
-        | "Incidents" | "Vision review" => "PLAN & EXECUTE",
+        "Tasks" | "Work Center" | "Plan execution" | "Plans" | "Plan board" | "Vision review" => {
+            "PLAN & EXECUTE"
+        }
+        "Run history" | "Incidents" => "RUNS & INCIDENTS",
         "Changes & commits" => "REVIEW & COMMIT",
-        "Requests" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Async jobs"
+        "Active requests" | "Scheduler queue" | "Scheduler running" | "Async jobs"
         | "Work orders" => "LIVE WORKLOAD",
-        "Trace index" | "Endpoint analytics" | "Telemetry history" => "HISTORY & INSIGHT",
+        "Requests" | "Trace index" | "Endpoint analytics" | "Telemetry history" => {
+            "REQUEST HISTORY & INSIGHT"
+        }
         "Semaphores" | "File leases" | "Worktrees" | "Session briefing" | "Commands"
         | "Approved actions" | "Agent swarms" | "Task blackboard" | "Managed processes" => {
             "COORDINATION"
         }
         "Models & search"
-        | "Search workspaces"
         | "Model configuration"
         | "Model inventory"
         | "Resident inventory"
@@ -194,40 +201,34 @@ pub(super) fn view_description(view: &str) -> &'static str {
     match view {
         "Capabilities" => "See which Hub features are configured and where to inspect them.",
         "Workflow usage" => {
-            "Review seven days of recorded workflow outcomes and routing decisions."
+            "Compare recorded workflow outcomes and routing decisions over seven days."
         }
-        "Repair priorities" => {
-            "Follow evidence-based repair recommendations and their coverage limits."
-        }
-        "Agent swarms" => {
-            "Inspect coordinated agent work, its state, history and verification receipts."
-        }
-        "Task blackboard" => {
-            "Read the shared notes and versioned sections belonging to a selected task."
-        }
+        "Repair priorities" => "See which recorded failures need investigation first.",
+        "Agent swarms" => "Follow groups of agents, their assignments and verification results.",
+        "Task blackboard" => "Read the shared notes and their revisions for a selected task.",
         "Managed processes" => {
             "Inspect a task's managed processes and their latest captured output."
         }
-        "Overview" => "Your local AI workspace, at a glance.",
-        "Projects" => "Choose a repository and manage its indexing and preprocessing.",
+        "Overview" => "Check Hub health and return to your projects or drafts.",
+        "Projects" => "Open a repository and check its indexing progress.",
         "Project config" => "Configure search and processing for this repository.",
-        "Tasks" => "Define goals, scope, and acceptance criteria for an Agent OS task.",
-        "Work Center" => "Review verified task obligations and control task-bound changes.",
+        "Tasks" => "Create tasks, set acceptance criteria and check progress.",
+        "Work Center" => "See what a task needs next, review its evidence and manage changes.",
         "Plan execution" => "Inspect the verified task and dependency state of a repository plan.",
         "Changes & commits" => "Review repository changes and publish explicitly verified commits.",
         "Plans" => "Turn project goals into tasks with clear scope and acceptance criteria.",
-        "Plan board" => "See what is next, what is blocked, and what is verified complete.",
+        "Plan board" => "See open, blocked and completed work across project plans.",
         "Run history" => "Inspect task attempts, evidence, and the events behind each result.",
         "Incidents" => "Track failures, record their cause, and verify the fix.",
-        "Knowledge" => "Review shared knowledge and continue work across checkouts.",
-        "Memory" => "Find and manage the context retained by your agents.",
-        "Requests" | "Trace index" => {
-            "Follow a request from input through execution to its outcome."
-        }
-        "Activity" | "Agent event stream" => "Follow recent activity without losing your place.",
-        "Models & search" | "Model inventory" | "Resident inventory" => {
-            "Inspect available models and their current runtime state."
-        }
+        "Knowledge" => "Search project records, write declarations and hand off tasks.",
+        "Memory" => "Find and manage context saved by your agents.",
+        "Requests" => "Find past requests by operation, date or outcome.",
+        "Trace index" => "Follow a request through tool calls, timings and recorded output.",
+        "Activity" => "Review recent Hub activity and service events.",
+        "Agent event stream" => "Follow recorded events from an agent or task.",
+        "Models & search" => "Find model inventories, routing, retrieval and benchmarks.",
+        "Model inventory" => "See which models are installed and available to use.",
+        "Resident inventory" => "See which models are loaded into memory now.",
         "Model configuration" => "Choose models and routes for the work your Hub performs.",
         "Runtime health" => {
             "Understand Hub health and find every diagnostic workspace in one place."
@@ -235,10 +236,10 @@ pub(super) fn view_description(view: &str) -> &'static str {
         "Service health" => {
             "Read service output, retained history, and the context behind failures."
         }
-        "Settings" => "Make this workspace comfortable and configure the Hub.",
+        "Settings" => "Set appearance, status checks and the Hub installation.",
         "Updates" => "Review and install a verified desktop release.",
         "Vision review" => "Choose an image and ask a local model to review it.",
-        "Hardware" => "Your machine's capacity and available accelerator telemetry.",
+        "Hardware" => "Check reported CPU, memory and accelerator capacity.",
         "GPU" => "Accelerator memory, utilization and current reservations.",
         "Model statistics" => "See which models handle requests and how they perform.",
         "Telemetry report" => "Compare recorded token usage and local processing savings.",
@@ -248,11 +249,43 @@ pub(super) fn view_description(view: &str) -> &'static str {
         "Async jobs" => "Follow background jobs and open their results.",
         "Work orders" => "Review delegated work, progress and returned results.",
         "Benchmark" => "Measure model performance with an explicit evaluation run.",
+        "Endpoint analytics" => "Compare request volume, latency and errors by endpoint.",
+        "Telemetry history" => "Review retained measurements over time.",
+        "Semaphores" => "Inspect shared capacity and the owners of acquired slots.",
+        "File leases" => "See which agents are coordinating edits to project files.",
+        "Worktrees" => "See checkouts, branches and active worktree leases.",
+        "Session briefing" => "Resume work with the latest project plans and task context.",
+        "Commands" => "Follow Hub-managed commands and their outcomes.",
+        "Approved actions" => "Review and run actions allowed by the local Hub.",
+        "Search workspaces" => "See which projects are indexed and how much content is searchable.",
+        "Ollama management" => "Inspect and manage models through the configured Ollama service.",
+        "Execution profiles" => "Review recorded time and resource use by execution profile.",
+        "Cache layers" => "See cache hits, misses and available savings measurements.",
+        "Agent statistics" => "Compare the recorded workload and outcomes of connected agents.",
+        "Execution routes" => {
+            "See which routes handled recorded operations and how they performed."
+        }
+        "Laya" => "Review Laya readiness, routing decisions and evaluation evidence.",
+        "Laya capture" => "Inspect recorded examples and capture status for Laya.",
+        "Process sessions" => "Review processes observed by the Hub and their latest state.",
+        "Recent errors" => "Find recorded failures and open the available request details.",
+        "Recovery journal" => "Review recovery attempts and their recorded outcomes.",
+        "Diagnostics" => "Run checks for Hub dependencies and configuration.",
+        "Audit" => "Review recorded audit events and their outcomes.",
+        "Agent storage" => "Inspect persisted agent records and storage usage.",
+        "Maintenance" => "Review and run supported maintenance operations.",
+        "Settings — activity mode" => {
+            "Check the current activity mode and review a change before applying it."
+        }
+        "Instruction compression" => {
+            "Prepare, review, apply or restore compressed agent instructions."
+        }
         "Project and diagnostics archives" => {
             "Export a portable archive or review an archive before restoring it."
         }
-        "Client integrations" | "Agent setup" => "Connect your coding tools to the same local Hub.",
-        _ => "Inspect the current state and take a scoped action.",
+        "Client integrations" => "Check whether your coding tools are connected to the Hub.",
+        "Agent setup" => "Prepare connection instructions for a coding tool.",
+        _ => "",
     }
 }
 
@@ -260,6 +293,7 @@ pub(super) fn needs_repository(view: &str) -> bool {
     matches!(
         view,
         "Project config"
+            | "Agent event stream"
             | "Tasks"
             | "Work Center"
             | "Plan execution"
@@ -293,25 +327,42 @@ pub(super) fn default_view(page: usize) -> usize {
 }
 
 pub(super) fn search_views(query: &str) -> Vec<(usize, usize)> {
-    let tokens: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-    PAGES
-        .iter()
-        .enumerate()
-        .flat_map(|(page, (section, views))| {
-            views
-                .iter()
-                .enumerate()
-                .filter_map(|(view, name)| {
-                    let searchable =
-                        format!("{section} {name} {} {}", view_label(name), view_group(name))
-                            .to_lowercase();
-                    tokens
-                        .iter()
-                        .all(|token| searchable.contains(token))
-                        .then_some((page, view))
-                })
-                .collect::<Vec<_>>()
-        })
+    let query = query
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tokens: Vec<_> = query.split_whitespace().collect();
+    let mut matches = Vec::new();
+    for (page, (section, views)) in PAGES.iter().enumerate() {
+        for view in ordered_view_indices(page) {
+            let name = views[view];
+            let label = view_label(name);
+            let keywords = format!("{section} {label} {name} {}", view_group(name)).to_lowercase();
+            let rank = if query.is_empty()
+                || label.eq_ignore_ascii_case(&query)
+                || name.eq_ignore_ascii_case(&query)
+            {
+                0
+            } else if tokens.iter().all(|token| keywords.contains(token)) {
+                1
+            } else {
+                let description = view_description(name).to_lowercase();
+                if !tokens
+                    .iter()
+                    .all(|token| keywords.contains(token) || description.contains(token))
+                {
+                    continue;
+                }
+                2
+            };
+            matches.push((rank, page, view));
+        }
+    }
+    matches.sort_by_key(|&(rank, _, _)| rank);
+    matches
+        .into_iter()
+        .map(|(_, page, view)| (page, view))
         .collect()
 }
 
@@ -319,14 +370,16 @@ pub(super) fn ordered_view_indices(page: usize) -> Vec<usize> {
     let views = PAGES[page].1;
     let groups = [
         "PLAN & EXECUTE",
+        "RUNS & INCIDENTS",
         "REVIEW & COMMIT",
         "LIVE WORKLOAD",
-        "HISTORY & INSIGHT",
+        "REQUEST HISTORY & INSIGHT",
         "COORDINATION",
         "MODELS & SEARCH",
         "HARDWARE & EVALUATION",
         "UTILIZATION",
         "HEALTH",
+        "INSIGHT",
         "MAINTENANCE",
         "APPLICATION",
         "INTEGRATIONS",
@@ -355,4 +408,23 @@ pub(super) fn ordered_view_indices(page: usize) -> Vec<usize> {
         )
     });
     indices
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn every_view_has_one_destination_and_a_searchable_purpose() {
+        for (page, (_, views)) in PAGES.iter().enumerate() {
+            for (index, view) in views.iter().enumerate() {
+                assert_eq!(view_destination(view), Some((page, index)), "{view}");
+                assert!(!view_description(view).is_empty(), "{view}");
+                assert!(
+                    search_views(view_label(view)).contains(&(page, index)),
+                    "{view}"
+                );
+            }
+        }
+    }
 }

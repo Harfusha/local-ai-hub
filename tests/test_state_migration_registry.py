@@ -1184,6 +1184,63 @@ def test_vee_update_migration_restores_creation_only_task_projection(tmp_path: P
     assert restored.contract == contract
 
 
+def test_vee_update_retains_event_only_task_history_without_reviving_the_task(tmp_path: Path):
+    from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+    from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStore
+    from tools.state_migrations import _migrate_vee_contract_state_17_to_18
+
+    store = AgentStateStore(tmp_path / "agent_state.sqlite")
+    tasks = TaskStore(store)
+    task_id = "event-only-history"
+    contract = GoalContract("Historical task", acceptance_criteria=("review source",), slo_profile={
+        "verified_execution": {"version": 1, "units": {"review source": {"evidence_type": "source_review"}}},
+    })
+    tasks.create(contract, ScopeContext(task_id=task_id), task_id=task_id)
+    event = AgentEvent.create(stream_id=f"task:{task_id}", kind="task.checkpointed",
+                              idempotency_key="history-checkpoint", payload={"task_id": task_id})
+    assert store.append(event).error is None
+    with closing(sqlite3.connect(store.db_path)) as con:
+        con.execute("DELETE FROM agent_tasks_projection WHERE task_id=?", (task_id,))
+        before = con.execute("SELECT * FROM agent_events ORDER BY stream_id, seq").fetchall()
+        con.commit()
+
+    _migrate_vee_contract_state_17_to_18(tmp_path)
+
+    with closing(sqlite3.connect(store.db_path)) as con:
+        assert con.execute("SELECT * FROM agent_events ORDER BY stream_id, seq").fetchall() == before
+        assert con.execute("SELECT 1 FROM agent_tasks_projection WHERE task_id=?", (task_id,)).fetchone() is None
+
+
+@pytest.mark.parametrize("legacy_units", [
+    {"old criterion": {"evidence_type": "source_review"}},
+    {"current criterion": {}},
+])
+def test_vee_update_retains_invalid_execution_units_for_explicit_review(tmp_path: Path, legacy_units):
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStore
+    from tools.state_migrations import _migrate_vee_contract_state_17_to_18
+
+    store = AgentStateStore(tmp_path / "agent_state.sqlite")
+    tasks = TaskStore(store)
+    task_id = "legacy-stale-execution-units"
+    contract = GoalContract("Review", acceptance_criteria=("old criterion",), slo_profile={
+        "verified_execution": {"version": 1, "units": {"old criterion": {"evidence_type": "source_review"}}},
+    })
+    tasks.create(contract, ScopeContext(task_id=task_id), task_id=task_id)
+    legacy = {**contract.to_dict(), "acceptance_criteria": ["current criterion"],
+              "slo_profile": {"verified_execution": {"version": 1, "units": legacy_units}}}
+    with closing(sqlite3.connect(store.db_path)) as con:
+        con.execute("UPDATE agent_tasks_projection SET contract=? WHERE task_id=?", (json.dumps(legacy), task_id))
+        con.commit()
+
+    _migrate_vee_contract_state_17_to_18(tmp_path)
+
+    migrated = tasks.get(task_id)
+    assert migrated.contract.acceptance_criteria == ("current criterion",)
+    assert migrated.checkpoint.state_data["vee_migration"]["requires_recontract"] is True
+    assert migrated.checkpoint.state_data["contract_history"][-1]["contract"] == legacy
+
+
 def test_blackboard_json_update_migration_converts_plain_content_once(tmp_path: Path):
     from local_ai_hub.agent_blackboard import BlackboardStore
     from tools.state_migrations import StateMigration, _blackboard_json_state_v19, _migrate_blackboard_json_18_to_19
@@ -1532,6 +1589,24 @@ def test_update_rejects_unknown_commit_journal_schema_without_mutation(tmp_path:
 
     assert journal.read_bytes() == original
     assert read_state_version(state) == 15
+
+
+def test_composed_schema_accepts_an_unused_snapshot_store(tmp_path: Path):
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME
+    from tools.state_migrations import _verify_change_snapshot
+
+    assert _verify_change_snapshot(tmp_path, 3)
+    assert not _verify_change_snapshot(tmp_path, 4)
+    (tmp_path / f"{DATABASE_NAME}-wal").write_bytes(b"orphaned snapshot data")
+    assert not _verify_change_snapshot(tmp_path, 3)
+
+
+def test_update_initializes_a_previously_unused_snapshot_store(tmp_path: Path):
+    from tools.state_migrations import _migrate_change_snapshot_sessions_14_to_15, _verify_change_snapshot
+
+    _migrate_change_snapshot_sessions_14_to_15(tmp_path)
+
+    assert _verify_change_snapshot(tmp_path, 4)
 
 
 @pytest.mark.parametrize("suffix", ["-wal", "-shm"])

@@ -434,7 +434,7 @@ def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
             self.chunks = 2
             self.prune_calls = 0
 
-        def workspace_stats(self, workspaces):
+        def workspace_stats(self, workspaces, *, include_vector_coverage=True):
             return {workspaces[0]: {"files": 1 if self.chunks else 0, "chunks": self.chunks,
                                     "chunked_files": 1 if self.chunks else 0}}
 

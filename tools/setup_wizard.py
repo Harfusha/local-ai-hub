@@ -94,6 +94,16 @@ def load_preferences(path: Path | None = None) -> dict[str, Any]:
         return {}
 
 
+def parse_explicit_choices(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValueError("Setup choices must be a JSON object")
+    selected = _valid_preferences({"version": PREFERENCE_VERSION, "choices": data})
+    for key in data:
+        if key not in selected:
+            raise ValueError(f"Invalid setup choice: {key}")
+    return selected
+
+
 def save_preferences(choices: dict[str, Any], path: Path | None = None) -> None:
     target = preferences_path() if path is None else Path(path)
     selected = _valid_preferences({"version": PREFERENCE_VERSION, "choices": choices})
@@ -362,7 +372,13 @@ def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[s
     )
     if args.non_interactive:
         interactive = False
-    if interactive:
+    explicit_choices = getattr(args, "setup_choices", None)
+    if explicit_choices is not None:
+        if interactive:
+            raise ValueError("Explicit setup choices require non-interactive setup")
+        requested = parse_explicit_choices(json.loads(explicit_choices.read_text(encoding="utf-8-sig")))
+        choices = {**defaults_from_config(cfg), **requested}
+    elif interactive:
         choices = collect_choices(cfg, saved)
         save_preferences(choices)
     else:

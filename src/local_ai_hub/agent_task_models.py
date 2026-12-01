@@ -701,7 +701,7 @@ class TaskScopeSnapshot:
     root: str
     project_id: str
     worktree_id: str
-    snapshot_id: str
+    snapshot_id: str | None
     fingerprint: tuple[int, int, bytes | None]
 
     @staticmethod
@@ -722,28 +722,32 @@ class TaskScopeSnapshot:
         return info.st_dev, info.st_ino, manifest_digest
 
     @classmethod
-    def capture(cls, repo_root: str) -> TaskScopeSnapshot:
+    def capture(cls, repo_root: str, *, require_current_snapshot: bool = True) -> TaskScopeSnapshot:
         root = _canonical_repository_root(repo_root)
         before = cls._fingerprint(root)
         result = cls(
             root=root,
-            project_id=project_scope_id(root),
+            project_id=project_scope_id(root, reuse_git_config=True),
             worktree_id=worktree_scope_id(root),
-            snapshot_id=repository_snapshot_id(root),
+            snapshot_id=repository_snapshot_id(root) if require_current_snapshot else None,
             fingerprint=before,
         )
         if cls._fingerprint(root) != before:
             raise ValueError("repository scope changed during capture")
         return result
 
-    def matches(self, task: TaskState, task_id: str | None = None) -> bool:
+    def matches(
+        self, task: TaskState, task_id: str | None = None, *, require_current_snapshot: bool = True,
+    ) -> bool:
         try:
             if task_id and task.task_id != task_id:
                 return False
             scope = task.checkpoint.state_data.get("_agent_task_scope")
             if not isinstance(scope, Mapping) or scope.get("version") != 4:
                 return False
-            if scope.get("project_id") != self.project_id or scope.get("snapshot_id") != self.snapshot_id:
+            if scope.get("project_id") != self.project_id:
+                return False
+            if require_current_snapshot and (self.snapshot_id is None or scope.get("snapshot_id") != self.snapshot_id):
                 return False
             if getattr(task, "owner", "") == "canonical-git":
                 return True
@@ -758,6 +762,8 @@ class TaskScopeSnapshot:
         from .repo_plan.schema_validation import RepoPlanValidationError
 
         try:
+            if self.snapshot_id is None:
+                return self.capture(self.root, require_current_snapshot=False) == self
             return self.capture(self.root) == self
         except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
             return False

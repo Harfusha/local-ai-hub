@@ -1,0 +1,72 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "local-ai-hub",
+  "mcp": {
+    "servers": {
+      "scan2cad": {
+        "type": "local",
+        "command": [
+          "C:\\Users\\Adam\\.local-ai-hub\\.venv\\Scripts\\python.exe",
+          "-m",
+          "scan2cad_recovery.mcp_server",
+          "--data-dir",
+          "C:\\Users\\Adam\\AppData\\Local\\Temp\\pytest-of-Adam\\pytest-32022\\test_agent_registrations_antig0\\.local-workspace"
+        ],
+        "cwd": "C:\\Users\\Adam\\AppData\\Local\\Temp\\pytest-of-Adam\\pytest-32022\\test_agent_registrations_antig0",
+        "environment": {
+          "SCAN2CAD_DATA_DIR": "C:\\Users\\Adam\\AppData\\Local\\Temp\\pytest-of-Adam\\pytest-32022\\test_agent_registrations_antig0\\.local-workspace",
+          "PYTHONPATH": "C:\\Users\\Adam\\AppData\\Local\\Temp\\pytest-of-Adam\\pytest-32022\\test_agent_registrations_antig0"
+        },
+        "codemode": false,
+        "disabled": true
+      },
+      "browser-mcp": {
+        "type": "local",
+        "command": [
+          "npx",
+          "@agent360/browser-mcp@latest"
+        ],
+        "disabled": true
+      },
+      "local-ai-hub": {
+        "type": "local",
+        "command": [
+          "C:\\Users\\Adam\\.local-ai-hub\\.venv\\Scripts\\python.exe",
+          "-m",
+          "local_ai_hub.mcp_server"
+        ],
+        "cwd": "C:\\Users\\Adam\\.local-ai-hub",
+        "environment": {
+          "LOCAL_AI_AGENT": "opencode",
+          "LOCAL_AI_AGENT_PROFILE": "opencode",
+          "LOCAL_AI_CONFIG": "C:\\Users\\Adam\\.local-ai-hub\\config.toml",
+          "PYTHONPATH": "C:\\Users\\Adam\\.local-ai-hub\\src",
+          "OPENCODE_SESSION": "1",
+          "LOCAL_AI_HUB_DIR": "C:\\Users\\Adam\\.local-ai-hub"
+        },
+        "codemode": false,
+        "timeout": {
+          "startup": 60000,
+          "catalog": 60000
+        },
+        "disabled": true
+      },
+      "local-ai-hub-e2e": {
+        "type": "local",
+        "command": [
+          "C:\\Users\\Adam\\.local-ai-hub\\.venv\\Scripts\\python.exe",
+          "-m",
+          "local_ai_hub.mcp_server"
+        ],
+        "environment": {
+          "LOCAL_AI_AGENT": "opencode",
+          "LOCAL_AI_AGENT_PROFILE": "opencode",
+          "LOCAL_AI_CONFIG": "C:\\Users\\Adam\\.local-ai-hub\\config.toml",
+          "PYTHONPATH": "C:\\Users\\Adam\\.local-ai-hub\\src",
+          "OPENCODE_SESSION": "1",
+          "LOCAL_AI_HUB_DIR": "C:\\Users\\Adam\\.local-ai-hub"
+        }
+      }
+    }
+  }
+}

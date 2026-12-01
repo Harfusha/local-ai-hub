@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <HighDpiMode>PerMonitorV2</HighDpiMode>
+    <AssemblyName>LocalAIHub-Setup</AssemblyName>
+    <Product>Local AI Hub Setup</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="HubRevision" Value="$(HubRevision)" />
+  </ItemGroup>
+  <Target Name="RequireRevision" BeforeTargets="PrepareForBuild">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(HubRevision)', '^[0-9a-f]{40}$'))"
+      Text="Pass -p:HubRevision with the exact 40-character release commit." />
+  </Target>
+</Project>

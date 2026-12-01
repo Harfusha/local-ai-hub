@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import argparse
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from tools import setup_wizard, windows_setup
+
+
+def test_windows_options_cover_the_console_wizard():
+    assert set(windows_setup.option_labels()) == set(setup_wizard.BOOLEAN_CHOICES)
+
+
+def test_custom_agent_paths_are_reviewed_and_persisted(paths):
+    home, scratch = paths
+    portable = home / "Portable apps" / "Codex profile"
+    vscode = home / "Code Portable" / "User" / "mcp.json"
+    plan = windows_setup.review_installation({
+        "agent_paths": {"codex": str(portable)},
+        "extra_agent_files": {"extra_vscode_mcp_paths": [str(vscode)]},
+        "choices": {"agent_config": True, "agent_codex": True},
+    }, scratch)
+    assert plan["agent_locations"]["codex"]["path"] == str(portable)
+    assert plan["agent_locations"]["codex"]["custom"]
+    assert plan["extra_agent_files"]["extra_vscode_mcp_paths"] == [str(vscode)]
+    raw = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
+    assert raw["agent_paths"]["codex"] == str(portable)
+    assert raw["agents"]["extra_vscode_mcp_paths"] == [str(vscode)]
+    assert not portable.exists()
+    assert not vscode.exists()
+
+
+def test_setup_applies_custom_native_mcp_targets_only(paths, monkeypatch):
+    home, scratch = paths
+    setup = windows_setup.setup
+    codex = home / "Custom Codex"
+    cursor = home / "Custom Cursor"
+    other = home / "Code Portable" / "User" / "mcp.json"
+    cursor.mkdir()
+    (cursor / "mcp.json").write_text(json.dumps({"mcpServers": {"other": {"command": "existing"}}}), encoding="utf-8")
+    cfg = {
+        "agents": {**dict.fromkeys(setup_wizard.AGENT_CHOICE_KEYS.values(), False),
+                   "codex": True, "cursor": True, "extra_vscode_mcp_paths": [str(other)]},
+        "agent_paths": {"codex": str(codex), "cursor": str(cursor)},
+        "tool_policy": {"install_global_instructions": False},
+    }
+    monkeypatch.setattr(setup, "write_all_generated", lambda *_args: None)
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args: None)
+    selected = {"agent_codex_skills": False, "agent_cursor_skills": False, "agent_cursor_hooks": False}
+    setup._configure_agents_impl(scratch, scratch / "python.exe", None, cfg, include_companion=False, agent_components=selected)
+    assert "local-ai" in tomllib.loads((codex / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]
+    cursor_options = json.loads((cursor / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert "local-ai" in cursor_options
+    assert cursor_options["other"] == {"command": "existing"}
+    assert "local-ai" in json.loads(other.read_text(encoding="utf-8"))["servers"]
+    assert not (home / ".cursor").exists()
+    assert not (home / ".codex").exists()
+
+
+def test_gemini_and_antigravity_can_use_distinct_custom_profiles(paths, monkeypatch):
+    home, scratch = paths
+    setup = windows_setup.setup
+    selected = {"gemini": True, "antigravity": True}
+    cfg = {
+        "agents": {**dict.fromkeys(setup_wizard.AGENT_CHOICE_KEYS.values(), False), **selected},
+        "agent_paths": {agent: str(home / agent) for agent in selected},
+    }
+    configured = {}
+
+    def capture(directory, *_args, agent_components, **_kwargs):
+        configured[directory.name] = agent_components
+
+    monkeypatch.setattr(setup, "write_all_generated", lambda *_args: None)
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args: None)
+    monkeypatch.setattr(setup, "configure_gemini_instance", capture)
+    setup._configure_agents_impl(scratch, scratch / "python.exe", None, cfg, include_companion=False)
+    assert set(configured) == set(selected)
+    assert configured["gemini"]["agent_antigravity_mcp"] is False
+    assert configured["antigravity"]["agent_gemini_mcp"] is False
+
+
+@pytest.mark.parametrize("agent_paths", [{"unknown": "relative"}, {"codex": "relative"}])
+def test_unknown_or_relative_agent_paths_fail_before_setup(paths, agent_paths):
+    _home, scratch = paths
+    with pytest.raises(ValueError, match="agent path"):
+        windows_setup.review_installation({"agent_paths": agent_paths}, scratch)
+
+
+def test_extra_agent_file_uses_a_single_mcp_format(paths):
+    home, scratch = paths
+    target = str(home / "mcp.json")
+    with pytest.raises(ValueError, match="one MCP format"):
+        windows_setup.review_installation({
+            "extra_agent_files": {"extra_mcp_json_paths": [target], "extra_vscode_mcp_paths": [target]},
+        }, scratch)
+
+
+def test_review_preserves_extra_files_with_unsupported_json_syntax(paths):
+    home, scratch = paths
+    target = home / "mcp.json"
+    original = b'{\n  // retain the operator comment\n  "servers": {}\n}'
+    target.write_bytes(original)
+    with pytest.raises(ValueError, match="requires standard JSON"):
+        windows_setup.review_installation({
+            "choices": {"agent_config": True},
+            "extra_agent_files": {"extra_vscode_mcp_paths": [str(target)]},
+        }, scratch)
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("profile", "gpu", "expected_backend", "openvino", "laya"),
+    [
+        ("cpu", {}, "managed", False, True),
+        ("high", {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}, "ollama", False, True),
+        ("integrated", {"vendor": "intel", "integrated": True, "vram_mb": 0}, "managed", True, True),
+    ],
+)
+def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeypatch, profile, gpu, expected_backend, openvino, laya):
+    _home, scratch = paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
+        "profile": profile if requested == "auto" else requested,
+        "cpu": {"name": "Test CPU"}, "ram": {"total_gb": 32}, "gpus": [gpu] if gpu else [], "npus": [],
+    })
+    monkeypatch.setattr(windows_setup, "_agents", lambda: {"codex": True})
+    plan = windows_setup.inspect_installation({"profile": profile}, scratch)
+    options = plan["recommended_choices"]
+    assert plan["recommended_backend"] == expected_backend
+    assert plan["hardware"]["cpu"]["name"] == "Test CPU"
+    assert options["pull_ollama_models"] is (expected_backend == "ollama")
+    assert options["download_hf_models"] is True
+    assert options["openvino"] is openvino
+    assert options["laya_runtime"] is laya
+    assert options["serena"] and options["token_economy"] and options["companion_skills"]
+    assert options["profiling"] is False
+    assert plan["recommendation_reasons"]["openvino"]
+    assert plan["recommendation_reasons"]["laya_runtime"]
+    assert plan["choices"]["download_hf_models"] is False
+
+
+def test_laya_download_can_be_selected_without_search_models(paths):
+    _home, scratch = paths
+    plan = windows_setup.review_installation({
+        "choices": {"laya_runtime": True, "download_hf_models": False},
+        "settings": {"laya_downloads": True},
+    }, scratch)
+    downloads = [item for item in plan["models"] if item["selected"]]
+    assert [item["source"] for item in downloads] == ["Laya"]
+    cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
+    assert cfg["models"]["allow_laya_downloads"] is True
+    assert cfg["models"]["allow_hf_downloads"] is False
+
+
+def test_advanced_controls_change_the_review_and_staged_config(paths):
+    _home, scratch = paths
+    requested = {
+        "backend": "ollama",
+        "choices": {"pull_ollama_models": True},
+        "settings": {
+            "semantic_search": False, "image_analysis": False, "diagnostics": "off",
+            "codex_http": True, "codex_http_port": 12601, "model_fast_code": "custom-coder:7b",
+        },
+    }
+    plan = windows_setup.review_installation(requested, scratch)
+    assert plan["settings"]["semantic_search"] is False
+    assert plan["settings"]["codex_http_port"] == 12601
+    assert any(model["model"] == "custom-coder:7b" and model["selected"] for model in plan["models"])
+    cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
+    assert cfg["models"]["fast_code"] == "custom-coder:7b"
+    assert cfg["mcp_http"]["enabled"] is True
+    assert cfg["telemetry"]["mode"] == "off"
+    assert "reranker" not in cfg["features"]
+
+
+@pytest.mark.parametrize("settings", [{"unknown": True}, {"image_analysis": "true"}, {"codex_http_port": 0}])
+def test_advanced_controls_reject_unrecognized_settings(paths, settings):
+    _home, scratch = paths
+    with pytest.raises(ValueError, match="installer setting"):
+        windows_setup.review_installation({"settings": settings}, scratch)
+
+
+def test_explicit_choices_override_saved_preferences_without_saving(tmp_path, monkeypatch):
+    preferences = tmp_path / "preferences.json"
+    setup_wizard.save_preferences({"profile": "max", "download_hf_models": True}, preferences)
+    monkeypatch.setattr(setup_wizard, "preferences_path", lambda: preferences)
+    choices_path = tmp_path / "choices.json"
+    choices_path.write_text(json.dumps({"profile": "auto", "download_hf_models": False}), encoding="utf-8")
+    args = argparse.Namespace(
+        profile=None, interactive=None, non_interactive=True, full_reinstall=False,
+        setup_choices=choices_path, **{key: None for key in (
+            "skip_model_pull", "skip_tools", "skip_token_economy", "skip_agent_config",
+            "skip_service", "skip_companion_skills", "skip_laya_runtime", "skip_ast_index",
+            "skip_performance", "skip_profiling",
+        )},
+    )
+    choices = setup_wizard.configure(args, {}, tmp_path / "hub", argv=[])
+    assert choices["profile"] == "auto"
+    assert choices["download_hf_models"] is False
+    assert setup_wizard.load_preferences(preferences)["profile"] == "max"
+    choices_path.write_text('{"download_hf_models": "false"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid setup choice"):
+        setup_wizard.configure(args, {}, tmp_path / "hub", argv=[])
+
+
+@pytest.fixture
+def paths(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(setup_wizard, "preferences_path", lambda: home / "preferences.json")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    return home, scratch
+
+
+def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(paths, monkeypatch):
+    home, scratch = paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
+        "profile": "cpu" if requested == "auto" else requested,
+        "gpus": [], "ram": {"total_gb": 8},
+    })
+    initial = windows_setup.inspect_installation({}, scratch)
+    assert initial["profile"] == "auto"
+    assert initial["hardware"]["profile"] == "cpu"
+    assert not initial["choices"]["download_hf_models"]
+    assert not initial["choices"]["pull_ollama_models"]
+    assert not (home / ".local-ai-hub").exists()
+    request = {
+        "backend": "ollama", "profile": "high", "choices": {
+            "pull_ollama_models": True, "download_hf_models": True,
+        },
+    }
+    plan = windows_setup.review_installation(request, scratch)
+    names = {item["model"] for item in plan["models"]}
+    assert plan["hardware"]["profile"] == "high"
+    assert "qwen2.5-coder-prep-v4:3b" in names
+    assert any(item["source"] == "Hugging Face" for item in plan["models"])
+
+
+def test_review_preserves_existing_custom_config_and_detects_changes(paths):
+    home, scratch = paths
+    root = home / ".local-ai-hub"
+    root.mkdir()
+    config = root / "config.toml"
+    original = '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 12999\n\n[models]\nfast_code = "my-local-model" # keep me\n'
+    config.write_text(original, encoding="utf-8")
+    plan = windows_setup.review_installation({"port": 12998}, scratch)
+    assert config.read_text(encoding="utf-8") == original
+    assert plan["port"] == 12998
+    staged = scratch / "config.toml"
+    assert tomllib.loads(staged.read_text(encoding="utf-8"))["models"]["fast_code"] == "my-local-model"
+    request = {"port": 12998, "review_id": plan["review_id"]}
+    config.write_text(original.replace("my-local-model", "changed-model"), encoding="utf-8")
+    with pytest.raises(ValueError, match="review"):
+        windows_setup.verify_review(request, scratch)
+
+
+def test_existing_state_location_cannot_be_changed_by_rerunning_setup(paths):
+    home, scratch = paths
+    root = home / ".local-ai-hub"
+    root.mkdir()
+    (root / "config.toml").write_text('[local_ai_hub]\nconfig_schema_version = 1\n', encoding="utf-8")
+    (root / "tools").mkdir()
+    (root / "tools" / "service.py").touch()
+    with pytest.raises(ValueError, match="state directory"):
+        windows_setup.review_installation({"state_dir": str(home / "new-state")}, scratch)
+
+
+def test_custom_install_root_does_not_read_an_unrelated_broken_config(paths):
+    home, scratch = paths
+    unrelated = home / ".local-ai-hub"
+    unrelated.mkdir()
+    (unrelated / "config.toml").write_text("broken TOML", encoding="utf-8")
+    root = home / "Custom Hub"
+    plan = windows_setup.review_installation({"install_dir": str(root)}, scratch)
+    assert plan["install_dir"] == str(root)
+    assert plan["state_dir"] == str(root / "state")
+
+
+def test_install_uses_reviewed_options_and_reports_partial_setup(paths, monkeypatch):
+    home, scratch = paths
+    root = home / ".local-ai-hub"
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
+        "profile": "cpu", "gpus": [], "ram": {"total_gb": 8},
+    })
+    request = {
+        "backend": "ollama", "desktop": False, "skip_ollama_install": True,
+        "choices": {"pull_ollama_models": True, "download_hf_models": False},
+        "ollama_models": ["qwen2.5-coder-prep-v3:1.5b"],
+    }
+    request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
+
+    def run_setup(command, **_kwargs):
+        assert "--progress-events" in command
+        assert "--skip-desktop" in command
+        assert "--skip-ollama-install" in command
+        revision_index = command.index("--expected-install-config") + 1
+        windows_setup.setup.verify_install_config_revision(root, command[revision_index])
+        assert [flag for flag in command if flag.startswith("--ollama-model=")] == [
+            "--ollama-model=qwen2.5-coder-prep-v3:1.5b",
+        ]
+        choices = json.loads((scratch / "choices.json").read_text(encoding="utf-8"))
+        assert choices["pull_ollama_models"] is True
+        assert choices["download_hf_models"] is False
+        root.mkdir()
+        (root / "setup-report.json").write_text(json.dumps({
+            "status": "completed", "desktop": {"status": "not_selected"}, "manual_actions": [],
+            "model_provisioning": {"laya_cpu_verified": True},
+        }), encoding="utf-8")
+        return argparse.Namespace(returncode=0)
+
+    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    monkeypatch.setattr(windows_setup, "_service_ready", lambda _port: False)
+    result = windows_setup.install(request, scratch, "a" * 40)
+    assert result["status"] == "completed_with_manual_steps"
+    assert result["ready"] is False
+    assert result["laya_cpu_verified"] is True
+
+
+@pytest.mark.parametrize("report_status", [None, "failed"])
+def test_install_requires_a_successful_fresh_report(paths, monkeypatch, report_status):
+    home, scratch = paths
+    target = home / ".local-ai-hub"
+    request = {"choices": {"service": False}}
+    request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
+
+    def run_setup(_command, **_kwargs):
+        if report_status:
+            target.mkdir()
+            (target / "setup-report.json").write_text(json.dumps({"status": report_status}), encoding="utf-8")
+        return argparse.Namespace(returncode=0)
+
+    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    result = windows_setup.install(request, scratch, "a" * 40)
+    assert result["exit_code"] != 0
+    assert result["status"] in {"missing_report", "failed"}
+    assert result["manual_actions"]
+
+
+def test_install_lock_can_reject_a_later_config_change(tmp_path):
+    root = tmp_path / "hub"
+    root.mkdir()
+    expected = windows_setup.setup.install_config_revision(None, None)
+    (root / "config.runtime.toml").write_text("[server]\nport = 12999\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="configuration changed"):
+        windows_setup.setup.verify_install_config_revision(root, expected)

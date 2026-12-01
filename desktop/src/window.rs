@@ -5,6 +5,7 @@ impl Desktop {
         let ctx_handle = ui.ctx().clone();
         let ctx = &ctx_handle;
         self.receive();
+        self.receive_inventory_prefetch();
         self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
@@ -64,7 +65,11 @@ impl Desktop {
                 if matches!(self.current(), "Overview" | "Runtime health") {
                     self.refresh(ctx);
                 } else {
-                    self.submit(ctx, "Check service".into(), request("probe", json!({})));
+                    self.submit(
+                        ctx,
+                        "Check service".into(),
+                        request("probe", json!({"inventory_watch":true})),
+                    );
                 }
             } else {
                 ctx.request_repaint_after(
@@ -86,6 +91,10 @@ impl Desktop {
                 ctx.request_repaint_after(interval.saturating_sub(self.last_log.elapsed()));
             }
         }
+        if focused {
+            self.watch_inventory_changes(ctx);
+            self.prefetch_inventory_when_idle(ctx);
+        }
         self.shell_toolbar(ui, ctx);
         egui::Panel::bottom("status")
             .frame(
@@ -106,9 +115,9 @@ impl Desktop {
                     let activity_count = self.background_results.len() + self.operations.len();
                     if ui
                         .small_button(if activity_count == 0 {
-                            "Activity".into()
+                            "Operations".into()
                         } else {
-                            format!("Activity ({activity_count})")
+                            format!("Operations ({activity_count})")
                         })
                         .on_hover_text("Review running operations and retained results")
                         .clicked()
@@ -124,7 +133,7 @@ impl Desktop {
                         ui.add(egui::Label::new(format!("{label} — running")).truncate());
                     } else {
                         let readable_status = if self.status.ends_with(": response received") {
-                            "Up to date"
+                            "Response received"
                         } else {
                             &self.status
                         };
@@ -179,8 +188,16 @@ impl Desktop {
                 let short_window = ctx.input(|i| i.content_rect().height() < 650.0);
                 theme::card(ui).inner_margin(if short_window { 8 } else { 16 }).show(ui, |ui| {
                     ui.heading("Choose a project to continue");
-                    ui.label("Select a repository to see its work and available actions.");
-                    if ui.button("Choose project…").clicked() { self.choose_repository(); }
+                    ui.label(format!("{} is scoped to a Git repository.", view_label(self.current())));
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::primary_button(ui, "Choose project…").clicked() {
+                            self.choose_repository();
+                        }
+                        if theme::quiet_button(ui, "Browse projects").clicked() {
+                            let (page, view) = view_destination("Projects").unwrap();
+                            self.open_destination(ctx, page, view);
+                        }
+                    });
                 });
                 return;
             }
@@ -236,9 +253,12 @@ impl Desktop {
             }
             if self.shell.expanded_actions || (form_first && show_workspace && !self.raw_view) {
                 if self.shell.expanded_actions {
-                    ui.horizontal(|ui| {
-                        if theme::quiet_button(ui, "Back to results").clicked() { self.shell.expanded_actions = false; }
-                        ui.small("Your edits are kept · Escape returns to results");
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::quiet_button(ui, "Back to results").on_hover_text("Keep your edits and return to results · Esc").clicked() {
+                            self.shell.expanded_actions = false;
+                        } else {
+                            self.plan_review_action(ui);
+                        }
                     });
                 }
                 egui::ScrollArea::vertical().id_salt(("workspace_content", self.page, self.view))
@@ -310,13 +330,16 @@ impl Desktop {
                 ui.small("Actions are ready. Choose an action above to view its result.");
                 return;
             }
+            if self.render_task_result(ui, ctx) {
+                return;
+            }
             if self.snapshot.is_none() && self.response_error.is_none()
                 && (self.current() != "Tasks" || self.is_task_result()) {
                 ui.add_space(16.0);
-                if self.operations.iter().any(|operation| operation.scope_id == self.scope_id) {
+                if self.current_read_is_pending() {
                     ui.horizontal(|ui| { ui.spinner(); ui.label("Loading current state…"); });
                 } else {
-                    theme::empty_state(ui, "Ready when you are", "Refresh this view or choose an action to load the current state.");
+                    theme::empty_state(ui, "No data loaded", "Use Refresh to load data for this view.");
                 }
             }
             if self.current() == "Instruction compression" && self.snapshot_view == "Instruction review" && !self.raw_view {
@@ -380,9 +403,6 @@ impl Desktop {
                     }
                     return;
                 }
-            }
-            if !self.raw_view && self.render_task_result(ui, ctx) {
-                return;
             }
             if matches!(self.snapshot_view.as_str(), "Save settings" | "Reset configuration overrides") {
                 if let Some(snapshot) = self.snapshot.as_ref() {
@@ -588,6 +608,11 @@ impl Desktop {
                                                 records::request_outcome(item)
                                             } else if self.current() == "Search workspaces" && *field == "root_availability" {
                                                 records::workspace_availability(item).to_owned()
+                                            } else if self.current() == "Search workspaces" && *field == "project" && item["project"].is_null() {
+                                                match item["registration_status"].as_str() {
+                                                    Some("unregistered") => "Unregistered index",
+                                                    _ => "Project unknown",
+                                                }.to_owned()
                                             } else if self.current() == "Trace index" {
                                                 records::display(&trace::sanitize(records::field(item, field)))
                                             } else {
@@ -727,7 +752,7 @@ impl Desktop {
                     if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty()) {
                         if ui
                             .add_enabled(
-                                can_navigate,
+                                can_navigate && record["root_available"] != false,
                                 egui::Button::new("Select repository and inspect configuration"),
                             )
                             .clicked()
@@ -893,6 +918,36 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod event_follow_tests {
     use super::*;
+
+    #[test]
+    fn a_background_read_does_not_make_another_view_look_like_it_is_loading() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Endpoint analytics").unwrap();
+        app.navigate(page, view);
+        let (_sender, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "test:requests".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Requests".into(),
+            mutating: false,
+            receiver,
+        });
+        app.latest_view_read = Some((app.scope_id, app.view_id.wrapping_sub(1), 1));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"No data loaded"));
+        assert!(!labels.contains(&"Loading current state…"));
+    }
 
     #[test]
     fn summary_only_views_keep_period_selection_without_an_inventory_filter() {
@@ -1537,17 +1592,35 @@ mod event_follow_tests {
 
     #[test]
     fn rendered_native_views_name_every_interactive_control() {
+        for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
+            for appearance in [settings::Appearance::Light, settings::Appearance::Dark] {
+                assert_accessible_views(size, appearance);
+            }
+        }
+    }
+
+    fn assert_accessible_views(size: egui::Vec2, appearance: settings::Appearance) {
         let mut app = Desktop::new();
         app.auto_probe = false;
         app.repo = "/repo".into();
+        app.appearance = appearance;
         let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.set_theme(appearance.preference());
         ctx.enable_accesskit();
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
 
         for (page, (_, views)) in PAGES.iter().enumerate() {
             for (view, title) in views.iter().enumerate() {
                 app.navigate(page, view);
-                let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
                 let update = output.platform_output.accesskit_update.unwrap();
                 let unnamed: Vec<_> = update
                     .nodes
@@ -1579,11 +1652,13 @@ mod event_follow_tests {
                     .collect();
                 assert!(
                     unnamed.is_empty(),
-                    "{title} has unnamed inputs: {unnamed:?}"
+                    "{title} has unnamed controls at {size:?} in {}: {unnamed:?}",
+                    appearance.label()
                 );
                 assert!(
                     unlabelled_inputs.is_empty(),
-                    "{title} has text inputs without linked labels: {unlabelled_inputs:?}"
+                    "{title} has text inputs without linked labels at {size:?} in {}: {unlabelled_inputs:?}",
+                    appearance.label()
                 );
             }
         }

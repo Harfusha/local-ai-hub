@@ -66,11 +66,8 @@ impl Desktop {
     }
 
     pub(super) fn open_history(&mut self, ctx: &egui::Context, direction: Direction) {
-        if self.navigate_history(direction)
-            && self.snapshot.is_none()
-            && (!needs_repository(self.current()) || !self.repo.is_empty())
-        {
-            self.refresh(ctx);
+        if self.navigate_history(direction) {
+            self.read_after_navigation(ctx);
         }
     }
 }

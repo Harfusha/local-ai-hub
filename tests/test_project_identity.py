@@ -91,6 +91,29 @@ def test_git_checkout_requires_update_migrated_project_manifest(tmp_path: Path):
     _git(checkout, "config", "--local", "local-ai-hub.project-id", str(uuid4()))
     with pytest.raises(ValueError, match="conflicts with project manifest"):
         project_scope_id(checkout)
+
+
+def test_history_reuses_git_lookup_until_the_config_bytes_change(tmp_path: Path, monkeypatch):
+    from local_ai_hub import project_identity
+
+    _git(tmp_path, "init")
+    project_id, replacement = str(uuid4()), str(uuid4())
+    _git(tmp_path, "config", "--local", "local-ai-hub.project-id", project_id)
+    read = project_identity.read_git_project_id
+    lookups = []
+
+    def observe(root):
+        lookups.append(root)
+        return read(root)
+
+    monkeypatch.setattr(project_identity, "read_git_project_id", observe)
+    assert project_scope_id(tmp_path, reuse_git_config=True) == project_id
+    assert project_scope_id(tmp_path, reuse_git_config=True) == project_id
+    assert len(lookups) == 1
+    _git(tmp_path, "config", "--local", "local-ai-hub.project-id", replacement)
+    assert project_scope_id(tmp_path, reuse_git_config=True) == replacement
+    assert len(lookups) == 2
+
 from local_ai_hub.preprocess import _project_git_identity
 
 

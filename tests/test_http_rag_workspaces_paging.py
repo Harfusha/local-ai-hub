@@ -98,6 +98,8 @@ def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: H
                     "files": 1,
                     "root": str(workspace_handler.root),
                     "registration_status": "registered",
+                    "project": "registered-project",
+                    "root_available": False,
                 },
             ],
             "total": 4,
@@ -114,6 +116,8 @@ def test_page_joins_registered_root_and_hides_workspace_ids(workspace_handler: H
     assert all("workspace" not in item for item in response["workspaces"])
     registered = next(item for item in response["workspaces"] if item["registration_status"] == "registered")
     assert registered["root"].endswith("registered-project")
+    assert registered["project"] == "registered-project"
+    assert registered["root_available"] is False
     assert "workspace" not in registered
     unregistered = next(item for item in response["workspaces"] if item["chunks"] == 1 and "root" not in item)
     assert unregistered["registration_status"] == "unregistered"

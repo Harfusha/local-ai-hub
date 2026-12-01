@@ -2,6 +2,17 @@ use super::super::*;
 
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Trace search filters the full retained set before paging. Results still honor the selected request ID and other filters.";
 
+fn trace_content_label(field: &str) -> &'static str {
+    match field {
+        "request" => "Request input",
+        "effective_payload" => "Effective input",
+        "output" => "Operation output",
+        "response" => "Response output",
+        _ if field.starts_with("event:") => "Event payload",
+        _ => "Unknown field",
+    }
+}
+
 fn endpoint_latency_ms(value: &Value) -> String {
     value
         .as_f64()
@@ -286,9 +297,18 @@ impl Desktop {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot["enabled"] == false)
             {
-                ui.small("HTTP request history is disabled by telemetry settings.");
+                let mut open_settings = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.small("Request history is off.");
+                    open_settings = theme::quiet_button(ui, "Open telemetry settings").clicked();
+                });
+                if open_settings {
+                    let (page, view) = view_destination("Settings").unwrap();
+                    self.open_destination(ctx, page, view);
+                    return;
+                }
             } else {
-                ui.small("Retained HTTP request history. Search and filters apply to this page.");
+                ui.small("Search and filters apply to the requests loaded on this page.");
             }
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
@@ -312,7 +332,12 @@ impl Desktop {
                     .filter(|next| {
                         *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
                     });
-                let newest = ui.button("Newest requests").clicked();
+                let newest = ui
+                    .add_enabled(
+                        self.telemetry_before != 0,
+                        egui::Button::new("Newest requests"),
+                    )
+                    .clicked();
                 let newer = ui
                     .add_enabled(
                         !self.telemetry_page_back.is_empty(),
@@ -1126,8 +1151,26 @@ impl Desktop {
                 if ui.button("Trace metrics").clicked() {
                     self.submit(ctx, "Trace metrics".into(), request("trace_metrics", json!({"id": self.entity})));
                 }
-                let label = ui.label("Content field");
-                ui.text_edit_singleline(&mut self.trace_content_field).labelled_by(label.id);
+                let previous_field = self.trace_content_field.clone();
+                egui::ComboBox::from_label("Stored content")
+                    .selected_text(trace_content_label(&self.trace_content_field))
+                    .show_ui(ui, |ui| {
+                        for field in ["request", "effective_payload", "output", "response"] {
+                            ui.selectable_value(&mut self.trace_content_field, field.into(), trace_content_label(field));
+                        }
+                        if ui.selectable_label(self.trace_content_field.starts_with("event:"), "Event payload").clicked()
+                            && !self.trace_content_field.starts_with("event:") {
+                            self.trace_content_field = "event:0".into();
+                        }
+                    });
+                if self.trace_content_field.starts_with("event:") {
+                    let mut sequence = self.trace_content_field[6..].to_owned();
+                    let label = ui.label("Event sequence");
+                    if ui.text_edit_singleline(&mut sequence).labelled_by(label.id).changed() {
+                        self.trace_content_field = format!("event:{sequence}");
+                    }
+                }
+                if self.trace_content_field != previous_field { self.trace_content_offset = 0; }
                 ui.label("Offset");
                 ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX));
                 if ui.button("Read stored content page").clicked() {

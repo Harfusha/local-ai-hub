@@ -105,6 +105,6 @@ def diagnostic_http_operation(method: str, path: str, payload: Mapping[str, Any]
 def diagnostics_disabled_response() -> dict[str, Any]:
     return {
         "success": False, "status_code": 409, "error_code": "detailed_diagnostics_disabled",
-        "error": "Enable detailed diagnostics in Local AI Hub Desktop settings to use this operator diagnostic.",
+        "error": "In Local AI Hub Desktop, open Settings and choose Detailed telemetry under Telemetry.",
         "terminal": True, "retryable": False,
     }

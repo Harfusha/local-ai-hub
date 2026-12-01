@@ -47,6 +47,24 @@ def test_project_path_policy_resolves_root_once_and_keeps_confinement(
     assert root_resolutions == 1
 
 
+def test_unavailable_git_context_never_assigns_a_second_project_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "existing-repository"
+    git_dir = root / ".git"
+    git_dir.mkdir(parents=True)
+    state = tmp_path / "state"
+
+    monkeypatch.setattr(project_config, "_git_common_dir", lambda _root: None)
+    unavailable = resolve_project_context(root, state)
+    assert unavailable.coordination_id is None
+
+    monkeypatch.setattr(project_config, "_git_common_dir", lambda _root: git_dir)
+    observed = resolve_project_context(root, state)
+    assert observed.coordination_id is not None
+    assert resolve_project_context(root, state) is observed
+
+
 def test_project_path_policy_reuses_precomputed_lexical_relative(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

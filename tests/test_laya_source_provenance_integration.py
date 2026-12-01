@@ -25,13 +25,14 @@ def test_laya_runtime_adapter_is_cached_once_across_concurrent_requests(monkeypa
     app.scheduler = object()
     constructed = []
 
-    class FakeAdapter:
-        def __init__(self, **kwargs):
-            time.sleep(0.02)
-            constructed.append(self)
+    def fake_adapter(install_dir, **kwargs):
+        assert kwargs["allow_cpu"] is False
+        time.sleep(0.02)
+        result = object()
+        constructed.append(result)
+        return result
 
-    monkeypatch.setattr(laya_runtime, "LayaRuntimeAdapter", FakeAdapter)
-    monkeypatch.setattr(laya_runtime, "discover_torch_devices", lambda: ())
+    monkeypatch.setattr(laya_runtime, "managed_laya_adapter", fake_adapter)
 
     def get_adapter():
         return app._get_laya_runtime_adapter(

@@ -38,10 +38,18 @@ class RAGWorkspaceMixin:
             ).fetchall()
         return ([{"workspace": r[0], "chunks": r[1], "files": r[2]} for r in rows], total)
 
-    def workspace_stats(self, workspaces: list[str]) -> dict[str, dict[str, int]]:
+    def workspace_stats(
+        self, workspaces: list[str], *, include_vector_coverage: bool = True,
+    ) -> dict[str, dict[str, int]]:
         """Return persisted file, chunk, and metadata coverage for workspaces."""
         selected = list(dict.fromkeys(str(workspace) for workspace in workspaces if str(workspace)))
         counts: dict[str, dict[str, int]] = {}
+        # Inventory counts can use covering indexes without reading embedding payloads.
+        vector_counts = (
+            "SUM(CASE WHEN embedding IS NOT NULL AND length(embedding)>0 AND trim(embedding) NOT IN ('','[]') THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN embedding IS NULL OR trim(embedding) IN ('','[]') THEN 1 ELSE 0 END)"
+            if include_vector_coverage else "0, 0"
+        )
         for offset in range(0, len(selected), 400):
             batch = selected[offset : offset + 400]
             placeholders = ",".join("?" for _ in batch)
@@ -60,8 +68,7 @@ class RAGWorkspaceMixin:
                         FROM files WHERE workspace IN ({placeholders}) GROUP BY workspace
                         UNION ALL
                         SELECT workspace, 'chunks', COUNT(*), COUNT(DISTINCT path),
-                               SUM(CASE WHEN embedding IS NOT NULL AND length(embedding)>0 AND trim(embedding) NOT IN ('','[]') THEN 1 ELSE 0 END),
-                               SUM(CASE WHEN embedding IS NULL OR trim(embedding) IN ('','[]') THEN 1 ELSE 0 END)
+                               {vector_counts}
                         FROM chunks WHERE workspace IN ({placeholders}) GROUP BY workspace""",
                     (*batch, *batch),
                 ).fetchall()
@@ -77,9 +84,10 @@ class RAGWorkspaceMixin:
                 else:
                     stats["chunks"] = int(row[2])
                     stats["chunked_files"] = int(row[3])
-                    stats["vector_chunks"] = int(row[4] or 0)
-                    stats["empty_chunks"] = int(row[5] or 0)
-                    stats["fully_indexed"] = bool(stats["chunks"] > 0 and stats["empty_chunks"] == 0)
+                    if include_vector_coverage:
+                        stats["vector_chunks"] = int(row[4] or 0)
+                        stats["empty_chunks"] = int(row[5] or 0)
+                        stats["fully_indexed"] = bool(stats["chunks"] > 0 and stats["empty_chunks"] == 0)
             metadata = {str(row[0]): row[1] for row in metadata_rows}
             for workspace in batch:
                 stats = counts.setdefault(workspace, {})

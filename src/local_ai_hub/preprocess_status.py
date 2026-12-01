@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 import sqlite3
+import stat
 import time
 from typing import Any, Iterator
 
@@ -63,6 +64,18 @@ def _project_git_identity(root: str) -> tuple[str, bool]:
         return "", False
 
 
+def project_directory_available(root: str) -> bool | None:
+    path = Path(root)
+    if not path.is_absolute():
+        return None
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return None
+
+
 def root_batches(values: list[str], batch_size: int = 400) -> Iterator[list[str]]:
     """Yield successive slices of values up to batch_size."""
     for offset in range(0, len(values), batch_size):
@@ -80,7 +93,7 @@ def fetch_rag_workspace_stats(
             workspaces = list(dict.fromkeys(
                 str(row["workspace"]) for row in rows if row["workspace"]
             ))
-            raw_rag_stats = rag_stats_reader(workspaces)
+            raw_rag_stats = rag_stats_reader(workspaces, include_vector_coverage=False)
             if isinstance(raw_rag_stats, dict):
                 rag_workspace_stats = raw_rag_stats
         except Exception as exc:
@@ -771,6 +784,7 @@ def derive_preprocess_status(
 
             projects.append({
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
+                "root_available": project_directory_available(row["root"]),
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
                 "status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row, "last_error": last_err, "last_error_short": last_err_short,

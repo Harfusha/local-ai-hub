@@ -50,28 +50,37 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
     if not (root / ".git").exists():
         return None
     base = ["git", "-C", str(root)]
-    options = dict(capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs())
+    options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
     error = "Cannot verify repository checkout generation"
     try:
-        branch = subprocess.run(
-            [*base, "symbolic-ref", "--quiet", "--short", "HEAD"], **options,
-        )
-        if branch.returncode not in {0, 1}:
-            raise RepoPlanValidationError(error)
         identity = subprocess.run(
-            [*base, "rev-parse", "--show-toplevel", "--git-common-dir", "--verify", "HEAD"], **options,
+            [*base, "rev-parse", "--revs-only", "--show-toplevel", "--git-common-dir",
+             "HEAD", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
+            timeout=4.0, **options,
         )
+        fields = identity.stdout.splitlines()
+        # A committed checkout exposes its peeled commit and symbolic name in one observation.
+        if identity.returncode != 0 or len(fields) not in {2, 5} or not all(fields):
+            raise RepoPlanValidationError(error)
+        top, common = fields[:2]
+        if len(fields) == 2:
+            branch = subprocess.run(
+                [*base, "symbolic-ref", "--quiet", "--short", "HEAD"], timeout=2.0, **options,
+            )
+            short_branch = branch.stdout.strip()
+            if branch.returncode != 0 or not short_branch:
+                raise RepoPlanValidationError(error)
+            return top, common, "unborn", short_branch
     except (OSError, subprocess.SubprocessError) as exc:
         raise RepoPlanValidationError(error) from exc
-    fields = identity.stdout.splitlines()
-    # Git emits both paths before returning 128 for an unresolved revision.
-    if not all(fields) or (identity.returncode, len(fields)) not in {(0, 3), (128, 2)}:
+    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in fields[2:4]):
         raise RepoPlanValidationError(error)
-    if identity.returncode != 0 and branch.returncode != 0:
+    ref = fields[4]
+    if ref == "HEAD":
+        return top, common, fields[3], ""
+    if not ref.startswith("refs/heads/") or ref == "refs/heads/":
         raise RepoPlanValidationError(error)
-    top, common = fields[:2]
-    revision = fields[2] if identity.returncode == 0 else "unborn"
-    return top, common, revision, branch.stdout.strip()
+    return top, common, fields[3], ref.removeprefix("refs/heads/")
 
 
 def _invalid() -> RepoPlanValidationError:

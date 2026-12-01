@@ -17,6 +17,35 @@ def test_live_status_named_boundary_is_exact_path_only() -> None:
     assert select_get_handler("/api/status") is None
 
 
+@pytest.mark.parametrize("address, expected_status", [("127.0.0.1", 200), ("192.0.2.5", 403)])
+def test_project_inventory_is_local_and_works_with_diagnostics_disabled(monkeypatch, address, expected_status):
+    inventory = {"success": True, "projects": [{"root": "/repo/first"}, {"root": "/repo/second"}]}
+    calls = []
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"telemetry": {"mode": "off"}},
+        preprocessor=SimpleNamespace(status=lambda: calls.append("registry") or inventory),
+    ))
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_: None)
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.command = "GET"
+    handler.path = "/api/preprocess/projects"
+    handler.client_address = (address, 12345)
+    handler.headers = {}
+    handler.server = object()
+    handler._begin_trace = lambda *_: None
+    responses = []
+    handler._send = lambda status, body, **_kwargs: responses.append((status, body))
+
+    handler.do_GET()
+
+    assert responses[0][0] == expected_status
+    if expected_status == 200:
+        assert responses[0][1] == inventory
+        assert calls == ["registry"]
+    else:
+        assert calls == []
+
+
 def test_live_status_handler_preserves_query_defaults_and_200_snapshot(monkeypatch) -> None:
     snapshots = []
     result = {"success": True, "status": "degraded", "dependencies": {"db": "timeout"}}

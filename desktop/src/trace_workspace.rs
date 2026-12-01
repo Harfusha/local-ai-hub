@@ -332,8 +332,8 @@ fn content_panel(
     title: &str,
     value: Option<&Value>,
     empty: &str,
-    follow: bool,
-    rows: usize,
+    _follow: bool,
+    _rows: usize,
 ) {
     theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -359,13 +359,7 @@ fn content_panel(
             ui.small(format!("Showing the first {MAX_DISPLAY_CHARS} characters. Copy {title} includes the complete recorded field ({} bytes).", text.len()));
             ui.small(format!("{} bytes remain outside this preview.", text.len() - cutoff));
         }
-        let mut display = &text[..cutoff.unwrap_or(text.len())];
-        egui::ScrollArea::vertical().id_salt(("trace_content", title))
-            .max_height((rows as f32 * 20.0).max(80.0)).stick_to_bottom(follow)
-            .show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut display).code_editor()
-                    .desired_width(f32::INFINITY).desired_rows(rows.min(6)));
-            });
+        ui.add(egui::Label::new(egui::RichText::new(&text[..cutoff.unwrap_or(text.len())]).monospace()).wrap());
     });
 }
 
@@ -709,8 +703,19 @@ impl Desktop {
                 let follow = self.trace_workspace.follow_output;
                 match self.trace_workspace.tab {
                     Tab::Overview => {
-                        content_panel(ui, "Output", projection.output, output_empty, follow, 10);
-                        ui.add_space(10.0);
+                        let effective = session.get("effective_payload").filter(|value| !value.is_null());
+                        let input = session.get("request").filter(|value| !value.is_null())
+                            .or(effective).or(projection.input);
+                        if ui.available_width() >= 900.0 {
+                            ui.columns(2, |columns| {
+                                content_panel(&mut columns[0], "Input", input, "Input was not captured for this request.", false, 16);
+                                content_panel(&mut columns[1], "Output", projection.output, output_empty, follow, 16);
+                            });
+                        } else {
+                            content_panel(ui, "Input", input, "Input was not captured for this request.", false, 16);
+                            content_panel(ui, "Output", projection.output, output_empty, follow, 16);
+                        }
+                        ui.add_space(6.0);
                         if projection.thinking.is_some() {
                             content_panel(ui, "Thinking", projection.thinking, thinking_empty, follow, 7);
                         }

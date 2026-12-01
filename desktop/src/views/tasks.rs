@@ -33,7 +33,7 @@ fn task_event_stream(task_id: &str) -> String {
 fn task_run_events_request(root: &str, task_id: &str, after: i64) -> Value {
     request(
         "event_page",
-        json!({"root": root, "stream": task_event_stream(task_id), "after": after}),
+        json!({"root": root, "stream": task_event_stream(task_id), "after": after, "history": true}),
     )
 }
 
@@ -738,9 +738,7 @@ impl Desktop {
         let Some(kind) = TaskResultKind::from_label(&self.snapshot_view) else {
             return false;
         };
-        let Some(snapshot) = self.snapshot.clone() else {
-            return false;
-        };
+        let snapshot = self.snapshot.clone();
         let task = self.observed_selected_task();
         let mut destination = None;
         let mut inspection = None;
@@ -846,12 +844,7 @@ impl Desktop {
             return true;
         }
         if back_to_list {
-            let payload = request(
-                "task_page",
-                json!({"root": self.repo,
-                "offset": self.task_offset, "limit": self.task_limit,
-                "status": self.task_status, "query": self.task_query}),
-            );
+            let payload = self.task_inventory_request();
             let (key, mutating) = request_operation_key(&payload);
             if self.operation_conflicts_in_scope(&key, mutating, &self.repo) {
                 self.status = "The task list is still loading. The current section was kept; try again after it finishes.".into();
@@ -867,6 +860,26 @@ impl Desktop {
             return true;
         }
         ui.add_space(10.0);
+        let Some(snapshot) = snapshot else {
+            if self.current_read_is_pending() {
+                let loading = match kind {
+                    TaskResultKind::Contract => "Loading contract…",
+                    TaskResultKind::Events => "Loading run history…",
+                    TaskResultKind::Verification => "Loading verification…",
+                };
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(loading);
+                });
+            } else if self.response_error.is_none() {
+                theme::empty_state(
+                    ui,
+                    "No result loaded",
+                    "Open a section to load the selected task.",
+                );
+            }
+            return true;
+        };
         if snapshot["success"] != true {
             inspector::render_record(ui, "Task request", &snapshot);
             return true;
@@ -1338,14 +1351,20 @@ impl Desktop {
         egui::Id::unique(("task_contract_composer", self.scope_id, &self.entity))
     }
 
+    pub(crate) fn task_inventory_request(&self) -> Value {
+        let mut args = json!({"root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
+            "status":self.task_status, "query":self.task_query});
+        if self.current() == "Run history" {
+            args["history"] = Value::Bool(true);
+        }
+        request("task_page", args)
+    }
+
     pub(crate) fn task_inventory_loading(&self) -> bool {
-        let payload = request(
-            "task_page",
-            json!({"root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
-                "status":self.task_status, "query":self.task_query}),
-        );
+        let payload = self.task_inventory_request();
         let (key, mutating) = request_operation_key(&payload);
-        self.operation_conflicts_in_scope(&key, mutating, &self.repo)
+        self.inventory_prefetch_pending()
+            || self.operation_conflicts_in_scope(&key, mutating, &self.repo)
     }
 
     /// Returns the original record so the caller keeps its exact scoped
@@ -2279,6 +2298,16 @@ impl Desktop {
                 return;
             }
             self.task_primary_actions(ui);
+            if ui
+                .button("Endpoint analytics")
+                .on_hover_text("Review request and tool performance")
+                .clicked()
+            {
+                let (page, view) =
+                    view_destination("Endpoint analytics").expect("Endpoint analytics view exists");
+                self.open_destination(ctx, page, view);
+                return;
+            }
             // The editor needs its full-height parent on the next frame.
             if self.shell.expanded_actions && !expanded_on_entry {
                 return;
@@ -2582,7 +2611,7 @@ impl Desktop {
             }
         }
         if self.current() == "Run history" {
-            ui.label("Choose a task from the list. Run history stays repository-scoped.");
+            ui.label("Choose a task to see its recorded events, including runs from earlier revisions of this repository.");
             ui.small(if self.entity.is_empty() {
                 "No task selected."
             } else {
@@ -3075,6 +3104,55 @@ mod tests {
     }
 
     #[test]
+    fn verification_keeps_task_context_and_navigation_visible_while_loading() {
+        let mut app = workspace_app();
+        assert!(app.load_task_contract(&observed_task()));
+        app.snapshot = None;
+        app.snapshot_view = "Completion gate".into();
+        let (sender, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "test:task_gate".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Completion gate".into(),
+            mutating: false,
+            receiver,
+        });
+        app.operation_views.insert(1, app.view_id);
+        app.latest_view_read = Some((app.scope_id, app.view_id, 1));
+        let labels = workspace_labels(&mut app);
+        for required in [
+            "Finish the project workspace",
+            "Back to task list",
+            "Contract",
+            "Verification",
+            "Loading verification…",
+        ] {
+            assert!(labels.iter().any(|label| label == required), "{required}");
+        }
+        sender
+            .send(Completed {
+                request_id: 1,
+                scope_id: app.scope_id,
+                view_id: app.view_id,
+                label: "Completion gate".into(),
+                result: Err("Example verification failure".into()),
+                probe: false,
+                live: false,
+            })
+            .unwrap();
+        app.receive();
+        assert!(app.response_error.is_some());
+        let labels = workspace_labels(&mut app);
+        assert!(labels
+            .iter()
+            .any(|label| label == "Finish the project workspace"));
+        assert!(labels.iter().any(|label| label == "Verification"));
+        assert!(!labels.iter().any(|label| label == "Loading verification…"));
+    }
+
+    #[test]
     fn compact_task_workspace_keeps_results_visible_and_more_actions_reachable() {
         let mut app = workspace_app();
         let mut task = observed_task();
@@ -3375,6 +3453,74 @@ mod tests {
                 "Padding must select the exact second record, not another task with the same goal"
             );
         }
+    }
+
+    #[test]
+    fn task_analytics_link_opens_scoped_analytics_and_preserves_task_draft() {
+        use eframe::egui;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-task-analytics-test-installation".into();
+        app.repo = "/repo".into();
+        (app.page, app.view) = crate::view_destination("Tasks").unwrap();
+        app.goal = "Unfinished task".into();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.tasks(ui, &ctx),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("Endpoint analytics"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("task analytics action must be visible");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.current(), "Endpoint analytics");
+        assert_eq!(app.repo, "/repo");
+        assert!(app.navigate_to(
+            crate::view_destination("Tasks").unwrap().0,
+            crate::view_destination("Tasks").unwrap().1,
+            false
+        ));
+        assert_eq!(app.goal, "Unfinished task");
     }
 
     #[test]
@@ -3949,7 +4095,7 @@ mod tests {
     fn task_run_link_uses_the_backend_task_event_stream() {
         assert_eq!(
             task_run_events_request("/repo", "task_alpha", 12),
-            json!({"op":"event_page","args":{"root":"/repo","stream":"task:task_alpha","after":12}})
+            json!({"op":"event_page","args":{"root":"/repo","stream":"task:task_alpha","after":12,"history":true}})
         );
     }
 

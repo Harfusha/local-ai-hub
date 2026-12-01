@@ -407,7 +407,7 @@ class HttpIdentityMixin:
             "mutation_applied": False,
         })
 
-    def _request_task(self, task_id: str, root: str) -> Any | None:
+    def _request_task(self, task_id: str, root: str, *, history: bool = False) -> Any | None:
         store = services_module.APP.agent_tasks if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
         if store is None:
             return None
@@ -415,6 +415,15 @@ class HttpIdentityMixin:
             local_task = store.get(task_id)
         except RuntimeError:
             self._task_projection_unavailable()
+            return None
+        if history:
+            from .agent_task_models import _task_matches_scope
+
+            if local_task is not None and _task_matches_scope(
+                local_task, root, task_id, require_current_snapshot=False,
+            ):
+                return local_task
+            self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
             return None
         if local_task is not None:
             from .project_identity import repository_snapshot_id
@@ -507,7 +516,7 @@ class HttpIdentityMixin:
         payload.update(root=task_root, repository_id=task_repository_id, _scoped_task_only=True)
         return True
 
-    def _bind_task_event_query(self, query: dict[str, list[str]]) -> bool:
+    def _bind_task_event_query(self, query: dict[str, list[str]], *, history: bool = False) -> bool:
         if not self._bind_repository_root_query(query):
             return False
         stream_id = (query.get("stream_id") or [""])[0]
@@ -518,7 +527,7 @@ class HttpIdentityMixin:
         if any(value != task_id for value in query.get("task_id", [])):
             self._send(403, {"success": False, "error": "event stream task identity mismatch", "terminal": True, "retryable": False})
             return False
-        return self._validate_memory_task_identity(query["root"][0], [task_id])
+        return self._validate_memory_task_identity(query["root"][0], [task_id], history=history)
 
     def _bind_task_event_payload(self, payload: dict[str, Any]) -> bool:
         action = self._agent_action_or_error(payload, "export")
@@ -598,7 +607,7 @@ class HttpIdentityMixin:
     def _bind_workspace_memory_payload(self, path: str, payload: dict[str, Any]) -> bool:
         return self._bind_repository_root_payload(payload)
 
-    def _validate_memory_task_identity(self, root: str, task_ids: list[Any]) -> bool:
+    def _validate_memory_task_identity(self, root: str, task_ids: list[Any], *, history: bool = False) -> bool:
         if any(not isinstance(value, str) or not value or value != value.strip() or "\x00" in value for value in task_ids):
             self._send(400, {"success": False, "error": "invalid memory task identity", "terminal": True, "retryable": False})
             return False
@@ -606,7 +615,7 @@ class HttpIdentityMixin:
         if len(supplied) > 1:
             self._send(400, {"success": False, "error": "conflicting memory task identities", "terminal": True, "retryable": False})
             return False
-        return not supplied or self._request_task(next(iter(supplied)), root) is not None
+        return not supplied or self._request_task(next(iter(supplied)), root, history=history) is not None
 
     def _bound_memory_scope_id(self, scope: services_module.AgentScope | None, scope_id: Any, task_id: Any = None) -> str | None:
         value = task_id if scope is services_module.AgentScope.TASK and scope_id in (None, "") else scope_id

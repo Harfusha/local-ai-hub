@@ -62,16 +62,17 @@ class AppLayaRuntimeMixin:
         with self._laya_runtime_adapter_lock:
             adapter = self._laya_runtime_adapter
             if adapter is None:
-                from .laya_runtime import LayaRuntimeAdapter, discover_torch_devices
+                from .laya_runtime import managed_laya_adapter
 
-                devices = discover_torch_devices()
-                if runtime_cfg.get("allow_cpu", False) is not True:
-                    devices = tuple(device for device in devices if device.device_class != "cpu")
-                adapter = LayaRuntimeAdapter(
+                config = getattr(self, "config", {})
+                install_dir = Path(config.get("setup", {}).get("install_dir", Path(__file__).resolve().parents[2]))
+                adapter = managed_laya_adapter(
+                    install_dir,
                     checkpoint_path=checkpoint_path,
                     revision=revision,
                     expected_sha256=expected_sha256,
-                    device_candidates=devices,
+                    allow_cpu=runtime_cfg.get("allow_cpu", True) is True,
+                    cpu_only=config.get("hardware", {}).get("profile") == "cpu",
                     capacity_manager=self.scheduler,
                 )
                 self._laya_runtime_adapter = adapter
@@ -278,7 +279,7 @@ class AppLayaRuntimeMixin:
             raise RuntimeError("Laya checkpoint revision is not configured")
         if not isinstance(expected_sha256, dict) or not expected_sha256:
             raise RuntimeError("Laya checkpoint hashes are not configured")
-        if type(runtime_cfg.get("allow_cpu", False)) is not bool:
+        if type(runtime_cfg.get("allow_cpu", True)) is not bool:
             raise RuntimeError("laya.runtime.allow_cpu must be a boolean")
 
         from .laya_decisions import ContextSourceEvidence, DecisionCategory, DecisionMode, DecisionRequest

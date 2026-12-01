@@ -47,7 +47,7 @@ expected_sha256 = {}
 hf_sha256 = {"model.safetensors" = "3f503b3c02b1a60f4d52d732ce191f0d9d0cd8e466095e8cad11c9b510f4a8a7", "rl_agent_config.json" = "451e1ddde6c981d045036fb30b3c240eba1c61f61bf606f834c39af518674a48", "encoder/config.json" = "0a8e5819bc96ee8002ede16e9937be5a3305f4afa9012f8de3e9729009596eba", "tokenizer/tokenizer.json" = "dbba919c6e5e492bc22beb80abb64e6fcc7e8744dc696e8388b8c977767afa4b", "tokenizer/tokenizer_config.json" = "107236c56e3060e9a309f560e3956070de12d01c615904f0d625d71ab8e44571"}
 hf_repo_id = "Harfusha/local-ai-hub-laya-run-expanded"
 hf_revision = "e39264852ac9ba7c243ce33a0faa08eb647e54d4"
-allow_cpu = false
+allow_cpu = true
 
 [automation]
 enabled = false

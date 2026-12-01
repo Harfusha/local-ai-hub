@@ -76,6 +76,7 @@ fn home_action_card(
 ) -> bool {
     let frame = theme::card(ui).inner_margin(15).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
             ui.painter()
@@ -166,7 +167,8 @@ fn home_latency_chart(ui: &mut egui::Ui, samples: &[summary::LiveTelemetrySample
     let latest = values.last().copied().flatten();
     ui.horizontal_wrapped(|ui| {
         ui.label(theme::title("Response time", 13.0));
-        ui.small("p95 · recent observations");
+        ui.small("p95 latency")
+            .on_hover_text("95% of requests finished within this time.");
         if let Some(value) = latest {
             ui.label(theme::title(format!("{value:.0} ms"), 13.0));
         }
@@ -350,18 +352,22 @@ impl Desktop {
         let drafts = self.draft_inventory();
         let primary = home_primary_action(entry, !self.repo.is_empty(), !drafts.is_empty());
         let title = if self.repo.is_empty() {
-            "Your workspace".to_owned()
+            "Workspace overview".to_owned()
         } else {
             shell::repository_name(&self.repo).to_owned()
         };
-        let subtitle = if !drafts.is_empty() {
-            "Pick up your unfinished work. Your changes are still here."
-        } else if self.repo.is_empty() {
-            "Choose a project to start planning, running agents and building context."
-        } else if reported_online == Some(false) {
-            "Start the Hub to bring this project's activity and tools online."
-        } else {
-            "Plan tasks, follow runs and keep project knowledge together."
+        let subtitle = match primary {
+            HomePrimaryAction::Resume => "Continue where you left off. Your draft is still open.",
+            HomePrimaryAction::StartHub => {
+                "Start the local Hub to load project data and run operations."
+            }
+            HomePrimaryAction::ChooseProject => {
+                "Open a Git repository to see its tasks, plans and knowledge."
+            }
+            HomePrimaryAction::CheckConnection => {
+                "Check the connection to load current project data."
+            }
+            HomePrimaryAction::OpenTasks => "Open project tasks or choose a workspace below.",
         };
         let can_act = if primary == HomePrimaryAction::Resume {
             self.can_navigate()
@@ -468,35 +474,35 @@ impl Desktop {
         ctx: &egui::Context,
     ) -> Option<&'static str> {
         let mut target = None;
-        ui.label(theme::title("Project tools", 19.0));
+        ui.label(theme::title("Workspaces", 19.0));
         ui.add_space(7.0);
         let columns = if ui.available_width() >= 470.0 { 2 } else { 1 };
         ui.columns(columns, |uis| {
             for (index, (title, detail, action, destination, icon)) in [
                 (
-                    "Plans & tasks",
-                    "Organize tasks and next steps.",
+                    "Plan board",
+                    "See next steps and blockers.",
                     "View plan board",
                     "Plan board",
                     2,
                 ),
                 (
                     "Project knowledge",
-                    "Review decisions and shared context.",
+                    "Find notes and decisions.",
                     "Open knowledge",
                     "Knowledge",
                     3,
                 ),
                 (
                     "Recent activity",
-                    "Follow runs and review their results.",
+                    "Review recent runs.",
                     "Open activity",
                     "Activity",
                     0,
                 ),
                 (
-                    "Models & search",
-                    "Choose models and tune retrieval.",
+                    "Models",
+                    "Find models and routes.",
                     "Explore models",
                     "Models & search",
                     4,
@@ -517,7 +523,7 @@ impl Desktop {
             if theme::quiet_button(ui, "Browse projects").clicked() {
                 target = Some("Projects");
             }
-            ui.menu_button("More overview destinations", |ui| {
+            ui.menu_button("More tools", |ui| {
                 for &(label, destination) in OVERVIEW_DRILLDOWNS {
                     if ui.button(label).clicked() {
                         target = Some(destination);
@@ -577,6 +583,7 @@ impl Desktop {
                 ("Queued jobs", metric(snapshot, "/scheduler/pending_jobs_total"), "Queued work", "Scheduler queue"),
                 ("Running jobs", metric(snapshot, "/scheduler/inflight_jobs_total"), "Running work", "Scheduler running"),
             ];
+            let missing_count = values.iter().any(|(_, value, _, _)| value == "—");
             ui.add_space(6.0);
             let count = if ui.available_width() >= 300.0 { 3 } else { 1 };
             ui.columns(count, |columns| {
@@ -588,10 +595,11 @@ impl Desktop {
             ui.add_space(9.0);
             home_latency_chart(ui, &self.live_telemetry_samples, self.auto_probe);
             ui.add_space(6.0);
-            ui.small("Last reported · Active requests: up to 24 · — unavailable")
-                .on_hover_text("Active requests is the reported sample, capped at 24. Queue and running-job counters are reported totals. Unavailable measurements are not counted as zero.");
+            if missing_count {
+                ui.small("— means the Hub did not report a count.");
+            }
             if snapshot.is_some() && reported_online != Some(true) {
-                ui.colored_label(ui.visuals().warn_fg_color, "These are cached observations. Refresh after the Hub reconnects to see current activity.");
+                ui.colored_label(ui.visuals().warn_fg_color, "Last reported · Showing cached observations. Refresh after the Hub reconnects.");
             }
             if snapshot.is_some_and(|value| value["snapshot_stale"] == true || value["snapshot_warming"] == true) {
                 ui.colored_label(ui.visuals().warn_fg_color, "These observations are stale or warming. Refresh before acting on them.");
@@ -928,6 +936,8 @@ mod tests {
             "Explore models",
             "Response time",
             "17 ms",
+            "Browse projects",
+            "More tools",
         ] {
             let bounds = update
                 .nodes
@@ -940,6 +950,22 @@ mod tests {
             assert!(
                 bounds.x0 >= 0.0 && bounds.x1 <= 1200.0 && bounds.y1 <= 760.0,
                 "Project tools and live health should be visible together: {label} at {bounds:?}"
+            );
+        }
+        for label in ["Browse projects", "More tools"] {
+            assert!(
+                output.shapes.iter().any(|clipped| {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        text.galley.text() == label
+                            && clipped.clip_rect.contains_rect(egui::Rect::from_min_size(
+                                text.pos,
+                                text.galley.size(),
+                            ))
+                    } else {
+                        false
+                    }
+                }),
+                "{label} must be painted inside the first overview viewport"
             );
         }
         assert!(app.operations.is_empty());

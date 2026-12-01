@@ -73,6 +73,10 @@ def download_trained_model(
     return snapshot
 
 
+def laya_downloads_allowed(models_cfg: Mapping[str, object]) -> bool:
+    return models_cfg.get("allow_laya_downloads", models_cfg.get("allow_hf_downloads")) is True
+
+
 def resolve_laya_checkpoint(
     runtime_cfg: Mapping[str, object], models_cfg: Mapping[str, object]
 ) -> tuple[str, str, dict[str, str]]:
@@ -96,6 +100,6 @@ def resolve_laya_checkpoint(
         repo_id,
         hf_revision,
         hf_sha256,
-        allow_download=models_cfg.get("allow_hf_downloads") is True,
+        allow_download=laya_downloads_allowed(models_cfg),
     )
     return str(checkpoint), hf_revision, hf_sha256

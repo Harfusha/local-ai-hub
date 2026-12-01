@@ -24,6 +24,8 @@ Capabilities depend on enabled features, the hardware profile, installed models 
 
 ## Install
 
+On Windows x64, use the signed `LocalAIHub-Setup.exe` from a verified stable release to configure the Hub, desktop, models, and coding agents graphically. See [Windows setup](docs/INSTALLATION.md#windows-setup-executable).
+
 Use Windows, macOS or Linux with Git and Python 3.11 or newer. The bootstrap can attempt Python installation through the platform package manager. A GPU is optional for the core service. Native desktop builds additionally require Rust and platform graphics libraries.
 
 Start from a **clean checkout of the release or commit you have verified**:

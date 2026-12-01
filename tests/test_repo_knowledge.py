@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.agent_tasks import GoalContract
-from local_ai_hub.repo_knowledge import RepoKnowledgeStore, build_finding_review, build_knowledge_context, detect_declared_claim_conflicts, query_declared_knowledge
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore, _git_checkout_generation, build_finding_review, build_knowledge_context, detect_declared_claim_conflicts, query_declared_knowledge
 from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
 
 PROJECT = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
@@ -41,6 +41,31 @@ def _rule(root: Path, *, kind: str = "business_rule", layer: str = "intended", v
 def _save(store, record, expected="", key="create"):
     return store.save(record, expected_revision=expected, owner="operator",
                       idempotency_key=key, authorize_write=lambda: True)
+
+
+def test_committed_knowledge_checkout_observes_identity_in_one_process(tmp_path, monkeypatch):
+    _git(tmp_path, "init", "-b", "main")
+    _git(tmp_path, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Initial")
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    real_run = subprocess.run
+    calls = []
+
+    def observe_run(*args, **kwargs):
+        calls.append(args[0])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe_run)
+    _, common, revision, branch = _git_checkout_generation(tmp_path)
+    assert (tmp_path / common).resolve() == (tmp_path / ".git").resolve()
+    assert (revision, branch) == (head, "main")
+    assert len(calls) == 1
+
+    _git(tmp_path, "checkout", "--detach")
+    calls.clear()
+    _, _, revision, branch = _git_checkout_generation(tmp_path)
+    assert (revision, branch) == (head, "")
+    assert len(calls) == 1
 
 
 def test_clone_read_and_freshness_without_original_database(tmp_path):

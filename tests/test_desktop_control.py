@@ -106,7 +106,7 @@ def test_projects_inventory_keeps_global_scope_and_observed_details(selected_roo
     with patch.object(desktop, "HubClient") as factory:
         client = factory.return_value
         client._online.return_value = True
-        client.get.return_value = {"success": True, "preprocessing": inventory}
+        client.get.return_value = inventory
 
         result = desktop.HubControl().read("Projects", selected_root, period=period)
 
@@ -114,39 +114,20 @@ def test_projects_inventory_keeps_global_scope_and_observed_details(selected_roo
         assert [project["root"] for project in result["projects"]] == ["/repo/first", "/repo/second"]
         assert "files" not in result["projects"][1]
         client.get.assert_called_once_with(
-            f"/api/live/status?scope={period}", timeout=15.0, requires_heavy_work=False,
+            "/api/preprocess/projects", timeout=15.0, requires_heavy_work=False,
         )
         client.post.assert_not_called()
         factory.assert_called_once_with(config_path=desktop.HubControl().config, auto_start=False)
         client.close.assert_called_once()
 
 
-def test_projects_inventory_preserves_healthy_data_when_an_unrelated_status_probe_fails():
-    inventory = {"success": True, "enabled": True, "paused": False, "projects": []}
-    with patch.object(desktop, "HubClient") as factory:
-        client = factory.return_value
-        client._online.return_value = True
-        client.get.return_value = {"success": False, "preprocessing": inventory,
-            "dependency_status": {"runtime.online": {"degraded": True},
-                                  "preprocessing.status": {"degraded": False}}}
-
-        assert desktop.HubControl().read("Projects") is inventory
-        client.close.assert_called_once()
-
-
 @pytest.mark.parametrize("response", [
     {"success": True},
     {"success": False, "error": "denied"},
-    {"success": True, "preprocessing": []},
-    {"success": True, "preprocessing": {"projects": []}},
-    {"success": True, "preprocessing": {"success": False, "projects": []}},
-    {"success": True, "preprocessing": {"success": True}},
-    {"success": True, "preprocessing": {"success": True, "projects": {}}},
-    {"success": True, "outcome_unknown": True,
-     "preprocessing": {"success": True, "projects": []}},
-    {"success": True, "preprocessing": {"success": True, "outcome_unknown": True, "projects": []}},
-    {"success": True, "preprocessing": {"success": True, "projects": []},
-     "dependency_status": {"preprocessing.status": {"degraded": True}}},
+    {"success": False, "projects": []},
+    {"projects": []},
+    {"success": True, "projects": {}},
+    {"success": True, "outcome_unknown": True, "projects": []},
 ])
 def test_projects_inventory_unavailable_is_not_presented_as_an_empty_list(response):
     with patch.object(desktop, "HubClient") as factory:
@@ -619,6 +600,22 @@ def test_operator_catalog_is_available_without_hub():
     assert any(row["name"] == "Compact memory records" for row in result["operations"])
     assert not any(row["name"].startswith("Legacy ") for row in result["operations"])
     control._client.assert_not_called()
+
+
+@pytest.mark.parametrize("report,expected", [
+    ({"complete": True, "state": "local_changes"}, True),
+    ({"complete": False, "state": "local_changes"}, False),
+    ({"complete": True, "state": "conflict"}, False),
+])
+def test_knowledge_sync_status_distinguishes_local_changes_from_errors(tmp_path, report, expected):
+    control = MagicMock()
+    control._cli.return_value = {"success": False, "exit_code": 1, "report": report, "stderr": ""}
+    result = desktop.dispatch(control, {"op": "operator_run", "args": {
+        "name": "Knowledge sync status", "root": str(tmp_path), "fields": {},
+    }})
+    assert result["success"] is expected
+    assert result["report"] == report
+    assert result["exit_code"] == 1
 
 
 def test_retired_operator_names_are_rejected(tmp_path):

@@ -245,40 +245,33 @@ def compute_file_sha256(file_path: Path) -> str:
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
     """Return the checkout identity, using ``unborn`` before its first commit."""
     try:
-        git_dir = repo_root / ".git"
-        if not git_dir.exists():
+        if not (repo_root / ".git").exists():
             return None, None
 
         git = ["git", "-C", str(repo_root)]
-        options = dict(capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True))
-        combined = subprocess.run(
-            [*git, "rev-parse", "--revs-only", "HEAD^{commit}", "--abbrev-ref", "HEAD"], **options,
+        options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
+        observed = subprocess.run(
+            [*git, "rev-parse", "--revs-only", "HEAD^{commit}", "--abbrev-ref", "HEAD"],
+            timeout=4.0, **options,
         )
-        fields = combined.stdout.splitlines()
-        head = None
-        if combined.returncode == 0 and fields and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fields[0]):
-            head = fields[0]
-            if len(fields) == 2:
-                return fields[1].strip(), head
+        fields = observed.stdout.splitlines()
+        if observed.returncode == 0 and len(fields) == 2:
+            head, branch = fields
+            if branch and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+                return branch, head
+        if observed.returncode != 0 or fields:
+            return None, None
 
-        # With --revs-only, an unresolved first revision gives a successful empty result.
-        if head is None and (combined.returncode != 0 or fields):
-            proc_h = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], **options)
-            head = proc_h.stdout.strip() if proc_h.returncode == 0 else None
-
-        if head is None:
-            # A valid symbolic HEAD with no branch ref is an ordinary new
-            # checkout. Do not confuse a broken existing ref with that state.
-            symbolic = subprocess.run([*git, "symbolic-ref", "--quiet", "HEAD"], **options)
-            ref = symbolic.stdout.strip()
-            if symbolic.returncode == 0 and ref.startswith("refs/heads/"):
-                existing = subprocess.run([*git, "show-ref", "--verify", "--quiet", ref], **options)
-                if existing.returncode == 1:
-                    return ref.removeprefix("refs/heads/"), "unborn"
-
-        proc_b = subprocess.run([*git, "rev-parse", "--abbrev-ref", "HEAD"], **options)
-        branch = proc_b.stdout.strip() if proc_b.returncode == 0 else None
-        return branch, head
+        # An absent commit is only unborn when HEAD names a branch that does not exist.
+        symbolic = subprocess.run([*git, "symbolic-ref", "--quiet", "HEAD"], timeout=2.0, **options)
+        ref = symbolic.stdout.strip()
+        if symbolic.returncode == 0 and ref.startswith("refs/heads/"):
+            existing = subprocess.run(
+                [*git, "show-ref", "--verify", "--quiet", ref], timeout=2.0, **options,
+            )
+            if existing.returncode == 1:
+                return ref.removeprefix("refs/heads/"), "unborn"
+        return None, None
     except Exception as exc:
         logger.debug("Failed to read git context: %s", exc)
         return None, None

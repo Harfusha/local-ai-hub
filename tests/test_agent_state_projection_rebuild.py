@@ -41,6 +41,47 @@ def _verified_contract(**fields) -> GoalContract:
     }})
 
 
+def test_task_projection_uses_one_source_snapshot_for_the_whole_page(tmp_path, monkeypatch):
+    from local_ai_hub import repo_agent_state
+
+    root = tmp_path / "repo"
+    ensure_agent_os_layout(root)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    for index in range(3):
+        task_id = f"task-projection-page-{index}"
+        record = build_project_task_record(store, {
+            "task_id": task_id,
+            "status": "planned",
+            "contract": _verified_contract(goal="Load tasks", acceptance_criteria=("Check the task page",)).to_dict(),
+            "checkpoint": {"phase": "", "next_action": "", "blockers": [], "affected_paths": []},
+        })
+        (root / f".local-ai-hub/agent-os/tasks/{task_id}.json").write_text(
+            json.dumps(record), encoding="utf-8",
+        )
+    snapshots = []
+
+    def observe_snapshot(path):
+        snapshots.append(path)
+        return "a" * 64
+
+    monkeypatch.setattr(repo_agent_state, "repository_snapshot_id", observe_snapshot)
+    state = tmp_path / "state"
+    result = rebuild_agent_state_projection(root, state)
+    assert result["success"], result
+    assert result["rebuilt"]["tasks"] == 3
+    assert snapshots == [root.resolve()]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute(
+            "SELECT DISTINCT json_extract(checkpoint, '$.state_data._agent_task_scope.snapshot_id') "
+            "FROM agent_tasks_projection"
+        ).fetchall() == [("a" * 64,)]
+
+
 def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
@@ -427,6 +468,55 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
         ]
         assert con.execute("SELECT record_id FROM agent_memory_records ORDER BY record_id").fetchall() == [("mem-shop-b",)]
         assert con.execute("SELECT incident_id FROM agent_incidents ORDER BY incident_id").fetchall() == [("inc-shop-b",)]
+
+
+def test_projection_keeps_a_same_project_runtime_task_without_blocking_the_page(tmp_path: Path):
+    root = tmp_path / "master"
+    ensure_agent_os_layout(root)
+    project_id = str(uuid.uuid4())
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    for task_id in ("retained-runtime", "new-git-task"):
+        row = build_project_task_record(store, {
+            "task_id": task_id, "status": "planned",
+            "contract": _verified_contract(goal="Repository task", acceptance_criteria=("Load task",)).to_dict(),
+            "checkpoint": {"phase": "", "next_action": "", "blockers": [], "affected_paths": []},
+        })
+        (root / f".local-ai-hub/agent-os/tasks/{task_id}.json").write_text(json.dumps(row), encoding="utf-8")
+
+    state = tmp_path / "state"
+    state.mkdir()
+    db = state / "agent_state.sqlite"
+    TaskStore(AgentStateStore(db))
+    scope = {
+        "version": 4, "project_id": project_id, "repo_root": str((tmp_path / "other-checkout").resolve()),
+        "worktree_id": "existing-worktree", "snapshot_id": "f" * 64,
+    }
+    checkpoint = json.dumps({"state_data": {"_agent_task_scope": scope}, "next_action": "keep local draft"})
+    contract = json.dumps({"goal": "Keep the local task"})
+    context = json.dumps({"session_id": "keep-local-session"})
+    with closing(sqlite3.connect(db)) as con:
+        con.execute(
+            """INSERT INTO agent_tasks_projection
+            (task_id, status, owner, lease_id, contract, context, checkpoint, receipts,
+             heartbeat_expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("retained-runtime", "active", "codex", "local-lease", contract, context, checkpoint, "[]", 0, 10, 10),
+        )
+        con.commit()
+
+    result = ensure_agent_state_projection_current(root, state)
+    assert result["success"], result
+    assert result["rebuilt"]["tasks"] == 1
+    assert result["retained_runtime_tasks"] == 1
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute(
+            "SELECT status, lease_id, contract, context, checkpoint FROM agent_tasks_projection WHERE task_id='retained-runtime'"
+        ).fetchone() == ("active", "local-lease", contract, context, checkpoint)
+        assert con.execute(
+            "SELECT record_id FROM agent_project_projection_records WHERE record_kind='task'"
+        ).fetchall() == [("new-git-task",)]
 
 
 def test_projection_rebuild_fails_closed_on_unmarked_memory_and_incident_collisions(tmp_path: Path):

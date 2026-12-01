@@ -58,6 +58,26 @@ def test_desktop_update_requires_fresh_candidate_and_pins_desktop_launcher(tmp_p
     _candidate(control, desktop_updates, path, ["--desktop"], monkeypatch)
 
 
+def test_desktop_update_checks_git_checkout_without_installing_over_it(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    control, _ = desktop_controller(tmp_path, monkeypatch)
+    calls = []
+
+    def check(root):
+        calls.append(root)
+        return {"status": "checkout", "upstream": "origin/master", "ahead": 2, "behind": 4}
+
+    monkeypatch.setattr(desktop_updates, "_check_checkout", check, raising=False)
+    assert control.status()["git_checkout"] is True
+    control._thread.join(timeout=2)
+    result = control.status()
+    assert result["eligible"] is False
+    assert (result["check"]["ahead"], result["check"]["behind"]) == (2, 4)
+    assert calls == [tmp_path]
+    with pytest.raises(ValueError, match="managed"):
+        control.install(VERSION, REVISION)
+
+
 def test_release_update_requires_fresh_candidate_and_pins_managed_launcher(tmp_path, monkeypatch):
     control, path = release_controller(tmp_path, monkeypatch)
     _candidate(control, release_updates, path, [], monkeypatch)

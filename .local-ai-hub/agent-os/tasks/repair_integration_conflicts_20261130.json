@@ -1,0 +1,42 @@
+{
+  "evidence": [],
+  "id": "repair_integration_conflicts_20261130",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "defaults.toml",
+        "pyproject.toml",
+        "src/local_ai_hub/defaults.toml"
+      ],
+      "blockers": [
+        "Four tracked Hub plans contain conflict markers and cannot be loaded by plan interface.",
+        "Migration branches reuse the same version numbers for different transformations.",
+        "Original history contains Git blobs larger than GitHub limit."
+      ],
+      "next_action": "Finish subagents' assigned conflict resolution, review all changes and syntax, reconcile malformed plan via supported interface; integrate remaining branches, preserve snapshots and prepare publishable history.",
+      "phase": "parallel conflict repair"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "All conflicts resolved with source changes preserved.",
+        "All branches and open PR heads integrated.",
+        "Original history remains recoverable and publishable history avoids GitHub oversized blobs.",
+        "Master committed and pushed."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Repair previously committed merge conflict markers, integrate all branches and PRs, preserve original history and publish master.",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "planned",
+    "task_id": "repair_integration_conflicts_20261130"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

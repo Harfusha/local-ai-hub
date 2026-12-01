@@ -125,6 +125,10 @@ impl Desktop {
         }
         if root == self.repo {
             self.shell.project_open = false;
+            if root.is_empty() {
+                let (page, view) = view_destination("Projects").unwrap();
+                self.open_destination(ctx, page, view);
+            }
             return;
         }
         self.request_workspace_transition(
@@ -161,9 +165,7 @@ impl Desktop {
         if !self.navigate(page, view) {
             return;
         }
-        if self.snapshot.is_none() && (!needs_repository(self.current()) || !self.repo.is_empty()) {
-            self.refresh(ctx);
-        }
+        self.read_after_navigation(ctx);
     }
 
     fn navigation_is_compact(&self, ctx: &egui::Context) -> bool {
@@ -188,10 +190,10 @@ impl Desktop {
                         self.shell.collapsed = !compact;
                         self.shell.expanded_navigation = compact;
                     }
-                    let (mark, _) =
-                        ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                    theme::icon(ui.painter(), mark, 4, theme::accent(ui));
                     if ctx.input(|i| i.content_rect().width() >= 920.0) {
+                        let (mark, _) =
+                            ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                        theme::icon(ui.painter(), mark, 4, theme::accent(ui));
                         ui.label(theme::title("Local AI Hub", 15.0));
                     }
                     ui.separator();
@@ -200,7 +202,7 @@ impl Desktop {
                             .add_sized(
                                 [190.0, 30.0],
                                 egui::Button::new(if self.repo.is_empty() {
-                                    "Choose a project"
+                                    "All projects"
                                 } else {
                                     repository_name(&self.repo)
                                 })
@@ -213,7 +215,12 @@ impl Desktop {
                             })
                             .clicked()
                         {
-                            self.choose_repository();
+                            if self.repo.is_empty() {
+                                let (page, view) = view_destination("Projects").unwrap();
+                                self.open_destination(ctx, page, view);
+                            } else {
+                                self.choose_repository();
+                            }
                         }
                     });
                     for (label, glyph, direction, shortcut) in [
@@ -296,9 +303,9 @@ impl Desktop {
                         );
                         if ui
                             .button(if cfg!(target_os = "macos") {
-                                "Search  Cmd+K"
+                                "Find a view  Cmd+K"
                             } else {
-                                "Search  Ctrl+K"
+                                "Find a view  Ctrl+K"
                             })
                             .clicked()
                             && self.can_navigate()
@@ -306,6 +313,7 @@ impl Desktop {
                             self.shell.command_open = true;
                             self.shell.command_query.clear();
                             self.shell.command_focus = true;
+                            self.shell.command_index = 0;
                         }
                     });
                 });
@@ -325,14 +333,7 @@ impl Desktop {
             )
             .show(ui, |ui| {
                 ui.add_enabled_ui(self.can_navigate(), |ui| {
-                    if !compact {
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.0);
-                            theme::section(ui, "WORKSPACE");
-                        });
-                        ui.add_space(10.0);
-                    }
+                    ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .id_salt("primary_navigation")
                         .auto_shrink([false, false])
@@ -347,28 +348,6 @@ impl Desktop {
                                     self.open_destination(ctx, page, default_view(page));
                                 }
                             }
-                            if !compact {
-                                ui.add_space(24.0);
-                                ui.separator();
-                                ui.add_space(12.0);
-                                if theme::quiet_button(ui, "Find a view…").clicked() {
-                                    self.shell.command_open = true;
-                                    self.shell.command_query.clear();
-                                    self.shell.command_focus = true;
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.add_space(12.0);
-                                    ui.label(
-                                        egui::RichText::new(if cfg!(target_os = "macos") {
-                                            "Cmd+K to jump anywhere"
-                                        } else {
-                                            "Ctrl+K to jump anywhere"
-                                        })
-                                        .size(11.0)
-                                        .color(theme::muted(ui)),
-                                    );
-                                });
-                            }
                         });
                 });
             });
@@ -380,8 +359,9 @@ impl Desktop {
             short || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
         let quick: &[&str] = match self.page {
             0 => &["Overview", "Activity", "Agent event stream"],
-            1 => &["Projects", "Project config"],
-            2 => &["Tasks", "Plan board", "Requests", "Run history"],
+            1 => &["Projects", "Search workspaces", "Project config"],
+            2 if short => &["Tasks", "Run history", "Plan board"],
+            2 => &["Tasks", "Run history", "Plan board", "Requests"],
             3 => &["Knowledge", "Memory"],
             4 => &["Models & search", "Model inventory", "Hardware"],
             5 => &["Runtime health", "Service health", "Recent errors"],
@@ -391,12 +371,9 @@ impl Desktop {
         fn quick_label(view: &str) -> &str {
             match view {
                 "Models & search" => "Overview",
-                "Model inventory" => "Library",
                 "Knowledge" => "Knowledge",
                 "Memory" => "Memory",
-                "Requests" => "Requests",
                 "Client integrations" => "Integrations",
-                "Project config" => "Configuration",
                 _ => view_label(view),
             }
         }
@@ -409,24 +386,6 @@ impl Desktop {
                             let (page, view) =
                                 view_destination(target).expect("Known navigation view");
                             self.open_destination(ctx, page, view);
-                        }
-                    }
-                    if inline_tools {
-                        ui.add_space(16.0);
-                        if theme::quiet_button(ui, "Refresh")
-                            .on_hover_text("Refresh this view · F5")
-                            .clicked()
-                            && self.can_edit_context()
-                        {
-                            self.refresh(ctx);
-                        }
-                        if self.workspace_mode_in_heading() {
-                            self.shell_workspace_mode(ui, ctx);
-                        }
-                        if self.is_task_result() {
-                            ui.checkbox(&mut self.raw_view, "Technical data");
-                        } else {
-                            ui.menu_button("View options", |ui| self.shell_view_options(ui));
                         }
                     }
                     if PAGES[self.page].1.len() > quick.len() {
@@ -477,7 +436,30 @@ impl Desktop {
                                         }
                                     });
                             },
-                        );
+                        )
+                        .response
+                        .on_hover_text(format!("All {} views", PAGES[self.page].0));
+                    }
+                    if inline_tools {
+                        ui.separator();
+                        if self.workspace_mode_in_heading() {
+                            self.shell_workspace_mode(ui, ctx);
+                        }
+                        if ui
+                            .add_enabled(
+                                self.can_edit_context(),
+                                egui::Button::new("Refresh").frame(false),
+                            )
+                            .on_hover_text("Reload data for this view · F5")
+                            .clicked()
+                        {
+                            self.refresh(ctx);
+                        }
+                        if self.is_task_result() {
+                            ui.checkbox(&mut self.raw_view, "Technical data");
+                        } else {
+                            ui.menu_button("View options", |ui| self.shell_view_options(ui));
+                        }
                     }
                 });
             });
@@ -501,11 +483,7 @@ impl Desktop {
                 |ui| {
                     ui.set_width(title_width);
                     ui.add(
-                        egui::Label::new(theme::title(
-                            view_label(self.current()),
-                            if short { 23.0 } else { 28.0 },
-                        ))
-                        .truncate(),
+                        egui::Label::new(theme::title(view_label(self.current()), 28.0)).truncate(),
                     )
                     .on_hover_text(view_label(self.current()));
                 },
@@ -530,14 +508,12 @@ impl Desktop {
                 }
             });
         });
-        if !short {
-            ui.label(
-                egui::RichText::new(view_description(self.current()))
-                    .size(12.5)
-                    .color(theme::muted(ui)),
-            );
-        }
-        ui.add_space(if short { 8.0 } else { 16.0 });
+        ui.label(
+            egui::RichText::new(view_description(self.current()))
+                .size(12.5)
+                .color(theme::muted(ui)),
+        );
+        ui.add_space(16.0);
     }
 
     pub(super) fn workspace_mode_in_heading(&self) -> bool {
@@ -607,11 +583,11 @@ impl Desktop {
                 .anchor(egui::Align2::CENTER_TOP, [0.0, 88.0])
                 .default_width(520.0)
                 .show(ctx, |ui| {
-                    let label = ui.label("Search views");
+                    let label = ui.label("Where do you want to go?");
                     let input = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.shell.command_query)
-                                .hint_text("Search tasks, models, settings…")
+                                .hint_text("Search by view name or action…")
                                 .desired_width(f32::INFINITY),
                         )
                         .labelled_by(label.id);
@@ -634,7 +610,7 @@ impl Desktop {
                     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                         selected = matches.get(self.shell.command_index).copied();
                     }
-                    ui.small("Arrow keys to choose · Enter to open · Escape to close");
+                    ui.small("↑ ↓ Select · Enter Open · Esc Close");
                     egui::ScrollArea::vertical()
                         .max_height(350.0)
                         .show(ui, |ui| {
@@ -644,12 +620,14 @@ impl Desktop {
                                     PAGES[page].0,
                                     view_label(PAGES[page].1[view])
                                 );
-                                let row = ui.add_sized(
-                                    [ui.available_width(), 32.0],
-                                    egui::Button::new(label)
-                                        .selected(index == self.shell.command_index)
-                                        .frame(false),
-                                );
+                                let row = ui
+                                    .add_sized(
+                                        [ui.available_width(), 32.0],
+                                        egui::Button::new(label)
+                                            .selected(index == self.shell.command_index)
+                                            .frame(false),
+                                    )
+                                    .on_hover_text(view_description(PAGES[page].1[view]));
                                 if row.clicked() {
                                     selected = Some((page, view));
                                 }
@@ -663,9 +641,13 @@ impl Desktop {
                                 }
                             }
                             if matches.is_empty() {
-                                ui.label("No matching views. Try a different name.");
+                                ui.label("No matching views. Try a shorter search.");
                             }
                         });
+                    if let Some(&(page, view)) = matches.get(self.shell.command_index) {
+                        ui.separator();
+                        ui.small(view_description(PAGES[page].1[view]));
+                    }
                 });
             if let Some((page, view)) = selected {
                 self.open_destination(ctx, page, view);
@@ -693,12 +675,12 @@ impl Desktop {
                 .default_width(width)
                 .max_width(width)
                 .show(ctx, |ui| {
-                    ui.label("Open a local folder or continue with a recent project.");
+                    ui.label("Open a local Git repository or pick a recent project.");
                     let label = ui.label("Repository path");
                     ui.horizontal(|ui| {
                         let input_width = (ui.available_width() - 106.0).max(120.0);
                         let mut edit = egui::TextEdit::singleline(&mut self.shell.project_draft)
-                            .hint_text("Paste a repository folder path")
+                            .hint_text("Paste a folder path")
                             .desired_width(input_width)
                             .show(ui);
                         let response = edit.response.response.labelled_by(label.id);
@@ -735,7 +717,7 @@ impl Desktop {
                         {
                             selected = Some(self.shell.project_draft.trim().to_owned());
                         }
-                        if theme::quiet_button(ui, "Show all projects").clicked() {
+                        if theme::quiet_button(ui, "Browse projects").clicked() {
                             selected = Some(String::new());
                         }
                     });
@@ -810,6 +792,7 @@ mod tests {
         for (page, (_, views)) in PAGES.iter().enumerate() {
             for (view, name) in views.iter().enumerate() {
                 assert!(search_views(name).contains(&(page, view)), "{name}");
+                assert!(!view_description(name).is_empty(), "{name}");
             }
         }
         assert_eq!(
@@ -818,6 +801,64 @@ mod tests {
         );
         assert!(search_views("nonexistent_view").is_empty());
     }
+
+    #[test]
+    fn search_finds_views_by_intent_and_prefers_an_exact_title() {
+        assert!(search_views("restore archive")
+            .contains(&view_destination("Project and diagnostics archives").unwrap()));
+        assert!(search_views("accelerator memory").contains(&view_destination("GPU").unwrap()));
+        assert_eq!(
+            search_views("projects").first(),
+            view_destination("Projects").as_ref()
+        );
+    }
+
+    #[test]
+    fn browsing_projects_from_unscoped_home_opens_the_project_library() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.repo.clear();
+        app.choose_repository();
+        app.select_repository(&ctx, String::new());
+        assert_eq!(app.current(), "Projects");
+        assert!(!app.shell.project_open);
+    }
+
+    #[test]
+    fn command_search_opens_a_project_view_with_enter() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.repo.clear();
+        app.shell.command_open = true;
+        app.shell.command_focus = true;
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_| app.shell_dialogs(&ctx),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let _ = frame(&mut app, vec![egui::Event::Text("project settings".into())]);
+        assert_eq!(app.shell.command_query, "project settings");
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.current(), "Project config");
+        assert!(!app.shell.command_open);
+        assert!(app.operations.is_empty());
+    }
+
     #[test]
     fn compact_navigation_keeps_all_sections_visible_and_can_be_expanded() {
         let ctx = egui::Context::default();

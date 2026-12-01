@@ -48,26 +48,26 @@ def test_broken_branch_ref_is_not_treated_as_an_unborn_repository(tmp_path: Path
 
 def test_git_context_uses_fewer_probes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = subprocess.run
-    launches = 0
+    deadlines = []
 
     def counted_run(*args, **kwargs):
-        nonlocal launches
-        launches += 1
+        deadlines.append(kwargs["timeout"])
         return run(*args, **kwargs)
 
-    def check(checkout: Path, expected: tuple[str | None, str | None], count: int = 1) -> None:
-        nonlocal launches
-        launches = 0
+    def check(
+        checkout: Path, expected: tuple[str | None, str | None], timeouts: tuple[float, ...] = (4.0,),
+    ) -> None:
+        deadlines.clear()
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "run", counted_run)
             assert get_git_context(checkout) == expected
-        assert launches == count
+        assert tuple(deadlines) == timeouts
 
     root = tmp_path / "primary"
     root.mkdir()
-    check(root, (None, None), 0)
+    check(root, (None, None), ())
     _git(root, "init", "-b", "main")
-    check(root, ("main", "unborn"), 3)
+    check(root, ("main", "unborn"), (4.0, 2.0, 2.0))
     _git(root, "config", "core.warnAmbiguousRefs", "true")
     _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
          "commit", "--allow-empty", "-m", "Initial commit")
@@ -84,5 +84,6 @@ def test_git_context_uses_fewer_probes(tmp_path: Path, monkeypatch: pytest.Monke
 
     _git(root, "update-ref", "refs/heads/HEAD", revision)
     _git(root, "symbolic-ref", "HEAD", "refs/heads/HEAD")
-    branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    check(root, (branch, revision), 2)
+    check(root, (None, None))
+    with pytest.raises(RepoPlanConflictError, match="Git context unavailable"):
+        RepoPlanStorage(root)._context()

@@ -215,10 +215,6 @@ impl Desktop {
     fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new("Open the library or choose a workspace.")
-                    .color(theme::muted(ui)),
-            );
             if theme::primary_button(ui, "Installed models").clicked() {
                 destination = view_destination("Model inventory");
             }
@@ -270,7 +266,6 @@ impl Desktop {
                 ui.add_space(10.0);
             }
         });
-        ui.small("Installed availability, resident memory and configured routes are checked in their own workspaces.");
         if let Some((page, view)) = destination {
             self.open_destination(ctx, page, view);
         }
@@ -282,8 +277,6 @@ impl Desktop {
             return;
         }
         if self.current() == "Search workspaces" {
-            theme::section_heading(ui, "RAG search workspaces", "Search indexed repositories and inspect their availability, embedding model and coverage.");
-            ui.small("Review the paged workspace inventory reported by the Hub. This page never changes or cleans up indexes.");
             let inventory = self
                 .snapshot
                 .as_ref()
@@ -291,7 +284,18 @@ impl Desktop {
                 .cloned();
             match workspace_inventory_state(inventory.as_ref()) {
                 "not_loaded" => {
-                    ui.label("Workspace inventory has not been loaded. Refresh to check indexes.");
+                    if self.current_read_is_pending() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Loading search indexes…");
+                        });
+                    } else {
+                        theme::empty_state(
+                            ui,
+                            "Search indexes not loaded",
+                            "Use Refresh to check the Hub’s index inventory.",
+                        );
+                    }
                 }
                 "unavailable" => {
                     ui.colored_label(
@@ -378,12 +382,16 @@ impl Desktop {
                         for item in &rows {
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(workspace_root_label(item)).strong(),
-                                    )
-                                    .wrap(),
+                                let path = workspace_root_label(item);
+                                ui.strong(
+                                    item["project"]
+                                        .as_str()
+                                        .filter(|name| !name.trim().is_empty())
+                                        .unwrap_or(path),
                                 );
+                                if item["project"].as_str().is_some_and(|name| name != path) {
+                                    ui.small(path);
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     let status = workspace_status(item);
                                     let color = match status {

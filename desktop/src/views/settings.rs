@@ -398,38 +398,34 @@ impl Desktop {
             return;
         }
         if self.current() == "Updates" {
-            ui.small("Managed installations only. The Hub checks the exact release candidate again before scheduling the update and restart.");
-            if ui.button("Check for updates").clicked() {
-                self.confirm(
-                    "Updates",
-                    request("update_check", json!({"confirmed": true})),
-                );
-            }
-            ui.label(format!(
-                "Candidate: {} / {}",
-                self.update_version, self.update_revision
-            ));
-            if ui
-                .add_enabled(
-                    !self.update_version.is_empty() && self.update_revision.len() == 40,
-                    egui::Button::new("Install reviewed candidate"),
-                )
-                .clicked()
-            {
-                self.confirm("Install reviewed release and restart Hub", request("update_install", json!({
-                    "version": self.update_version, "revision": self.update_revision, "confirmed": true})));
-            }
+            self.release_updates(ui);
             return;
         }
         if self.current() == "Settings" {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, "Appearance", "Choose Light, Dark, or follow the system theme. Your choice is remembered on this device.");
+                theme::section_heading(
+                    ui,
+                    "Appearance",
+                    "Your theme preference is saved on this device.",
+                );
                 let previous = self.appearance;
                 let label = ui.label("Theme");
                 ui.horizontal_wrapped(|ui| {
-                    for appearance in [crate::settings::Appearance::System, crate::settings::Appearance::Light, crate::settings::Appearance::Dark] {
-                        if ui.add(egui::Button::new(appearance.label()).selected(self.appearance == appearance).min_size(egui::vec2(106.0, 40.0))).labelled_by(label.id).clicked() {
+                    for appearance in [
+                        crate::settings::Appearance::System,
+                        crate::settings::Appearance::Light,
+                        crate::settings::Appearance::Dark,
+                    ] {
+                        if ui
+                            .add(
+                                egui::Button::new(appearance.label())
+                                    .selected(self.appearance == appearance)
+                                    .min_size(egui::vec2(106.0, 40.0)),
+                            )
+                            .labelled_by(label.id)
+                            .clicked()
+                        {
                             self.appearance = appearance;
                         }
                     }
@@ -440,7 +436,7 @@ impl Desktop {
             });
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, "Configuration settings", "Adjust the Hub's runtime and features. Review your changes before saving.");
+                theme::section_heading(ui, "Hub configuration", "Review changes before saving.");
                 if self.settings_draft.render(ui) {
                     let patch = self.settings_draft.patch();
                     if !patch.is_empty() {
@@ -470,6 +466,108 @@ impl Desktop {
         } else {
             ui.small("Change activity mode from the top toolbar.");
         }
+    }
+
+    fn release_updates(&mut self, ui: &mut egui::Ui) {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Updates");
+        let eligible = snapshot.and_then(|value| value["eligible"].as_bool());
+        let git_checkout = snapshot.is_some_and(|value| value["git_checkout"] == true);
+        let checkout_reference = snapshot
+            .and_then(|value| value.pointer("/check/upstream"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let checkout_counts = snapshot.and_then(|value| {
+            let check = &value["check"];
+            Some((check["ahead"].as_u64()?, check["behind"].as_u64()?))
+        });
+        let status = snapshot
+            .and_then(|value| value.pointer("/check/status"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let busy = snapshot.is_some_and(|value| value["busy"] == true);
+        let candidate = snapshot
+            .and_then(|value| update_candidate("Updates", value))
+            .map(|(version, revision)| (version.to_owned(), revision.to_owned()));
+
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if busy {
+                theme::section_heading(
+                    ui,
+                    "Update in progress",
+                    "Use Refresh to check the latest progress.",
+                );
+            } else if let Some((version, revision)) = candidate.as_ref() {
+                theme::section_heading(
+                    ui,
+                    &format!("Version {version} is available"),
+                    "Installing this release restarts the Hub.",
+                );
+                if theme::primary_button(ui, "Review installation").clicked() {
+                    self.confirm(
+                        &format!("Install {version} and restart the Hub"),
+                        update_install_request(version, revision),
+                    );
+                }
+            } else if git_checkout {
+                theme::section_heading(
+                    ui,
+                    "Git checkout",
+                    "Compares this checkout with its last fetched upstream. Use Git to apply repository updates.",
+                );
+                match status.as_deref() {
+                    Some("checking") => ui.label("Checking Git status…"),
+                    Some("check_failed") => ui.label("Git status could not be read."),
+                    Some("checkout") => match (checkout_reference.as_deref(), checkout_counts) {
+                        (Some(upstream), Some((ahead, behind))) => {
+                            ui.label(format!("{upstream} · {ahead} ahead · {behind} behind"))
+                        }
+                        (None, _) => ui.label("This checkout has no tracked upstream."),
+                        _ => ui.label("Git has no comparison for this checkout."),
+                    },
+                    _ => ui.label("Check the current Git status."),
+                };
+            } else {
+                let (title, detail) = match status.as_deref() {
+                    Some("checking") => ("Checking for updates", "Use Refresh to see the result."),
+                    Some("unavailable") => (
+                        "Updates unavailable",
+                        "This installation is managed outside the Hub.",
+                    ),
+                    Some("check_failed") => {
+                        ("Update check failed", "Check the connection and try again.")
+                    }
+                    Some("up_to_date") => (
+                        "You are up to date",
+                        "The update check found no newer release.",
+                    ),
+                    _ => (
+                        "Hub updates",
+                        "Check for a newer release for this installation.",
+                    ),
+                };
+                theme::section_heading(ui, title, detail);
+            }
+            if ui
+                .add_enabled(
+                    (eligible != Some(false) || git_checkout)
+                        && !busy
+                        && status.as_deref() != Some("checking"),
+                    egui::Button::new(if git_checkout {
+                        "Check Git status"
+                    } else {
+                        "Check for updates"
+                    }),
+                )
+                .clicked()
+            {
+                self.confirm("Updates", update_check_request());
+            }
+        });
     }
 }
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import tomllib
+from types import SimpleNamespace
 
 from packaging.requirements import Requirement
 from setuptools.command.egg_info import FileList
@@ -49,3 +50,17 @@ def test_managed_installer_and_package_declare_identical_core_dependencies():
         if line.strip() and not line.lstrip().startswith("#")
     }
     assert installer_requirements == package_requirements
+
+
+def test_cutover_guard_detects_ignored_dashboard_assets(tmp_path, monkeypatch):
+    from tools import check_desktop_cutover
+
+    monkeypatch.setattr(check_desktop_cutover.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=b""))
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("name: CI\n", encoding="utf-8")
+    assets = tmp_path / "src/local_ai_hub/ui_static/dist"
+    assets.mkdir(parents=True)
+    (assets / "dashboard.js").write_text("old bundle", encoding="utf-8")
+
+    assert "Retired frontend directory exists: src/local_ai_hub/ui_static" in check_desktop_cutover.violations(tmp_path)

@@ -160,6 +160,11 @@ def log(message: str) -> None:
     print(f"[local-ai-hub] {message}")
 
 
+def install_phase(args: argparse.Namespace, message: str) -> None:
+    if getattr(args, "progress_events", False):
+        print(f"LOCAL_AI_HUB_SETUP_STAGE\t{message}", flush=True)
+
+
 def write_migration_failure_report(
     install_dir: Path,
     state_dir: Path,
@@ -255,6 +260,20 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
     if (status.stdout or "").strip():
         raise RuntimeError(f"source checkout is dirty; refusing install from {source_root}")
     return actual_revision
+
+
+def install_config_revision(config: bytes | None, runtime: bytes | None) -> str:
+    inputs = [hashlib.sha256(data).hexdigest() if data is not None else "missing" for data in (config, runtime)]
+    return hashlib.sha256(":".join(inputs).encode()).hexdigest()
+
+
+def verify_install_config_revision(install_dir: Path, expected: str) -> None:
+    files = [install_dir / name for name in ("config.toml", "config.runtime.toml")]
+    if any(_update_transaction_module._has_link_component(path) for path in files):
+        raise ValueError("An installation config path became linked. Review the installation again.")
+    config, runtime = [path.read_bytes() if path.exists() else None for path in files]
+    if install_config_revision(config, runtime) != expected:
+        raise ValueError("The installed configuration changed. Review the installation again.")
 
 
 def install_persistent_service(python: Path, install_dir: Path) -> bool:
@@ -681,7 +700,7 @@ def json_server_merge(
     if path.exists():
         backup(path, backup_enabled)
         try:
-            raw_text = path.read_text(encoding="utf-8").strip()
+            raw_text = path.read_text(encoding="utf-8-sig").strip()
             if raw_text:
                 parsed = json.loads(raw_text)
                 if not isinstance(parsed, dict):
@@ -1791,7 +1810,7 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
     try:
         result = run(
             [claude, "plugin", "update", "local-ai-hub@local-ai-hub", "--scope", "user"],
-            check=False, timeout=60, capture=True,
+            check=False, timeout=60, capture=True, env={**os.environ, "CLAUDE_CONFIG_DIR": str(claude_home)},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"Claude Hub plugin refresh failed: {type(exc).__name__}"
@@ -4190,7 +4209,24 @@ def ensure_llama_cpp_for_setup(cfg: dict[str, Any]) -> bool:
         raise RuntimeError(f"Managed llama.cpp setup failed: {exc}") from exc
 
 
-def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
+def needs_openvino_for_setup(cfg: dict[str, Any]) -> bool:
+    models = cfg.get("models", {})
+    hardware = cfg.get("_hardware", {})
+    has_intel_npu = any(
+        str(npu.get("vendor", "")).lower() == "intel" for npu in hardware.get("npus", []) if isinstance(npu, dict)
+    )
+    has_integrated_intel_profile = hardware.get("profile") == "integrated" and any(
+        str(gpu.get("vendor", "")).lower() == "intel" for gpu in hardware.get("gpus", []) if isinstance(gpu, dict)
+    )
+    return (
+        str(models.get("embedding_backend", "")).lower() == "openvino"
+        or str(models.get("reranker_backend", "")).lower() == "openvino"
+        or has_intel_npu
+        or has_integrated_intel_profile
+    )
+
+
+def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
     models: list[str] = []
     model_cfg = cfg.get("models", {})
     for key in ["background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode"]:
@@ -4217,6 +4253,13 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
     prep_model = str(cfg.get("preprocessing", {}).get("model", "") or "")
     if prep_model and prep_model not in models:
         models.append(prep_model)
+    return models
+
+
+def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
+    models = configured_ollama_models(cfg)
+    if "_setup_ollama_models" in cfg:
+        models = [model for model in models if model in cfg["_setup_ollama_models"]]
     if not ollama_setup_required(cfg):
         return {"status": "not_selected", "requested": [], "ready": [], "skipped": [], "unavailable": []}
     if not cfg.get("features", {}).get("pull_models_during_setup", True):
@@ -4529,6 +4572,98 @@ def provider_setup_component_state(
     return "configured"
 
 
+AGENT_PATH_FIELDS = {
+    "codex": ("codex", "Codex profile folder", "directory"),
+    "claude": ("claude", "Claude settings folder", "directory"),
+    "claude_mcp": ("claude", "Claude user MCP configuration", ".json"),
+    "gemini": ("gemini", "Gemini CLI profile folder (.gemini layout)", "directory"),
+    "antigravity": ("antigravity", "Antigravity profile folder (.gemini layout)", "directory"),
+    "cursor": ("cursor", "Cursor profile folder", "directory"),
+    "windsurf": ("windsurf", "Windsurf profile folder", "directory"),
+    "copilot": ("copilot", "Copilot CLI profile folder", "directory"),
+    "devin": ("devin", "Devin Local configuration folder", "directory"),
+    "devin_rules": ("devin", "Devin Local global instructions file", ".md"),
+    "opencode": ("opencode", "OpenCode configuration folder", "directory"),
+}
+EXTRA_AGENT_FILE_FIELDS = {
+    "extra_mcp_json_paths": "Additional standard MCP JSON files",
+    "extra_vscode_mcp_paths": "Additional VS Code MCP JSON files",
+}
+
+
+def _validate_agent_path(value: Any, label: str, kind: str) -> Path:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError(f"Invalid agent path for {label}.")
+    path = Path(os.path.expandvars(os.path.expanduser(value.strip())))
+    if not path.is_absolute() or path == path.parent or ".." in path.parts or _update_transaction_module._has_link_component(path):
+        raise ValueError(f"Choose an absolute agent path without links for {label}: {path}")
+    if kind == "directory":
+        if path.exists() and not path.is_dir():
+            raise ValueError(f"Choose an agent profile directory for {label}: {path}")
+    elif path.suffix.lower() != kind or (path.exists() and not path.is_file()):
+        raise ValueError(f"Choose an agent path ending in {kind} for {label}: {path}")
+    return path
+
+
+def normalize_agent_paths(settings: Any) -> dict[str, str]:
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid agent path settings.")
+    normalized = {}
+    for key, value in settings.items():
+        if key not in AGENT_PATH_FIELDS:
+            raise ValueError(f"Unknown agent path: {key}")
+        label, kind = AGENT_PATH_FIELDS[key][1:]
+        normalized[key] = "" if value == "" else str(_validate_agent_path(value, label, kind))
+    return normalized
+
+
+def normalize_extra_agent_files(settings: Any) -> dict[str, list[str]]:
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid extra agent paths.")
+    normalized = {}
+    for key, paths in settings.items():
+        if key not in EXTRA_AGENT_FILE_FIELDS or not isinstance(paths, list):
+            raise ValueError(f"Invalid extra agent paths: {key}")
+        normalized[key] = list(dict.fromkeys(str(_validate_agent_path(value, EXTRA_AGENT_FILE_FIELDS[key], ".json"))
+                                            for value in paths))
+    return normalized
+
+
+def agent_path_overrides(cfg: dict[str, Any]) -> dict[str, Path]:
+    return {key: Path(value) for key, value in normalize_agent_paths(cfg.get("agent_paths", {})).items() if value}
+
+
+def default_agent_paths() -> dict[str, Path]:
+    home = Path.home()
+    return {
+        "codex": Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser(),
+        "claude": Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser(),
+        "claude_mcp": home / ".claude.json",
+        "gemini": home / ".gemini",
+        "antigravity": home / ".gemini",
+        "cursor": home / ".cursor",
+        "windsurf": home / ".codeium" / "windsurf",
+        "copilot": copilot_home(),
+        "devin": devin_config_dir(),
+        "devin_rules": home / ".devin" / "global_rules.md",
+        "opencode": opencode_config_dirs()[0],
+    }
+
+
+def _gemini_targets(agents: dict[str, Any], locations: dict[str, Path]) -> dict[Path, set[str]]:
+    targets: dict[Path, set[str]] = {}
+    for agent in ("gemini", "antigravity"):
+        if not agents.get(agent, True):
+            continue
+        candidates = [locations[agent]] if agent in locations else [
+            home / ".gemini" for home in get_user_homes()
+            if home.resolve() == Path.home().resolve() or (home / ".gemini").exists() or home.exists()
+        ]
+        for path in candidates:
+            targets.setdefault(path, set()).add(agent)
+    return targets
+
+
 def _configure_agents_impl(
     install_dir: Path,
     hub_python: Path,
@@ -4543,14 +4678,18 @@ def _configure_agents_impl(
     codex_entries = build_codex_mcp_entries(install_dir, hub_python, serena, cfg)
     codex_entry = codex_entries.get("local-ai", {})
     agents_cfg = cfg.get("agents", {})
+    locations = agent_path_overrides(cfg)
     codex_homes: list[Path] = []
     if agents_cfg.get("codex", True):
-        if os.environ.get("CODEX_HOME"):
-            codex_homes.append(Path(os.environ["CODEX_HOME"]))
-        for u_home in get_user_homes():
-            ch = u_home / ".codex"
-            if ch.resolve() not in [p.resolve() for p in codex_homes]:
-                codex_homes.append(ch)
+        if "codex" in locations:
+            codex_homes.append(locations["codex"])
+        else:
+            if os.environ.get("CODEX_HOME"):
+                codex_homes.append(Path(os.environ["CODEX_HOME"]))
+            for u_home in get_user_homes():
+                ch = u_home / ".codex"
+                if ch.resolve() not in [p.resolve() for p in codex_homes]:
+                    codex_homes.append(ch)
     if (
         agents_cfg.get("codex", True)
         and _agent_component_enabled(agent_components, "codex", "mcp")
@@ -4570,6 +4709,7 @@ def _configure_agents_impl(
     standard_skill_tree_enabled = agents_cfg.get("agent_skills_standard", True) and all(
         agents_cfg.get(name, True)
         and _agent_component_enabled(agent_components, name, "skills")
+        and name not in locations
         for name in ("codex", "cursor", "windsurf", "devin")
     )
     if standard_skill_tree_enabled:
@@ -4620,8 +4760,9 @@ def _configure_agents_impl(
                         manual_actions.append(manual_action)
                         log(f"Manual agent setup required: {manual_action}")
     if agents_cfg.get("claude", True):
-        claude_settings = Path.home() / ".claude" / "settings.json"
-        claude_mcp_config = Path.home() / ".claude.json"
+        claude_home = locations.get("claude", Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser())
+        claude_settings = claude_home / "settings.json"
+        claude_mcp_config = locations.get("claude_mcp", Path.home() / ".claude.json")
         claude_plugin_enabled = claude_hub_plugin_enabled(claude_settings)
         if claude_plugin_enabled and _agent_component_enabled(agent_components, "claude", "mcp"):
             cache_ok, cache_detail = refresh_claude_hub_plugin_cache(claude_settings, install_dir)
@@ -4632,12 +4773,12 @@ def _configure_agents_impl(
             else:
                 log(cache_detail)
         if _agent_component_enabled(agent_components, "claude", "skills"):
-            install_agent_skills(install_dir, Path.home() / ".claude" / "skills", include_companion=include_companion)
+            install_agent_skills(install_dir, claude_home / "skills", include_companion=include_companion)
         if (
             cfg.get("tool_policy", {}).get("install_global_instructions", True)
             and _agent_component_enabled(agent_components, "claude", "instructions")
         ):
-            doc = Path.home() / ".claude" / "CLAUDE.md"
+            doc = claude_home / "CLAUDE.md"
             try:
                 merge_global_policy(doc, backup_enabled, cfg=cfg)
                 merge_token_economy_policy(doc, backup_enabled, cfg=cfg)
@@ -4706,18 +4847,18 @@ def _configure_agents_impl(
                     f"Claude PostToolUse hook not installed; review and merge manually: "
                     f"{claude_settings}"
                 )
-    if agents_cfg.get("gemini", True) or agents_cfg.get("antigravity", True):
-        for u_home in get_user_homes():
-            g_dir = u_home / ".gemini"
-            if u_home.resolve() == Path.home().resolve() or g_dir.exists() or u_home.exists():
-                configure_gemini_instance(
-                    g_dir, install_dir, hub_python, serena, cfg, backup_enabled, include_companion,
-                    agent_components=agent_components, manual_actions=manual_actions,
-                    interactive=interactive,
-                )
+    for g_dir, owners in _gemini_targets(agents_cfg, locations).items():
+        scoped = dict(agent_components or {})
+        for other in {"gemini", "antigravity"} - owners:
+            for component in ("mcp", "skills", "instructions", "hooks", "plugin"):
+                scoped[f"agent_{other}_{component}"] = False
+        configure_gemini_instance(
+            g_dir, install_dir, hub_python, serena, cfg, backup_enabled, include_companion,
+            agent_components=scoped, manual_actions=manual_actions, interactive=interactive,
+        )
     # Additional MCP hosts with their documented user-level skills and rules.
     if agents_cfg.get("cursor", True):
-        cursor_dir = Path.home() / ".cursor"
+        cursor_dir = locations.get("cursor", Path.home() / ".cursor")
         if _agent_component_enabled(agent_components, "cursor", "skills") and not standard_skill_tree_enabled:
             install_agent_skills(install_dir, cursor_dir / "skills", include_companion=include_companion)
         if (
@@ -4746,7 +4887,7 @@ def _configure_agents_impl(
             agent_components, manual_actions,
         )
     if agents_cfg.get("windsurf", True):
-        windsurf_dir = Path.home() / ".codeium" / "windsurf"
+        windsurf_dir = locations.get("windsurf", Path.home() / ".codeium" / "windsurf")
         if _agent_component_enabled(agent_components, "windsurf", "skills") and not standard_skill_tree_enabled:
             install_agent_skills(install_dir, windsurf_dir / "skills", include_companion=include_companion)
         if (
@@ -4760,13 +4901,13 @@ def _configure_agents_impl(
                 manual_actions.append(manual_action)
                 log(f"Manual agent setup required: {manual_action}")
         if _agent_component_enabled(agent_components, "windsurf", "mcp"):
-            json_mcp_merge(Path.home() / ".codeium" / "windsurf" / "mcp_config.json", build_mcp_entries(install_dir, hub_python, serena, "windsurf", cfg), backup_enabled)
+            json_mcp_merge(windsurf_dir / "mcp_config.json", build_mcp_entries(install_dir, hub_python, serena, "windsurf", cfg), backup_enabled)
         if _agent_hooks_enabled(agent_components, "windsurf"):
             hook_path = windsurf_dir / "hooks.json"
             if not sync_windsurf_policy_hooks(hook_path, install_dir, hub_python, backup_enabled):
                 manual_actions.append(f"Windsurf policy hooks not installed; review and merge manually: {hook_path}")
     if agents_cfg.get("copilot", True):
-        copilot_dir = copilot_home()
+        copilot_dir = locations.get("copilot", copilot_home())
         if _agent_component_enabled(agent_components, "copilot", "skills"):
             install_agent_skills(install_dir, copilot_dir / "skills", include_companion=include_companion)
         if (
@@ -4781,7 +4922,7 @@ def _configure_agents_impl(
         )
 
     if agents_cfg.get("devin", False):
-        devin_dir = devin_config_dir()
+        devin_dir = locations.get("devin", devin_config_dir())
         plugin_route = bool(agents_cfg.get("devin_plugin_route", False))
         if (
             _agent_component_enabled(agent_components, "devin", "skills")
@@ -4792,7 +4933,7 @@ def _configure_agents_impl(
             cfg.get("tool_policy", {}).get("install_global_instructions", True)
             and _agent_component_enabled(agent_components, "devin", "instructions")
         ):
-            doc = Path.home() / ".devin" / "global_rules.md"
+            doc = locations.get("devin_rules", Path.home() / ".devin" / "global_rules.md")
             try:
                 merge_global_policy(doc, backup_enabled, cfg=cfg)
                 merge_token_economy_policy(doc, backup_enabled, cfg=cfg)
@@ -4803,7 +4944,7 @@ def _configure_agents_impl(
                 manual_actions.append(action)
                 log(f"Manual agent setup required: {action}")
         if _agent_component_enabled(agent_components, "devin", "mcp"):
-            mcp_path = devin_mcp_config_path()
+            mcp_path = devin_dir / "mcp_config.json" if "devin" in locations else devin_mcp_config_path()
             if plugin_route:
                 action = (
                     "Devin Local plugin route is selected; install the bundled plugin manually with "
@@ -4836,7 +4977,7 @@ def _configure_agents_impl(
                 )
 
     if agents_cfg.get("opencode", True):
-        for oc_dir in opencode_config_dirs():
+        for oc_dir in [locations["opencode"]] if "opencode" in locations else opencode_config_dirs():
             if _agent_component_enabled(agent_components, "opencode", "skills"):
                 install_agent_skills(install_dir, oc_dir / "skills", include_companion=include_companion)
             if (
@@ -5035,6 +5176,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=None, help="Import/replace config from this path. Without it, reruns preserve the installed config.")
     parser.add_argument("--profile", choices=["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"])
     parser.add_argument("--skip-model-pull", action="store_true", default=None)
+    parser.add_argument("--ollama-model", action="append", help="Limit model provisioning to this configured Ollama model (repeatable)")
     parser.add_argument("--skip-local-nlp-preload", action="store_true")
     parser.add_argument("--skip-laya-runtime", action="store_true", default=None)
     parser.add_argument("--skip-ast-index", action="store_true", default=None)
@@ -5044,6 +5186,7 @@ def main() -> int:
     parser.add_argument("--skip-agent-config", action="store_true", default=None)
     parser.add_argument("--skip-service", action="store_true", default=None)
     parser.add_argument("--skip-desktop", action="store_true", help="Keep installation headless; do not fetch native desktop asset")
+    parser.add_argument("--with-desktop", action="store_true", help="Install the verified desktop and reset the headless preference after success")
     parser.add_argument("--skip-ollama-install", action="store_true")
     parser.add_argument("--skip-token-economy", action="store_true", default=None, help="Do not install token economy packages or probe external CLI tools")
     parser.add_argument("--skip-companion-skills", action="store_true", default=None, help="Do not install companion skills or pinned Superpowers for Gemini/Antigravity")
@@ -5057,6 +5200,9 @@ def main() -> int:
     parser.add_argument("--confirm-full-reinstall", help="Non-interactive confirmation; must exactly equal `DELETE <resolved state directory>`")
     parser.add_argument("--generate-only", action="store_true", help="Generate dynamic skill, instructions, MCP manifests, and schemas without re-installing dependencies or service.")
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
+    parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
+    parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
+    parser.add_argument("--expected-install-config", help="Reviewed configuration revision to match before changing the install")
     parser.add_argument("--host-project-root", type=Path, help="Explicit project root for isolated host-hook maintenance; skips Hub install/service/model actions.")
     parser.add_argument("--host-adapter", choices=["codex", "gemini_cli"], help="Documented local host hook format.")
     parser.add_argument("--host-action", choices=["preview", "apply", "rollback"], default="preview")
@@ -5110,6 +5256,15 @@ def main() -> int:
             args.superpowers_entrypoint is not None, args.superpowers_consent]):
         parser.error("host maintenance options require --host-project-root and --host-adapter")
 
+    if args.skip_desktop and args.with_desktop:
+        parser.error("--skip-desktop and --with-desktop are mutually exclusive")
+    if args.with_desktop and not args.expected_revision:
+        parser.error("--with-desktop requires --expected-revision")
+    if args.setup_choices is not None and not args.non_interactive:
+        parser.error("--setup-choices requires --non-interactive")
+    if args.expected_install_config and not re.fullmatch(r"[a-f0-9]{64}", args.expected_install_config):
+        parser.error("--expected-install-config must be a SHA-256 revision")
+
     if not args.generate_only and args.expected_revision:
         try:
             verified_revision = verify_source_revision(args.expected_revision)
@@ -5119,7 +5274,10 @@ def main() -> int:
 
     config_source, cfg, install_dir = select_config_source(args.config)
     try:
+        agent_path_overrides(cfg)
         with installation_update_lock(install_dir):
+            if args.expected_install_config:
+                verify_install_config_revision(install_dir, args.expected_install_config)
             return run_installation(args, config_source, cfg, install_dir)
     except (OSError, ValueError, RuntimeError) as exc:
         log(f"Setup refused or failed: {exc}")
@@ -5164,6 +5322,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         log("Skill, agent instructions, and MCP artifacts successfully generated.")
         return 0
 
+    install_phase(args, "Preparing files and existing data")
     log(f"Installing to {install_dir}")
 
     # Stop a currently managed instance if this exact install already exists. This is
@@ -5261,6 +5420,11 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         installed_config.write_text(text, encoding="utf-8")
     cfg = load_hub_config(str(installed_config))
     apply_setup_choices(args, cfg, setup_choices)
+    if getattr(args, "ollama_model", None):
+        unknown = set(args.ollama_model) - set(configured_ollama_models(cfg))
+        if unknown:
+            raise ValueError(f"Ollama selection differs from the configured models: {', '.join(sorted(unknown))}")
+        cfg["_setup_ollama_models"] = set(args.ollama_model)
     state_dir = expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))
     if args.skip_model_pull:
         cfg.setdefault("features", {})["pull_models_during_setup"] = False
@@ -5284,6 +5448,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     except Exception as exc:
         fp4_model_catalog = {"status": "unavailable", "catalog_version": "unavailable", "reason": str(exc)}
         log(f"NOTICE: static FP4 catalog unavailable; configured routes are retained: {exc}")
+    install_phase(args, "Installing the Hub runtime")
     try:
         hub_python = ensure_venv(install_dir / ".venv")
         install_requirements(hub_python, install_dir / "requirements-core.txt")
@@ -5308,6 +5473,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     setup_cfg = cfg.get("setup", {})
     if args.adopt_existing_hub_blocks or setup_cfg.get("adopt_existing_hub_blocks", True):
         _ADOPT_UNOWNED_HUB_BLOCKS = True
+    install_phase(args, "Installing selected tools and search components")
     if not args.skip_tools and bool(setup_cfg.get("install_optional_tools", True)):
         intelligence = cfg.get("code_intelligence", {})
         if intelligence.get("serena_enabled", True):
@@ -5368,20 +5534,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
 
     hw_detected = cfg.get("_hardware", {})
     detected_gpus = hw_detected.get("gpus", []) if isinstance(hw_detected, dict) else []
-    detected_npus = hw_detected.get("npus", []) if isinstance(hw_detected, dict) else []
-    has_intel_gpu = any(str(g.get("vendor", "")).lower() == "intel" for g in detected_gpus if isinstance(g, dict))
-    has_intel_npu = any(
-        str(npu.get("vendor", "")).lower() == "intel"
-        for npu in detected_npus
-        if isinstance(npu, dict)
-    )
-
-    needs_openvino = (
-        embedding_backend == "openvino"
-        or reranker_backend == "openvino"
-        or has_intel_npu
-        or (has_intel_gpu and cfg.get("_hardware", {}).get("profile") == "integrated")
-    )
+    needs_openvino = needs_openvino_for_setup(cfg)
     ov_cfg = cfg.get("openvino", {})
     install_openvino = (
         needs_openvino
@@ -5466,6 +5619,9 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         install_requirements(hub_python, install_dir / "requirements-local-nlp.txt", optional=True)
 
     laya_cfg = cfg.get("laya", {}) if isinstance(cfg.get("laya", {}), dict) else {}
+    laya_runtime_selected = laya_cfg.get("enabled", True) is not False and bool(setup_choices.get("laya_runtime", False))
+    if laya_runtime_selected:
+        install_phase(args, "Preparing Laya for this PC")
     laya_runtime_cfg = laya_cfg.get("runtime", {}) if isinstance(laya_cfg.get("runtime", {}), dict) else {}
     laya_checkpoint_path = str(laya_runtime_cfg.get("checkpoint_path", "") or "").strip()
     laya_local_dir_present = bool(laya_checkpoint_path and Path(laya_checkpoint_path).is_dir())
@@ -5494,9 +5650,11 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             laya_integrity_verified = True
     elif laya_hf_configured:
         try:
-            from local_ai_hub.trained_models import download_trained_model
+            _add_runtime_site_packages(hub_python)
+            from local_ai_hub.trained_models import download_trained_model, laya_downloads_allowed
             snapshot = download_trained_model(
-                laya_hf_repo, laya_hf_rev, laya_hf_sha256, allow_download=False,
+                laya_hf_repo, laya_hf_rev, laya_hf_sha256,
+                allow_download=laya_runtime_selected and laya_downloads_allowed(cfg.get("models", {})),
             )
             laya_hf_cached = bool(snapshot and snapshot.is_dir())
             laya_integrity_verified = laya_hf_cached
@@ -5507,8 +5665,8 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             laya_integrity_verified = False
 
     laya_checkpoint_exists = bool(laya_local_dir_present or laya_hf_cached)
-    laya_runtime_selected = bool(setup_choices.get("laya_runtime", False))
     laya_runtime_ok: bool | None = None
+    laya_cpu_verified: bool | None = None
     if laya_runtime_selected:
         laya_python = ensure_venv(install_dir / "tool-envs" / "laya")
         laya_runtime_ok = install_requirements(
@@ -5522,6 +5680,22 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             if cleanup is None or cleanup.returncode != 0:
                 laya_runtime_ok = False
                 log("WARNING: could not remove isolated Laya packages from the shared Hub environment.")
+        if laya_runtime_ok and laya_integrity_verified and laya_runtime_cfg.get("allow_cpu", True) is True:
+            install_phase(args, "Verifying Laya on CPU")
+            try:
+                from local_ai_hub.laya_runtime import managed_laya_adapter
+                from local_ai_hub.trained_models import resolve_laya_checkpoint
+
+                checkpoint, revision, hashes = resolve_laya_checkpoint(laya_runtime_cfg, {})
+                adapter = managed_laya_adapter(
+                    install_dir, checkpoint_path=checkpoint, revision=revision, expected_sha256=hashes,
+                    allow_cpu=True, cpu_only=True,
+                )
+                adapter.verify_installation()
+                laya_cpu_verified = True
+            except (OSError, ValueError, RuntimeError) as exc:
+                laya_cpu_verified = False
+                log(f"WARNING: Laya CPU check failed: {exc}")
 
     optional_runtime_extras: dict[str, dict[str, Any]] = {}
     for choice, requirement in (
@@ -5540,11 +5714,16 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         }
 
     selected_agents = cfg.get("agents", {})
+    agent_locations = agent_path_overrides(cfg)
     if not args.skip_agent_config and bool(setup_cfg.get("install_agent_configs", True)) and include_companion:
         _add_runtime_site_packages(hub_python)
         if selected_agents.get("codex", True):
             codex = shutil.which("codex")
-            if codex:
+            explicit_codex_home = agent_locations.get("codex")
+            active_codex_home = default_agent_paths()["codex"]
+            if explicit_codex_home and explicit_codex_home.resolve() != active_codex_home.resolve():
+                log(f"Codex companion CLI check requires the selected CODEX_HOME: {explicit_codex_home}")
+            elif codex:
                 from local_ai_hub.repo_plan.host_hooks import ensure_codex_superpowers
                 try:
                     dependency = ensure_codex_superpowers(Path(codex).absolute(), repo_root=install_dir)
@@ -5592,6 +5771,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
                 except Exception as exc:
                     log(f"Notice: Could not set OLLAMA_VULKAN environment variable: {exc}")
 
+    install_phase(args, "Checking the inference backend and selected models")
     try:
         ollama_setup_ok = ensure_ollama_for_setup(cfg, install_dir, allow_install=not args.skip_ollama_install)
         ollama_model_report = pull_ollama_models(cfg)
@@ -5602,6 +5782,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         write_setup_failure_report(install_dir, state_dir, stage="model_provisioning", error=exc)
         return 1
 
+    install_phase(args, "Setting up the service and coding agents")
     service_required = not args.skip_service and bool(setup_cfg.get("install_service", True)) and cfg.get("headless", {}).get("enabled", True)
     service_ok = True
     if service_required:
@@ -5668,9 +5849,11 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         manual_actions.append("OpenVINO model preload was skipped; see the recovery guide to download selected models later.")
     if laya_runtime_selected and laya_runtime_ok is False:
         manual_actions.append("Laya runtime dependencies failed to install; see the Laya recovery steps in the installer guide.")
-    if laya_checkpoint_configured and not laya_checkpoint_exists:
+    if laya_cpu_verified is False:
+        manual_actions.append("Laya did not pass its CPU readiness check. Review the installer log and repair the Laya runtime.")
+    if laya_runtime_selected and laya_checkpoint_configured and not laya_integrity_verified:
         manual_actions.append("The configured Laya checkpoint is missing locally; provide the pinned checkpoint locally or verify the Hugging Face cache and hashes.")
-    elif laya_checkpoint_configured and not laya_runtime_selected:
+    elif laya_cfg.get("enabled", True) is not False and laya_checkpoint_configured and not laya_runtime_selected:
         manual_actions.append("A Laya checkpoint is configured but its optional runtime packages were not selected; enable Laya runtime in the installer wizard if this route is needed.")
     elif laya_runtime_selected and not laya_checkpoint_configured:
         manual_actions.append("Laya runtime packages were selected, but no local or pinned Hugging Face checkpoint is configured.")
@@ -5809,12 +5992,8 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             elif agent_config_error:
                 agent_plugin_installation[name] = "outcome_unknown_after_batch_error"
             else:
-                profile_homes = [
-                    home / ".gemini" for home in get_user_homes()
-                    if home.resolve() == Path.home().resolve()
-                    or (home / ".gemini").exists()
-                    or home.exists()
-                ]
+                profile_homes = [path for path, owners in _gemini_targets(selected_agents, agent_locations).items()
+                                 if "antigravity" in owners]
                 agent_plugin_installation[name] = (
                     "manifest_present_trust_not_observed"
                     if profile_homes and all(antigravity_plugin_installed(home) for home in profile_homes)
@@ -5898,6 +6077,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             "hugging_face_downloads_enabled": bool(setup_choices.get("download_hf_models", False)),
             "openvino_models": openvino_model_report,
             "laya_runtime_dependencies": laya_runtime_ok,
+            "laya_cpu_verified": laya_cpu_verified,
             "laya_checkpoint": {
                 "configured": laya_checkpoint_configured,
                 "status": "present" if laya_checkpoint_exists else ("missing" if laya_checkpoint_configured else "not_configured"),
@@ -5952,6 +6132,12 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             "agent_components": agent_component_installation,
         },
         "provider_integration": provider_status,
+        "agent_configuration_paths": {
+            "custom_profiles": {key: str(path) for key, path in agent_locations.items()} if agent_config_selected else {},
+            "extra_mcp_files": {
+                key: selected_agents.get(key, []) for key in EXTRA_AGENT_FILE_FIELDS
+            } if agent_config_selected else {},
+        },
         "agent_config_unattributed_manual_actions": agent_manual_actions_by_provider["unattributed"],
         "state_migration": migration_result,
         "manual_actions": manual_actions,
@@ -5963,6 +6149,34 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         log(f"Setup incomplete: install ownership marker could not be written: {exc}")
         write_setup_failure_report(install_dir, state_dir, stage="install_ownership", error=exc)
         return 1
+    install_phase(args, "Finishing desktop setup and writing the report")
+    desktop_disabled = install_dir / ".desktop-disabled"
+    desktop_report: dict[str, Any] = {"status": "not_selected"}
+    if getattr(args, "skip_desktop", False):
+        try:
+            with desktop_disabled.open("x", encoding="utf-8") as marker:
+                marker.write("Headless installation requested.\n")
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            log(f"Could not persist headless preference: {exc}")
+            desktop_report = {"status": "failed", "error": str(exc)}
+            manual_actions.append("Desktop opt-out could not be saved.")
+    elif (getattr(args, "with_desktop", False) or not desktop_disabled.exists()) and getattr(args, "expected_revision", None):
+        try:
+            from tools.install_desktop import install_release
+            version = tomllib.loads((install_dir / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+            binary = install_release(install_dir, version, args.expected_revision)
+            if getattr(args, "with_desktop", False):
+                desktop_disabled.unlink(missing_ok=True)
+            desktop_report = {"status": "installed", "path": str(binary)}
+            log(f"Verified native desktop installed: {binary}")
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            log(f"Native desktop install incomplete (Hub remains usable headlessly): {exc}")
+            desktop_report = {"status": "failed", "error": str(exc)}
+            manual_actions.append("Native desktop installation is incomplete. See the installer log.")
+    install_report["desktop"] = desktop_report
+    install_report["status"] = "completed_with_manual_steps" if manual_actions else "completed"
     try:
         report_path = write_setup_report(install_dir, install_report)
         log(f"Installer report: {report_path}")
@@ -5972,23 +6186,6 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         log(f"Manual actions: {SOURCE_ROOT / 'docs' / 'INSTALLER_RECOVERY.md'}")
     log(f"Setup complete. Detected profile: {hw.get('profile', 'unknown')} ({hw.get('os', '')}/{hw.get('arch', '')}).")
     log("Restart configured agents so they reload the Local AI Hub MCP server and tool-first policy.")
-    desktop_disabled = install_dir / ".desktop-disabled"
-    if getattr(args, "skip_desktop", False):
-        try:
-            with desktop_disabled.open("x", encoding="utf-8") as marker:
-                marker.write("Headless installation requested.\n")
-        except FileExistsError:
-            pass
-        except OSError as exc:
-            log(f"Could not persist headless preference: {exc}")
-    elif not desktop_disabled.exists() and getattr(args, "expected_revision", None):
-        try:
-            from tools.install_desktop import install_release
-            version = tomllib.loads((install_dir / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-            binary = install_release(install_dir, version, args.expected_revision)
-            log(f"Verified native desktop installed: {binary}")
-        except (OSError, ValueError, KeyError, RuntimeError) as exc:
-            log(f"Native desktop install incomplete (Hub remains usable headlessly): {exc}")
     log("Desktop: python tools/hubctl.py desktop (build/install native binary first if absent)")
     return 0
 

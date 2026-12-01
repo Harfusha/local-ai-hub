@@ -7,6 +7,7 @@ import importlib.metadata
 import inspect
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -146,8 +147,8 @@ def main() -> int:
                 _reply({"success": True, "loaded": True, "device": device, "version": version})
             elif action == "predict" and router is not None:
                 state, questions = request.get("state"), request.get("questions")
-                if type(state) is not dict or type(questions) is not dict:
-                    raise ValueError("typed Laya input must be objects")
+                if type(state) is not str or type(questions) is not dict:
+                    raise ValueError("typed Laya input must contain serialized state and questions")
                 result = router.predict(state, questions, model=MODEL_NAME)
                 if type(result) is not dict:
                     raise ValueError("Laya returned an invalid result")
@@ -181,4 +182,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--devices"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        from local_ai_hub.laya_runtime import discover_torch_devices
+
+        protocol_stdout.write(json.dumps([asdict(device) for device in discover_torch_devices()]) + "\n")
+        raise SystemExit(0)
     raise SystemExit(main())

@@ -12,7 +12,7 @@ Use `--interactive` / `-Interactive` to open the wizard explicitly and save prof
 
 Inspect `setup-report.json` in the installation. Agent MCP, skills and instruction results are recorded separately; `not_selected`, `configured`, `configured_with_manual_steps` and `failed_or_partial` are meaningful distinctions. Resolve `manual_actions`; generating files is not proof that the host connected or trusted them.
 
-A managed desktop download also needs a verified asset matching the source version and revision. Source setup reports a missing asset in its final console output after writing `setup-report.json`; the managed updater records its separate desktop result in the update report. For headless use, Python setup accepts `--skip-desktop`; [Desktop](DESKTOP.md) explains source builds and later installation.
+A managed desktop download needs a verified asset matching the source version and revision. Source setup records the desktop result in `setup-report.json`; the managed updater records it in the update report. For headless use, Python setup accepts `--skip-desktop`. [Desktop](DESKTOP.md) explains source builds and later installation.
 
 ## Managed automatic updates
 
@@ -64,10 +64,10 @@ The current source declares state version **20** in [`state_lifecycle.py`](../sr
 | 11 → 12 | Canonical typed work-order receipts; reopen work needing verification. |
 | 12 → 13 | Preserve unsigned historical problem dispositions as unverified history. |
 | 13 → 14 | Current preprocessing schema/recovery text. |
-| 14 → 15 | Consolidate supported retired durable database paths into `agent_state.sqlite`. |
+| 14 → 15 | Consolidate retired durable databases into `agent_state.sqlite`. Initialize the Git snapshot store on installations that never created it. |
 | 15 → 16 | Bind Laya candidate hashes to repository/task/session identity. |
 | 16 → 17 | Invalidate untyped verification receipts and reopen dependent tasks. |
-| 17 → 18 | Explicit verified-execution contracts; ambiguous criteria require recontracting. |
+| 17 → 18 | Introduce explicit execution contracts and require review for ambiguous criteria. Preserve complete event-only task histories without recreating writable task attempts. |
 | 18 → 19 | Canonical blackboard JSON and validated vector clocks. |
 | 19 → 20 | Retired preprocessing `serena` checkpoint becomes `lexical`. |
 

@@ -680,6 +680,84 @@ jobs:
             ${{ runner.temp }}/wheel-sbom.cdx.json
           if-no-files-found: warn
 
+  windows-setup:
+    name: Build Windows setup wizard
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - name: Publish self-contained Windows x64 setup
+        shell: pwsh
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP 'wizard-build'
+          $dist = Join-Path $env:RUNNER_TEMP 'wizard-dist'
+          dotnet publish windows-installer/LocalAiHub.Setup.csproj -c Release "-p:HubRevision=$env:GITHUB_SHA" --artifacts-path $build -o $dist
+          if ($LASTEXITCODE -ne 0) { throw 'Windows setup build failed.' }
+      - name: Verify the wizard renders using the live setup schema
+        shell: pwsh
+        run: |
+          $case = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'wizard-test')
+          $request = Join-Path $case.FullName 'request.json'
+          $fixture = Join-Path $case.FullName 'response.json'
+          $receipt = Join-Path $case.FullName 'smoke.txt'
+          @{ install_dir = (Join-Path $case.FullName 'install') } | ConvertTo-Json | Set-Content -LiteralPath $request -Encoding utf8
+          python -I tools/windows_setup.py inspect $request $fixture
+          if ($LASTEXITCODE -ne 0) { throw (Get-Content -LiteralPath $fixture -Raw) }
+          $exe = Join-Path $env:RUNNER_TEMP 'wizard-dist/LocalAIHub-Setup.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList @('--smoke', ('"{0}"' -f $fixture), ('"{0}"' -f $receipt)) -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $receipt)) { throw 'Wizard rendering smoke failed.' }
+          Get-Content -LiteralPath $receipt
+      - name: Install, connect a portable MCP client and repair on the Windows runner
+        shell: pwsh
+        timeout-minutes: 23
+        run: |
+          $receipt = Join-Path $env:RUNNER_TEMP 'wizard-dist/windows-setup-acceptance.json'
+          python -I tools/windows_setup_acceptance.py --disposable-windows --revision $env:GITHUB_SHA --receipt $receipt
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer acceptance failed.' }
+      - name: Sign tagged Windows installer and bind it to the release commit
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        env:
+          SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PFX }}
+          SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:SIGNING_CERTIFICATE -or -not $env:SIGNING_PASSWORD) { throw 'Windows release signing secrets are required.' }
+          $dist = Join-Path $env:RUNNER_TEMP 'wizard-dist'
+          $binary = Join-Path $dist 'LocalAIHub-Setup.exe'
+          $pfx = Join-Path $env:RUNNER_TEMP 'wizard-signing.pfx'
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $tool) { throw 'Windows SDK signtool.exe is unavailable.' }
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERTIFICATE))
+            & $tool sign /f $pfx /p $env:SIGNING_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d 'Local AI Hub Setup' $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed.' }
+            $signature = Get-AuthenticodeSignature -FilePath $binary
+            if ($signature.Status -ne 'Valid') { throw "Authenticode status is $($signature.Status)." }
+            @{
+              format = 1
+              status = 'Valid'
+              signer = $signature.SignerCertificate.Subject
+              revision = $env:GITHUB_SHA
+              sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dist 'windows-setup-signing.json') -Encoding utf8
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: |
+            ${{ runner.temp }}/wizard-dist/LocalAIHub-Setup.exe
+            ${{ runner.temp }}/wizard-dist/windows-setup-acceptance.json
+            ${{ runner.temp }}/wizard-dist/windows-setup-signing.json
+          if-no-files-found: error
+
   native-desktop-release:
     name: Verify native desktop release assets
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') }}
@@ -697,7 +775,7 @@ jobs:
   release:
     name: Publish verified release
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [package, native-desktop-release]
+    needs: [package, native-desktop-release, windows-setup]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml

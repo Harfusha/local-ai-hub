@@ -31,6 +31,9 @@ def violations(root: Path = ROOT) -> list[str]:
     tracked = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True).stdout
     paths = tracked.decode("utf-8", errors="surrogateescape").split("\0")
     problems = []
+    retired_assets = root / "src/local_ai_hub/ui_static"
+    if retired_assets.exists() or retired_assets.is_symlink():
+        problems.append("Retired frontend directory exists: src/local_ai_hub/ui_static")
     for name in paths:
         working_path = root / name
         if ((name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/"))

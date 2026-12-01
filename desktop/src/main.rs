@@ -7,6 +7,7 @@ mod execution;
 mod feedback;
 mod history;
 mod inspector;
+mod inventory_prefetch;
 mod knowledge_workflow;
 mod log_workspace;
 mod navigation;
@@ -180,6 +181,7 @@ struct TaskSearchState {
 #[derive(Clone)]
 struct CachedView {
     snapshot: Option<Value>,
+    inventory_loaded_at: Option<Instant>,
     response_error: Option<feedback::Failure>,
     snapshot_view: String,
     rows: Vec<Row>,
@@ -563,8 +565,6 @@ struct Desktop {
     live_events: Vec<Value>,
     auto_live: bool,
     last_live: Instant,
-    update_version: String,
-    update_revision: String,
     plan_status: String,
     plan_query: String,
     plan_lifecycle: String,
@@ -620,6 +620,8 @@ struct Desktop {
     scope_id: u64,
     view_id: u64,
     view_cache: VecDeque<(u64, String, CachedView)>,
+    inventory_prefetch: inventory_prefetch::State,
+    inventory_loaded_at: Option<Instant>,
     evicted_views: VecDeque<(u64, String)>,
     operation_views: BTreeMap<u64, u64>,
     latest_view_read: Option<(u64, u64, u64)>,
@@ -805,8 +807,6 @@ impl Desktop {
             live_events: Vec::new(),
             auto_live: false,
             last_live: Instant::now(),
-            update_version: String::new(),
-            update_revision: String::new(),
             plan_status: "planned".into(),
             plan_query: String::new(),
             plan_lifecycle: String::new(),
@@ -862,6 +862,8 @@ impl Desktop {
             scope_id: 0,
             view_id: 0,
             view_cache: VecDeque::new(),
+            inventory_prefetch: inventory_prefetch::State::default(),
+            inventory_loaded_at: None,
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
             latest_view_read: None,
@@ -876,6 +878,8 @@ impl Desktop {
 
     fn from_creation_context(cc: &eframe::CreationContext<'_>) -> Self {
         let mut desktop = Self::new();
+        (desktop.page, desktop.view) = view_destination("Projects").expect("Projects view");
+        desktop.inventory_prefetch.enable();
         theme::install(&cc.egui_ctx);
         install_native_window_shortcuts(&cc.egui_ctx);
         desktop.shell = shell::State::load(cc.storage);
@@ -884,6 +888,7 @@ impl Desktop {
             cc.egui_ctx.options(|options| options.theme_preference),
         );
         cc.egui_ctx.set_theme(desktop.appearance.preference());
+        desktop.read_after_navigation(&cc.egui_ctx);
         desktop
     }
 
@@ -897,6 +902,19 @@ impl Desktop {
                 "Inspect task contract" | "Run events" | "Completion gate"
             )
     }
+
+    fn current_read_is_pending(&self) -> bool {
+        self.inventory_prefetch_pending()
+            || self.latest_view_read.is_some_and(|(scope, view, request)| {
+                scope == self.scope_id
+                    && view == self.view_id
+                    && self
+                        .operations
+                        .iter()
+                        .any(|operation| operation.request_id == request)
+            })
+    }
+
     fn sync_busy(&mut self) {
         self.busy = match self.operations.as_slice() {
             [] => None,
@@ -915,6 +933,7 @@ impl Desktop {
             key.1.clone(),
             CachedView {
                 snapshot: self.snapshot.clone(),
+                inventory_loaded_at: self.inventory_loaded_at,
                 response_error: self.response_error.clone(),
                 snapshot_view: self.snapshot_view.clone(),
                 rows: self.rows.clone(),
@@ -1055,6 +1074,7 @@ impl Desktop {
         self.evicted_views
             .retain(|(scope_id, name)| *scope_id != self.scope_id || name != target);
         self.snapshot = cached.snapshot;
+        self.inventory_loaded_at = cached.inventory_loaded_at;
         self.response_error = cached.response_error;
         self.snapshot_view = cached.snapshot_view;
         self.rows = cached.rows;
@@ -1141,6 +1161,9 @@ impl Desktop {
             return;
         }
         // A new explicit operation supersedes any older queued read intent.
+        if mutating {
+            self.invalidate_inventory_reads();
+        }
         if payload["op"] != "probe" {
             self.deferred_read_refresh = None;
         }
@@ -1340,6 +1363,9 @@ impl Desktop {
             self.status = retained_result_status(&done.label, outcome, true);
             return;
         }
+        if operation.mutating {
+            self.invalidate_inventory_reads();
+        }
         let settings_write = matches!(
             done.label.as_str(),
             "Save settings" | "Reset configuration overrides"
@@ -1428,6 +1454,7 @@ impl Desktop {
         match done.result {
             Ok(value) if done.probe => {
                 self.service = value["online"].as_bool();
+                self.configure_inventory_watch(&value);
                 self.last_probe = Instant::now();
             }
             Err(error) if done.probe => {
@@ -1651,18 +1678,6 @@ impl Desktop {
                 if let Some((digest, _revision)) = knowledge_preview_values(&done.label, &value) {
                     self.knowledge_preview_digest = digest.into();
                 }
-                if done.label == "Updates" {
-                    self.update_version = value
-                        .pointer("/check/target_version")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into();
-                    self.update_revision = value
-                        .pointer("/check/revision")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into();
-                }
                 if done.label == "Agent event stream" {
                     if let Some(cursor) = value["next_seq"].as_i64() {
                         self.event_cursor = cursor;
@@ -1672,6 +1687,10 @@ impl Desktop {
                 self.execution.observe(&done.label, &value);
                 self.snapshot = Some(value);
                 self.snapshot_view = views::execution::result_view(&done.label).to_owned();
+                self.inventory_loaded_at = self.snapshot.as_ref().and_then(|value| {
+                    inventory_prefetch::valid_inventory(&self.snapshot_view, value)
+                        .then(Instant::now)
+                });
                 self.refilter();
                 self.status = format!(
                     "{}: {}{}",
@@ -1732,18 +1751,32 @@ impl Desktop {
                 } else if done.label == "Overview" {
                     self.service = None;
                 }
+                if !operation.mutating
+                    && done.label == self.current()
+                    && self.snapshot_view == done.label
+                    && self.snapshot.as_ref().is_some_and(|value| {
+                        inventory_prefetch::valid_inventory(&done.label, value)
+                    })
+                {
+                    self.inventory_loaded_at = None;
+                    self.status = "Refresh failed. Showing previously loaded data.".into();
+                    self.response_error = Some(feedback::Failure::new(&done.label, &error));
+                    return;
+                }
                 // A failed load/mutation must not leave a previously
                 // successful snapshot looking current or enable another
                 // write against its stale plan revision.
+                let keep_task_section = self.is_task_result() && self.snapshot_view == done.label;
                 self.clear_response();
+                if keep_task_section {
+                    self.snapshot_view.clone_from(&done.label);
+                }
                 if done.label == "Overview" {
                     self.live_telemetry_samples.clear();
                 }
                 // Keep the user's draft; clearing its observed revision disables writes.
                 self.revision.clear();
                 self.settings_draft.invalidate();
-                self.update_version.clear();
-                self.update_revision.clear();
                 if done.live {
                     self.last_live = Instant::now();
                 }
@@ -1771,6 +1804,7 @@ impl Desktop {
         self.detail = None;
         self.record_detail = None;
         self.snapshot = None;
+        self.inventory_loaded_at = None;
         self.snapshot_view.clear();
         self.reveal_trace = false;
         self.activity_after = 0;
@@ -1791,6 +1825,7 @@ impl Desktop {
         self.shell.expanded_actions = false;
         self.shell.open_plan_editor = false;
         self.view_cache.clear();
+        self.inventory_prefetch.reset_scope();
         self.evicted_views.clear();
         self.drafts = drafts::State::default();
         self.shell.drafts_open = false;
@@ -1888,8 +1923,6 @@ impl Desktop {
         self.trace_offset = 0;
         self.trace_request_id.clear();
         self.trace_content_offset = 0;
-        self.update_version.clear();
-        self.update_revision.clear();
         self.client_name.clear();
         self.install_agent_artifacts = false;
         self.compression_model.clear();
@@ -2205,6 +2238,10 @@ impl Desktop {
     }
     fn refresh(&mut self, ctx: &egui::Context) {
         let view = self.current();
+        if view == "Agent event stream" && self.stream_id.trim().is_empty() {
+            self.status = "Enter a task stream to load its events.".into();
+            return;
+        }
         if matches!(
             view,
             "Repair priorities" | "Agent swarms" | "Task blackboard" | "Managed processes"
@@ -2237,7 +2274,9 @@ impl Desktop {
             return;
         }
         let data = match view {
-            "Updates" => request("update_status", json!({})),
+            "Projects" | "Search workspaces" | "Tasks" | "Run history" | "Updates" => {
+                self.inventory_request(view, false).payload
+            }
             "Service health" => {
                 if !self.logs.sources_loaded() {
                     self.submit(
@@ -2322,25 +2361,20 @@ impl Desktop {
                 "trace_page",
                 json!({"offset": self.trace_offset, "kind": self.trace_kind, "state": self.trace_state, "action": self.trace_action, "request_id": self.trace_request_id, "min_duration_ms": self.trace_min_ms, "query": self.trace_query}),
             ),
-            "Tasks" | "Run history" => request(
-                "task_page",
-                json!({"root": self.repo, "offset": self.task_offset, "limit": self.task_limit, "status": self.task_status, "query": self.task_query}),
-            ),
             "Agent event stream" => request(
                 "event_page",
                 json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor}),
             ),
             "Activity" => self.current_read_request(),
-            "Search workspaces" => {
-                workspace_page_request(self.current_read_request(), self.workspace_page_offset)
-            }
             "Vision review" => {
                 self.status = "Choose an image and enter a prompt first.".into();
                 return;
             }
             _ => self.current_read_request(),
         };
-        self.submit(ctx, view.into(), data);
+        if !self.adopt_inventory_prefetch(&data) {
+            self.submit(ctx, view.into(), data);
+        }
     }
 }
 

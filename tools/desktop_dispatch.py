@@ -59,7 +59,13 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         if op == "operator_catalog":
             return catalog()
         argv, spec = build_argv(args)
-        return control._cli(argv, timeout=spec.timeout, structured=True)
+        result = control._cli(argv, timeout=spec.timeout, structured=True)
+        if (args.get("name") == "Knowledge sync status" and result.get("exit_code") == 1
+                and isinstance(result.get("report"), dict)
+                and result["report"].get("complete") is True
+                and result["report"].get("state") == "local_changes"):
+            result["success"] = True
+        return result
     if op in {"bundle_import", "bundle_export", "diagnostics_export"}:
         return bridge.transfer(control, op, args, progress)
     if op == "doctor":
@@ -240,7 +246,18 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         return bridge.checked_post(control, "/api/config/update", {"action": "update", "settings": {key: value},
                             "expected_revision": revision})
     if op == "probe":
-        return {"online": control.online()}
+        result = {"online": control.online()}
+        if result["online"] and args.get("inventory_watch") is True:
+            from local_ai_hub.config import load_config
+            from local_ai_hub.state_paths import configured_state_dir
+
+            try:
+                result["inventory_state_dir"] = str(configured_state_dir(
+                    load_config(control.config, probe_hardware=False), create=False,
+                ).resolve())
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass  # The connection check is independent of the optional local watch.
+        return result
     if op == "read":
         view = bridge.text_field(args, "view", 100)
         page_args = (

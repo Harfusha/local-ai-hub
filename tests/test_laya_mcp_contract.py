@@ -450,19 +450,23 @@ def test_laya_runtime_adapter_uses_shared_scheduler_for_capacity(monkeypatch):
     captured = {}
 
     class Adapter:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
+        pass
 
-    monkeypatch.setattr(laya_runtime, "LayaRuntimeAdapter", Adapter)
-    monkeypatch.setattr(laya_runtime, "discover_torch_devices", lambda: ())
+    def create_adapter(install_dir, **kwargs):
+        captured.update(kwargs)
+        captured["install_dir"] = install_dir
+        return Adapter()
+
+    monkeypatch.setattr(laya_runtime, "managed_laya_adapter", create_adapter)
 
     app = LocalAIApp.__new__(LocalAIApp)
     app._laya_runtime_adapter_lock = threading.Lock()
     app._laya_runtime_adapter = None
     app.scheduler = scheduler
+    app.config = {"hardware": {"profile": "cpu"}}
 
     result = app._get_laya_runtime_adapter(
-        {"allow_cpu": True},
+        {},
         checkpoint_path="checkpoint",
         revision="revision",
         expected_sha256={},
@@ -470,6 +474,8 @@ def test_laya_runtime_adapter_uses_shared_scheduler_for_capacity(monkeypatch):
 
     assert isinstance(result, Adapter)
     assert captured["capacity_manager"] is scheduler
+    assert captured["allow_cpu"] is True
+    assert captured["cpu_only"] is True
 
 
 def test_mcp_laya_decision_forwards_runtime_status(monkeypatch, tmp_path):

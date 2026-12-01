@@ -383,6 +383,121 @@ fn aggregate_stale(snapshot: &Value) -> bool {
         || snapshot["observability"]["summary_cache_stale"] == true
 }
 
+fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
+    let groups: [(&str, &str, &[(&str, &str)]); 3] = [
+        (
+            "HTTP tail latency",
+            "/observability/http_tail_latency/by_action",
+            &[
+                ("Action", "action"),
+                ("Calls", "events"),
+                ("p50", "p50_duration_ms"),
+                ("p95", "p95_duration_ms"),
+                ("p99", "p99_duration_ms"),
+                ("Failures", "failures"),
+            ],
+        ),
+        (
+            "Agent tail latency",
+            "/observability/agent_slo",
+            &[
+                ("Agent", "agent"),
+                ("Samples", "events"),
+                ("p50", "p50_duration_ms"),
+                ("p95", "p95_duration_ms"),
+                ("p99", "p99_duration_ms"),
+            ],
+        ),
+        (
+            "Provider token usage",
+            "/observability/provider_token_usage",
+            &[
+                ("Action", "action"),
+                ("Task", "task_type"),
+                ("Model", "model"),
+                ("Input", "input_tokens"),
+                ("Cache read", "cache_read_tokens"),
+                ("Output", "output_tokens"),
+            ],
+        ),
+    ];
+    for (heading, path, fields) in groups {
+        let detail = if heading == "Provider token usage" {
+            "Selected metrics period · reported provider counts"
+        } else {
+            "Selected metrics period · latency in milliseconds"
+        };
+        section_card(ui, heading, detail, |ui| {
+            let Some(rows) = snapshot
+                .pointer(path)
+                .and_then(Value::as_array)
+                .filter(|_| {
+                    snapshot["observability"]["data_available"] == true
+                        && snapshot["observability"]["enabled"] != false
+                })
+            else {
+                ui.weak("Telemetry unavailable");
+                return;
+            };
+            if aggregate_stale(snapshot) {
+                ui.colored_label(ui.visuals().warn_fg_color, "Stale · last reported");
+            }
+            if rows.is_empty() {
+                ui.weak("No records in this period");
+            }
+            for row in rows {
+                let line = fields
+                    .iter()
+                    .map(|(label, field)| {
+                        format!("{label}: {}", crate::records::display(&row[*field]))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                ui.add(egui::Label::new(line).wrap());
+            }
+        });
+    }
+}
+
+fn render_recent_patterns(ui: &mut egui::Ui, snapshot: &Value) {
+    section_card(
+        ui,
+        "Recent patterns",
+        "Selected metrics period · retained samples",
+        |ui| {
+            let observability = &snapshot["observability"];
+            let Some(patterns) = observability["hotspots"].as_array().filter(|_| {
+                observability["data_available"] == true && observability["enabled"] != false
+            }) else {
+                ui.weak("Patterns unavailable");
+                return;
+            };
+            if aggregate_stale(snapshot) {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Patterns are stale; refresh before acting",
+                );
+            }
+            if patterns.is_empty() {
+                ui.weak("No patterns reported in available telemetry");
+            }
+            for pattern in patterns {
+                let value = pattern
+                    .get("value")
+                    .or_else(|| pattern.get("value_ms"))
+                    .or_else(|| pattern.get("count"))
+                    .unwrap_or(&Value::Null);
+                ui.label(format!(
+                    "{} · {}: {}",
+                    crate::records::display(&pattern["type"]),
+                    crate::records::display(&pattern["signal"]),
+                    crate::records::display(value)
+                ));
+            }
+        },
+    );
+}
+
 fn telemetry_line(snapshot: &Value) -> String {
     let Some(obs) = snapshot.get("observability") else {
         return "Telemetry unavailable".into();
@@ -2094,6 +2209,8 @@ pub fn render(
         );
     }
     if view == "Overview" {
+        render_recent_patterns(ui, snapshot);
+        render_telemetry_breakdowns(ui, snapshot);
         section_card(
             ui,
             "Request telemetry",
@@ -2406,6 +2523,7 @@ mod tests {
             assert_eq!(telemetry_line(&stale), "Telemetry stale");
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
+            ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
                 render_token_efficiency(ui, &stale, &mut String::new());
                 render_metric_comparison(ui, "Model statistics", &stale);
@@ -2952,6 +3070,102 @@ mod tests {
         assert!(labels.contains("Owner: benchmark:123"));
         assert!(labels.contains("Generation: gen_1"));
         assert!(labels.iter().any(|label| label.starts_with("Expires at: ")));
+    }
+
+    #[test]
+    fn telemetry_breakdowns_expose_metrics_and_unavailable_states() {
+        let snapshot = json!({"observability": {"data_available": true,
+            "http_tail_latency": {"by_action": [{"action":"/api/test","events":2,"p50_duration_ms":1,"p95_duration_ms":5,"p99_duration_ms":7,"failures":0}]},
+            "agent_slo": [{"agent":"codex","events":3,"p50_duration_ms":2,"p95_duration_ms":6,"p99_duration_ms":8}],
+            "provider_token_usage": [{"action":"review","task_type":"review","model":"m","input_tokens":11,"cache_read_tokens":0,"output_tokens":4}]
+        }});
+        let labels = |snapshot: &Value| {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+                render_telemetry_breakdowns(ui, snapshot);
+            });
+            output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let actual = labels(&snapshot);
+        assert!(
+            actual
+                .iter()
+                .any(|line| line.contains("/api/test") && line.contains("p95: 5")),
+            "{actual:?}"
+        );
+        assert!(
+            actual
+                .iter()
+                .any(|line| line.contains("codex") && line.contains("p99: 8")),
+            "{actual:?}"
+        );
+        assert!(
+            actual.iter().any(|line| line.contains("review")
+                && line.contains("Input: 11")
+                && line.contains("Cache read: 0")),
+            "{actual:?}"
+        );
+        let unavailable = labels(&json!({"observability":{"data_available":false}}));
+        assert!(
+            unavailable
+                .iter()
+                .filter(|line| *line == "Telemetry unavailable")
+                .count()
+                >= 3
+        );
+        let stale =
+            labels(&json!({"observability":{"data_available":true,"stale":true,"agent_slo":[]}}));
+        assert!(stale.iter().any(|line| line == "Stale · last reported"));
+    }
+
+    #[test]
+    fn overview_exposes_recent_patterns_and_distinguishes_unavailable() {
+        let cases = [
+            (
+                json!({"observability":{"data_available":true,"hotspots":[{"type":"reliability","signal":"inference_failure_rate","value":1.0}]}}),
+                "reliability · inference_failure_rate: 1.0",
+            ),
+            (
+                json!({"observability":{"data_available":true,"hotspots":[]}}),
+                "No patterns reported in available telemetry",
+            ),
+            (
+                json!({"observability":{"data_available":false,"hotspots":[]}}),
+                "Patterns unavailable",
+            ),
+            (
+                json!({"observability":{"data_available":true}}),
+                "Patterns unavailable",
+            ),
+            (
+                json!({"observability":{"data_available":true,"stale":true,"hotspots":[{"type":"efficiency","signal":"low_cache_hit_rate","value":0}]}}),
+                "Patterns are stale; refresh before acting",
+            ),
+        ];
+        for (snapshot, expected) in cases {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+                render_recent_patterns(ui, &snapshot);
+            });
+            let labels: Vec<_> = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect();
+            assert!(labels.iter().any(|label| label == expected), "{labels:?}");
+        }
     }
 
     #[test]

@@ -1328,6 +1328,7 @@ def _migrate_vee_contracts_17_to_18(state: Path) -> None:
             "SELECT stream_id,seq,event_id,payload FROM agent_events WHERE kind='task.created' ORDER BY stream_id"
         ).fetchall() if "agent_events" in tables else []
         restored_ids: set[str] = set()
+        retained_history_ids: set[str] = set()
         for event in creation_events:
             stream_id = str(event["stream_id"])
             if not stream_id.startswith("task:"):
@@ -1335,13 +1336,12 @@ def _migrate_vee_contracts_17_to_18(state: Path) -> None:
             task_id = stream_id[5:]
             if task_id in projected_ids:
                 continue
-            stream_events = con.execute(
-                "SELECT seq,kind FROM agent_events WHERE stream_id=? ORDER BY seq LIMIT 2", (stream_id,),
-            ).fetchall()
-            if len(stream_events) != 1 or event["seq"] != 1 or stream_events[0][1] != "task.created":
-                raise RuntimeError(
-                    f"task {task_id} has event history without a projection; restore its projection before update"
-                )
+            event_count, first_seq, last_seq, creations = con.execute(
+                "SELECT COUNT(*), MIN(seq), MAX(seq), SUM(kind='task.created') FROM agent_events WHERE stream_id=?",
+                (stream_id,),
+            ).fetchone()
+            if event["seq"] != 1 or first_seq != 1 or last_seq != event_count or creations != 1:
+                raise RuntimeError(f"task {task_id} has an incomplete creation or event history")
             try:
                 event_state = TaskState.from_dict(json.loads(event["payload"]))
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -1350,6 +1350,11 @@ def _migrate_vee_contracts_17_to_18(state: Path) -> None:
                     or event_state.verification_receipts or event_state.heartbeat_expires_at != 0
                     or event_state.checkpoint.state_data.get("worktree") is not None):
                 raise RuntimeError(f"creation-only task state cannot be safely restored for {task_id}")
+            if event_count > 1:
+                # The event ledger retains these runs. Recreating a writable projection
+                # from only the initial event would silently reset later task state.
+                retained_history_ids.add(task_id)
+                continue
             context = event_state.context
             task_rows.append({
                 "task_id": task_id, "status": event_state.status.value, "owner": event_state.owner,
@@ -1367,9 +1372,10 @@ def _migrate_vee_contracts_17_to_18(state: Path) -> None:
             event_task_ids = {str(row[0])[5:] for row in con.execute(
                 "SELECT DISTINCT stream_id FROM agent_events WHERE substr(stream_id,1,5)='task:'"
             )}
-            if event_task_ids - projected_ids - restored_ids:
-                task_id = sorted(event_task_ids - projected_ids - restored_ids)[0]
-                raise RuntimeError(f"task {task_id} has event history without a safe creation-only projection")
+            unrecognized = event_task_ids - projected_ids - restored_ids - retained_history_ids
+            if unrecognized:
+                task_id = sorted(unrecognized)[0]
+                raise RuntimeError(f"task {task_id} has event history without a verified creation event")
         prepared: list[dict[str, Any]] = []
         for row in task_rows:
             try:
@@ -1389,10 +1395,21 @@ def _migrate_vee_contracts_17_to_18(state: Path) -> None:
                     raise RuntimeError(f"task contract has conflicting title and goal for {row['task_id']}")
                 contract = {**contract, "goal": contract["title"]}
                 del contract["title"]
+            requires_recontract = False
             try:
                 contract = GoalContract.from_dict(contract).to_dict()
             except (TypeError, ValueError, KeyError) as exc:
-                raise RuntimeError(f"task contract cannot be canonicalized for {row['task_id']}: {exc}") from exc
+                legacy_profile = contract.get("slo_profile")
+                if not isinstance(legacy_profile, dict) or EXECUTION_KEY not in legacy_profile:
+                    raise RuntimeError(f"task contract cannot be canonicalized for {row['task_id']}: {exc}") from exc
+                # Preserve the original mapping in contract history. A stale
+                # mapping cannot supply evidence for the revised criteria.
+                profile_without_execution = {key: value for key, value in legacy_profile.items() if key != EXECUTION_KEY}
+                try:
+                    contract = GoalContract.from_dict({**contract, "slo_profile": profile_without_execution}).to_dict()
+                except (TypeError, ValueError, KeyError) as invalid:
+                    raise RuntimeError(f"task contract cannot be canonicalized for {row['task_id']}: {invalid}") from invalid
+                requires_recontract = True
             changed_contract = contract != original_contract
             if set(checkpoint) != {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}:
                 raise RuntimeError(f"task checkpoint is noncanonical for {row['task_id']}")
@@ -1401,7 +1418,6 @@ def _migrate_vee_contracts_17_to_18(state: Path) -> None:
                 raise RuntimeError(f"task checkpoint is malformed for {row['task_id']}")
 
             criteria = contract.get("acceptance_criteria", [])
-            requires_recontract = False
             if type(criteria) is not list or any(type(item) is not str or not item.strip() for item in criteria):
                 raise RuntimeError(f"task criteria are malformed for {row['task_id']}")
             profile = contract.get("slo_profile", {})
@@ -2317,10 +2333,15 @@ def _migrate_change_snapshot_sessions_12_to_13(state: Path) -> None:
         raise RuntimeError("Git snapshot session schema failed verification after state 12->13 migration")
 
 def _migrate_change_snapshot_sessions_14_to_15(state: Path) -> None:
-    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, migrate_v3_sessions_for_update, verify_schema
+    from local_ai_hub.change_snapshot_sessions import (
+        DATABASE_NAME, create_schema, migrate_v3_sessions_for_update, verify_schema,
+    )
 
     database = state / DATABASE_NAME
-    migrate_v3_sessions_for_update(database)
+    if not database.exists() and _verify_change_snapshot(state, 3):
+        create_schema(database)
+    else:
+        migrate_v3_sessions_for_update(database)
     if not verify_schema(database):
         raise RuntimeError("Git snapshot session schema failed verification after state 14->15 migration")
 
@@ -2364,7 +2385,11 @@ def _verify_change_snapshot(state: Path, version: int) -> bool:
     from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema, verify_schema_v2, verify_schema_v3
 
     check = {2: verify_schema_v2, 3: verify_schema_v3, 4: verify_schema}[version]
-    return check(state / DATABASE_NAME)
+    database = state / DATABASE_NAME
+    if version == 3 and not database.exists() and not _is_link(database):
+        # Older installations could run without ever creating this optional store.
+        return not any(os.path.lexists(f"{database}{suffix}") for suffix in ("-wal", "-shm", "-journal"))
+    return check(database)
 
 
 def _migrate_state_11_to_12(state: Path) -> None:

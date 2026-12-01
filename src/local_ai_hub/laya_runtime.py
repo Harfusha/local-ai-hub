@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .process_utils import popen_managed, terminate_tree
+from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
 
 from .laya_decisions import (
     ContextSourceEvidence,
@@ -40,14 +40,8 @@ from .laya_decisions import (
     _CATEGORY_INSTRUCTIONS,
 )
 
-_SOURCE_DESCRIPTIONS = {
-    "indexed": "Use indexed repository evidence that is current and complete.",
-    "artifact": "Read the authorized artifact that is current and complete.",
-    "memory": "Use an existing authorized memory record that is current and complete.",
-    "rag": "Search the existing authorized RAG collection for missing evidence.",
-    "more_evidence": "Request another authorized source because current coverage is insufficient.",
-}
 _DEVICE_PRIORITY = {"npu": 0, "dgpu": 1, "igpu": 2, "cpu": 3}
+_WORKER = Path(__file__).resolve().parents[2] / "tools" / "laya_runtime_worker.py"
 
 
 @dataclass(frozen=True)
@@ -111,7 +105,7 @@ class _LayaWorkerSession:
         if not worker.is_absolute() or not worker.is_file():
             raise LayaRuntimeUnavailable("isolated Laya worker is missing")
         self._process = popen_managed(
-            [str(python), str(worker)],
+            [str(python), "-I", str(worker)],
             job_name="Local AI Hub Laya runtime",
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -346,6 +340,32 @@ def discover_torch_devices(
     return tuple(candidates)
 
 
+def managed_laya_adapter(
+    install_dir: Path, *, checkpoint_path: str, revision: str,
+    expected_sha256: Mapping[str, str], allow_cpu: bool, cpu_only: bool = False,
+    capacity_manager: Any | None = None,
+) -> LayaRuntimeAdapter:
+    bin_dir, executable = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+    python = install_dir.resolve() / "tool-envs" / "laya" / bin_dir / executable
+    try:
+        result = subprocess.run(
+            [str(python), "-I", str(_WORKER), "--devices"], check=True, capture_output=True,
+            encoding="utf-8", timeout=45, **hidden_run_kwargs(),
+        )
+        devices = tuple(DeviceCandidate(**device) for device in json.loads(result.stdout))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        raise LayaRuntimeUnavailable("isolated Laya runtime could not report its devices") from exc
+    devices = tuple(
+        candidate for candidate in devices
+        if (allow_cpu or candidate.device_class != "cpu") and (not cpu_only or candidate.device_class == "cpu")
+    )
+    return LayaRuntimeAdapter(
+        checkpoint_path=checkpoint_path, revision=revision, expected_sha256=expected_sha256,
+        device_candidates=devices, runtime_python=python, capacity_manager=capacity_manager,
+        qualify_devices=True,
+    )
+
+
 @dataclass(frozen=True)
 class LayaRuntimeMetadata:
     model_id: str
@@ -406,6 +426,7 @@ class LayaRuntimeAdapter:
         runtime_python: str | Path | None = None,
         capacity_manager: Any | None = None,
         capacity_request_bytes: int | None = None,
+        qualify_devices: bool = False,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
@@ -436,6 +457,7 @@ class LayaRuntimeAdapter:
             raise ValueError("enabled must be a boolean")
         self.enabled = enabled
         self._loader = loader
+        self._qualify_devices = qualify_devices
         self._runtime_python = Path(runtime_python) if runtime_python is not None else None
         if self._runtime_python is not None and not self._runtime_python.is_absolute():
             raise ValueError("isolated Laya Python path must be absolute")
@@ -482,7 +504,7 @@ class LayaRuntimeAdapter:
                 for candidate in self.device_candidates
                 if candidate.available
                 and candidate.supports_laya
-                and candidate.quality_passed is True
+                and (candidate.quality_passed is True or (self._qualify_devices and candidate.quality_passed is None))
                 and (candidate.provider, candidate.device) not in self._failed_devices
             ),
             key=lambda item: (_DEVICE_PRIORITY[item.device_class], item.provider, item.device),
@@ -499,6 +521,7 @@ class LayaRuntimeAdapter:
             except importlib.metadata.PackageNotFoundError:
                 runtime_version = str(getattr(laya_module, "__version__", "unreported"))
         errors: list[str] = []
+        last_error: Exception | None = None
         for selected in candidates:
             model = None
             capacity_lease = None
@@ -536,10 +559,9 @@ class LayaRuntimeAdapter:
                         raise _LayaCleanupUnconfirmed("GPU capacity lease identity is invalid")
                 if loader is None:
                     if self._runtime_python is not None:
-                        worker_path = Path(__file__).resolve().parents[2] / "tools" / "laya_runtime_worker.py"
                         model = _LayaWorkerSession(
                             python=self._runtime_python,
-                            worker=worker_path,
+                            worker=_WORKER,
                             checkpoint_path=path,
                             revision=self.revision,
                             expected_sha256=self.expected_sha256,
@@ -559,6 +581,8 @@ class LayaRuntimeAdapter:
                     actual_device = self._parameter_device(model)
                 if actual_device != selected.device:
                     raise RuntimeError("device mismatch")
+                if selected.quality_passed is None:
+                    self._qualify_prediction(model)
             except _LayaCleanupUnconfirmed:
                 if capacity_lease is not None:
                     self._capacity_lease = {
@@ -568,6 +592,7 @@ class LayaRuntimeAdapter:
                     self._capacity_provider_cleanup_unconfirmed = True
                 raise
             except Exception as exc:
+                last_error = exc
                 if not isinstance(exc, _LayaCapacityUnavailable):
                     self._failed_devices.add((selected.provider, selected.device))
                 errors.append(type(exc).__name__)
@@ -600,10 +625,41 @@ class LayaRuntimeAdapter:
                 runtime_version=selected.runtime_version or runtime_version,
                 available=selected.available,
                 supports_laya=selected.supports_laya,
-                quality_passed=selected.quality_passed,
+                quality_passed=True,
             )
             return model
-        raise LayaRuntimeUnavailable("all eligible Laya devices failed: " + ",".join(errors))
+        raise LayaRuntimeUnavailable("all eligible Laya devices failed: " + ",".join(errors)) from last_error
+
+    def verify_installation(self) -> None:
+        model = self._load()
+        if not self._close_with_capacity(model):
+            raise LayaRuntimeUnavailable("Laya setup check could not confirm worker shutdown")
+
+    @classmethod
+    def _qualify_prediction(cls, model: Any) -> None:
+        request = DecisionRequest(
+            decision_id="device-qualification", mode=DecisionMode.ADVISORY,
+            category=DecisionCategory.MODEL_ROUTE, repository_id="device-qualification",
+            task_id=None, session_id=None,
+            evidence_ids=("qualification-evidence",), options=("fast", "smart"),
+        )
+        # Match the Hub's route contract and exercise both choices on the
+        # checkpoint's trained task. A constant or malformed reply cannot pass.
+        for complexity, expected, task in (
+            ("fast", "fast", "Make a one-line edit to rename a local variable in this function."),
+            ("heavy", "smart", "Diagnose and fix an intermittent concurrency bug spanning the scheduler, worker and service."),
+        ):
+            decision_input = DecisionInput.from_mapping({
+                "state": {
+                    "task_type": "code", "complexity": complexity, "context_present": "true",
+                    "semantic_required": "true",
+                },
+                "training_content": {"task_input": task},
+            })
+            state, questions = cls._decision_input(request, decision_input)
+            decision = cls._decode(request, model.predict(state, questions))
+            if not decision.success or decision.suggestion != expected:
+                raise LayaRuntimeUnavailable(f"Laya did not pass the {complexity} model-route device check")
 
     def _load_router_session(
         self, module: Any, path: Path, selected: DeviceCandidate
@@ -729,46 +785,21 @@ class LayaRuntimeAdapter:
         return True
 
     @staticmethod
-    def _input(evidence: ContextSourceEvidence) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
-        payload = {
-            key: value for key, value in evidence.model_input().items()
-            if key not in {
-                "training_redacted_fields",
-                "training_missing_fields",
-                "training_missing_reason",
-            }
-        }
-        # Raw fields have already passed the bounded DecisionInput redactor.
-        # Identity, filesystem paths, and unrelated conversation data stay out.
-        state = {"body": json.dumps(payload, sort_keys=True, separators=(",", ":"))}
-        options = evidence.decision_options
-        criteria = {option: _SOURCE_DESCRIPTIONS[option] for option in options}
-        question = {
-            "type": "choice",
-            "instructions": "Choose the best authorized source for resolving the stated evidence gap.",
-            "criteria": criteria,
-        }
-        return state, {"source": question}
-
-    @staticmethod
     def _decision_input(
         request: DecisionRequest,
         decision_input: ContextSourceEvidence | DecisionInput,
-    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
-        if isinstance(decision_input, ContextSourceEvidence):
-            return LayaRuntimeAdapter._input(decision_input)
-        state = {
-            "category": request.category.value,
-            "state": decision_input.model_state(),
-            "evidence_ids": list(request.evidence_ids),
-        }
+    ) -> tuple[str, dict[str, dict[str, Any]]]:
+        # Use the same flat state and question ID as the training export.
+        state = decision_input.model_input() if isinstance(decision_input, ContextSourceEvidence) else decision_input.model_state()
         serialized = json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        category = request.category.value
         question = {
+            "id": category,
             "type": "choice",
             "instructions": _CATEGORY_INSTRUCTIONS[request.category],
             "criteria": {option: option.replace("_", " ") for option in request.options},
         }
-        return {"body": serialized}, {"source": question}
+        return serialized, {category: question}
 
     @staticmethod
     def _tokens(result: Mapping[str, Any], field: str) -> int | None:
@@ -953,7 +984,7 @@ class LayaRuntimeAdapter:
                 suggestion=None, reason_codes=("INVALID_OUTPUT",),
             )
         answers = result.get("answers")
-        answer = answers.get("source") if isinstance(answers, Mapping) else None
+        answer = answers.get(request.category.value) if isinstance(answers, Mapping) else None
         if not isinstance(answer, Mapping):
             return DecisionResult(
                 request=request, success=True, status=DecisionStatus.ABSTAIN,

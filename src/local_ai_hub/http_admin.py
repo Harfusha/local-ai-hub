@@ -585,6 +585,8 @@ class HTTPAdminMixin:
                 })
         elif path == "/api/doctor":
             self._send(200, app.services.run_doctor())
+        elif path == "/api/preprocess/projects":
+            self._send(200, app.preprocessor.status())
         elif path in {"/api/preprocess", "/api/preprocess/status"}:
             self._send(200, app.preprocessor.status((query.get("root") or [None])[0]))
         else:

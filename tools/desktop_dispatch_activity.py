@@ -129,10 +129,14 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
         query = args.get("query", "")
         if not isinstance(query, str) or len(query) > 4096:
             raise ValueError("Invalid task query")
-        from local_ai_hub.agent_tasks import TaskStatus
         status = args.get("status", "")
-        if type(status) is not str or (status and status not in {item.value for item in TaskStatus}):
+        if type(status) is not str:
             raise ValueError("Invalid task status filter")
+        if status:
+            from local_ai_hub.agent_task_models import TaskStatus
+
+            if status not in {item.value for item in TaskStatus}:
+                raise ValueError("Invalid task status filter")
         limit = args.get("limit", 100)
         if type(limit) is not int or limit not in (25, 50, 100, 250):
             raise ValueError("Invalid task page size")
@@ -143,6 +147,7 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
             result = client.get("/api/agent-state/tasks?" + urlencode({
                 "root": root, "limit": limit, "offset": offset, "include_stale": "true", "query": query,
                 **({"status": status} if status else {}),
+                **({"history": "true"} if args.get("history") is True else {}),
             }), timeout=15.0, requires_heavy_work=False)
             if result.get("success") is not True:
                 raise RuntimeError(str(result.get("error") or "Task page unavailable"))
@@ -170,6 +175,7 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
             if op == "event_page":
                 result = client.get("/api/agent-state/events?" + urlencode({
                     "root": root, "stream_id": stream, "after_seq": cursor, "limit": 100,
+                    **({"history": "true"} if args.get("history") is True else {}),
                 }), timeout=15.0, requires_heavy_work=False)
                 if result.get("success") is not True:
                     raise RuntimeError(str(result.get("error") or "Event history unavailable"))

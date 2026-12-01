@@ -515,7 +515,7 @@ pub(super) fn activity_page_request(after: i64) -> Value {
     request("read", json!({"view": "Activity", "after": after}))
 }
 pub(super) fn update_check_request() -> Value {
-    request("update_check", json!({}))
+    request("update_check", json!({"confirmed": true}))
 }
 pub(super) fn work_order_inventory_request(
     root: &str,
@@ -543,13 +543,17 @@ pub(super) fn update_candidate<'a>(view: &str, snapshot: &'a Value) -> Option<(&
     if view != "Updates"
         || snapshot["success"] != true
         || snapshot["eligible"] != true
+        || snapshot["busy"] == true
         || snapshot.pointer("/check/status")?.as_str()? != "update_available"
     {
         return None;
     }
     let version = snapshot.pointer("/check/target_version")?.as_str()?;
     let revision = snapshot.pointer("/check/revision")?.as_str()?;
-    (!version.is_empty() && !revision.is_empty()).then_some((version, revision))
+    (!version.is_empty()
+        && revision.len() == 40
+        && revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .then_some((version, revision))
 }
 // Only follow an explicit trace identifier returned by the server. A request
 // ID, task ID or job ID is not a trace ID and must never be guessed.

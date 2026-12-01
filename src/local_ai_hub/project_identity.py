@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -40,7 +41,7 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", str(root), "config", "--local", "--get", _GIT_PROJECT_ID_KEY],
-            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+            capture_output=True, text=True, timeout=5.0, env=clean_git_env(), **hidden_run_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Git project identity could not be read") from exc
@@ -55,6 +56,38 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
     except (TypeError, ValueError) as exc:
         raise ValueError("Git project identity is invalid") from exc
     return project_id.lower()
+
+
+def _standalone_git_config(root: Path) -> tuple[int, bytes] | None:
+    git_dir = root / ".git"
+    config = git_dir / "config"
+    head = git_dir / "HEAD"
+    try:
+        directory = git_dir.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or getattr(git_dir, "is_junction", lambda: False)():
+            return None
+        if ((git_dir / "commondir").exists() or (git_dir / "commondir").is_symlink()
+                or not (git_dir / "objects").is_dir() or not (git_dir / "refs").is_dir()
+                or not stat.S_ISREG(config.lstat().st_mode) or not stat.S_ISREG(head.lstat().st_mode)):
+            return None
+        with config.open("rb") as source:
+            contents = source.read(1024 * 1024 + 1)
+        with head.open("rb") as source:
+            head_contents = source.read(4097)
+    except OSError:
+        return None
+    # Git still resolves worktree configs and files that can load other configs.
+    if len(contents) > 1024 * 1024 or len(head_contents) > 4096 or b"include" in contents.lower():
+        return None
+    return directory.st_ino, hashlib.sha256(contents + b"\x00" + head_contents).digest()
+
+
+@lru_cache(maxsize=64)
+def _verified_git_project_id(root: Path, config_identity: tuple[int, bytes]) -> str | None:
+    project_id = read_git_project_id(root)
+    if _standalone_git_config(root) != config_identity:
+        raise ValueError("Git project configuration changed during lookup")
+    return project_id
 
 
 def persist_git_project_id(repo_root: str | Path, project_id: str) -> None:
@@ -85,9 +118,19 @@ def persist_git_project_id(repo_root: str | Path, project_id: str) -> None:
     if read_git_project_id(root) != canonical_id:
         raise ValueError("Git project identity could not be saved")
 
-def project_scope_id(repo_root: str | Path) -> str:
+def project_scope_id(repo_root: str | Path, *, reuse_git_config: bool = False) -> str:
     """Return the stable manifest identity; non-project workspaces stay path-local."""
     root = Path(repo_root).expanduser().resolve(strict=True)
+
+    def git_project_id_for_root() -> str | None:
+        observed = _standalone_git_config(root) if reuse_git_config else None
+        if observed is None:
+            return read_git_project_id(root)
+        result = _verified_git_project_id(root, observed)
+        if _standalone_git_config(root) != observed:
+            raise ValueError("Git project configuration changed during lookup")
+        return result
+
     manifest_path = root / ".local-ai-hub" / "project.json"
     if manifest_path.is_symlink():
         raise ValueError("project manifest must not be a symlink")
@@ -104,7 +147,7 @@ def project_scope_id(repo_root: str | Path) -> str:
                 raise ValueError
         except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise ValueError("project manifest has no valid stable project_id") from exc
-        git_project_id = read_git_project_id(root)
+        git_project_id = git_project_id_for_root()
         if git_project_id is not None and git_project_id != project_id:
             raise ValueError("Git project identity conflicts with project manifest")
         return project_id
@@ -113,7 +156,7 @@ def project_scope_id(repo_root: str | Path) -> str:
     # silently splits one repository into different projects after relocation.
     git_marker = root / ".git"
     if git_marker.exists() or git_marker.is_symlink():
-        project_id = read_git_project_id(root)
+        project_id = git_project_id_for_root()
         if project_id is not None:
             return project_id
         raise ValueError("Git checkout has no migrated stable project_id")

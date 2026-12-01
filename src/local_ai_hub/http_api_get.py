@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
+from .preprocess_status import project_directory_available
 from .repo_plan.schema_validation import RepoPlanValidationError
 
 _RAG_WORKSPACE_PAGE_LIMIT = 100
@@ -123,6 +124,8 @@ class HttpGetMixin:
             root = roots.get(workspace_id)
             if root:
                 row["root"] = root
+                row["project"] = services_module.Path(root).name
+                row["root_available"] = project_directory_available(root)
                 row["registration_status"] = "registered"
             else:
                 row["registration_status"] = "unregistered" if registry_known else "unknown"
@@ -261,7 +264,8 @@ class HttpGetMixin:
             if services_module.APP is None or not getattr(services_module.APP, "agent_state", None) or not services_module.APP.agent_state.enabled:
                 self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False})
                 return
-            if not self._bind_task_event_query(query):
+            history = path == "/api/agent-state/events" and query.get("history") == ["true"]
+            if not self._bind_task_event_query(query, history=history):
                 return
         if path == "/api/agent-state/blackboard" and not self._bind_task_board_query(query):
             return
@@ -368,6 +372,7 @@ class HttpGetMixin:
                         "retryable": False,
                     }); return
                 include_stale = str((query.get("include_stale") or ["false"])[0]).lower() in ("true", "1", "yes")
+                current_snapshot = query.get("history") != ["true"]
                 task_query = (query.get("query") or [""])[0]
                 from .agent_task_models import TaskScopeSnapshot
                 from .http_scoped_tasks import page_scoped_tasks
@@ -377,16 +382,24 @@ class HttpGetMixin:
                     "terminal": True, "retryable": False,
                 }
                 try:
-                    scope = TaskScopeSnapshot.capture(str(services_module._strict_root_path(request_root)))
+                    canonical_root = str(services_module._strict_root_path(request_root))
+                    scope = (TaskScopeSnapshot.capture(canonical_root) if current_snapshot else
+                             TaskScopeSnapshot.capture(canonical_root, require_current_snapshot=False))
                 except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
                     self._send(409, scope_error); return
 
                 def scoped_task_list(**kwargs):
+                    kwargs["observed_scope"] = scope
+                    if not current_snapshot:
+                        kwargs["require_current_snapshot"] = False
+                        # History reads recorded attempts. Importing the current
+                        # checkout is the responsibility of the Tasks view.
+                        kwargs["refresh_projection"] = False
                     return services_module.APP.agent_tasks.list_tasks(**kwargs, include_counts=True)
 
                 page = page_scoped_tasks(
                     scoped_task_list,
-                    scope.matches,
+                    lambda task: scope.matches(task, require_current_snapshot=current_snapshot),
                     status=status_filter,
                     limit=limit,
                     offset=offset,
@@ -409,8 +422,8 @@ class HttpGetMixin:
                     "has_more": page["has_more"],
                     "query_truncated": page["incomplete"],
                 }
-                # Recheck the live root, allowlist, project manifest and HEAD
-                # after all reads and serialization, immediately before send.
+                # Recheck authorization and project identity immediately before sending.
+                # Current tasks also require unchanged source contents.
                 # No per-record Git launch and no cross-request scope cache.
                 try:
                     current_root = str(services_module._strict_root_path(request_root))

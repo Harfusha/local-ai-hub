@@ -319,6 +319,7 @@ fn work_order_reset_restores_inventory_filter_and_paging_defaults() {
 #[test]
 fn update_actions_use_explicit_check_and_exact_candidate_confirmation() {
     assert_eq!(update_check_request()["op"], "update_check");
+    assert_eq!(update_check_request()["args"]["confirmed"], true);
 
     let install = update_install_request("8.2.0", "0123456789abcdef0123456789abcdef01234567");
     assert_eq!(install["op"], "update_install");
@@ -335,6 +336,43 @@ fn update_actions_use_explicit_check_and_exact_candidate_confirmation() {
         items.get("revision").map(String::as_str),
         Some("0123456789abcdef0123456789abcdef01234567")
     );
+}
+
+#[test]
+fn updates_shows_one_check_and_only_offers_an_eligible_release() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (page, view) = view_destination("Updates").unwrap();
+    app.navigate(page, view);
+    app.snapshot_view = "Updates".into();
+    app.snapshot = Some(json!({
+        "success": true,
+        "eligible": false,
+        "check": {"status": "update_available", "target_version": "8.3.0", "revision": "a".repeat(40)},
+    }));
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.operations(ui, &ctx));
+    let tree = output.platform_output.accesskit_update.unwrap();
+    let buttons: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::Button)
+                .then(|| node.label())
+                .flatten()
+        })
+        .collect();
+    assert_eq!(
+        buttons
+            .iter()
+            .filter(|label| **label == "Check for updates")
+            .count(),
+        1
+    );
+    assert!(!buttons
+        .iter()
+        .any(|label| { *label == "Review installation" || label.starts_with("Install") }));
 }
 
 #[test]

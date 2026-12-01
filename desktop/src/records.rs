@@ -304,7 +304,9 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         "Search workspaces" => (
             &["/workspaces"],
             &[
+                "project",
                 "root",
+                "registration_status",
                 "repository_root",
                 "path",
                 "workspace",
@@ -713,11 +715,9 @@ pub fn event_matches_filters(
 
 pub fn project_state(project: &Value) -> &'static str {
     let status = project["status"].as_str().unwrap_or_default();
-    if status == "error"
-        || project["last_error"]
-            .as_str()
-            .is_some_and(|error| !error.is_empty())
-    {
+    if project["root_available"] == false {
+        "missing"
+    } else if matches!(status, "error" | "failed") {
         "error"
     } else if project["paused"] == true || status == "paused" {
         "paused"
@@ -725,8 +725,15 @@ pub fn project_state(project: &Value) -> &'static str {
         "waiting"
     } else if status == "running" {
         "running"
-    } else if project["phase"] == "complete" || status == "complete" {
+    } else if project["phase"] == "complete" || matches!(status, "complete" | "completed" | "ready")
+    {
         "ready"
+    } else if status.is_empty()
+        && project["last_error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+    {
+        "error"
     } else {
         "queued"
     }
@@ -806,13 +813,14 @@ fn compare_project_rows(a: &Value, b: &Value, sort: &str) -> std::cmp::Ordering 
 
 fn project_priority(project: &Value) -> u8 {
     match project_state(project) {
-        "error" => 0,
-        "running" => 1,
-        "waiting" => 2,
-        "queued" => 3,
-        "paused" => 4,
-        "ready" => 5,
-        _ => 6,
+        "missing" => 0,
+        "error" => 1,
+        "running" => 2,
+        "waiting" => 3,
+        "queued" => 4,
+        "paused" => 5,
+        "ready" => 6,
+        _ => 7,
     }
 }
 
@@ -1440,6 +1448,14 @@ mod tests {
     fn project_state_preserves_preprocessing_status_priority() {
         assert_eq!(project_state(&json!({"status":"running"})), "running");
         assert_eq!(project_state(&json!({"status":"waiting"})), "waiting");
+        assert_eq!(
+            project_state(&json!({"status":"waiting","last_error":"old error"})),
+            "waiting"
+        );
+        assert_eq!(
+            project_state(&json!({"status":"complete","root_available":false})),
+            "missing"
+        );
         assert_eq!(project_state(&json!({"last_error":"failed"})), "error");
         assert_eq!(
             project_state(&json!({"paused":true,"status":"running"})),

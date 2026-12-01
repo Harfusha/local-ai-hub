@@ -20,6 +20,7 @@ from .agent_task_models import (
     TaskCheckpoint,
     TaskIdempotencyConflictError,
     TaskPage,
+    TaskScopeSnapshot,
     TaskState,
     TaskStatus,
     TaskWorktreeError,
@@ -632,6 +633,8 @@ class TaskCoreMixin:
         repo_root: str | None = None,
         include_counts: bool = False,
         require_current_snapshot: bool = True,
+        refresh_projection: bool = True,
+        observed_scope: TaskScopeSnapshot | None = None,
     ) -> TaskPage:
         if not self._db_path_available():
             return TaskPage()
@@ -643,13 +646,21 @@ class TaskCoreMixin:
         if repo_root is not None:
             try:
                 canonical_root = _canonical_repository_root(repo_root)
-                canonical_project_id = project_scope_id(canonical_root)
-                canonical_worktree_id = worktree_scope_id(canonical_root)
-                canonical_snapshot_id = repository_snapshot_id(canonical_root)
+                if observed_scope is not None:
+                    if observed_scope.root != canonical_root or (require_current_snapshot and observed_scope.snapshot_id is None):
+                        raise ValueError("task list requires the captured repository scope")
+                    canonical_project_id = observed_scope.project_id
+                    canonical_worktree_id = observed_scope.worktree_id
+                    canonical_snapshot_id = observed_scope.snapshot_id
+                else:
+                    canonical_project_id = project_scope_id(canonical_root)
+                    canonical_worktree_id = worktree_scope_id(canonical_root)
+                    if require_current_snapshot:
+                        canonical_snapshot_id = repository_snapshot_id(canonical_root)
             except ValueError:
                 return TaskPage()
             project_dir = Path(canonical_root) / ".local-ai-hub"
-            if (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
+            if refresh_projection and (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
                 from .repo_agent_state import ensure_agent_state_projection_current
 
                 projection = ensure_agent_state_projection_current(

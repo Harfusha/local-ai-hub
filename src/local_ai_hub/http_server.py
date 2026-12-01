@@ -341,7 +341,7 @@ _GAMING_DRAIN_TIMEOUT_SECONDS = 4.5
 # Monitoring/control reads must never appear as workload. Keep this hard safety set
 # independent of user config so UI and status refreshes cannot create immortal active jobs.
 MONITOR_PATHS = {
-    "/health", "/ready", "/api/live", "/api/live/status",
+    "/health", "/ready", "/api/live", "/api/live/status", "/api/preprocess/projects",
     "/api/status", "/api/mode", "/api/capabilities", "/api/metrics", "/api/adoption",
     "/api/telemetry/report", "/api/telemetry/tool-accounting", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
@@ -456,7 +456,7 @@ HTTP_MODE_OPERATOR_GET_PATHS = frozenset({
     "/api/adoption", "/api/audit/tail", "/api/capabilities", "/api/config",
     "/api/debug-traces", "/api/hardware/gpu", "/api/hardware/system",
     "/api/live/status", "/api/logs/sources", "/api/logs/tail", "/api/metrics", "/api/mode",
-    "/api/models/manage", "/api/preprocess/status", "/api/status",
+    "/api/models/manage", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
     "/api/telemetry/report", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
 })
@@ -491,6 +491,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/hardware/system": "hardware.read",
             "/api/live": "telemetry.read",
             "/api/live/status": "status.read",
+            "/api/preprocess/projects": "status.read",
             "/api/logs/sources": "logs.read",
             "/api/logs/tail": "logs.read",
             "/api/metrics": "telemetry.read",

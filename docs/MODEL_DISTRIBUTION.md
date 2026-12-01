@@ -30,6 +30,10 @@ Hugging Face use. Missing enabled weights can require network access. An existin
 cache can satisfy first use on a particular Hub installation, so first use does
 not always imply a download.
 
+`models.allow_laya_downloads` controls the pinned Laya checkpoint separately
+when set. Managed setup verifies cached or downloaded weights and tests the CPU
+route when CPU use is enabled.
+
 Hugging Face checkpoint resolution uses the configured pinned revision and
 expected file hashes. Downloaded preprocessing GGUF files are verified against
 the registry before registration and cached under the configured model/state

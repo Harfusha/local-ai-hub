@@ -675,7 +675,8 @@ def test_http_get_agent_state_tasks_forwards_filters_and_serializes(running_http
         to_dict=lambda: {"task_id": "task-77", "status": "active", "summary": "T08 task"}
     )
 
-    def list_tasks(*, status=None, limit=100, offset=0, include_stale=False, query="", repo_root=None, include_counts=False):
+    def list_tasks(*, status=None, limit=100, offset=0, include_stale=False, query="", repo_root=None, include_counts=False, observed_scope=None):
+        assert observed_scope is not None and observed_scope.root == repo_root
         calls.append((getattr(status, "value", status), limit, offset, include_stale, query, repo_root))
         return TaskPage((task,), total_count=1, active_count=1)
 
@@ -789,6 +790,58 @@ def _task_page_row(root, index, scope):
         }}),
         to_dict=lambda: {"task_id": f"task-page-{index}"},
     )
+
+
+def test_http_run_history_preserves_old_snapshot_events_in_their_repository(running_http_hub, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from local_ai_hub.agent_events import AgentEvent
+    from local_ai_hub.agent_task_models import TaskScopeSnapshot
+
+    base_url, app = running_http_hub
+    root = _task_page_git_fixture(tmp_path)
+    original = TaskScopeSnapshot.capture(str(root))
+    history_task = replace(
+        app.agent_tasks.get("task-31"), task_id="history-task",
+        context=ScopeContext(repository_id=str(root), task_id="history-task", session_id="session:history"),
+        checkpoint=TaskCheckpoint(state_data={"_agent_task_scope": {
+            "version": 4, "repo_root": str(root), "project_id": original.project_id,
+            "snapshot_id": original.snapshot_id, "worktree_id": original.worktree_id,
+        }}),
+    )
+    # A previous runtime attempt can remain after its canonical record is absent.
+    app.agent_tasks._commit_create(history_task, AgentEvent.create(
+        stream_id="task:history-task", kind="task.created", payload=history_task.to_dict(),
+        idempotency_key="history-task-created", actor="test",
+    ))
+    _commit_task_page_fixture(root)
+
+    tasks_url = f"{base_url}/api/agent-state/tasks?root={quote(str(root))}"
+    with _urlopen_with_error_body(tasks_url) as response:
+        assert json.load(response)["tasks"] == []
+    with monkeypatch.context() as history_only:
+        def unexpected(*_args, **_kwargs):
+            pytest.fail("Run history must not hash current source files or refresh task projections")
+
+        from local_ai_hub import agent_task_core, agent_task_models, repo_agent_state
+
+        history_only.setattr(agent_task_core, "repository_snapshot_id", unexpected)
+        history_only.setattr(agent_task_models, "repository_snapshot_id", unexpected)
+        history_only.setattr(repo_agent_state, "ensure_agent_state_projection_current", unexpected)
+        with _urlopen_with_error_body(tasks_url + "&history=true") as response:
+            assert [row["task_id"] for row in json.load(response)["tasks"]] == ["history-task"]
+
+    events_url = f"{base_url}/api/agent-state/events?stream_id=task%3Ahistory-task"
+    with _urlopen_with_error_body(events_url + f"&root={quote(str(root))}&history=true") as response:
+        assert json.load(response)["events"][0]["kind"] == "task.created"
+    for url, expected in (
+        (events_url + f"&root={quote(str(tmp_path))}&history=true", 404),
+        (tasks_url + "&task_id=history-task&history=true", 409),
+    ):
+        with pytest.raises(HTTPError) as raised:
+            urllib_request.urlopen(url, timeout=10)
+        with raised.value as response:
+            assert response.code == expected
 
 
 def test_http_task_page_bounds_git_processes_independently_of_page_size(running_http_hub, monkeypatch, tmp_path):
