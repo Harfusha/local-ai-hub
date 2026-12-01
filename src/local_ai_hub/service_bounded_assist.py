@@ -151,7 +151,7 @@ class ServiceBoundedAssistMixin:
         # instructions never authorize a removed or revoked task route.
         manifest = (
             load_assist_manifest(config)
-            if isinstance(config, dict) and config.get("_assist_manifest") is not None
+            if isinstance(config, dict) and config.get("_assist_evidence_path")
             else config.get("_assist_manifest", {}) if isinstance(config, dict) else {}
         )
         route = select_assist_route(
