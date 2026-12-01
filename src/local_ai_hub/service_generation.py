@@ -71,7 +71,7 @@ class ServiceGenerationMixin:
         known_actions = {
             "delegate", "preprocess", "reason", "review", "review_diff", "second_opinion",
             "compress", "route", "batch", "embed", "rerank", "transcribe",
-            "vision", "benchmark", "complete_code", "scaffold", "speculative_draft",
+            "vision", "assist", "benchmark", "complete_code", "scaffold", "speculative_draft",
             "generate_tests", "solve", "eval_suite", "prompt_eval", "eval_drift",
         }
         if admission_action not in known_actions:

@@ -75,3 +75,20 @@ def test_abstention_is_not_a_completed_task():
     assert result["success"] is True
     assert result["complete"] is False
     assert result["result"]["abstained"] is True
+
+def test_qualified_assist_cannot_fallback_to_unrelated_model():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["success"] is True
+    assert service.calls[0][1]["allow_model_fallback"] is False
+
+
+def test_execution_policy_rejection_prevents_inference():
+    from types import SimpleNamespace
+    service = Fake(manifest=MANIFEST)
+    service.model_policy = SimpleNamespace(
+        profile=lambda *_args, **_kwargs: SimpleNamespace(prompt_budget=0)
+    )
+    result = service.assist(request())
+    assert result["error_code"] == "assist_context_unavailable"
+    assert service.calls == []

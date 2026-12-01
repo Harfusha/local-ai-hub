@@ -164,10 +164,23 @@ class ServiceBoundedAssistMixin:
                           "No installed and measured route is qualified for this purpose and input envelope", 403)
         if cancel_event is not None and cancel_event.is_set():
             return _error("cancelled", "assist was cancelled", 409)
+        # Re-check the actual final model-execution policy before inference.
+        # This is not a licence to exceed the measured qualified envelope.
+        policy = getattr(self, "model_policy", None)
+        if policy is not None:
+            try:
+                payload_profile = policy.profile(
+                    route["model"], role="fast", input_tokens=input_tokens,
+                    output_tokens=max_tokens, force_think=False,
+                )
+                if payload_profile.prompt_budget < input_tokens:
+                    return _error("assist_context_unavailable", "Input does not fit the active execution context", 422)
+            except (TypeError, ValueError):
+                return _error("assist_context_unavailable", "The active execution policy cannot admit this input", 422)
         generation = self._generate(
             route["model"], prompt, system, max_tokens, 0.0,
             source=f"assist:{kind}", priority=5, semantic_query="",
-            use_cache=True, internal=True, format="json",
+            use_cache=True, internal=True, format="json", allow_model_fallback=False,
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if not isinstance(generation, dict) or generation.get("success", "error" not in generation) is not True:
