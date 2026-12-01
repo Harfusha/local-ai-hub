@@ -1,0 +1,38 @@
+name: Profile execution focused regression and artifact sync (temporary)
+
+on:
+  push:
+    branches: [feat/profile-aware-execution]
+
+permissions:
+  contents: write
+
+jobs:
+  focused:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e ".[dev]"
+      - name: Run focused profile-aware tests
+        run: |
+          python -m pytest -q tests/test_model_capability_matrix.py tests/test_bounded_assist.py tests/test_planner.py tests/test_model_routing.py tests/test_generator.py tests/test_generator_action_descriptions.py tests/test_features.py tests/test_operation_contracts.py
+      - name: Refresh deterministic checked-in artifacts
+        run: |
+          python tools/surface_inventory.py --write-doc --task-id task_audits
+          python tools/sync_provider_docs.py --write
+          python tools/sync_prompt_policies.py --write
+      - name: Commit only updated generated artifacts
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/API_COVERAGE.md docs/API_COVERAGE.json plugins/ skills/ AGENTS.md
+          if ! git diff --cached --quiet; then
+            git commit -m "docs: synchronize profile capability schemas and provider artifacts"
+            git push origin HEAD:feat/profile-aware-execution
+          fi
