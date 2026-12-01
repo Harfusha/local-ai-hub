@@ -216,6 +216,27 @@ def _mcp_env(root: Path, config_path: Path, extra_pythonpath: Path | None = None
     return env
 
 
+def test_module_entrypoint_runs_the_canonical_mcp_instance(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    env, _ = explicit_catalog_environment(tmp_path, root=root)
+    script = """
+import runpy
+from mcp.server.fastmcp import FastMCP
+
+def require_canonical_instance(server):
+    from local_ai_hub import mcp_server
+    assert server is mcp_server.mcp, 'the module entrypoint initialized a second MCP server'
+
+FastMCP.run = require_canonical_instance
+runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')
+"""
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", script], cwd=root, env=env,
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+
+
 def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None:
     from local_ai_hub.mcp_server import _MCPHubClientAdapter
 
@@ -371,23 +392,28 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
         )
         stdout_reader.start()
         stderr_reader.start()
-        process.stdin.write(
-            "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in messages)
-        )
-        process.stdin.flush()
-        deadline = time.monotonic() + 45
-        response_received = False
-        consumed_lines = 0
-        while time.monotonic() < deadline:
-            while consumed_lines < len(stdout_lines):
-                line = stdout_lines[consumed_lines]
-                consumed_lines += 1
-                if line.strip() and json.loads(line).get("id") == 2:
-                    response_received = True
+
+        def send(rows):
+            process.stdin.write("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+            process.stdin.flush()
+
+        def wait_for_responses(pending: set[int], timeout: float) -> None:
+            deadline = time.monotonic() + timeout
+            consumed = 0
+            while pending and time.monotonic() < deadline:
+                for line in stdout_lines[consumed:]:
+                    consumed += 1
+                    if line.strip():
+                        pending.discard(json.loads(line).get("id"))
+                if not pending or process.poll() is not None:
                     break
-            if response_received or process.poll() is not None:
-                break
-            time.sleep(0.05)
+                time.sleep(0.05)
+            assert not pending, f"MCP responses missing for {sorted(pending)}: {''.join(stderr_lines)[-2000:]}"
+
+        send(messages[:1])
+        wait_for_responses({1}, timeout=15)
+        send(messages[1:])
+        wait_for_responses({2, 3}, timeout=45)
         process.stdin.close()
         try:
             process.wait(timeout=45)
@@ -436,6 +462,14 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
         assert (state_dir / "hub.pid").is_file()
         assert child_log.is_file()
     finally:
+        if process is not None and process.poll() is None:
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                terminate_tree(process.pid, process_handle=process, grace_seconds=2.0)
+                process.wait(timeout=5)
         stop_env = dict(env)
         stopped = subprocess.run(
             [

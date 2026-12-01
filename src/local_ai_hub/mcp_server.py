@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # Tool handlers import the canonical module to share one set of runtime services.
+    from local_ai_hub.mcp_server import main as _main
+
+    _main()
+    raise SystemExit(0)
+
 from .mcp_context_guard import _guarded_context_input, _guarded_field_is_safe  # noqa: F401
 
 import atexit
@@ -1106,12 +1113,6 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
 def main() -> None:
     """Run MCP stdio; HubClient starts the HTTP daemon when a tool needs it."""
     mcp.run()
-
-
-if __name__ == "__main__":
-    main()
-
-
 
 
 __all__ = [

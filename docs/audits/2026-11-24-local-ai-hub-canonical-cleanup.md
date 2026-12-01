@@ -507,3 +507,34 @@ change had updated only the packaged file. Both now use the reviewed
 5-second budget. The focused parity suite now compares the actual checked-in
 TOML files as well as controlled fixtures. The version remains marked
 `release-candidate`, which the production-only gate rejects.
+
+## 2026-12-01 integrated candidate and stdio process ownership
+
+Candidate `312b7db900182d15639230fefd8179f6595ef3b1` passed the clean checkout
+candidate gate, 59 provider snapshots, 677 API coverage rows and wheel/sdist
+content checks. The wheel SHA-256 was
+`c49bd26bea7eec329382a1b11aa08d31ff106fbe94a2facd09e59710614630cc`.
+It passed dependency checking and the installed-wheel health, MCP status and
+planner smoke tests in a fresh virtual environment. Real Codex app-server
+listed seven tools from the wheel and preserved the two selector defaults.
+Real OpenCode 2.2.5 connected to the wheel through independently scoped stdio.
+These checks use isolated state and exercise transport without model inference.
+Native Windows desktop tests passed 438 cases. The provider manifest and
+desktop bridge selection passed 53 Python cases.
+
+The candidate's larger Python selection returned 316 passes and a cold-start
+failure. The cold-start test passed on its own. An independent regression
+proved that `python -m local_ai_hub.mcp_server` initialized two server objects.
+The client adapter requested the canonical module while the script instance
+was still initializing, before the tools handshake.
+The CLI now enters the canonical module before constructing any runtime
+services. Status uses the same canonical import as other tools. The cold
+wire test now finishes initialization before sending calls and keeps stdin
+open until both outstanding responses arrive. The 104-test focused MCP replay
+passed, including the concurrent first tool requests.
+
+Automatic hardware profile parity remains open. With the same `auto` config
+and a reproducible high hardware inventory, daemon generation exposes review
+while stdio registers low and omits it. The native hardware probe took 6.95
+seconds on this Windows host. The fix must keep stdio independent of daemon
+startup while using a consistent effective profile.
