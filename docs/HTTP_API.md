@@ -199,7 +199,7 @@ Agent Operating System endpoints project durable task, memory, incident, verific
 * `POST /api/agent-state/incidents` supports `record`, `find`, `inventory` and `decision`. Recording requires an authorized root with shared project storage and accepts bounded operation/message, evidence, affected-path and verified-fix fields; it does not accept an arbitrary incident object. Lookup is root-scoped; `decision` takes a typed fingerprint and state revision. See [the incident handler](../src/local_ai_hub/http_post_agent_state.py).
 * `POST /api/agent-state/verification` supports actions: `receipt` (validates criterion proof with explicit `evidence_type`, actual evidence/command identifiers and the required task/root/revision binding), `completion` (evaluates all task acceptance criteria; optional `obligation_offset` and `obligation_limit` page the canonical obligation hierarchy, with a snapshot identity for safe continuation), `critic_review` (runs the scoped independent critic, verifies unchanged repository revision, records server-bound identity and criterion-mapped findings, and returns explicit unavailable/degraded status; on critic-required tasks a grounded finding mapped to a current criterion becomes a blocking problem until a fresh canonical receipt resolves it), and `history` (requires a task-scoped non-negative `offset` and `limit` from 1–12; returns newest-first receipt history, total count, and snapshot identity).
 * `POST /api/agent-state/context` supports action `compile` (assembles bounded context window with active task, checkpoint, relevant memories, negative knowledge, and leases).
-* `POST /api/agent-state/learning` supports actions: `create_candidate`, `promote`, `observe` (SLO feedback), and `list`.
+* `POST /api/agent-state/learning` supports actions: `create_candidate`, `advance`, `promote`, `observe` (SLO feedback), and `list`. Promotion requires an independently signed approval of the current approved candidate; see the workflow below.
 * `POST /api/agent-state/cleanup` runs bounded retention cleanup of stale events and snapshots.
 * Agent OS tasks and memory use `/api/agent-state/tasks` and `/api/agent-state/memory` with an explicit authorized repository root. Compact MCP readiness uses `local_ai_status(detail="brief")`.
 
@@ -207,6 +207,81 @@ Retry only an explicitly retryable response, honor `retry_after_seconds`, keep t
 
 Consult the [route registry](../src/local_ai_hub/http_route_registry.py), [server dispatch](../src/local_ai_hub/http_server.py), linked handler modules and [operation contracts](../src/local_ai_hub/operation_contracts.py) together. The compact MCP interface is the preferred agent integration; HTTP and MCP fields are not interchangeable aliases.
 
+
+## Governed learning promotion
+
+Learning administration remains an operator diagnostic surface, subject to the
+existing `debug_traces.enabled` gate and ordinary write authorization. Agent
+state must also be enabled. It is not required for normal repository work.
+
+Create a candidate with `action="create_candidate"` and its `candidate` object.
+New candidates must start with `status="candidate"` and an empty approver. Use
+`action="advance"`, `candidate_id` and `status` to record each allowed stage:
+`candidate` → `replay_passed` → `shadow_passed` → `canary_passed` → `approved`.
+The MCP equivalents are `local_ai_task(action="candidate_create",
+candidate_data={...})` and `local_ai_task(action="candidate_advance",
+candidate="...", candidate_status="...")`. Recording a stage does not execute
+an evaluation or certify its result. The operator must review the underlying
+evidence. Stage skipping and advancing directly to `promoted` are rejected.
+
+Configure the independent reviewer in `[agent_state.learning_reviewers]` using
+a reviewer ID and a base64-encoded raw Ed25519 public key. An empty mapping
+disables promotion. `[agent_state.problem_reviewers]` is a separate authority.
+The private key remains outside Hub configuration and is never sent to the API.
+
+Read the current approved snapshot from the `advance` response's `candidate`
+field or the `list` result. MCP preserves the complete snapshot without dropping
+empty fields or changing metrics. If it exceeds the response budget, MCP returns
+`mutation_applied=true` and `result_omitted=true` instead of a partial candidate;
+read the current snapshot with HTTP `action="list"` and do not repeat the
+completed mutation. The
+[`learning_promotion_signing_payload`](../src/local_ai_hub/learning_approval.py)
+helper returns the exact UTF-8 bytes for the reviewer to sign. It binds the
+domain `local-ai-hub.learning-promotion.v1`, promotion action, candidate ID,
+baseline and candidate versions, hash of the complete approved snapshot,
+reviewer ID, validity window in Unix seconds, and a hash of the canonical
+absolute local database path. The path is `agent_state.sqlite` under the
+installation's `server.state_dir`; learning candidates are installation state
+and do not acquire a repository scope from this approval.
+
+For example, after loading the reviewer's Ed25519 private key through the
+operator's own key-management process:
+
+```python
+import base64
+import json
+import time
+
+from local_ai_hub.agent_learning import ImprovementCandidate
+from local_ai_hub.learning_approval import learning_promotion_signing_payload
+
+now = int(time.time())
+payload = learning_promotion_signing_payload(
+    ImprovementCandidate.from_dict(approved_snapshot),
+    store_path="/absolute/state/agent_state.sqlite",
+    reviewer_id="operator",
+    issued_at=now,
+    expires_at=now + 300,
+)
+receipt = json.loads(payload)
+receipt["signature"] = base64.b64encode(private_key.sign(payload)).decode("ascii")
+```
+
+Submit the receipt unchanged as `approval_receipt`. HTTP uses
+`{"action":"promote","candidate_id":"...","approval_receipt":{...}}`;
+MCP uses `local_ai_task(action="candidate_promote", candidate="...",
+approval_receipt={...})`. The optional `approver` must match the authenticated
+reviewer; an approver string alone cannot authorize promotion. The server
+rechecks the current candidate, signature and expiry inside the same transaction
+that writes the promotion event and projection. It retains the receipt in that
+event. A stale concurrent update returns HTTP 409, an invalid approval returns
+403, and an invalid lifecycle transition returns 400, without partially applying
+the change.
+
+After promotion, `observe` accepts typed finite nonnegative SLO measurements and
+a Boolean success outcome. A threshold violation records a rollback atomically.
+Concurrent observations and lifecycle updates must use the current candidate
+snapshot; stale writes cannot replace a newer state.
 
 ## Existing task budget increases
 

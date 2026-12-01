@@ -56,12 +56,12 @@ def test_code_operation_requires_diff_only_output() -> None:
     assert "Do not edit files" in package.system
 
 
-def test_large_model_tier_support() -> None:
-    c72b = capability_for("qwen2.5-coder:72b")
-    assert c72b.tier == "heavy"
-
-    c70b = capability_for("llama-3.1-70b")
-    assert c70b.tier == "heavy"
+@pytest.mark.parametrize("model", ["qwen2.5-coder:72b", "llama-3.1-70b"])
+def test_large_model_name_does_not_establish_capability(model: str) -> None:
+    capability = capability_for(model)
+    assert capability.model == model
+    assert capability.tier == "unknown"
+    assert not capability.can
 
 
 def test_prompt_contracts_inspection_helpers() -> None:

@@ -460,6 +460,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action local_ai_task | benchmark | confirmed | src/local_ai_hub/generator.py | op-0d9ce8635659 |
 | MCP action local_ai_task | browser | confirmed | src/local_ai_hub/generator.py | op-a7500c19b6e6 |
 | MCP action local_ai_task | cancel | confirmed | src/local_ai_hub/generator.py | op-fa58799428e7 |
+| MCP action local_ai_task | candidate_advance | confirmed | src/local_ai_hub/generator.py | op-262f2c207c96 |
 | MCP action local_ai_task | candidate_create | confirmed | src/local_ai_hub/generator.py | op-5f0b50b0f4a9 |
 | MCP action local_ai_task | candidate_promote | confirmed | src/local_ai_hub/generator.py | op-4646d94d6e07 |
 | MCP action local_ai_task | compress | confirmed | src/local_ai_hub/generator.py | op-209b5b5b584d |

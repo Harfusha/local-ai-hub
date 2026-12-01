@@ -117,6 +117,16 @@ Deterministic/indexed evidence is authoritative. Local-model passes may rank evi
 
 `[scheduler].max_caller_wait_timeout_seconds` is a hard ceiling even when a caller omits or overspecifies its wait timeout. Model preparation failures use `model_switch_failure_cooldown_seconds` to fail repeated requests quickly. `[commands].coalesced_wait_seconds` bounds duplicate-command waiters; termination and post-kill drain windows are separately bounded. MCP and local clients additionally clamp their transport deadlines.
 
+Repository solving uses `[server].request_timeout_seconds` as one monotonic
+deadline across preparation, routing, context, explorer, worker, refinement and
+critic phases. Model queues, cache waits and fallback attempts use the remaining
+allowance, and nested scopes cannot extend an existing caller deadline. Expiry
+returns incomplete results with collected exact evidence and completed earlier
+phases. Unknown outcomes or unconfirmed cleanup stop fallback attempts and keep
+their recovery metadata, even before expiry. Synchronous repository operations
+are checked at phase boundaries; this setting does not forcibly interrupt
+arbitrary synchronous work or establish an aggregate token/call budget.
+
 ## Preprocessing and SQLite
 
 `[preprocessing].sqlite_busy_timeout_seconds` is intentionally short for foreground control writes. `sqlite_write_retries` applies bounded retry with short backoff rather than allowing a single SQLite operation to block for many seconds. Completed projects sleep until their configured recheck time and are woken immediately by relevant watcher events. `watcher_refresh_seconds` controls only watch-registration reconciliation; per-project single-owner execution prevents CPU/GPU background loops from duplicating the same durable step.
@@ -174,6 +184,16 @@ also prevent treating this optional path as accepted on every revision.
 The default retention/payload settings are `event_retention_days = 30`, `max_payload_bytes = 65536`, `snapshot_interval_events = 50`, and `cleanup_batch_size = 100`. These controls do not authorize deleting canonical project records or fabricating completion evidence. See [Operations](OPERATIONS.md#storage-ownership-and-backups) and [Verified execution](VERIFIED_EXECUTION.md).
 
 `[agent_state.problem_reviewers]` maps configured reviewer IDs to base64-encoded raw Ed25519 public keys. Keep private keys outside Hub configuration. Signed problem dispositions must satisfy the current task/reviewer rules; they are separate from normal local-owner access. Consult the verified-execution contract before changing this mapping.
+
+`[agent_state.learning_reviewers]` separately authorizes learning promotions with
+the same reviewer-ID/public-key format. It defaults to an empty mapping, which
+keeps promotion unavailable until a reviewer is configured. A problem reviewer
+does not automatically gain learning-promotion authority. The signed receipt
+binds the exact approved candidate snapshot, its versions, the canonical local
+state-store path, action, reviewer and validity window. Keep signing keys outside
+the Hub; neither an `approver` label nor ordinary write access substitutes for
+the signature. See the [learning promotion workflow](HTTP_API.md#governed-learning-promotion)
+for the HTTP and MCP fields and signing helper.
 
 ## Runtime override sidecar
 Runtime overrides live in `config.runtime.toml` next to the active primary configuration. Desktop and CLI controls write only this sidecar; they do not rewrite `config.toml`, preserving comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a Hub restart to take effect. Removing the sidecar resets only runtime overrides.

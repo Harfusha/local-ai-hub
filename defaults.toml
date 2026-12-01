@@ -1111,6 +1111,10 @@ cleanup_batch_size = 100
 
 [agent_state.problem_reviewers]
 
+# Separate authority for signed, expiring learning-candidate promotion approvals.
+# Values are base64 raw Ed25519 public keys; private keys remain outside the Hub.
+[agent_state.learning_reviewers]
+
 [context.preloads]
 # Empty by default: repositories opt into bounded files, patterns, and memory kinds.
 files = []

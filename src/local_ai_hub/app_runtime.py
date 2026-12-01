@@ -268,7 +268,15 @@ class AppRuntimeMixin:
             incident_store=self.agent_incidents,
         )
         self.agent_routing = RoutingEngine(cfg=self.config, state_store=self.agent_state)
-        self.agent_learning = LearningStore(self.agent_state)
+        from .learning_approval import LearningPromotionVerifier
+        learning_reviewers = agent_state_cfg.get("learning_reviewers", {})
+        self.agent_learning = LearningStore(
+            self.agent_state,
+            approval_verifier=(
+                LearningPromotionVerifier(self.agent_state.db_path, learning_reviewers)
+                if learning_reviewers else None
+            ),
+        )
         self.services = LocalAIServices(
             self.config, self.runtime, self.scheduler, self.embeddings,
             self.artifacts, self.telemetry, self.repo_tools, self.repo_state,

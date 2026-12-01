@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import math
+import re
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
@@ -238,7 +239,7 @@ _CAPABILITY_BY_OPERATION = {
 _TASK_LOW_TIER_ACTIONS = frozenset({
     "compress", "route", "benchmark", "hardware_benchmark", "evaluation_record",
     "evaluation_report", "status", "wait", "result", "cancel", "transcribe",
-    "browser", "candidate_create", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
+    "browser", "candidate_create", "candidate_advance", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
 })
 _TASK_BALANCED_TIER_ACTIONS = frozenset({
     "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch",
@@ -300,7 +301,7 @@ _REPO_ACTIONS = (
 _TASK_ACTIONS = (
     "delegate", "explore", "reason", "continue", "review", "second_opinion", "compress", "route", "batch",
     "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "submit", "status", "wait",
-    "result", "cancel", "candidate_create", "candidate_promote", "speculative_draft", "vision", "transcribe", "browser",
+    "result", "cancel", "candidate_create", "candidate_advance", "candidate_promote", "speculative_draft", "vision", "transcribe", "browser",
     "eval_suite", "prompt_eval", "eval_drift", "complete_code", "scaffold", "automation",
 )
 _RAG_ACTIONS = ("index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram")
@@ -433,6 +434,9 @@ _ACTION_SCOPED_FIELDS = {
         "path": frozenset(),
         "operation": frozenset({"vision"}),
         "automation": frozenset({"automation"}),
+        "approval_receipt": frozenset({"candidate_promote"}),
+        "approver": frozenset({"candidate_promote"}),
+        "candidate_status": frozenset({"candidate_advance"}),
         "url": frozenset({"browser"}),
         "request_id": frozenset({"submit"}),
         "problem": frozenset({"reason"}),
@@ -824,17 +828,19 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "submit": ("task",),
             "automation": ("root", "task_id", "automation"),
             "candidate_create": ("candidate_data",),
-            "candidate_promote": ("candidate", "approver"),
+            "candidate_advance": ("candidate", "candidate_status"),
+            "candidate_promote": ("candidate", "approval_receipt"),
         },
         non_empty={
             "review": ("code",),
             "submit": ("task",),
             "automation": ("root", "task_id"),
-            "candidate_promote": ("candidate", "approver"),
+            "candidate_advance": ("candidate", "candidate_status"),
+            "candidate_promote": ("candidate",),
         },
         action_effects={
             "submit": "durable_job", "cancel": "durable_job", "candidate_create": "candidate_store",
-            "candidate_promote": "candidate_store", "evaluation_record": "evaluation_store",
+            "candidate_advance": "candidate_store", "candidate_promote": "candidate_store", "evaluation_record": "evaluation_store",
             "browser": "browser_capture",
             "automation": "browser_desktop_mutation",
         },
@@ -846,7 +852,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             ),
             "automation": ("root", "task_id", "automation"),
             "candidate_create": ("candidate_data",),
-            "candidate_promote": ("candidate", "approver"),
+            "candidate_advance": ("candidate", "candidate_status"),
+            "candidate_promote": ("candidate", "approval_receipt", "approver"),
             "hardware_benchmark": ("model", "prompt", "max_tokens", "context_tokens"),
             "speculative_draft": ("task", "candidate", "context", "root"),
             "vision": (
@@ -901,6 +908,31 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "viewport": {"type": "object"},
             "page": {"type": "object"},
             "candidate_data": {"type": "object"},
+            "candidate_status": {
+                "type": "string",
+                "enum": ["candidate", "replay_passed", "shadow_passed", "canary_passed", "approved", "rolled_back", "rejected"],
+                "description": "Record the next learning lifecycle stage. State progression is not evaluation proof or promotion approval.",
+            },
+            "approval_receipt": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "domain", "action", "store_scope", "candidate_id", "baseline_version",
+                    "candidate_version", "candidate_sha256", "reviewer_id", "issued_at",
+                    "expires_at", "signature",
+                ],
+                "properties": {
+                    "domain": {"type": "string", "const": "local-ai-hub.learning-promotion.v1"},
+                    "action": {"type": "string", "const": "promote"},
+                    **{name: {"type": "string", "pattern": "^[0-9a-f]{64}$"} for name in ("store_scope", "candidate_sha256")},
+                    **{name: {"type": "string", "minLength": 1} for name in ("candidate_id", "baseline_version", "candidate_version")},
+                    "reviewer_id": {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+                    "issued_at": {"type": "integer", "minimum": 0},
+                    "expires_at": {"type": "integer", "minimum": 1},
+                    "signature": {"type": "string", "minLength": 88, "maxLength": 88},
+                },
+                "description": "Ed25519 approval from a configured learning reviewer, bound to the current approved snapshot, local store, and validity window.",
+            },
             "json_schema": {"type": "object"},
             "operation": {
                 "type": "string",
@@ -978,7 +1010,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "wait_for_event", "semaphore_status", "session_briefing",
             "plan_list", "plan_get", "plan_validate", "plan_board_view",
         ),
-        action_requirements={name: ("agent_os",) for name in _COORD_ACTIONS[len(_COORD_BASE_ACTIONS):]},
+        action_requirements={
+            **{name: ("agent_os",) for name in _COORD_ACTIONS[len(_COORD_BASE_ACTIONS):]},
+            "laya_decision": ("laya",),
+        },
         allowed={
             "ask": ("root", "session_id", "question_id", "question", "task_id"),
             "task_budget_increase": ("root", "task_id", "reason", "budget"),
@@ -1266,7 +1301,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "output_path": {"type": "string", "default": "training_dataset.jsonl"},
             "min_receipts": {"type": "integer", "default": 1},
             "laya_operation": {"type": ["object", "null"], "default": None,
-                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task. Only actual runtime outcomes can create candidates, with canonical task/session identity and authorized evidence provenance; per-example consent receipts are not required. Reviewed dataset export uses an atomic write."},
+                "description": "Explicit Laya operation."},
             "session_id": {"type": "string", "default": "", "maxLength": 256},
             "question_id": {"type": "string", "default": "", "maxLength": 80},
             "question": {"type": "string", "default": "", "maxLength": 16_384},
@@ -1521,10 +1556,15 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
     return actions
 
 
-def operation_metadata(tool: str) -> dict[str, Any]:
-    """Return the serializable contract metadata published with generated schemas."""
+def operation_metadata(tool: str, features: Any = None) -> dict[str, Any]:
+    """Project the same enabled actions into metadata and executable schemas.
+
+    Omitting features returns the portable source catalog. Installed schemas
+    must pass their feature snapshot so metadata cannot advertise hidden actions
+    or retain wider nested input schemas from the portable catalog.
+    """
     contract = operation_contract(tool)
-    if contract is None:
+    if contract is None or (features is not None and not operation_enabled(features, tool)):
         return {}
     raw = {
         "schema_key": contract["schema_key"],
@@ -1533,16 +1573,18 @@ def operation_metadata(tool: str) -> dict[str, Any]:
         "selector_field": contract["selector_field"],
         "timeout": contract["timeout"],
         "projection": contract["projection"],
-        "actions": contract["actions"],
+        "actions": {action: contract["actions"][action] for action in operation_actions(tool, features)},
     }
     # Publish effective required fields, including non-empty requirements used
     # by the generated action schema, while retaining the registry's tuples.
     result = deepcopy(raw)
-    for action_metadata in result["actions"].values():
+    for action, action_metadata in result["actions"].items():
         action_metadata["required"] = tuple(dict.fromkeys((
             *action_metadata.get("required", ()),
             *action_metadata.get("non_empty", ()),
         )))
+        if features is not None:
+            action_metadata["input_schema"] = operation_input_schema(tool, action, features)
     return result
 
 
@@ -2297,6 +2339,19 @@ def _cached_operation_parameters_schema(
             "items": repo_pipeline_step_schema(properties, available_actions),
         }
     if tool == "local_ai_coord":
+        if "laya_decision" in available_actions:
+            properties["laya_operation"]["description"] += (
+                " laya_decision supports taskless request advisory operations with repository-scoped"
+                " verified evidence and server-derived baseline."
+            )
+        if "curate_dataset" in available_actions:
+            properties["laya_operation"]["description"] += (
+                " curate_dataset remains for supervised candidate lifecycle; task_id is required only"
+                " where that workflow needs a real Agent OS task. Only actual runtime outcomes can"
+                " create candidates, with canonical task/session identity and authorized evidence"
+                " provenance; per-example consent receipts are not required. Reviewed dataset export"
+                " uses an atomic write."
+            )
         properties["max_tokens"].update(minimum=0, maximum=100000)
         properties["offset"] = {
             "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
@@ -2895,6 +2950,17 @@ def validate_operation_arguments(
         )
         if error:
             return error
+    if tool == "local_ai_task" and action == "candidate_promote" and "approval_receipt" in arguments:
+        receipt = arguments["approval_receipt"]
+        receipt_schema = properties["approval_receipt"]
+        error = _validate_nested_schema(receipt, receipt_schema, "approval_receipt", action)
+        if error:
+            return error
+        for field, field_schema in receipt_schema["properties"].items():
+            if "const" in field_schema and receipt[field] != field_schema["const"]:
+                return f"approval_receipt.{field} must equal {field_schema['const']!r}"
+            if "pattern" in field_schema and re.fullmatch(field_schema["pattern"], receipt[field]) is None:
+                return f"approval_receipt.{field} must match its canonical format"
     if tool == "local_ai_coord" and action == "task_list":
         bounds_error = pagination_bounds_error(
             arguments.get("limit", properties.get("limit", {}).get("default", 100)),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .monotonic_deadline import current_deadline
+
 from .json_utils import dumps as json_dumps
 
 from . import __version__
@@ -491,6 +493,7 @@ class ToolAwareLocalAgent:
         allowed_tool_names: list[str] | None = None,
         laya_tool_output_callback: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
+        deadline = current_deadline()
         if cancel_event is None:
             from .client import CURRENT_REQUEST_CANCEL_EVENT
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -498,7 +501,26 @@ class ToolAwareLocalAgent:
             return {"success": False, "cancelled": True, "reason": "cancelled", "model": model}
 
         def stopped() -> bool:
-            return cancel_event is not None and cancel_event.is_set()
+            if cancel_event is not None and cancel_event.is_set():
+                return True
+            if deadline is not None:
+                deadline.check("local tool agent")
+            return False
+
+        def deadline_kwargs() -> dict[str, float]:
+            if deadline is None:
+                return {}
+            deadline.check("local tool agent backend")
+            return {"timeout": deadline.remaining_seconds, "deadline": deadline.deadline}
+
+        def uncertain_result(response: Any) -> dict[str, Any] | None:
+            if isinstance(response, dict) and any(
+                response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
+            ):
+                terminal = not response.get("in_progress") and response.get("terminal") is not False
+                return {**response, "success": False, "model": model, "terminal": terminal,
+                        "retryable": False, "_cacheable": False}
+            return None
 
         if stopped():
             return cancelled()
@@ -727,14 +749,19 @@ class ToolAwareLocalAgent:
                         "/api/chat", request_payload, trace_observer.output_delta,
                         on_thinking=getattr(trace_observer, "thinking_delta", None),
                         **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}),
+                        **deadline_kwargs(),
                     )
                 elif cancel_event is not None:
                     response = self.services.runtime.request_interruptible(
                         "/api/chat", request_payload, should_stop=cancel_event.is_set,
+                        **deadline_kwargs(),
                     )
                 else:
-                    response = self.services.runtime.request("/api/chat", request_payload)
+                    response = self.services.runtime.request("/api/chat", request_payload, **deadline_kwargs())
                 self._record_model_response(role, model, response)
+                interrupted = uncertain_result(response)
+                if interrupted is not None:
+                    return interrupted
                 if stopped():
                     return cancelled()
                 if "error" in response or response.get("_lah_repetition_loop_detected"):
@@ -848,14 +875,19 @@ class ToolAwareLocalAgent:
                     "/api/chat", request_payload, trace_observer.output_delta,
                     on_thinking=getattr(trace_observer, "thinking_delta", None),
                     **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}),
+                    **deadline_kwargs(),
                 )
             elif cancel_event is not None:
                 response = self.services.runtime.request_interruptible(
                     "/api/chat", request_payload, should_stop=cancel_event.is_set,
+                    **deadline_kwargs(),
                 )
             else:
-                response = self.services.runtime.request("/api/chat", request_payload)
+                response = self.services.runtime.request("/api/chat", request_payload, **deadline_kwargs())
             self._record_model_response(role, model, response)
+            interrupted = uncertain_result(response)
+            if interrupted is not None:
+                return interrupted
             if stopped():
                 return cancelled()
             if "error" in response:
@@ -880,9 +912,13 @@ class ToolAwareLocalAgent:
 
         def scheduled_compute() -> dict[str, Any]:
             try:
+                wait_timeout = float(self.config.get("resilience", {}).get("scheduler_wait_timeout_seconds", 330))
+                if deadline is not None:
+                    deadline.check("local tool agent queue")
+                    wait_timeout = min(wait_timeout, deadline.remaining_seconds)
                 return self.services.scheduler.submit(
                     model, source=f"tool-agent:{role}", execute=compute, priority=priority,
-                    wait_timeout=float(self.config.get("resilience", {}).get("scheduler_wait_timeout_seconds", 330)),
+                    wait_timeout=wait_timeout,
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
             except Exception as exc:
@@ -893,7 +929,13 @@ class ToolAwareLocalAgent:
         if cancel_event is not None or model_digest is None or context_revision == "cold":
             raw, hit, coalesced = scheduled_compute(), False, False
         else:
-            raw, hit, coalesced = self.services.generation_cache.get_or_compute(wrapped_key, scheduled_compute)
+            raw, hit, coalesced = self.services.generation_cache.get_or_compute(
+                wrapped_key, scheduled_compute,
+                **({"wait_timeout_seconds": deadline.remaining_seconds} if deadline is not None else {}),
+            )
+        interrupted = uncertain_result(raw)
+        if interrupted is not None:
+            return interrupted
         if stopped():
             return cancelled()
         result = copy.deepcopy(raw) if isinstance(raw, dict) else {"success": False, "error": "invalid cached local-agent result"}

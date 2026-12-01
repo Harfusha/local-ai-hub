@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Callable, Mapping
 
@@ -19,6 +19,10 @@ from .agent_memory import ApprovalRequiredError
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 
 LOGGER = logging.getLogger(__name__)
+
+
+class ConcurrentCandidateUpdateError(ValueError):
+    """The candidate changed after the caller read or approved its snapshot."""
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -421,6 +425,10 @@ class LearningStore:
             self._initialized = True
 
     def create_candidate(self, candidate: ImprovementCandidate) -> ImprovementCandidate:
+        if not isinstance(candidate, ImprovementCandidate):
+            raise TypeError("candidate must be an ImprovementCandidate")
+        if candidate.status is not CandidateStatus.CANDIDATE or candidate.approver:
+            raise ValueError("new learning candidates must have candidate status and no approver")
         self._init_table()
         event = AgentEvent.create(
             stream_id=f"learning:{candidate.candidate_id}",
@@ -429,7 +437,7 @@ class LearningStore:
             idempotency_key=f"cand_create_{candidate.candidate_id}",
             actor="agent",
         )
-        return self._append_event_and_project(event, candidate)
+        return self._append_event_and_project(event, candidate, expected_candidate=None)
 
     def advance(self, candidate_id: str, new_status: CandidateStatus) -> ImprovementCandidate:
         current = self.get(candidate_id)
@@ -437,6 +445,8 @@ class LearningStore:
             raise KeyError(f"Candidate {candidate_id} not found")
         if not isinstance(new_status, CandidateStatus):
             raise TypeError("new_status must be a CandidateStatus value")
+        if new_status is CandidateStatus.PROMOTED:
+            validate_candidate_transition(current.status, new_status)
         if current.status is new_status:
             return current
         validate_candidate_transition(current.status, new_status)
@@ -460,7 +470,7 @@ class LearningStore:
             idempotency_key=f"adv_{candidate_id}_{new_status.value}",
             actor="agent",
         )
-        return self._append_event_and_project(event, updated)
+        return self._append_event_and_project(event, updated, expected_candidate=current)
 
     def promote(
         self,
@@ -484,18 +494,8 @@ class LearningStore:
         if current.status is not CandidateStatus.APPROVED:
             raise ValueError("Candidate must reach APPROVED before promotion")
 
-        if not isinstance(approval_receipt, Mapping) or isinstance(approval_receipt, bool):
-            raise ApprovalRequiredError(
-                "governed learning promotion requires an authoritative approval receipt"
-            )
-        if self._approval_verifier is None:
-            raise ApprovalRequiredError("no authoritative approval receipt verifier is configured")
-        verified_approver = self._approval_verifier(current, approval_receipt)
-        if not isinstance(verified_approver, str) or not verified_approver.strip():
-            raise ApprovalRequiredError("approval receipt is invalid for this candidate promotion")
-        if approver is not None and approver != verified_approver:
-            raise ApprovalRequiredError("approver does not match the authoritative approval receipt")
-        verified_approver = verified_approver.strip()
+        verified_approver = self._verify_promotion_approval(current, approval_receipt, approver)
+        assert approval_receipt is not None
 
         promoted = ImprovementCandidate(
             candidate_id=current.candidate_id,
@@ -512,17 +512,40 @@ class LearningStore:
         event = AgentEvent.create(
             stream_id=f"learning:{candidate_id}",
             kind="learning.promoted",
-            payload={"approver": verified_approver, "version": promoted.candidate_version},
+            payload={
+                "approver": verified_approver,
+                "version": promoted.candidate_version,
+                "approval_receipt": dict(approval_receipt),
+            },
             idempotency_key=f"prom_{candidate_id}",
             actor=verified_approver,
         )
-        promoted = self._append_event_and_project(event, promoted)
+        promoted = self._append_event_and_project(event, promoted, expected_candidate=current)
         return PromotionDecision(
             candidate_id=candidate_id,
             promoted=True,
             approver=verified_approver,
             version=promoted.candidate_version,
         )
+
+    def _verify_promotion_approval(
+        self,
+        candidate: ImprovementCandidate,
+        approval_receipt: Mapping[str, Any] | None,
+        approver: str | None = None,
+    ) -> str:
+        if not isinstance(approval_receipt, Mapping) or isinstance(approval_receipt, bool):
+            raise ApprovalRequiredError(
+                "governed learning promotion requires an authoritative approval receipt"
+            )
+        if self._approval_verifier is None:
+            raise ApprovalRequiredError("no authoritative approval receipt verifier is configured")
+        verified_approver = self._approval_verifier(candidate, approval_receipt)
+        if not isinstance(verified_approver, str) or not verified_approver.strip():
+            raise ApprovalRequiredError("approval receipt is invalid for this candidate promotion")
+        if approver is not None and approver != verified_approver:
+            raise ApprovalRequiredError("approver does not match the authoritative approval receipt")
+        return verified_approver.strip()
 
     def observe(self, candidate_id: str, observation: SLOObservation) -> RollbackTrigger | None:
         current = self.get(candidate_id)
@@ -595,11 +618,12 @@ class LearningStore:
             )
             success_count = window_bits.bit_count()
             failure_count = window_count - success_count
-            current.metrics["slo_window_count"] = float(window_count)
-            current.metrics["slo_window_success_count"] = float(success_count)
-            current.metrics["slo_window_failure_count"] = float(failure_count)
+            metrics = dict(current.metrics)
+            metrics["slo_window_count"] = float(window_count)
+            metrics["slo_window_success_count"] = float(success_count)
+            metrics["slo_window_failure_count"] = float(failure_count)
             for index in range(bit_count):
-                current.metrics[f"slo_window_bits_{index}"] = float(
+                metrics[f"slo_window_bits_{index}"] = float(
                     (window_bits >> (32 * index)) & 0xFFFFFFFF
                 )
             rate = success_count / window_count
@@ -608,12 +632,22 @@ class LearningStore:
                     current,
                     f"success rate {rate:.2f} ({success_count}/{window_count}; "
                     f"{failure_count} failures in window) breached min_success_rate SLO {min_success:.2f}",
+                    metrics=metrics,
                 )
-            self._save(current)
+            self._save(
+                replace(current, metrics=metrics, updated_at=time.time()),
+                expected_candidate=current,
+            )
 
         return None
 
-    def _rollback(self, candidate: ImprovementCandidate, reason: str) -> RollbackTrigger:
+    def _rollback(
+        self,
+        candidate: ImprovementCandidate,
+        reason: str,
+        *,
+        metrics: dict[str, float] | None = None,
+    ) -> RollbackTrigger:
         rolled_back = ImprovementCandidate(
             candidate_id=candidate.candidate_id,
             name=candidate.name,
@@ -621,7 +655,7 @@ class LearningStore:
             candidate_version=candidate.candidate_version,
             status=CandidateStatus.ROLLED_BACK,
             slo_thresholds=candidate.slo_thresholds,
-            metrics=candidate.metrics,
+            metrics=candidate.metrics if metrics is None else metrics,
             approver=candidate.approver,
             created_at=candidate.created_at,
             updated_at=time.time(),
@@ -633,7 +667,7 @@ class LearningStore:
             idempotency_key=f"rb_{candidate.candidate_id}_{int(time.time())}",
             actor="system",
         )
-        self._append_event_and_project(event, rolled_back)
+        self._append_event_and_project(event, rolled_back, expected_candidate=candidate)
         return RollbackTrigger(
             candidate_id=candidate.candidate_id,
             action="rollback",
@@ -712,7 +746,12 @@ class LearningStore:
 
         return int(retry_busy(_do_count, retries=5, base_delay_seconds=0.02))
 
-    def _save(self, candidate: ImprovementCandidate) -> None:
+    def _save(
+        self,
+        candidate: ImprovementCandidate,
+        *,
+        expected_candidate: ImprovementCandidate | None,
+    ) -> None:
         if not self.state_store.enabled:
             return
         self._init_table()
@@ -728,6 +767,7 @@ class LearningStore:
                         type(error).__name__,
                     ),
                 ):
+                    self._require_expected_candidate(con, candidate.candidate_id, expected_candidate)
                     self._write_projection_in_transaction(con, candidate)
             finally:
                 con.close()
@@ -738,6 +778,8 @@ class LearningStore:
         self,
         event: AgentEvent,
         candidate: ImprovementCandidate,
+        *,
+        expected_candidate: ImprovementCandidate | None,
     ) -> ImprovementCandidate:
         """Commit a learning event and its query projection as one durable change."""
         if not self.state_store.enabled:
@@ -787,12 +829,42 @@ class LearningStore:
                                 "learning event idempotency conflicts with candidate projection"
                             )
                     else:
+                        self._require_expected_candidate(con, candidate.candidate_id, expected_candidate)
+                        if event.kind == "learning.promoted":
+                            if expected_candidate is None:
+                                raise ValueError("learning promotion requires an existing candidate")
+                            # A queue wait must not let an expired approval commit.
+                            self._verify_promotion_approval(
+                                expected_candidate,
+                                event.payload.get("approval_receipt"),
+                                candidate.approver,
+                            )
                         self._write_projection_in_transaction(con, candidate)
                     return persisted if appended.duplicate else candidate
             finally:
                 con.close()
 
         return retry_busy(_persist, retries=5, base_delay_seconds=0.02)
+
+    def _require_expected_candidate(
+        self,
+        con: Any,
+        candidate_id: str,
+        expected: ImprovementCandidate | None,
+    ) -> None:
+        row = con.execute(
+            """
+            SELECT candidate_id, name, baseline_version, candidate_version, status,
+                   slo_thresholds, metrics, approver, created_at, updated_at
+            FROM agent_learning_candidates WHERE candidate_id = ?
+            """,
+            (candidate_id,),
+        ).fetchone()
+        current = self._row_to_candidate(row) if row is not None else None
+        if current != expected:
+            raise ConcurrentCandidateUpdateError(
+                "learning candidate changed before mutation; reload its current state"
+            )
 
     @staticmethod
     def _write_projection_in_transaction(con: Any, candidate: ImprovementCandidate) -> None:

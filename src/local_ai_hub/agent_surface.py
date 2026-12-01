@@ -13,7 +13,7 @@ from typing import Any
 DIAGNOSTIC_MCP_ACTIONS = {
     "local_ai_task": frozenset({
         "route", "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report",
-        "candidate_create", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
+        "candidate_create", "candidate_advance", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
     }),
     "local_ai_repo": frozenset({"route", "generate_dataset"}),
     "local_ai_coord": frozenset({"curate_dataset"}),

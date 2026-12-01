@@ -90,10 +90,18 @@ policy or a true feature flag must not be used as a model benchmark receipt.
 
 The prompt capability map limits intended work: the 0.5B tier handles extraction,
 classification and compression; the 1.5B Qwen2.5-Coder tier is preprocessing-only;
-3B handles bounded review/test plans; 7B and larger configured code/reasoning
-roles handle broader advisory analysis. Vision roles handle image observations.
+the declared foreground 3B model handles bounded review/test plans; declared 7B
+and larger code/reasoning models handle broader advisory analysis. Declared
+vision models handle image observations.
 No role replaces security decisions, final verification or authorized mutation.
 A candidate outside the map does not acquire capability from its parameter count.
+
+Capability lookup recognizes exact catalog identities and explicitly listed
+quantization aliases while preserving the requested model identity. An unknown
+model has no declared task capabilities; a name containing `7b`, `14b` or `vl`,
+or assignment to a vision role, does not grant them. The pinned `prep-v3` and
+`prep-v4` models retain their preprocessing-only scope. This map describes
+intended use, not measured quality, installation status or provider readiness.
 
 The tool-aware loop in [tool_agent.py](../src/local_ai_hub/tool_agent.py) caps a
 run at three model steps and six tool calls, with lower configured limits still
@@ -114,6 +122,16 @@ Hardware overlays can select CUDA or Intel OpenVINO paths. Read runtime status
 before claiming GPU/NPU use. When reranking cannot run, retrieval may retain its
 candidates with heuristic ranking; that is degradation, not a successful model
 inference. CPU execution must follow the configured provider/device policy.
+
+Automatic resident-model reuse and generation fallback require the replacement
+to cover the requested model's declared scope for the operation. A tiny,
+preprocessing-only, unknown or vision-only model cannot acquire code/reasoning
+scope from a configured role label. Existing fallback tier restrictions still
+apply. An explicitly selected model or heavy complexity bypasses resident-model
+optimization; direct requests for custom models remain possible. Timing
+calibration does not qualify a model for a task. Generation and stage cache
+identities include the substitution contract so older cached substitutions do
+not bypass these checks.
 
 FP4 eligibility comes from the shipped
 [static catalog](../src/local_ai_hub/data/fp4_model_support.json), including its

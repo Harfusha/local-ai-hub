@@ -78,6 +78,9 @@ def _model_capability_guidance(cfg: dict[str, Any]) -> str:
             continue
         seen.add(model)
         capability = capability_for(model, role="vision" if role == "vision" else "")
+        if not capability.can:
+            parts.append(f"`{model}`: no declared task capabilities; model-specific evaluation is required")
+            continue
         parts.append(f"`{model}`: {', '.join(capability.can[:4])}; not {', '.join(capability.cannot[:3])}")
     if not parts:
         return ""
@@ -637,6 +640,12 @@ Use `local_ai_repo(action="batch_replace", edits=[...], dry_run=true)` for previ
 - The one-time update migration is the only compatibility path for retired state and schemas. Runtime aliases, dual database reads, and fallback publication paths are unsupported.
 """
 
+    laya_guidance = ""
+    if "laya_decision" in fs.supported_coord_actions():
+        laya_guidance = (
+            "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions when current repository evidence and a deterministic typed baseline exist. It may also advise eligible repository solve/delegate/review/reason/second_opinion/review_diff/generate_tests/speculative_draft requests, adaptive context-pack retrieval, and long repository-scoped narrative compression. The same typed decision surface accepts taskless request scope; task IDs are optional and are recorded only when supplied and verified. Explicit models, cascade stages, FIM latency, high-risk quality floors, deterministic/permission/mutation paths remain authoritative. Lifecycle, completion, watchdog, task-scoped memory, and supervised capture remain task-bound. Request-only decisions are telemetry-only and never become supervised candidates. For source selection, use `evaluate_context_source` with aligned verified evidence IDs; taskless memory choices require repository-scoped `source_record_ids`, and task-scoped `source_record_ids` require a verified task. Laya does not fetch evidence or grant permissions. Treat proposals as advisory and preserve deterministic Hub authority and host approvals. Use Laya only when its active runtime and decision surface report available; configuration alone does not verify that a model loaded successfully."
+        )
+
     # Full SKILL.md content
     return f"""---
 name: local-ai-orchestrator
@@ -657,7 +666,7 @@ Active MCP tools and profile-enabled actions:
 
 This generated surface reflects configuration and profile feature gates. Runtime authorization, task permissions, backend health, and quality gates are checked when an action runs.
 The connected MCP server's current `tools/list` schema is authoritative for tool availability. This bundled action list and `references/tools.md` are snapshots only; inspect the live schema before selecting an action.
-Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions when current repository evidence and a deterministic typed baseline exist. It may also advise eligible repository solve/delegate/review/reason/second_opinion/review_diff/generate_tests/speculative_draft requests, adaptive context-pack retrieval, and long repository-scoped narrative compression. The same typed decision surface accepts taskless request scope; task IDs are optional and are recorded only when supplied and verified. Explicit models, cascade stages, FIM latency, high-risk quality floors, deterministic/permission/mutation paths remain authoritative. Lifecycle, completion, watchdog, task-scoped memory, and supervised capture remain task-bound. Request-only decisions are telemetry-only and never become supervised candidates. For source selection, use `evaluate_context_source` with aligned verified evidence IDs; taskless memory choices require repository-scoped `source_record_ids`, and task-scoped `source_record_ids` require a verified task. Laya does not fetch evidence or grant permissions. Treat proposals as advisory and preserve deterministic Hub authority and host approvals. Use Laya only when its active runtime and decision surface report available; configuration alone does not verify that a model loaded successfully.
+{laya_guidance}
 {task_action_contract}
 
 Recommended Hub routes (apply the matching route by default):
@@ -993,6 +1002,10 @@ Preprocessing scans, indexes, and builds AST and code maps in the background whi
 def generate_global_policy(cfg: dict[str, Any]) -> str:
     """Build a config-aware LOCAL AI HUB TOOL POLICY markdown block."""
     fs = FeatureSet.from_config(cfg)
+    laya_guidance = (
+        "The Hub may apply eligible low-risk Laya advisories internally. Treat the resulting Hub route as advisory; Laya cannot grant host permissions, execute tools, change task state, or approve completion. Do not call or provision Laya outside the Hub workflow.\n\n"
+        if "laya_decision" in fs.supported_coord_actions() else ""
+    )
 
     trigger_map = _trigger_map_lines(fs)
     trigger_lines = "\n".join(trigger_map) if trigger_map else "- (all Hub tools currently disabled)"
@@ -1125,7 +1138,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "<!-- BEGIN LOCAL AI HUB TOOL POLICY -->\n"
         f"{prioritization_directive}\n\n"
         "Load `local-ai-orchestrator` for full ownership, scope, retrieval, lifecycle, mutation, model, GPU and receipt rules.\n\n"
-        "The Hub may apply eligible low-risk Laya advisories internally. Treat the resulting Hub route as advisory; Laya cannot grant host permissions, execute tools, change task state, or approve completion. Do not call or provision Laya outside the Hub workflow.\n\n"
+        f"{laya_guidance}"
         "Diagnostics require operator-enabled detailed diagnostics, not caller control, including nested, async, artifact and SSE responses. Ordinary results, failures, authorization and evidence identity remain available.\n\n"
         'Only on the user\'s explicit task instruction, `task_complete` accepts `operator_waiver={"consent":true,"reason":"..."}`. It records unverified completion, not passing receipts; ownership, repository scope, mutation fences and safety checks remain. Retain the instruction; never invent consent.\n\n'
         "Keep Agent OS tasks/counters. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
@@ -1409,14 +1422,13 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "name": "local_ai_artifact",
             "description": artifact_contract["description"].format(actions=", ".join(artifact_actions)),
             "parameters": operation_parameters_schema("local_ai_artifact", fs),
-            "x-operation-contract": operation_metadata("local_ai_artifact"),
         }
 
     for tool_name, schema in schemas.items():
         if operation_contract(tool_name) is not None:
             # Tool properties, selectors, requirements, and shared response fields live in one registry.
             schema["parameters"] = operation_parameters_schema(tool_name, fs)
-            schema["x-operation-contract"] = operation_metadata(tool_name)
+            schema["x-operation-contract"] = operation_metadata(tool_name, fs)
 
     _apply_response_budget_schema(schemas, cfg)
     return schemas

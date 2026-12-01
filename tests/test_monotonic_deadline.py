@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import monotonic_deadline
-from local_ai_hub.monotonic_deadline import DeadlineExceededError, MonotonicDeadline
+from local_ai_hub.monotonic_deadline import DeadlineExceededError, MonotonicDeadline, current_deadline, deadline_scope
 
 
 @pytest.fixture
@@ -55,3 +55,25 @@ def test_monotonic_deadline_invalid_types():
 
     with pytest.raises(ValueError, match="deadline must be a finite float"):
         MonotonicDeadline.from_deadline("10")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_explicit_nonfinite_deadlines_are_rejected(value):
+    with pytest.raises(ValueError, match="finite"):
+        MonotonicDeadline.from_timeout(value)
+    with pytest.raises(ValueError, match="finite"):
+        MonotonicDeadline.from_deadline(value)
+
+
+def test_nested_scope_never_extends_parent_and_restores_context(clock):
+    parent = MonotonicDeadline.from_timeout(2)
+    assert current_deadline() is None
+    with deadline_scope(parent):
+        with deadline_scope(MonotonicDeadline.from_timeout(30)) as effective:
+            assert effective is parent
+        child = MonotonicDeadline.from_timeout(1)
+        with pytest.raises(RuntimeError), deadline_scope(child):
+            assert current_deadline() is child
+            raise RuntimeError("stop")
+        assert current_deadline() is parent
+    assert current_deadline() is None

@@ -62,7 +62,9 @@ def local_ai_task(
     repository_revision: str = "",
     conversation: bool = False,
     conversation_id: str = "",
-    approver: str = "",
+    approver: str | None = None,
+    approval_receipt: dict[str, Any] | None = None,
+    candidate_status: str = "",
     candidate_data: dict[str, Any] | None = None,
     format: str | dict[str, Any] | None = None,
     json_schema: dict[str, Any] | None = None,
@@ -125,6 +127,7 @@ def local_ai_task(
         "eval_suite": {"prompt"},
         "prompt_eval": {"task", "context"},
         "candidate_create": {"task", "candidate", "prompt", "evaluation_task_id"},
+        "candidate_advance": {"task", "prompt", "evaluation_task_id", "candidate_data"},
         "candidate_promote": {"task", "prompt", "evaluation_task_id", "candidate_data"},
     }
     input_values = {
@@ -178,13 +181,33 @@ def local_ai_task(
             "success": False, "status_code": 400, "terminal": True, "retryable": False,
             "error": "candidate_create requires candidate_data object",
         }
-    if action == "candidate_promote":
-        for field, value in (("candidate", candidate), ("approver", approver)):
-            if not isinstance(value, str) or not value.strip():
-                return {
-                    "success": False, "status_code": 400, "terminal": True, "retryable": False,
-                    "error": f"candidate_promote requires non-empty {field}",
-                }
+    if action in {"candidate_advance", "candidate_promote"}:
+        if type(candidate) is not str or not candidate or candidate != candidate.strip() or "\x00" in candidate:
+            return {
+                "success": False, "status_code": 400, "terminal": True, "retryable": False,
+                "error": f"{action} requires a nonempty canonical candidate",
+            }
+    if action == "candidate_promote" and not isinstance(approval_receipt, dict):
+        return {
+            "success": False, "status_code": 400, "terminal": True, "retryable": False,
+            "error": "candidate_promote requires approval_receipt object",
+        }
+    if action == "candidate_promote" and approver is not None and (
+        type(approver) is not str or not approver or approver != approver.strip() or "\x00" in approver
+    ):
+        return {
+            "success": False, "status_code": 400, "terminal": True, "retryable": False,
+            "error": "candidate_promote approver must be a nonempty canonical string when supplied",
+        }
+    if action == "candidate_advance":
+        from .agent_learning import CandidateStatus
+        if type(candidate_status) is not str or candidate_status not in {
+            status.value for status in CandidateStatus if status is not CandidateStatus.PROMOTED
+        }:
+            return {
+                "success": False, "status_code": 400, "terminal": True, "retryable": False,
+                "error": "candidate_advance requires a canonical candidate_status; promotion uses its signed approval action",
+            }
     try:
         mode_snapshot = services_module.load_operational_mode(services_module.configured_state_dir(services_module.CFG, create=False))
     except Exception:
@@ -256,14 +279,26 @@ def local_ai_task(
         if max_tokens and (type(max_tokens) is not int or max_tokens < output_floor):
             return {"success": False, "error": f"max_tokens must be at least {output_floor} when specified for {action}",
                     "operation_not_started": True, "terminal": True, "retryable": False}
-    if action in {"candidate_create", "candidate_promote"}:
+    if action in {"candidate_create", "candidate_advance", "candidate_promote"}:
         if action == "candidate_create":
-            return services_module._compact(services_module.CLIENT.post("/api/agent-state/learning", {
+            learning_payload = {
                 "action": "create_candidate", "candidate": candidate_data,
-            }, timeout=services_module._timeout("quick")), "status")
-        return services_module._compact(services_module.CLIENT.post("/api/agent-state/learning", {
-            "action": "promote", "candidate_id": candidate, "approver": approver,
-        }, timeout=services_module._timeout("quick")), "status")
+            }
+        elif action == "candidate_advance":
+            learning_payload = {
+                "action": "advance", "candidate_id": candidate, "status": candidate_status,
+            }
+        else:
+            learning_payload = {
+                "action": "promote", "candidate_id": candidate, "approval_receipt": approval_receipt,
+                **({"approver": approver} if approver is not None else {}),
+            }
+        result = services_module.CLIENT.post(
+            "/api/agent-state/learning", learning_payload, timeout=services_module._timeout("quick"),
+        )
+        # The signed snapshot must survive intact; the MCP wire boundary either
+        # emits this complete result or acknowledges it without a partial snapshot.
+        return result if isinstance(result, dict) and result.get("success") is True else services_module._compact(result, "status")
     if not services_module.FEATURES.tasks or not services_module.FEATURES.has_any_model():
         return {"success": False, "unsupported": True, "error": "Local model execution is disabled (features.tasks=false or no Ollama runtime configured)"}
     context, task_context_meta = services_module._load_task_context(

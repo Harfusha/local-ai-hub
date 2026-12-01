@@ -123,11 +123,15 @@ def is_retryable_local_backend_error(value: Any) -> bool:
 
 
 def _generation_cache_dispatch(cache: Any, key: str, compute: Any, compute_inner: Any, *,
-                               use_cache: bool, request_cancel_event: threading.Event | None) -> tuple[Any, bool, bool]:
+                               use_cache: bool, request_cancel_event: threading.Event | None,
+                               wait_timeout_seconds: float | None = None) -> tuple[Any, bool, bool]:
     # Cancellation belongs to one request, so its in-flight computation must never
     # become the shared leader for another caller.
     if use_cache and request_cancel_event is None:
-        return cache.get_or_compute(key, compute)
+        return cache.get_or_compute(
+            key, compute,
+            **({"wait_timeout_seconds": wait_timeout_seconds} if wait_timeout_seconds is not None else {}),
+        )
     return compute_inner(), False, False
 
 
@@ -763,7 +767,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
 
     def _resident_optimize(self, route: dict[str, Any], task_type_override: str, complexity_override: str) -> dict[str, Any]:
         cfg = self.config.get("routing", {})
-        if not cfg.get("prefer_resident_model", True):
+        if (not cfg.get("prefer_resident_model", True)
+                or complexity_override == "heavy" or route.get("model_override") is True):
             return route
         try:
             active = self.scheduler.status().get("active_model")
@@ -772,14 +777,24 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
         if not active:
             return route
 
+        from .prompt_contracts import can_substitute_model
+
+        # Residency and timing observations cannot grant task competence. Keep
+        # substitutions within the original model's declared scope for this
+        # task; unrelated modalities do not constrain textual work. These are
+        # intended scopes, not a claim of measured semantic quality.
+        if not can_substitute_model(route.get("model"), active, route.get("task_type")):
+            return route
+
         models = self.config["models"]
         desired = route["model"]
         reason = None
         resident_execution_role = None
         if route["task_type"] in {"code", "review"}:
             if desired == models.get("fast_code") and active == models.get("heavy_code"):
-                # Heavy meets the fast tier quality gate. Once benchmark history exists,
-                # keep it resident only when that is actually expected to be faster.
+                # The task-scope check above is independent of the role label.
+                # Keep a suitable model resident only when timing observations
+                # actually predict a benefit.
                 tuner_ready = bool(self.tuner is not None and self.tuner.ready(str(desired), str(active)))
                 if tuner_ready and self.tuner.prefer_resident(str(desired), str(active)):
                     desired = active

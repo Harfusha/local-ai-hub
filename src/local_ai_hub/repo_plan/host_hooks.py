@@ -544,6 +544,33 @@ def _fetch_hub_task_summary(root_path: str | Path | None) -> str:
     return ""
 
 
+def _host_context_guidance() -> str:
+    """Keep hook advice aligned with configured discovery without starting a Hub.
+
+    Configuration only establishes whether advice may be mentioned. The host's
+    live schema and provider readiness still control whether it can be used.
+    Hooks never inspect user prompts or trigger model/hardware probes here.
+    """
+    guidance = (
+        "When Local AI Hub MCP is available, use its advertised actions for indexed repository evidence "
+        "and scoped coordination; host permissions and deterministic validation remain authoritative."
+    )
+    try:
+        from local_ai_hub.config import load_config
+        from local_ai_hub.features import FeatureSet
+
+        features = FeatureSet(load_config(probe_hardware=False))
+        laya_available = "laya_decision" in features.supported_coord_actions()
+    except (OSError, ValueError, TypeError):
+        laya_available = False
+    if laya_available:
+        guidance += (
+            " Use typed Laya advice only when `laya_decision` is advertised and its provider is ready; "
+            "treat Laya output as advisory."
+        )
+    return guidance
+
+
 def _verified_execution_stop(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """One opt-in continuation per host stop chain; never block on uncertainty.
 
@@ -1081,48 +1108,18 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
     if host in {"codex", "claude"} and event == "Stop":
         return _verified_execution_stop(root, payload)
 
-    if host in {"codex", "claude"} and event == "SessionStart":
-        _trigger_repo_warmup(Path(cwd))
+    if host in {"codex", "claude"} and event in {"SessionStart", "UserPromptSubmit", "SubagentStart"}:
+        if event == "SessionStart":
+            _trigger_repo_warmup(Path(cwd))
+        guidance = _host_context_guidance()
+        if event == "SubagentStart":
+            guidance += " Respect active task lease boundaries."
         task_info = _fetch_hub_task_summary(cwd)
-        guidance = (
-            "When Local AI Hub MCP is available, use it for indexed repository evidence and typed Laya advice "
-            "on bounded routing, context, or retrieval decisions. Treat Laya output as advisory; host "
-            "permissions and deterministic validation remain authoritative."
-        )
         if task_info:
-            guidance = f"{task_info} {guidance}"
+            guidance = f"{guidance} {task_info}"
         return {"hookSpecificOutput": {
             "hookEventName": event,
             "additionalContext": guidance[:512],
-        }}
-
-    if host in {"codex", "claude"} and event == "UserPromptSubmit":
-        guidance = (
-            "When Local AI Hub MCP is available, use it for indexed repository evidence and typed Laya advice "
-            "on bounded routing, context, or retrieval decisions. Treat Laya output as advisory; host "
-            "permissions and deterministic validation remain authoritative."
-        )
-        task_info = _fetch_hub_task_summary(cwd)
-        if task_info:
-            guidance = f"{task_info} {guidance}"
-        return {"hookSpecificOutput": {
-            "hookEventName": event,
-            "additionalContext": guidance[:512],
-        }}
-
-    if host in {"codex", "claude"} and event == "SubagentStart":
-        subagent_guidance = (
-            "When Local AI Hub MCP is available, use indexed repository evidence and typed Laya advice "
-            "for bounded routing, context, and retrieval decisions. Coordinate work via Local AI Hub MCP, "
-            "respect active task lease boundaries, and treat Laya output as advisory; "
-            "host permissions and deterministic validation remain authoritative."
-        )
-        task_info = _fetch_hub_task_summary(cwd)
-        if task_info:
-            subagent_guidance = f"{task_info} {subagent_guidance}"
-        return {"hookSpecificOutput": {
-            "hookEventName": event,
-            "additionalContext": subagent_guidance[:512],
         }}
 
     if host in {"codex", "claude"} and event == "PermissionRequest":
@@ -1186,22 +1183,14 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
     if host == "gemini_cli" and event == "BeforeAgent":
         return {"hookSpecificOutput": {
             "hookEventName": event,
-            "additionalContext": (
-                "When Local AI Hub MCP is available, use indexed repository evidence and typed Laya advice "
-                "for bounded routing, context, and retrieval decisions. Laya is advisory; deterministic "
-                "validation and host permissions remain authoritative."
-            ),
+            "additionalContext": _host_context_guidance(),
         }}
 
     if event == "SessionStart":
         _trigger_repo_warmup(root)
         if host in {"gemini_cli", "claude"}:
             return {"hookSpecificOutput": {
-                "additionalContext": (
-                    "When Local AI Hub MCP is available, use indexed repository evidence and typed Laya advice "
-                    "for bounded routing, context, and retrieval decisions. Laya is advisory; deterministic "
-                    "validation and host permissions remain authoritative."
-                ),
+                "additionalContext": _host_context_guidance(),
             }}
         return {}
 

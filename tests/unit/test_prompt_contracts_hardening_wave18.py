@@ -54,14 +54,16 @@ def test_model_perform_and_capabilities_hardening():
     assert not is_operation_supported(123)
 
     cap = capability_for(True, role=False)
-    assert cap.model == "" or cap.tier == "background"
+    assert cap.model == "" and cap.tier == "unknown"
 
     malformed_model = capability_for("qwen2.5-coder:7\x00b")
-    assert malformed_model.model == "qwen2.5-coder:0.5b"
+    assert malformed_model.model == ""
+    assert malformed_model.tier == "unknown"
     assert "root_cause" not in malformed_model.can
 
     padded_model = capability_for(" qwen2.5-coder:7b ")
-    assert padded_model.model == "qwen2.5-coder:0.5b"
+    assert padded_model.model == ""
+    assert padded_model.tier == "unknown"
     assert "root_cause" not in padded_model.can
 
 

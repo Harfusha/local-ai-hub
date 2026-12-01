@@ -196,21 +196,23 @@ def validate_config(data: dict[str, Any]) -> None:
         _number(agent_state, "max_payload_bytes", minimum=1024, maximum=10 * 1024 * 1024)
         _number(agent_state, "snapshot_interval_events", minimum=1, maximum=10000)
         _number(agent_state, "cleanup_batch_size", minimum=1, maximum=10000)
-        problem_reviewers = agent_state.get("problem_reviewers", {})
-        if not isinstance(problem_reviewers, dict) or len(problem_reviewers) > 64:
-            raise ConfigError("agent_state.problem_reviewers must map at most 64 reviewer IDs to Ed25519 public keys")
-        seen_reviewer_keys: set[bytes] = set()
-        for reviewer_id, encoded_key in problem_reviewers.items():
-            if (not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer_id)
-                    or not isinstance(encoded_key, str)):
-                raise ConfigError("agent_state.problem_reviewers requires canonical reviewer IDs and base64 Ed25519 keys")
-            try:
-                public_key = base64.b64decode(encoded_key, validate=True)
-            except (ValueError, TypeError) as exc:
-                raise ConfigError("agent_state.problem_reviewers contains invalid base64") from exc
-            if len(public_key) != 32 or public_key in seen_reviewer_keys:
-                raise ConfigError("agent_state.problem_reviewers keys must be unique 32-byte Ed25519 keys")
-            seen_reviewer_keys.add(public_key)
+        for reviewer_kind in ("problem_reviewers", "learning_reviewers"):
+            reviewers = agent_state.get(reviewer_kind, {})
+            field = f"agent_state.{reviewer_kind}"
+            if not isinstance(reviewers, dict) or len(reviewers) > 64:
+                raise ConfigError(f"{field} must map at most 64 reviewer IDs to Ed25519 public keys")
+            seen_reviewer_keys: set[bytes] = set()
+            for reviewer_id, encoded_key in reviewers.items():
+                if (not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer_id)
+                        or not isinstance(encoded_key, str)):
+                    raise ConfigError(f"{field} requires canonical reviewer IDs and base64 Ed25519 keys")
+                try:
+                    public_key = base64.b64decode(encoded_key, validate=True)
+                except (ValueError, TypeError) as exc:
+                    raise ConfigError(f"{field} contains invalid base64") from exc
+                if len(public_key) != 32 or public_key in seen_reviewer_keys:
+                    raise ConfigError(f"{field} keys must be unique 32-byte Ed25519 keys")
+                seen_reviewer_keys.add(public_key)
 
     from .automation import validate_config as validate_automation_config
     try:

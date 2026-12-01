@@ -13,6 +13,7 @@ from local_ai_hub.agent_surface import (
     ("local_ai_task", {"action": "benchmark"}),
     ("local_ai_task", {"action": "evaluation_report"}),
     ("local_ai_task", {"action": "candidate_promote"}),
+    ("local_ai_task", {"action": "candidate_advance"}),
     ("local_ai_task", {"action": "submit", "job_action": "eval_suite"}),
     ("local_ai_task", {"action": "batch", "tasks": [{"action": "hardware_benchmark"}]}),
     ("local_ai_repo", {"action": "route"}),

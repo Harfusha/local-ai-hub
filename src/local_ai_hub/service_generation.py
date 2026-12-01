@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from .trace_context import observer
+from .monotonic_deadline import DeadlineExceededError, current_deadline
+from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, can_substitute_model
 
 from .services import (
     Any as Any,
@@ -61,6 +63,9 @@ class ServiceGenerationMixin:
         route: Mapping[str, Any] | None = None,
         allow_model_fallback: bool = True,
     ) -> dict[str, Any]:
+        parent_deadline = current_deadline()
+        if parent_deadline is not None:
+            parent_deadline.check("model generation")
         from .operational_mode import (
             OperationalModeSnapshot,
             load_operational_mode,
@@ -129,6 +134,8 @@ class ServiceGenerationMixin:
                 raise ValueError("request_timeout_seconds must be finite and positive")
             request_timeout = min(request_timeout, max(0.05, timeout_override))
         request_deadline = time.monotonic() + request_timeout
+        if parent_deadline is not None:
+            request_deadline = min(request_deadline, parent_deadline.deadline)
         max_tokens = max(64, min(int(max_tokens), int(saving.get("max_local_output_tokens", 8192))))
         role = source.rsplit(":", 1)[-1].lower()
         if source == "second-opinion":
@@ -169,7 +176,10 @@ class ServiceGenerationMixin:
         elif semantic_query:
             semantic_query = normalize_query(semantic_query)
 
-        execution_scope = {**execution_profile.cache_scope(), "stream_completion_contract": 3}
+        execution_scope = {
+            **execution_profile.cache_scope(), "stream_completion_contract": 3,
+            "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
+        }
         norm_context_fp = stable_hash(normalize_context_for_hash(semantic_context_fingerprint)) if semantic_context_fingerprint else "no-context"
         cache_key = generation_cache_key(
             model=model,
@@ -218,6 +228,37 @@ class ServiceGenerationMixin:
         semantic_miss_reason = ""
         requested_model = model
 
+        def completed_repetition(response: dict[str, Any]) -> bool:
+            return bool(
+                response.get("_lah_repetition_loop_detected") is True
+                and _backend_completion_metadata(response)
+                and response.get("terminal") is not False
+                and not any(response.get(key) for key in ("in_progress", "outcome_unknown", "cleanup_unconfirmed"))
+            )
+
+        def unresolved_result(response: Any, candidate_model: str | None = None) -> dict[str, Any] | None:
+            if not isinstance(response, dict):
+                return None
+            repetition_loop = response.get("_lah_repetition_loop_detected") is True
+            repetition_completed = completed_repetition(response)
+            if not (response.get("in_progress") or response.get("outcome_unknown")
+                    or response.get("cleanup_unconfirmed") or (
+                        (response.get("_lah_partial_response") or repetition_loop) and not repetition_completed
+                    )):
+                return None
+            # A subscriber ending its wait does not establish worker completion.
+            # Preserve the backend/scheduler recovery handle through every layer.
+            failure = {
+                **response, "success": False, "incomplete": True,
+                "error": response.get("error") or "model response was interrupted",
+                "model": candidate_model or response.get("model") or requested_model,
+                "terminal": not response.get("in_progress") and response.get("terminal") is not False,
+                "retryable": False, "_cacheable": False,
+            }
+            if repetition_loop and not repetition_completed:
+                failure["outcome_unknown"] = True
+            return failure
+
         def compute_inner() -> dict[str, Any]:
             nonlocal semantic_score, semantic_miss_reason
             if allow_semantic_cache and semantic_query:
@@ -236,7 +277,7 @@ class ServiceGenerationMixin:
                     reused = copy.deepcopy(semantic)
                     reused["_lah_cache_origin"] = "semantic"
                     reused["_lah_semantic_similarity"] = semantic_score
-                    return reused
+                    return unresolved_result(reused) or reused
             elif semantic_query:
                 semantic_miss_reason = "cache_disabled" if not use_cache else "context_ineligible"
 
@@ -268,12 +309,24 @@ class ServiceGenerationMixin:
                 )
 
             requested_rank = model_tier_rank(requested_model)
-            # Runtime failover must keep the router's quality floor for this request.
+            fallback_operation = effective_route.get("task_type")
+            if fallback_operation is None:
+                source_operation, _, source_detail = source.replace("-", "_").partition(":")
+                fallback_operation = (
+                    source_detail if source_operation == "delegate" and source_detail else source_operation
+                )
+                if source_operation == "pipeline" and source_detail in {
+                    "explorer", "explorer_fallback", "worker", "worker_refine", "critic",
+                }:
+                    fallback_operation = "review" if source_detail == "critic" else "solve"
+            # Configured role rank and declared task scope are independent.
+            # Neither a heavy label nor fast timing establishes qualification.
             candidates = [requested_model]
             if allow_model_fallback:
                 candidates.extend(
                     candidate for candidate in self._fallback_models(requested_model)
                     if model_tier_rank(candidate) >= requested_rank
+                    and can_substitute_model(requested_model, candidate, fallback_operation)
                 )
             errors: list[str] = []
             attempt_failures: list[dict[str, Any]] = []
@@ -293,6 +346,10 @@ class ServiceGenerationMixin:
                         retryable=failed["retryable"], recovered=recovered,
                     )
             for index, candidate in enumerate(candidates):
+                if time.monotonic() >= request_deadline:
+                    timeout_error = True
+                    errors.append("model request deadline exceeded before next attempt")
+                    break
                 breaker_key = f"model:{candidate}"
                 breaker_admission = self.breakers.allow(breaker_key)
                 if not breaker_admission:
@@ -357,6 +414,8 @@ class ServiceGenerationMixin:
                     if project_settings is not None or trace_system_override is not None:
                         trace_payload["system"] = trace_system
                     def request_candidate() -> dict[str, Any]:
+                        if time.monotonic() >= request_deadline:
+                            return {"error": "model request deadline exceeded before backend handoff", "timed_out": True}
                         stream = getattr(self.runtime, "request_stream", None)
                         if callable(stream):
                             if trace_observer is not None:
@@ -390,7 +449,11 @@ class ServiceGenerationMixin:
                                 deadline=request_deadline,
                                 should_stop=cancel_event.is_set,
                             )
-                        return self.runtime.request("/api/generate", payload)
+                        return self.runtime.request(
+                            "/api/generate", payload,
+                            **({"timeout": max(0.001, request_deadline - time.monotonic()),
+                                "deadline": request_deadline} if parent_deadline is not None else {}),
+                        )
 
                     admission = getattr(self, "inference_admission", None)
                     if callable(admission):
@@ -426,17 +489,9 @@ class ServiceGenerationMixin:
                             mode_pause_result = mode_rejection
                             return mode_rejection
                         response = request_candidate()
-                    repetition_loop = response.get("_lah_repetition_loop_detected") is True
-                    if response.get("cleanup_unconfirmed") or (
-                        not repetition_loop and (response.get("outcome_unknown") or response.get("_lah_partial_response"))
-                    ):
-                        return {"success": False, "error": response.get("error") or "model response was interrupted",
-                                "model": candidate_model, "terminal": True, "retryable": False,
-                                "_lah_partial_response": bool(response.get("_lah_partial_response")),
-                                "outcome_unknown": bool(response.get("outcome_unknown")),
-                                "cleanup_unconfirmed": bool(response.get("cleanup_unconfirmed")),
-                                "context_recovery": response.get("context_recovery"),
-                                "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0)}
+                    interrupted = unresolved_result(response, candidate_model)
+                    if interrupted is not None:
+                        return interrupted
                     if (cancel_event is not None and cancel_event.is_set()) or response.get("preempted") is True:
                         return cancelled_result()
                     if response.get("preempted"):
@@ -466,7 +521,7 @@ class ServiceGenerationMixin:
                             "retryable": retryable, "terminal": not retryable,
                             "error_code": "local_backend_transport" if retryable else "local_model_error",
                             "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
-                            "_lah_partial_response": bool(response.get("_lah_partial_response")),
+                            "_lah_partial_response": bool(response.get("_lah_partial_response")) and not completed_repetition(response),
                             "_lah_repetition_loop_detected": response.get("_lah_repetition_loop_detected") is True,
                             "outcome_unknown": bool(response.get("outcome_unknown")),
                             "cleanup_unconfirmed": bool(response.get("cleanup_unconfirmed")),
@@ -573,6 +628,16 @@ class ServiceGenerationMixin:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return mode_pause_result
+                interrupted = unresolved_result(result, candidate)
+                if interrupted is not None:
+                    self.breakers.failure(breaker_key, probe_generation=probe_generation)
+                    attempt_failures.append({"error": str(interrupted["error"]),
+                                             "error_type": "model_attempt_interrupted", "error_code": "model_attempt_interrupted",
+                                             "retryable": False})
+                    self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate,
+                                                success=False, degraded=index > 0, error_type="model_attempt_interrupted")
+                    record_attempt_failures(recovered=False)
+                    return interrupted
                 retryable_error = retryable_error or bool(result.get("retryable", False))
                 if result.get("output_truncated") is True:
                     self.breakers.success(breaker_key, probe_generation=probe_generation)
@@ -609,17 +674,6 @@ class ServiceGenerationMixin:
                     record_attempt_failures(recovered=True)
                     return result
                 repetition_loop = result.get("_lah_repetition_loop_detected") is True
-                if result.get("cleanup_unconfirmed") or (
-                    not repetition_loop and (result.get("_lah_partial_response") or result.get("outcome_unknown"))
-                ):
-                    self.breakers.failure(breaker_key, probe_generation=probe_generation)
-                    attempt_failures.append({"error": str(result.get("error", "model response interrupted")),
-                                             "error_type": "model_attempt_interrupted", "error_code": "model_attempt_interrupted",
-                                             "retryable": False})
-                    self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate,
-                                                success=False, degraded=index > 0, error_type="model_attempt_interrupted")
-                    record_attempt_failures(recovered=False)
-                    return {**result, "terminal": True, "retryable": False, "_cacheable": False}
                 if result.get("preempted"):
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
@@ -701,13 +755,23 @@ class ServiceGenerationMixin:
                 return compute_inner()
             # Different phrasings with the same strict semantic scope serialize only on a cache miss.
             # The second request rechecks semantic cache after the first completes, coalescing paraphrases.
-            with self._semantic_scope_lock(semantic_scope):
+            scope_lock = self._semantic_scope_lock(semantic_scope)
+            if parent_deadline is not None:
+                parent_deadline.check("semantic cache wait")
+                acquired = scope_lock.acquire(timeout=parent_deadline.remaining_seconds)
+            else:
+                acquired = scope_lock.acquire()
+            if not acquired:
+                raise DeadlineExceededError("semantic cache wait exceeded monotonic deadline")
+            try:
+                if parent_deadline is not None:
+                    parent_deadline.check("semantic cache wait")
                 semantic, semantic_score = self.semantic_cache.get(semantic_scope, semantic_query)
                 if isinstance(semantic, dict):
                     reused = copy.deepcopy(semantic)
                     reused["_lah_cache_origin"] = "semantic"
                     reused["_lah_semantic_similarity"] = semantic_score
-                    return reused
+                    return unresolved_result(reused) or reused
                 result = compute_inner()
                 if allow_semantic_cache and isinstance(result, dict) and result.get("success", "error" not in result) and not result.get("fallback_used", False) and result.get("_cacheable", True) and not result.get("context_recovery"):
                     clean = {k: v for k, v in result.items() if not str(k).startswith("_lah_")}
@@ -719,13 +783,22 @@ class ServiceGenerationMixin:
                             type(cache_exc).__name__,
                         )
                 return result
+            finally:
+                scope_lock.release()
 
         raw, cache_hit, coalesced = _generation_cache_dispatch(
             self.generation_cache, cache_key, compute, compute_inner,
             use_cache=use_cache, request_cancel_event=request_cancel_event,
+            wait_timeout_seconds=parent_deadline.remaining_seconds if parent_deadline is not None else None,
         )
         if mode_pause_result is not None:
             return mode_pause_result
+        raw = unresolved_result(raw) or raw
+        uncertain = isinstance(raw, dict) and any(
+            raw.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
+        )
+        if parent_deadline is not None and not uncertain:
+            parent_deadline.check("model generation")
         origin = str(raw.get("_lah_cache_origin", "")) if isinstance(raw, dict) else ""
         if not use_cache:
             cache_layer = "disabled"
@@ -842,7 +915,7 @@ class ServiceGenerationMixin:
                 "ollama", source, result.get("error", "model request failed"),
                 error_type_override=str(result.get("error_type", "")),
                 error_code_override=str(result.get("error_code", "")),
-                retryable=True,
+                retryable=bool(result.get("retryable", True)),
             )
         return result
 
