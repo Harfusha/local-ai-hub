@@ -281,7 +281,7 @@ def test_real_http_client_mcp_plan_roundtrip(public_planner, monkeypatch):
     monkeypatch.setattr(mcp_server, "_compact", lambda result, *args, **kwargs: result)
     call = getattr(mcp_server.local_ai_coord, "__wrapped__", mcp_server.local_ai_coord)
     created = call(action="plan_create", root=root, plan_id="plan_release", title="Release")
-    assert created["success"]
+    assert created["success"], created
     updated = call(action="plan_update", root=root, plan_id="plan_release", title="Ready",
                    expected_revision=created["file_revision"])
     assert updated["plan"]["title"] == "Ready"

@@ -829,6 +829,23 @@ def test_local_ai_repo_context_rejects_guard_fields_without_guard_trigger(monkey
     assert calls == []
 
 
+@pytest.mark.parametrize("trigger", [{"phase": "discover"}, {"session_id": "session-1"}])
+def test_local_ai_repo_context_forwards_hints_with_taskless_guard_trigger(monkeypatch, trigger) -> None:
+    calls = _capture_client(monkeypatch, {"success": True})
+
+    result = local_ai_mcp.local_ai_repo(
+        action="context", root="C:/repo", query="check context",
+        focus=["src/app.py"], changed_paths=["src/app.py"], **trigger,
+    )
+
+    assert result["success"] is True, result
+    [(path, payload, _)] = calls
+    assert path == "/api/context/pack"
+    assert payload["task_id"] == ""
+    assert payload["focus"] == payload["changed_paths"] == ["src/app.py"]
+    assert {field: payload[field] for field in trigger} == trigger
+
+
 def test_retired_repo_context_compile_rejects_before_transport(monkeypatch) -> None:
     calls = _capture_client(monkeypatch, {"success": True, "task_id": "task-1"})
 

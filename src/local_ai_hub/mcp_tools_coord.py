@@ -293,6 +293,8 @@ def local_ai_coord(
         )
         if not isinstance(supplied, dict):
             current = locals().copy()
+            if not reason_supplied:
+                current.pop("reason", None)
             signature = services_module.inspect.signature(services_module.local_ai_coord)
             supplied = {name: value for name, value in current.items()
                         if name in signature.parameters and value != signature.parameters[name].default}

@@ -206,7 +206,8 @@ def test_generated_repo_schema_declares_guarded_context_and_compact_controls():
         "override_reason",
         "deterministic/indexed evidence is authoritative",
         "raw model/debug fields",
-        "3200",
+        "[mcp.response_budget]",
+        "max_response_tokens",
     ):
         assert phrase in guidance
 

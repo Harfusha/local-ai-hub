@@ -587,6 +587,16 @@ def _validate_context_pack_inputs(
         return services_module._context_input_error("include_diagnostics must be boolean")
     if guarded and not task_id.strip():
         return services_module._context_input_error("guarded context requires a non-empty task_id")
+    guard_fields_supplied = (
+        focus is not None or changed_paths is not None or bool(preload_profile)
+        or base != "HEAD" or staged or bool(since_hash) or approval != "" or bool(override_reason)
+        or bool(clone_id) or bool(worktree_id) or bool(branch)
+        or bool(repository_id) or bool(repository_revision) or include_diagnostics
+    )
+    if guard_fields_supplied and not (guarded or task_id.strip() or phase.strip() or session_id.strip()):
+        return services_module._context_input_error(
+            "guard-related fields require guarded=true, task_id, phase, or session_id"
+        )
     return None
 
 def _bound_context_json(value: Any, depth: int = 0) -> Any:

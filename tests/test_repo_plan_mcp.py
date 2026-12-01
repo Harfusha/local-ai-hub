@@ -134,6 +134,7 @@ def test_mcp_plan_get_marks_incomplete_spec_revisions_partial(monkeypatch, tmp_p
     monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
     from local_ai_hub.mcp_tools_coord import local_ai_coord as coord_impl
     direct = coord_impl(action="plan_get", root=str(tmp_path), plan_id=plan["id"])
+    assert direct["success"] is True, direct
     assert direct["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "b" * 64
     _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_get", "root": str(tmp_path), "plan_id": plan["id"],
@@ -151,6 +152,10 @@ def test_mcp_plan_get_marks_incomplete_spec_revisions_partial(monkeypatch, tmp_p
     assert "omitted_fields" not in result, result
     assert "verified revisions" in result["next_action"], result
     assert result["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "b" * 64
+
+    invalid = coord_impl(action="plan_get", root=str(tmp_path), plan_id=plan["id"], reason="")
+    assert invalid["status_code"] == 400
+    assert "reason is not valid" in invalid["error"]
 
 
 @pytest.mark.parametrize("value", [None, []])

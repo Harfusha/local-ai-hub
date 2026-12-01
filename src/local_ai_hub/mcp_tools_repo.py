@@ -104,8 +104,8 @@ def _local_ai_repo_impl(
     in_progress, retryable and degraded states. Use when a non-trivial
     repository task needs indexed evidence or bounded Hub support; skip when
     the task is not repository-scoped and no independent Hub scope exists.
-    Context focus and changed-path values are retrieval hints and need no task
-    identity; only explicit guarded requests require a real task_id."""
+    Context focus and changed paths require an explicit guard trigger. Use
+    task_id, phase, or session_id. Explicit guarded=true requires task_id."""
     from . import mcp_server as services_module
     secret_scan_query_supplied = query is not None
     secret_scan_task_supplied = task is not None
@@ -513,15 +513,7 @@ def _local_ai_repo_impl(
         )
         if validation is not None:
             return validation
-        guarded_requested = (
-            bool(guarded) or bool(str(task_id).strip()) or bool(str(phase).strip())
-            or bool(str(session_id).strip()) or bool(str(clone_id).strip())
-            or bool(str(worktree_id).strip()) or bool(str(branch).strip())
-            or bool(str(repository_id).strip()) or bool(str(repository_revision).strip())
-            or bool(include_diagnostics)
-            or focus is not None or changed_paths is not None or bool(preload_profile)
-            or base != "HEAD" or staged or bool(since_hash) or approval != "" or bool(override_reason)
-        )
+        guarded_requested = guarded or task_id.strip() or phase.strip() or session_id.strip()
         configured_tokens = services_module.CFG.get("token_saving", {}).get("default_repo_context_tokens", 8000)
         effective_tokens = token_budget or max_tokens or configured_tokens
         payload: dict[str, services_module.Any] = {
@@ -546,10 +538,6 @@ def _local_ai_repo_impl(
             })
             if session_id:
                 payload["session_id"] = session_id
-        if changed_paths is not None:
-            payload["changed_paths"] = list(changed_paths)
-        if focus is not None:
-            payload["focus"] = list(focus)
         for name, value in (
             ("clone_id", clone_id),
             ("worktree_id", worktree_id),
