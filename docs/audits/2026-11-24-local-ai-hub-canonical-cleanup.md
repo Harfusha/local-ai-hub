@@ -654,3 +654,22 @@ the source tree and failed on existing ignored `.serena/`, `build/`, and
 `src/local_ai_hub.egg-info/` directories. They were left intact. The global
 reachability report remains incomplete and is not sufficient evidence to
 declare every candidate examined.
+
+## 2026-12-01 continued source review
+
+Reviewed remaining source hits for `legacy`, `fallback`, and compatibility.
+`agent_memory.py`, async job startup and incident startup reject retired stored
+fields before normal operation. Their matching conversion and state migration
+logic is under `tools/`; these are fail-closed boundaries around one-time
+conversion, not dual-read behavior. The benchmark's old ETag implementation
+is retained as a parity oracle. The benchmark-only legacy scan simulates a
+removed query and does not participate in runtime retrieval. The project
+command compatibility check and the desktop `fallback_to_ollama` setting
+have production or generated-contract callers, so they were not classified as
+dead code from their names alone.
+
+This source review did not prove the status of every static dead-code
+candidate. Reachability analysis is still incomplete, and generated provider
+bundles, dashboard source duplication, full persisted-store origins, and
+provider/profile parity remain open in the original inventory. No broad
+cleanup claim follows from the targeted removals.
