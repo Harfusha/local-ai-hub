@@ -1707,7 +1707,7 @@ def test_missing_task_checkout_blocks_scope_migration_without_mutation(
     tmp_path: Path, scope_version: int,
 ):
     from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
-    from tools.state_migrations import _task_scopes_v13
+    from tools.state_migrations import _task_scopes_v12, _task_scopes_v13
 
     state = tmp_path / "state"
     state.mkdir()
@@ -1729,6 +1729,13 @@ def test_missing_task_checkout_blocks_scope_migration_without_mutation(
         )
         con.commit()
     before = ("active", "attempt-1", 123.0, json.dumps(checkpoint))
+
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"11->12 migration.*task-unavailable-root.*Restore the original checkout",
+    ) as exc:
+        _task_scopes_v12(state, migrate=False)
+    assert exc.value.filename == str(missing_root)
 
     result = migrate_runtime_task_scopes_on_update(state)
 

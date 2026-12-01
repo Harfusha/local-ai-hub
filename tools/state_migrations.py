@@ -2138,6 +2138,19 @@ def _migrate_task_scopes_12_to_13(state: Path) -> None:
     if not _task_scopes_v13(state, migrate=True):
         raise RuntimeError("task scope migration failed verification after 12->13 conversion")
 
+def _resolve_task_scope_checkout(repo_root: str, task_id: str) -> Path:
+    try:
+        return Path(repo_root).expanduser().resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            exc.errno,
+            f"Task checkout unavailable during 11->12 migration for {task_id}. "
+            "Restore the original checkout before retrying",
+            exc.filename,
+            getattr(exc, "winerror", None),
+        ) from exc
+
+
 def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
     database = state / "agent_state.sqlite"
     if not database.exists():
@@ -2165,7 +2178,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
             if not isinstance(scope, dict):
                 raise RuntimeError(f"task scope is invalid during 11->12 migration: {task_id}")
             if scope.get("version") == 2 and set(scope) == {"version", "repo_root"}:
-                root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
+                root = _resolve_task_scope_checkout(scope["repo_root"], task_id)
                 if not root.is_dir():
                     raise RuntimeError(f"task checkout is unavailable during 11->12 migration: {task_id}")
                 next_scope = {
@@ -2180,7 +2193,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
                 scope.get("version") == 3
                 and set(scope) == {"version", "project_id", "worktree_id", "repo_root"}
             ):
-                root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
+                root = _resolve_task_scope_checkout(scope["repo_root"], task_id)
                 if (
                     scope["project_id"] != project_scope_id(root)
                     or scope["worktree_id"] != worktree_scope_id(root)
@@ -2194,7 +2207,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
             ):
                 # Version 4 is a later scope shape. Accept it unchanged when
                 # replaying an earlier composite migration over newer state.
-                root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
+                root = _resolve_task_scope_checkout(scope["repo_root"], task_id)
                 if (
                     not root.is_dir()
                     or scope["project_id"] != project_scope_id(root)
