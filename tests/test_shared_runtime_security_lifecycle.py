@@ -795,23 +795,53 @@ def test_concurrent_cold_hub_binds_allow_only_one_pre_app_process(tmp_path):
     reservation = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     host, port = reservation.server_address
     reservation.server_close()
-    gate = tmp_path / "start"
-    script = "import sys, time; from pathlib import Path; from local_ai_hub.http_server import Handler, LocalAIHTTPServer; host, port, gate = sys.argv[1], int(sys.argv[2]), Path(sys.argv[3]); deadline = time.monotonic() + 10\nwhile not gate.exists() and time.monotonic() < deadline: time.sleep(0.01)\ntry: server = LocalAIHTTPServer((host, port), Handler)\nexcept OSError: print('BLOCKED', flush=True)\nelse: print('BOUND', flush=True); time.sleep(0.5); server.server_close()"
+    script = """
+import sys
+import time
+from pathlib import Path
+from local_ai_hub.http_server import Handler, LocalAIHTTPServer
+
+host, port = sys.argv[1], int(sys.argv[2])
+attempted, peer_attempted = map(Path, sys.argv[3:])
+try:
+    server = LocalAIHTTPServer((host, port), Handler)
+except OSError:
+    attempted.touch()
+    print('BLOCKED', flush=True)
+else:
+    try:
+        attempted.touch()
+        print('BOUND', flush=True)
+        deadline = time.monotonic() + 10
+        while not peer_attempted.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('peer did not attempt to bind the socket')
+            time.sleep(0.01)
+    finally:
+        server.server_close()
+"""
     env = os.environ.copy()
     source = str(Path(__file__).parents[1] / "src")
     env["PYTHONPATH"] = source + os.pathsep + env.get("PYTHONPATH", "")
-    workers = [
-        subprocess.Popen(
-            [sys.executable, "-B", "-c", script, host, str(port), str(gate)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        for _ in range(2)
-    ]
-    gate.write_text("go", encoding="utf-8")
-    results = [worker.communicate(timeout=15) for worker in workers]
+    first_attempt = tmp_path / "attempt-a"
+    second_attempt = tmp_path / "attempt-b"
+    workers = []
+    try:
+        for marker, peer in ((first_attempt, second_attempt), (second_attempt, first_attempt)):
+            worker = subprocess.Popen(
+                [sys.executable, "-B", "-c", script, host, str(port), str(marker), str(peer)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            workers.append(worker)
+        results = [worker.communicate(timeout=15) for worker in workers]
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+                worker.communicate()
 
     assert all(worker.returncode == 0 for worker in workers), results
     assert sorted(stdout.strip() for stdout, _stderr in results) == ["BLOCKED", "BOUND"]
