@@ -218,7 +218,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
-            assert "required semantic second pass" in normalized
+            assert "qualified semantic assistance is optional" in normalized
             assert "semantic output is advisory" in normalized
             assert "state the concrete gate" in normalized
             assert "local_ai_status" not in generated
@@ -237,13 +237,13 @@ class TestSkillReferences:
         for generated in (refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
             assert "deterministic/indexed evidence only" in normalized
-            assert "required semantic second pass" not in normalized
+            assert "qualified semantic assistance is optional" not in normalized
             assert "local_ai_task" not in generated
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
-        assert "required semantic second pass" in refs["tools.md"].lower()
+        assert "qualified semantic assistance is optional" in refs["tools.md"].lower()
         assert "state the concrete gate" in refs["tools.md"].lower()
 
     def test_references_required_semantic_second_pass(self):
@@ -253,7 +253,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "required semantic second pass" in normalized
+            assert "qualified semantic assistance is optional" in normalized
             assert "after deterministic/indexed evidence" in normalized
             assert "semantic output is advisory" in normalized
         assert "local_ai_status" in skill
@@ -265,7 +265,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "required semantic second pass" in normalized
+            assert "qualified semantic assistance is optional" in normalized
             assert "after deterministic/indexed evidence" in normalized
             assert "skip only for trivial or purely deterministic/exact work" in normalized
         assert "local_ai_status" in skill
@@ -347,7 +347,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "required semantic second pass" in normalized
+        assert "qualified semantic assistance is optional" in normalized
         assert "state the concrete gate" in normalized
         assert "local_ai_task" in policy
 
@@ -362,7 +362,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "required semantic second pass" in normalized
+        assert "qualified semantic assistance is optional" in normalized
         assert "semantic output is advisory" in normalized
         assert "local_ai_task" in policy
 
@@ -370,7 +370,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
         normalized = policy.lower()
 
-        assert "required semantic second pass" in normalized
+        assert "qualified semantic assistance is optional" in normalized
         assert "skip only for trivial or purely deterministic/exact work" in normalized
         assert "local_ai_task" in policy
 
@@ -525,7 +525,7 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
-            assert "required semantic second pass" in normalized
+            assert "qualified semantic assistance is optional" in normalized
             assert "semantic output is advisory" in normalized
             assert "state the concrete gate" in normalized
 
@@ -534,7 +534,7 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
-            assert "required semantic second pass" in description.lower()
+            assert "qualified semantic assistance is optional" in description.lower()
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(
@@ -549,7 +549,7 @@ class TestMcpSchemasGeneration:
 
         normalized = schemas["local_ai_repo"]["description"].lower()
         assert "deterministic/indexed evidence only" in normalized
-        assert "required semantic second pass" not in normalized
+        assert "qualified semantic assistance is optional" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
 
@@ -635,3 +635,12 @@ class TestCliEntrypoints:
         assert (out_dir / "generated" / "schemas" / "local_ai_repo.json").exists()
         assert not (out_dir / "generated" / "schemas" / "local_ai_command.json").exists()
 
+
+def test_model_role_guidance_never_promotes_name_inference_to_task_qualification():
+    cfg = {"ollama": {"enabled": True}, "hardware": {"profile": "high"},
+           "models": {"fast_code": "unverified:14b", "heavy_code": "unverified:32b"}}
+    skill = generate_skill_markdown(cfg)
+    assert "Configured model roles, not task qualifications" in skill
+    assert "unverified:14b" in skill
+    assert "unverified:32b" in skill
+    assert "Required semantic second pass" not in skill

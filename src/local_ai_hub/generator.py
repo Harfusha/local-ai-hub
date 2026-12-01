@@ -56,8 +56,6 @@ from local_ai_hub.operation_contracts import (
     operation_metadata,
     operation_parameters_schema,
 )
-from local_ai_hub.prompt_contracts import capability_for
-
 
 def _reasoning_tier_label(cfg: dict[str, Any], fs: FeatureSet) -> str:
     models = cfg.get("models", {})
@@ -77,11 +75,10 @@ def _model_capability_guidance(cfg: dict[str, Any]) -> str:
         if not model or model in seen:
             continue
         seen.add(model)
-        capability = capability_for(model, role="vision" if role == "vision" else "")
-        parts.append(f"`{model}`: {', '.join(capability.can[:4])}; not {', '.join(capability.cannot[:3])}")
+        parts.append(f"`{model}` (configured for {role}; task competence and host readiness unverified)")
     if not parts:
         return ""
-    return " Model capability contract: " + " | ".join(parts) + "."
+    return " Configured model roles, not task qualifications: " + " | ".join(parts) + ". Do not promote an operation without applicable evaluation and installed-backend evidence."
 
 
 _SEMANTIC_TASK_ACTION_ORDER = (
@@ -114,9 +111,9 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
         else " No semantic task action is advertised at this profile; do not guess or call hidden actions."
     )
     return (
-        "Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action for every independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask before finalizing or handing off. For material code changes, review after edits; for causal diagnosis/design, reason after evidence. Do not call once per mechanical command or repeat unchanged input. "
+        "Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence. Call an exposed `local_ai_task` action only when its specific output is needed, qualified for the task and worth the measured cost. Choose a suitable direct strong route for connected reasoning instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
         + (f"This profile advertises `local_ai_task(action={selector})`. " if selector else "No semantic task action is advertised at this profile. ")
-        + "Skip only for trivial or purely deterministic/exact work, administrative/permission/mutation-only work, sensitive input that cannot be sent, an unavailable action, or a concrete backend/authorization/quality gate failure; state the concrete gate when an otherwise suitable call is skipped. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits."
+        + "Skip when exact evidence already satisfies the requested output, when model qualification or capacity is unknown, or when the cost outweighs expected benefit. State the concrete gate when an otherwise suitable call is unavailable. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits."
         + actionable_guidance
         + " Actions unavailable under this profile are omitted."
     )
