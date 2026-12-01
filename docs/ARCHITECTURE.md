@@ -9,7 +9,7 @@ remain Python. See the [documentation index](README.md) for task-oriented guides
 
 | Layer | Responsibility | Source |
 | --- | --- | --- |
-| MCP adapter | Seven tool families, profile-aware action discovery, argument validation and bounded response projection. | [mcp_server.py](../src/local_ai_hub/mcp_server.py), [operation_contracts.py](../src/local_ai_hub/operation_contracts.py) |
+| MCP adapter | Seven tool families, profile-aware action discovery, argument validation and bounded response projection. Stdio is the default; the supervisor can host a separate optional loopback Streamable HTTP listener. | [mcp_server.py](../src/local_ai_hub/mcp_server.py), [mcp_http.py](../src/local_ai_hub/mcp_http.py), [operation_contracts.py](../src/local_ai_hub/operation_contracts.py) |
 | HTTP daemon | Same-machine transport, root binding, Host/Origin validation, request limits, operation journals and diagnostics. | [http_server.py](../src/local_ai_hub/http_server.py), [http_route_registry.py](../src/local_ai_hub/http_route_registry.py) |
 | Native operator UI | Rust desktop views call the Python bridge and loopback service; no browser frontend is required. | [desktop/src](../desktop/src), [tools/desktop.py](../tools/desktop.py), [desktop guide](DESKTOP.md) |
 | Repository tools | Confined inventory/search, deterministic facts, AST and code relationships, exact evidence and artifacts. | [code-index guide](CODE_INDEX.md), [project configuration](PROJECT_CONFIGURATION.md) |
@@ -62,8 +62,11 @@ cannot grant permission or fabricate evidence. See [model distribution](MODEL_DI
 
 ## Local control boundary
 
-The HTTP service binds to `127.0.0.1` (default port `11435`). CLI, SDK, desktop and
-the stdio MCP adapter use that same-machine service. There is no supported remote
+The REST service binds to `127.0.0.1` (default port `11435`). CLI, SDK, desktop and
+the stdio MCP adapter use that same-machine service. Optional HTTP MCP uses its
+own listener and `/mcp` endpoint (default port `11436`); it is not a REST route.
+See [transport configuration](CONFIGURATION.md#optional-codex-http-mcp-transport).
+There is no supported remote
 Hub mode, Hub API token or tenant partition. Host/Origin and repository-root
 checks are separate from operation-specific confirmations, leases and task
 fences. Browser Bridge has its own exact extension-origin/capability flow;

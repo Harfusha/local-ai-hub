@@ -18,9 +18,11 @@ Check the service status, stderr/log output, active configuration path and selec
 
 There should be one per-user Hub daemon. Stop/restart its existing service through `hubctl`; do not start a manual daemon alongside a warming managed supervisor. `/health` can be alive while `/ready` or a dependency reports unavailable.
 
+If installation used `--skip-service`, setup deliberately skipped registration and restart. It may have stopped the previous runtime while replacing files. Inspect the existing service registration, then start the intended installation explicitly; rerunning setup with the same skip flag will not start it.
+
 ## MCP cannot reach the service
 
-Inspect the generated command, interpreter, `LOCAL_AI_CONFIG` and adapter stderr. After changing the integration, reconnect the client so it reloads the manifest and schema. Multiple MCP adapter processes are normal and do not establish duplicate daemons.
+For a stdio entry, inspect its generated command, interpreter, `LOCAL_AI_CONFIG` and adapter stderr. For an explicitly enabled Codex HTTP MCP entry, inspect its `/mcp` URL, the supervisor's MCP listener and the setup handshake result; REST `/health` on port 11435 does not prove MCP is listening on port 11436. After changing the integration, reconnect the client so it reloads the manifest and schema. Multiple stdio adapter processes are normal and do not establish duplicate daemons.
 
 If offline, recover the single service rather than adding a service for the client. `request_not_sent` and `outcome_unknown` are different transport states: an unknown outcome must be inspected before replaying a mutation. See [MCP and agents](MCP_AND_AGENTS.md) for the bounded retry/fallback contract.
 
@@ -32,7 +34,7 @@ In the current source, omitted `security.allowed_roots` uses the local-owner pol
 
 ## Desktop does not open
 
-`python tools/hubctl.py desktop` requires a version-matched installed binary or a release build under that same Hub root. A Python package install alone does not create it. Inspect the desktop result separately from service installation; an unreleased commit may have no official asset.
+`python tools/hubctl.py desktop` requires a version-matched installed binary or a release build under that same Hub root. A Python package install alone does not create it. Inspect the final source-setup console output or the managed updater's separate desktop result; the source setup report is written before desktop installation. An unreleased commit may have no official asset. A persistent `.desktop-disabled` marker also suppresses automatic desktop downloads.
 
 For source builds, follow [Desktop build and launch](DESKTOP.md#build-and-launch). On Linux, check the documented X11/Wayland, XKB and OpenGL/EGL runtime dependencies. Do not restore the retired HTTP dashboard as a fallback.
 

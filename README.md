@@ -37,16 +37,16 @@ cd local-ai-hub
 Windows PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Profile auto
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Interactive -Profile auto
 ```
 
 macOS/Linux:
 
 ```sh
-sh ./install.sh --profile auto
+sh ./install.sh --interactive --profile auto
 ```
 
-The wizard selects runtime components, model provisioning and agent integrations. Setup normally installs into `~/.local-ai-hub`, preserving an existing configuration on reruns. It creates one per-user service shared by all clients; each agent uses a lightweight stdio adapter. Model downloads and optional components follow the selected choices and configuration.
+These commands explicitly open the wizard to select runtime components, model provisioning and agent integrations. Supplying a profile without `--interactive` / `-Interactive` instead uses saved choices and defaults. Setup normally installs into `~/.local-ai-hub`, preserving an existing configuration on reruns. With service installation selected, it creates one per-user service shared by all clients. Standard MCP entries use lightweight stdio adapters; standalone Codex can use the explicitly enabled local HTTP MCP transport. Model downloads and optional components follow the selected choices and configuration.
 
 Read [Installation](docs/INSTALLATION.md) for prerequisites, exact revision selection, headless setup, backend choices and verification. [Installer recovery](docs/INSTALLER_RECOVERY.md) covers updates, migrations and rollback. Ready-to-use agent prompts: [install](docs/INSTALL_PROMPT.md) and [update](docs/UPDATE_PROMPT.md).
 

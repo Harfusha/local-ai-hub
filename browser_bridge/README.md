@@ -10,7 +10,11 @@ Load this directory as an unpacked extension and add its exact
 `chrome-extension://<extension-id>` origin to `browser_bridge.allowed_origins`
 in the Hub configuration. The default list is empty. Hub API tokens are not
 supported; configuring a token does not replace the extension-origin check.
-The manifest permits only the local Hub endpoints on port 11435.
+The manifest permits only the local Hub endpoints on port 11435, and the bundled
+transport sends to `http://127.0.0.1:11435`. Use that API port with this bundle;
+changing only the Hub port leaves the extension pointing at the old endpoint.
+The optional HTTP MCP listener on port 11436 is a different protocol and cannot
+serve these captures.
 
 ## Capture modes
 

@@ -24,7 +24,7 @@ Package extras are optional and do not change the `HubClient` API:
 | `dev` | Pytest, Pyflakes, and coverage tools. |
 | `laya-runtime` | Optional Laya inference dependencies. |
 
-See [pyproject.toml](../pyproject.toml) for the complete extra/dependency list, including training and distributed features.
+See [pyproject.toml](../pyproject.toml) for the complete extra/dependency list. Model training uses its own isolated environment and requirements files described in [model training](MODEL_TRAINING.md); there are no `training` or `distributed` package extras.
 
 Install multiple extras together, for example `python -m pip install ".[local-nlp,performance]"`. The base package remains sufficient for the Python client.
 
@@ -92,7 +92,7 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 | Method(s) | Request target and body/query |
 | --- | --- |
 | `request`, `get`, `post` | Caller-supplied path; `request()` sends POST JSON, `get()` sends GET query parameters, and `post()` sends POST JSON. |
-| `ensure_server` | Probes `GET /health`; it may start the configured service when no healthy instance answers. |
+| `ensure_server` | Probes `GET /ready`; liveness at `/health` alone is insufficient. It may start the configured service when operational mode, disabled-service markers and supervisor ownership permit it, then waits within the startup deadline. |
 | `status` | When `detail="agent_state"`, uses `GET /api/status?detail=agent_state`; with `detail="traces"`, uses `GET /api/debug-traces` and validated duration/action filters; otherwise uses `GET /api/live/status?light=1&scope=…&detail=…`. |
 | `doctor` | `GET /api/doctor`. |
 | `logs` | `GET /api/logs/tail?lines=…` (clamped to 1–1000). |
@@ -162,7 +162,7 @@ Task resume: Sets task status to `ACTIVE` and preserves checkpoint metadata; doe
 
 `verify_receipt` submits evidence for validation; it does not run a command or make `passed=True` authoritative. Use actual command/evidence identifiers, the required evidence type and current repository scope, and inspect whether the server accepted the receipt. `verify_completion` evaluates the task gate; it does not manufacture missing evidence.
 
-The older T19 receipt stated **8/8 successful workflows on first direct call; 8 HTTP requests total**. That is historical evidence, not acceptance for this merged revision. Polling now uses the integer `after_seq` cursor; the former `since_timestamp` example and assertions require updating. Do not infer that a count of returned messages proves cursor semantics or current runtime behavior.
+Polling uses the integer `after_seq` cursor. Retain the returned cursor for the same topic and repository rather than deriving it from a timestamp or message count. A successful call does not establish full replay coverage or current release acceptance.
 
 Recovery: `context mode must be adaptive or fast` requires one of those supported modes; adaptive is the default, and context path controls require adaptive mode. `conversation not found` requires an existing conversation. If a continuation is already running (`in_progress=true`, `retryable=true`), wait for it to finish; do not send a duplicate request. Inspect current task or job state before retrying.
 

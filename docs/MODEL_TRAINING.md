@@ -1,12 +1,12 @@
 # Local Model Fine-Tuning
 
-Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. The shipped preprocessing model artifact is the Qwen2.5-Coder-3B QLoRA merge at `Harfusha/local-ai-hub-preprocess-qwen25-coder-3b`. First-use provisioning depends on the effective backend and download policy; see [model distribution](MODEL_DISTRIBUTION.md). The 0.5B and 1.5B QLoRA models remain available as smaller alternatives. The same runner accepts a separate decision-model dataset and base model.
+Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Profiles `low` through `max` select the Qwen2.5-Coder-3B preprocessing artifact at `Harfusha/local-ai-hub-preprocess-qwen25-coder-3b`; `cpu` and `integrated` select the trained 1.5B artifact. The 0.5B model is an optional smaller alternative. First-use provisioning depends on the effective backend and download policy; see [model distribution](MODEL_DISTRIBUTION.md). The same runner accepts a separate decision-model dataset and base model.
 
 ## Fine-tuning default and selection rule
 
 New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Preprocessing embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. Keep existing full checkpoints and reports as comparison artifacts; never overwrite or delete them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.
 
-Current exception: for the pinned Laya decision model and this dataset, the independent 388-case evaluation measured the best existing full checkpoint at 97.16% choice accuracy and LoRA at 57.22%. Keep that full checkpoint selected for this task and reuse this evidence; do not repeat a full run just to reconfirm the same comparison. The LoRA default applies to new tasks without an established full-quality advantage.
+An earlier task-specific Laya comparison and its full-checkpoint selection are recorded in the [training guide at the documentation baseline](https://github.com/Harfusha/local-ai-hub/blob/1ceafa4b9e991dcfaea1701de7b59d32db17139e/docs/MODEL_TRAINING.md#fine-tuning-default-and-selection-rule). That result describes its pinned model and dataset; it does not establish a quality advantage for a changed checkpoint, task or split. Preserve an existing proven full checkpoint for the evaluated task without repeating training merely to reconfirm it. The LoRA default applies to new tasks without an established full-quality advantage.
 
 Every comparison uses the same base revision, train/evaluation split, and evaluation metric. Do not compare runs whose held-out groups or source hashes overlap the training set. Prefer independent evaluation over training-time metrics.
 
@@ -88,18 +88,18 @@ Write a local manifest after export and split. It records file hashes, counts, o
   --output "$stateDir\experiments\model-training\data\preprocess-card.dataset-manifest.json"
 ```
 
-Review and edit `tools/model_training/examples/preprocess-card-matrix.example.json` paths and settings. Validate without loading models:
+Create a new local manifest from [preprocess-card-matrix.example.json](../tools/model_training/examples/preprocess-card-matrix.example.json), preserving any existing run manifests. Set `train_file` and `evaluation_file` to the absolute paths produced above and `output_root` to a new run directory. The example's relative `state/...` paths are placeholders for a source checkout, not the configured installation state directory. Set `$matrixPath` to the actual new manifest, then validate without loading models:
 
 ```powershell
 & .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli validate `
-  --manifest tools/model_training/examples/preprocess-card-matrix.json --matrix
+  --manifest $matrixPath --matrix
 ```
 
 Running the three models is a separate, explicit step. `--allow-model-download` permits missing Hugging Face base checkpoints to download. Without it, cached/local weights only are used. Do not run this while preparing data.
 
 ```powershell
 & .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli run-matrix `
-  --manifest tools/model_training/examples/preprocess-card-matrix.json `
+  --manifest $matrixPath `
   --allow-model-download
 ```
 
@@ -186,7 +186,7 @@ Create a manifest for a verified Laya train export using the same snapshot ID. T
 
 Edit the example paths first. The run evaluates the pinned base on the held-out split, fine-tunes Laya on CUDA, then evaluates the saved checkpoint on that same split and records per-metric deltas. CUDA is the default and no CPU fallback is accepted. A missing base checkpoint stays local-cache-only unless `--allow-model-download` is explicitly supplied. The run does not publish, promote, or alter Hub routing.
 
-The saved `checkpoint/` is Laya's native full fine-tuned checkpoint and loads with `laya.load(path)`. The scaffold does not convert it to ONNX or install runtime providers. Any ONNX/device export is a separate derived artifact that needs output-parity and quality checks before use.
+The saved `checkpoint/` uses Laya's native format and loads with `laya.load(path)`; a LoRA run merges its adapter into that checkpoint. `run-matrix` does not convert it to ONNX or install runtime providers. The separate [export_laya_onnx.py](../tools/model_training/export_laya_onnx.py) utility exports the encoder's `last_hidden_state`, not the complete typed-decision router, calibration or an installed Hub provider. Its existence does not establish equivalent decisions or device acceleration. Any exported artifact needs output-parity and task-quality checks before runtime adoption.
 
 ## GPU Behavior
 

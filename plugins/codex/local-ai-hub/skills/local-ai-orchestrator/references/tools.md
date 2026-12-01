@@ -36,9 +36,9 @@ The active tool surface reflects your configuration:
 
 ### 5. Planning & Agent OS Coordination (`local_ai_coord`)
 - **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
-- **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", task_id="...", checkpoint={...})`
+- **Milestone Progress**: Record the typed checkpoint object with affected paths -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`
 - **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
-- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", query=...)`
+- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`
 
 ### 6. Semantic Tasks & Review (`local_ai_task`)
 - **Evidence Compression**: Compress voluminous logs/evidence -> `local_ai_task(action="compress", ...)`
@@ -73,6 +73,6 @@ Use this for non-trivial multi-step, long-running, delegated, or acceptance-crit
 - Broad native shell reads are guarded by the optional host hook; use bounded limits or Hub repository tools for discovery.
 - Commands return status, summary, changed paths, and failures; full stdout/stderr is retrievable only when `output_artifact_id` is returned.
 - Reuse fresh sufficient repository evidence; use bounded indexed/source lookup for exact facts. Do not preprocess or compile adaptive context first.
-- Do not bypass the budget with native broad reads unless Hub has one bounded terminal failure.
+- Do not bypass the budget with native broad reads; apply the same schema-availability and explicit terminal/non-retryable fallback rules.
 
     Keep assignments bounded. The main agent retains final acceptance; The main agent owns planning, edits, review, validation and final integration.

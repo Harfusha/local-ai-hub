@@ -1,7 +1,14 @@
 # ADR 0001: Canonical Git-First Ownership for Agent OS State
 
 ## Status
-Accepted
+
+Accepted storage boundary. This decision specifies ownership and recovery
+requirements; it is not a release-acceptance report. Follow
+[architecture](../ARCHITECTURE.md) and [verified execution](../VERIFIED_EXECUTION.md)
+for the current operational contracts. Implementation anchors are
+[canonical record storage](../../src/local_ai_hub/repo_knowledge.py),
+[plan storage](../../src/local_ai_hub/repo_plan/storage.py), and
+[Agent OS reconciliation](../../src/local_ai_hub/repo_agent_state.py).
 
 ## Context
 Previously, Agent OS state was maintained in a local SQLite database (`agent_state.sqlite`) per checkout/node.
@@ -23,12 +30,14 @@ We establish **Git-first single-source-of-truth ownership** for all shared proje
      - `.local-ai-hub/agent-os/tasks/{task_id}.json` — Reviewed task goal contracts, portable checkpoints, and lineage.
      - `.local-ai-hub/agent-os/memory/{record_id}.json` — Scoped, durable project memory (excluding session/credential data).
      - `.local-ai-hub/agent-os/incidents/{incident_id}.json` — Resolved operational incidents, signatures, and verified fixes.
+     - `.local-ai-hub/agent-os/questions/{question_id}.json` — Portable project questions and decisions.
      - `.local-ai-hub/agent-os/handoffs/{handoff_id}.json` — Reviewed task handoffs for cross-checkout transfers.
-   - Writes to canonical state MUST pass schema validation, secret scanning, content-addressable digests (CAS), and atomic journal commits.
+     - `.local-ai-hub/agent-os/verification/{record_id}.json` — Portable verification records with their original provenance and scope.
+   - Writes to canonical state MUST pass schema validation, secret scanning, compare-and-swap (CAS) revision checks, and atomic journal commits.
 
 2. **Derived Rebuildable Projections (SQLite)**:
-   - The local SQLite database (`agent_state.sqlite`) is demoted from an authoritative owner to a **derived, rebuildable local projection**.
-   - A clean checkout or new clone without an existing SQLite database MUST be able to fully reconstruct its local query projections from the canonical Git records via deterministic projection rebuild (`rebuild_agent_state_projection`).
+   - Shared project records are authoritative in Git; their SQLite query projections are derived and rebuildable. This does not make every table or database in the local state directory disposable: execution journals, local sessions and unpublished state have separate retention requirements.
+   - A clean checkout or new clone MUST be able to reconstruct the portable project query projections from canonical Git records via `rebuild_agent_state_projection`. Rebuilding a projection does not recreate active execution leases, raw local artifacts, or current-revision test evidence.
 
 3. **Strict Local Isolation for Private & Transient State**:
    - The following data classes remain strictly private to the local node / checkout and MUST NOT be published into Git:
@@ -43,9 +52,9 @@ We establish **Git-first single-source-of-truth ownership** for all shared proje
    - Migration from legacy SQLite state into Git-first records is bounded, paginated, and requires immutable snapshot verification and SHA-256 database integrity checks.
 
 5. **Rollback & Disaster Recovery**:
-   - Reverting a canonical Git record simply requires reverting the Git commit.
-   - The local projection automatically reconciles against Git HEAD, eliminating out-of-sync corruption.
+   - Reverting a reviewed Git commit restores its canonical record changes; review the resulting records and dependencies before resuming execution.
+   - `ensure_agent_state_projection_current` checks the checkout identity and canonical record inventory, then rebuilds a stale projection. Invalid records, incomplete inventories, lookup errors or a checkout changing during rebuild return failures that must be resolved before relying on the projection. This is a reconciliation mechanism, not a guarantee that storage can never become inconsistent.
 
 ## Consequences
-- **Positive**: Clean clones reproduce the complete project state; worktrees share durable context safely; secrets and leases never leak to Git; full auditability and diffability of project intelligence via standard Git tooling.
+- **Positive**: Clean clones can recover published durable project context; worktrees share reviewed records; local sessions and leases stay outside those records; project changes remain reviewable with standard Git tooling.
 - **Negative / Trade-offs**: Publishing canonical records incurs structured serialization and validation overhead; SQLite queries require periodic or watcher-driven projection synchronization.

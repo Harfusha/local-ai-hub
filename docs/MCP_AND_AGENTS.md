@@ -9,8 +9,9 @@ prove a live connection or a successful model request.
 
 ## Connection and repository scope
 
-Hub setup generates stdio MCP manifests and provider instructions. Project-local
-manifests use `target_root` as `cwd`; global manifests use `install_dir`.
+Hub setup defaults to stdio MCP manifests and provider instructions. Generated
+project-local stdio manifests use `target_root` as `cwd`; global stdio manifests
+use `install_dir`.
 **Global MCP `cwd` is the installation directory, not the user's repository.**
 Supply the explicit absolute repository `root` for repository, task, memory and
 project RAG operations. Do not infer scope from the agent's current directory or
@@ -28,6 +29,24 @@ Choose one MCP route per client: native plugin/extension or setup-managed
 standalone entry. Do not enable duplicate Hub server entries. Where a host lazily
 loads tools, use its advertised wrapper and server alias; do not assume another
 provider's alias or API is available.
+
+### Optional Codex HTTP transport
+
+For the setup-managed standalone Codex route, `[mcp_http].enabled = true` selects
+`http://127.0.0.1:<mcp_http.port>/mcp` instead of a subprocess entry; the optional
+port defaults to `11436`. The supervisor owns that loopback listener through
+[`mcp_http.py`](../src/local_ai_hub/mcp_http.py). It serves MCP Streamable HTTP,
+separately from the Hub REST API on the configured `server.port` (default `11435`).
+REST `/health` or `/ready` success does not establish an MCP handshake.
+
+Setup validates MCP initialization, server identity and a session header before
+switching the standalone Codex entry. If the probe fails, it leaves that Codex
+configuration unchanged and reports the failure. The native Codex plugin bundle
+still launches stdio; an enabled plugin route takes precedence over standalone
+configuration. An HTTP entry has no subprocess `cwd`, and repository calls still
+need their explicit absolute `root`. The shipped defaults do not enable this
+optional transport. See [`build_codex_mcp_entries`](../tools/setup.py) and
+[the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 
 ## The public tool families
 
@@ -111,10 +130,12 @@ execution graph. The following is the `contract` object for `task_create`:
 
 Use the supported workspace bootstrap for a new project, and retain the returned
 task ID. A task contract is a requirement, not proof that its criterion passed.
-Use `task_checkpoint` for typed progress and blockers; read `task_get` for the
-current checkpoint revision. Preserve session/attempt binding through the
-installed host's supported protocol; do not invent fence fields that its MCP
-schema does not expose.
+Use `task_checkpoint` with explicit `root`, `task_id` and a `checkpoint` object
+containing `phase`, `next_action`, `affected_paths`, `evidence_ids`, `blockers`
+and `state_data`; these are nested checkpoint fields, not top-level MCP
+arguments. Read `task_get` for the current checkpoint revision. Preserve
+session/attempt binding through the installed host's supported protocol; do not
+invent fence fields that its MCP schema does not expose.
 
 Run actual bounded tests/lint/builds with the host-native command tool, record
 authentic receipts, then use `verify_completion` before `task_complete`.

@@ -10,7 +10,7 @@ These instructions describe the checked-in installer. The current `master` is a 
 - **Git is required by the bootstrap** to verify the source revision and clean working tree.
 - Network access for selected packages, optional tools and permitted model downloads.
 - A GPU is optional for the core service. Individual inference/accelerator routes have their own drivers, packages and model requirements.
-- A native desktop binary, or Rust plus platform graphics libraries to build one; see [Desktop](DESKTOP.md#build-and-launch).
+- For the optional desktop: a native binary, or Rust plus platform graphics libraries to build one; see [Desktop](DESKTOP.md#build-and-launch). The service and agent integration also support headless installation.
 
 The bootstrap probes Python 3.14 through 3.11 and may attempt installation with the platform package manager. Package-manager operations can require administrator privileges. The Hub service itself is installed per user.
 
@@ -28,16 +28,18 @@ git rev-parse HEAD
 When the expected commit is already known, pass its full 40-character SHA. Windows PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Profile auto -ExpectedRevision "<verified-commit-sha>"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Interactive -Profile auto -ExpectedRevision "<verified-commit-sha>"
 ```
 
 macOS/Linux:
 
 ```sh
-sh ./install.sh --profile auto --expected-revision '<verified-commit-sha>'
+sh ./install.sh --interactive --profile auto --expected-revision '<verified-commit-sha>'
 ```
 
-Replace the placeholder with the verified revision. Without that argument, the bootstrap uses the current clean checkout's commit. A terminal run opens the installer wizard; `-NonInteractive` on PowerShell or `--non-interactive` on the shell bootstrap uses explicit flags, saved choices and defaults.
+Replace the placeholder with the verified revision. `--expected-revision` / `-ExpectedRevision` checks the current checkout; it does not switch branches or fetch a commit. Without that argument, the bootstrap uses the current clean checkout's commit.
+
+The examples explicitly open the wizard. With no explicit profile or component flags, an interactive terminal also opens it automatically. Supplying `--profile` / `-Profile` or a component skip flag suppresses that automatic choice unless `--interactive` / `-Interactive` is present. For scripted setup, use `--non-interactive` / `-NonInteractive` with the intended flags; saved choices and defaults supply the rest. Confirm the selected components in the setup report.
 
 ## What setup creates
 
@@ -47,7 +49,7 @@ The wizard selects the hardware profile, optional Python packages, Serena, Token
 
 Selected companion skills include the generated `local-ai-orchestrator`, Token Economy helpers and static companion skills. Installing a skill does not establish host trust, load it into an existing session or install third-party lifecycle hooks. Reopen the configured client and verify the actual MCP connection.
 
-Setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. Each MCP session runs a lightweight stdio adapter forwarding calls to that service. Multiple adapters are expected; multiple daemons for the same installation are not.
+When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. The default MCP transport runs a lightweight stdio adapter per client session, forwarding calls to that service. With `mcp_http.enabled = true`, standalone Codex instead gets a loopback HTTP MCP URL after setup verifies its handshake. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected; multiple Hub daemons for the same installation are not.
 
 The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS `com.localai.hub`, and Linux `local-ai-hub.service`. [Operations](OPERATIONS.md) explains how to inspect the actual registration and distinguish a persistent service from a session-only process.
 
@@ -81,13 +83,21 @@ Run `python tools/setup.py --help` in the source checkout for the authoritative 
 | `--skip-token-economy` | Skip Token Economy packages and external CLI helper probes. |
 | `--skip-agent-config` | Skip host integration for this run. |
 | `--skip-companion-skills` | Skip companion skills and associated pinned Superpowers deployment. |
-| `--skip-service` | Skip persistent service registration; setup can still restart the Hub as a user process. |
+| `--skip-service` | Skip service registration and setup's Hub restart. An existing runtime can still be stopped for the payload update. |
 | `--skip-desktop` | Keep the installation headless and persist `.desktop-disabled`. |
 | `--generate-only` | Regenerate/install selected host artifacts without reinstalling runtime dependencies or the service. |
 
-Explicit skip flags apply to that run; saved wizard preferences are retained. `--skip-service` does **not** mean “never start a Hub process”. Avoid full reinstall for routine updates; it deletes managed state and requires the dedicated confirmation described in [Recovery](INSTALLER_RECOVERY.md#full-reinstall-and-data-deletion).
+Wizard component skip flags override that run without replacing saved wizard preferences. `--skip-desktop` is a persistent exception: it writes `.desktop-disabled` for later setup/update runs. `--skip-service` does not unregister an existing service or prevent a later explicit start; it leaves startup to the operator. Avoid full reinstall for routine updates; it deletes managed state and requires the dedicated confirmation described in [Recovery](INSTALLER_RECOVERY.md#full-reinstall-and-data-deletion).
 
-The native desktop is installed from a verified asset for the exact version/revision when available. A failed desktop asset lookup can leave an otherwise installed service usable headlessly; read that result separately. An unreleased development commit may have no matching asset. For source builds and manually verified binary installation, see [Desktop](DESKTOP.md).
+For a headless source installation, Python setup exposes the persistent desktop opt-out directly:
+
+```sh
+python tools/setup.py --expected-revision '<verified-commit-sha>' --non-interactive --skip-desktop
+```
+
+Run this from the clean verified checkout with Python 3.11 or newer. The command still uses the selected service, agent and model choices; headless means no desktop, not no service or model downloads. Neither bootstrap wrapper currently forwards `--skip-desktop`.
+
+With an expected revision supplied and no headless marker, setup attempts a verified desktop asset for the exact version/revision. A failed asset lookup is printed after the main setup report is written; inspect the final installer output as well as `setup-report.json`. An unreleased development commit may have no matching asset even if the service installation succeeds. For source builds and manually verified binary installation, see [Desktop](DESKTOP.md).
 
 ## Agent instructions
 
@@ -99,7 +109,7 @@ After changing relevant feature/model settings, regenerate from the active insta
 python tools/hubctl.py generate --install
 ```
 
-Generated entries define the adapter command, environment and working directory. Regardless of `cwd`, repository-scoped calls must pass the caller's explicit absolute `root`; the installation directory is not the project root. A global host manifest and a project-local manifest need not use the same `cwd`. Check the installed manifest rather than inferring scope from process location.
+Generated stdio entries define the adapter command, environment and working directory; a selected HTTP MCP entry contains a URL instead. Regardless of transport or `cwd`, repository-scoped calls must pass the caller's explicit absolute `root`; the installation directory is not the project root. A global host manifest and a project-local manifest need not use the same `cwd`. Check the installed manifest rather than inferring scope from process location.
 
 ## Verify the installed instance
 
@@ -137,6 +147,6 @@ Follow [CONTRIBUTING.md](../CONTRIBUTING.md) and [Testing](TESTING.md) for sourc
 
 ## Optional standalone tool: CodeGraphContext
 
-CodeGraphContext is not a Hub dependency or analysis backend. Hub does not install, configure, preprocess, invoke, or report it. Local AI Hub does not install, configure, invoke, monitor or fall back to it. If independently wanted, use its [official installation guide](https://codegraphcontext.github.io/getting-started/installation/). Configure it directly with the agent that should use it; it is not part of the Hub's `local-ai` MCP entry.
+CodeGraphContext is a separate tool with no Hub backend or installer integration. If independently wanted, use its [official installation guide](https://codegraphcontext.github.io/getting-started/installation/) and configure it directly with the agent that should use it; it is not part of the Hub's `local-ai` MCP entry.
 
 For programmatic use of the Hub, see the [Python SDK](PYTHON_SDK.md).

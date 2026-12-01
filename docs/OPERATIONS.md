@@ -27,9 +27,9 @@ Use `python tools/hubctl.py logs --follow` for retained service output or the de
 
 ## One shared service
 
-One per-user supervisor/daemon serves every enabled coding client, project and worktree under that OS account. Each active MCP session can own one lightweight adapter process running `python -m local_ai_hub.mcp_server`. Multiple adapters do not prove duplicate daemons; inspect their role and the service-manager identity before diagnosing duplication.
+One per-user supervisor/daemon serves every enabled coding client, project and worktree under that OS account. Each active stdio MCP session can own one lightweight adapter process running `python -m local_ai_hub.mcp_server`. If `mcp_http.enabled = true`, the same supervisor owns the separate loopback HTTP MCP listener; standalone Codex can connect directly to its `/mcp` endpoint (port 11436 by default). Multiple stdio adapters do not prove duplicate Hub daemons; inspect their role and the service-manager identity before diagnosing duplication.
 
-Current setup generates global Codex entries with `cwd=install_dir`. That is the adapter's working directory, not the caller's project root. Portable/project-local manifests use their own generation target. Repository-scoped repo/RAG MCP actions require explicit absolute roots; task and memory requests must also retain the actual repository/task/session identity. Never infer a project root from the Hub installation or process cwd.
+For the default stdio route, setup generates global Codex entries with `cwd=install_dir`. That is the adapter's working directory, not the caller's project root. The optional HTTP route has a URL instead, and setup checks a real MCP handshake before replacing a standalone entry. Portable/project-local manifests use their own generation target. Repository-scoped repo/RAG MCP actions require explicit absolute roots; task and memory requests must also retain the actual repository/task/session identity. Never infer a project root from the Hub installation, process cwd or transport.
 
 | Platform | Normal service identity | Read-only platform check |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Current setup generates global Codex entries with `cwd=install_dir`. That is the
 | macOS | LaunchAgent `com.localai.hub` | `launchctl print "gui/$(id -u)/com.localai.hub"` |
 | Linux | User unit `local-ai-hub.service` | `systemctl --user show local-ai-hub.service --property=LoadState,ActiveState,UnitFileState` |
 
-The actual setup report and service status decide which registration exists. A session-only detached process is not proof of reboot persistence. `--skip-service` skips registration but setup may still start a user process. Do not add a second service for another agent or worktree.
+The actual setup report and service status decide which registration exists. A session-only detached process is not proof of reboot persistence. `--skip-service` skips registration and setup's restart; it does not unregister an existing service. The update can still stop a running Hub before replacing its payload. If service management was skipped, inspect the existing registration and start the intended installation explicitly when ready. Do not add a second service for another agent or worktree.
 
 For an acceptance check, verify one service after clean install, after an update, and after logon/reboot; then connect two clients with distinct explicit roots and verify both use the same daemon. Record version, service identity, configuration and actual results. This checklist is not an executed receipt.
 

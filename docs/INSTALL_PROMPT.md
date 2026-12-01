@@ -59,7 +59,7 @@ and recovery evidence and follow the matching recovery guide.
 
 ## Commands and evidence
 
-The authoritative flags are in `install.ps1`, `install.sh`, and `tools/setup.py --help`; the wrappers expose different subsets/spelling. Follow the [installation guide](INSTALLATION.md#choose-the-source-revision) for exact platform syntax and [installed verification](INSTALLATION.md#verify-the-installed-instance) for checks. `--skip-service` skips persistent registration but can still start a session process; `--skip-desktop` is a Python setup flag for headless installation.
+The authoritative flags are in `install.ps1`, `install.sh`, and `tools/setup.py --help`; the wrappers expose different subsets/spelling. Follow the [installation guide](INSTALLATION.md#choose-the-source-revision) for exact platform syntax and [installed verification](INSTALLATION.md#verify-the-installed-instance) for checks. `--skip-service` skips service registration and startup; `--skip-desktop` is a Python setup flag for headless installation. An explicit `--profile` selects non-interactive setup unless `--interactive` is also supplied; do not use `--profile auto` alone when the agent still needs the component-selection wizard.
 
 <!-- BEGIN LOCAL AI HUB OPERATOR REFERENCES -->
 ## Agent instructions

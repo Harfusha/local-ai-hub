@@ -79,7 +79,7 @@ Laya candidate capture stores actual outputs from active typed advisory/runtime 
 
 ## Adaptive context guard
 
-For non-trivial repository work, `local_ai_repo(action="context")` is the adaptive-only guarded context flow. Supply `task_id` or `phase`, or set `guarded = true`, to receive an adaptive context pack. The pack is bounded and revision-aware; omitted `mode` uses `adaptive`, while every other explicit mode rejects.
+For non-trivial repository work, use `local_ai_repo(action="context", mode="adaptive")` with the actual `task_id` or a canonical `phase` to request guarded, revision-aware context. Explicit `guarded=true` on the MCP action additionally requires a nonempty `task_id`; use `phase` for taskless repository context. Omitted `mode` selects `adaptive`. Both MCP and HTTP accept `fast` for bounded deterministic retrieval, while path controls require `adaptive`. A task or phase still selects the guarded handler, so `mode="fast"` does not bypass task scope or verification. See [HTTP context contracts](HTTP_API.md#repository-retrieval-and-context).
 
 `[context.preloads]` configures optional, bounded preload inputs. Preloads are indexed and fingerprinted; their full contents are not copied into every response. Missing files or empty patterns are soft fallbacks, not configuration failures.
 
@@ -94,7 +94,7 @@ max_bytes = 120000
 
 Use `preload_profile` to select a named project profile. Defaults have no mandatory project file, so repositories without optional preload paths still receive deterministic context.
 
-The guard uses these phase values: `plan` (contract, scope, unknowns), `edit` (reuse candidates and exact symbols), `review` (drift and changed paths), `test` (receipts and affected tests), and `handoff` (decisions, checkpoints, and next actions). Each deterministic fact carries an opaque `evidence_id`; retain and cite those IDs when composing or validating work. `repo_revision`, `stale`, and `context_id` identify freshness and pack identity.
+Typical guard phases are `plan` (contract, scope, unknowns), `edit` (reuse candidates and exact symbols), `review` (drift and changed paths), `test` (receipts and affected tests), and `handoff` (decisions, checkpoints, and next actions). The complete accepted set is defined in [context_phases.py](../src/local_ai_hub/context_phases.py) and listed in the [HTTP context contract](HTTP_API.md#repository-retrieval-and-context); retired aliases reject. Each deterministic fact carries an opaque `evidence_id`; retain and cite those IDs when composing or validating work. `repo_revision`, `stale`, and `context_id` identify freshness and pack identity.
 
 Guard warnings are machine-readable objects with `severity`, `code`, `message`, `evidence_ids`, `affected_paths`, `recommended_action`, and `requires_approval`. Context-compiler fallback warnings are smaller objects with `code`, `message`, and relevant path/error details. Canonical soft-stop severities are `info`, `warning`, `boundary`, and `high-risk`. `info` does not interrupt; `warning` needs a concise override reason; `boundary` and `high-risk` move an active task to recoverable waiting/approval until an authorized approval is present. Warnings never delete edits or rewrite history.
 
@@ -125,6 +125,32 @@ Deterministic/indexed evidence is authoritative. Local-model passes may rank evi
 ## Agent integration
 
 `[agents]` enables per-host setup for Codex, Claude, Gemini/Antigravity, Cursor, Windsurf Cascade, Devin Local, VS Code/Copilot, and OpenCode. Devin uses the setup-managed global MCP route by default. Set `agents.devin_plugin_route=true` to select the bundled Devin Agent Plugin MCP/skills route instead; setup skips adding Devin's global MCP and reports any existing duplicate route for review. Install the plugin manually with Devin's CLI and review host trust. `extra_mcp_json_paths` and `extra_vscode_mcp_paths` can target additional MCP hosts without hardcoding vendor directories. Setup preserves unrelated configuration and writes portable manifests under `generated/`. `[agent_output.*]` controls compact host-specific projections after canonical local work, so expensive caches remain shared rather than fragmented by client.
+
+### Optional Codex HTTP MCP transport
+
+Generated MCP clients use stdio by default. The optional `[mcp_http]` section
+enables the [supervisor](../src/local_ai_hub/supervisor.py)'s separate loopback
+Streamable HTTP listener implemented in [mcp_http.py](../src/local_ai_hub/mcp_http.py):
+
+```toml
+[mcp_http]
+enabled = true
+port = 11436
+```
+
+When explicitly enabled, setup's `build_codex_mcp_entries` can select
+`http://127.0.0.1:11436/mcp` for the setup-managed Codex entry. This is separate
+from the REST API at port `11435`; pointing an MCP client at that REST service
+does not provide an MCP handshake. Setup requires a successful bounded MCP
+initialization handshake before switching a managed Codex configuration and
+refuses the switch if the listener is unavailable. A native Codex plugin route
+has its own manifest and is not rewritten into this setup-managed entry.
+
+The supervisor logs listener startup failures while continuing its service
+lifecycle. A flag, port setting or generated URL therefore does not establish a
+running MCP listener. Verify the selected transport on the actual installation;
+the checked-out runtime blockers in the [documentation baseline](history/2026-12-01-documentation-baseline.md)
+also prevent treating this optional path as accepted on every revision.
 
 ## Headless supervisor
 

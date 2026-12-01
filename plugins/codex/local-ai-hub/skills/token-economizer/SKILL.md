@@ -54,7 +54,7 @@ and scoped indexed search. Use `tokcount` to measure actual token use and
 - `local_ai_rag`: retrieve cross-file semantic context when lexical navigation is
   insufficient, while checking document freshness.
 - `local_ai_coord`: record checkpoints and verification receipts; do not write
-  the Hub's internal task database directly.
+  canonical Git task/receipt records or disposable database projections directly.
 
 Do not claim that a task or test passed based on cached narrative alone.
 Do not enable an autonomous workflow or download a model without permission.

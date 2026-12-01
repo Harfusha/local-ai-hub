@@ -55,6 +55,23 @@ class DocumentationChecks(unittest.TestCase):
         self.write("docs/superpowers/specs/idea.md", "# Proposed behavior\n")
         self.assertEqual(set(maintained_documents(self.root)), {current, provider, maintenance})
 
+    def test_contributor_skill_and_storage_guidance_is_checked(self):
+        names = (
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            ".github/instructions/contributing.md",
+            ".local-ai-hub/README.md",
+            "docs/adr/0001-storage.md",
+            "skills/example/SKILL.md",
+            "skills/example/references/workflow.md",
+        )
+        documents = {self.write(name, "[Missing guide](missing.md)\n") for name in names}
+        self.write("docs/history/old-guide.md", "[Historical link](missing.md)\n")
+        selected = maintained_documents(self.root)
+        self.assertEqual(set(selected), documents)
+        errors = check_links(self.root, selected)
+        self.assertEqual(len(errors), len(names))
+        self.assertTrue(all("missing target" in error for error in errors))
+
     def test_release_candidate_cannot_be_described_as_stable(self):
         self.write("RELEASE.json", json.dumps({"version": "8.2.1", "status": "release-candidate"}))
         self.write("README.md", "**Release status:** stable release **8.2.1**.\n")

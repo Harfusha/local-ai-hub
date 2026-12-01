@@ -60,6 +60,20 @@ examples and SDK helper names. It installs only pytest and exercises pure
 contract validators without starting the Hub or loading models. API registration
 and source evidence are not behavioral acceptance.
 
+It also validates the source anchors in the search benchmark fixture. When a
+guide heading or example changes, review the affected labels in
+[`tests/fixtures/search_benchmark_cases.json`](../tests/fixtures/search_benchmark_cases.json).
+Keep the original query intent and meaningful relevant targets, update its
+`case_set` identity when labels change, and rerun the source-anchor tests.
+An older benchmark result must retain its original case set; valid anchors do
+not establish search quality for the new corpus.
+
+Maintained link checks include root guides, top-level `docs/` guides, storage
+ADRs, provider bundles, repository skills, GitHub Markdown instructions/templates,
+the browser extension README and `.local-ai-hub/README.md`. Keep the contributor
+PR template aligned with scoped validation; it must not ask every prose change
+to claim an unselected full-suite run.
+
 [agent-surface-audit.json](agent-surface-audit.json) is a reviewed response-policy
 ledger, not an output to blindly regenerate. `python tools/audit_agent_surface.py`
 reports stale or unreviewed contracts. Review a changed handler's actual policy

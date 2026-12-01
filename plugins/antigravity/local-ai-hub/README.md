@@ -1,9 +1,10 @@
 # Local AI Hub for Antigravity
 
 Plugin bundles the Hub skills, repository rule, local MCP launch configuration,
-and bounded lifecycle hooks. Install Hub separately. The launcher uses
-`LOCAL_AI_HUB_DIR` when set, otherwise `~/.local-ai-hub`, then supports running
-from a source checkout.
+and bounded lifecycle hooks. Install Hub separately. The launcher checks
+`LOCAL_AI_HUB_DIR`, a setup-recorded installation path in the plugin manifest,
+then standard/source locations including `~/.local-ai-hub`. A valid root needs
+`config.toml` and `src/local_ai_hub/mcp_server.py`; a bare clone is not sufficient.
 
 The plugin and setup-managed global configuration provide the same Hub MCP
 server and hooks. Choose one installation route per Antigravity profile to avoid

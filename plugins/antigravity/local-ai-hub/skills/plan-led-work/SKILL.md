@@ -44,8 +44,9 @@ for authorized work outside a connected Hub.
   `steering_id`, current plan/spec revisions, summary and acceptance criteria.
   Use only fields accepted by the installed schema.
 - Bind Agent OS work with `plan_bind_task`. Checkpoint milestones with
-  `task_checkpoint` using its typed `phase`, `next_action`, `affected_paths`,
-  `evidence_ids`, `blockers` and `state_data` fields.
+  `task_checkpoint`, passing the explicit `root`, `task_id` and a `checkpoint`
+  object containing `phase`, `next_action`, `affected_paths`, `evidence_ids`,
+  `blockers` and `state_data`. Keep those fields inside `checkpoint`.
 - If checkpoint storage succeeded but plan synchronization failed, resolve the
   conflict, reread the plan revision and rebind the same task/session. Only
   `checkpoint_sync="reconciled"` confirms pending progress was applied;

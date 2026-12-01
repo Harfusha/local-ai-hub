@@ -227,11 +227,11 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     if "plan_board_view" in coord_actions or "plan_list" in coord_actions:
         coord_items.append('- **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`')
     if "task_checkpoint" in coord_actions:
-        coord_items.append('- **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", task_id="...", checkpoint={...})`')
+        coord_items.append('- **Milestone Progress**: Record the typed checkpoint object with affected paths -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`')
     if "memory_find" in coord_actions or "memory_record" in coord_actions:
         coord_items.append('- **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.')
     if "negative_knowledge_find" in coord_actions:
-        coord_items.append('- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", query=...)`')
+        coord_items.append('- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`')
 
     if coord_items:
         lines.extend(["### 5. Planning & Agent OS Coordination (`local_ai_coord`)", *coord_items, ""])
@@ -299,7 +299,7 @@ def context_economy_contract(cfg: dict[str, Any] | None = None) -> str:
 - Broad native shell reads are guarded by the optional host hook; use bounded limits or Hub repository tools for discovery.
 - Commands return status, summary, changed paths, and failures; full stdout/stderr is retrievable only when `output_artifact_id` is returned.
 - Reuse fresh sufficient repository evidence; use bounded indexed/source lookup for exact facts. Do not preprocess or compile adaptive context first.
-- Do not bypass the budget with native broad reads unless Hub has one bounded terminal failure."""
+- Do not bypass the budget with native broad reads; apply the same schema-availability and explicit terminal/non-retryable fallback rules."""
 
 
 def generate_skill_markdown(cfg: dict[str, Any]) -> str:
@@ -396,7 +396,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         context_pack_guidance().strip(),
     ]
     step_num = 2
-    if fs.repo and "solve" in fs.supported_repo_actions():
+    if fs.repo and "context" in fs.supported_repo_actions():
         repo_gate_lines.append(
             f'{step_num}. For non-trivial implementation or review without sufficient fresh evidence, call `local_ai_repo(action="context", mode="adaptive")` once with a stable absolute project root.'
             + (
@@ -406,7 +406,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         )
         step_num += 1
 
-    if fs.repo:
+    if fs.repo and "solve" in fs.supported_repo_actions():
         repo_gate_lines.append(
             f'{step_num}. For implementation, diagnosis, refactoring or complex review, call `local_ai_repo(action="solve")` after evidence and before native edits. '
             "After edits, run the applicable indexed impact/review/security/evidence check before final validation."
@@ -875,7 +875,7 @@ This profile exposes `local_ai_task` actions: {task_action_list}. Use only expos
         whole_task = """
 ## Whole-task handoff
 
-Only when the user explicitly requests closed delegation, profile `high` is active, and task/model quality has been evaluated, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Select work by measured quality and task risk; keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
+Only when the user explicitly requests closed delegation, profile `high` or `max` is active, `features.bounded_local_work=true`, and task/model quality has been evaluated, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Select work by measured quality and task risk; keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
 
 On Windows, bounded patch parent directories must already exist; a missing or unpinnable parent fails visibly. A patch targeting mixed LF and CRLF within a single file fails visibly. The Windows pin does not prove non-Windows race safety.
 For an order owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative and another process may not observe the deadline.
@@ -1072,7 +1072,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
                 "> - **Semantic Compression**: Use `local_ai_task(action=\"compress\")` to condense evidence after deterministic/indexed retrieval."
             )
     prioritization_bullets.append(
-        '> - **Antigravity lazy tools**: When tools appear under `Lazy`, use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`; this is the plugin-namespaced server alias.'
+        '> - **Antigravity lazy tools**: For the native Hub plugin route, the wrapper may use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For a setup-managed standalone route, use the alias advertised by that host. Inspect the live surface before calling; never assume the plugin namespace applies to every installation.'
     )
     prioritization_bullets.append(
         "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`. Full routing and scope rules are in `local-ai-orchestrator`."
@@ -1191,7 +1191,7 @@ and scoped indexed search. Use `tokcount` to measure actual token use and
 - `local_ai_rag`: retrieve cross-file semantic context when lexical navigation is
   insufficient, while checking document freshness.
 - `local_ai_coord`: record checkpoints and verification receipts; do not write
-  the Hub's internal task database directly.
+  canonical Git task/receipt records or disposable database projections directly.
 
 Do not claim that a task or test passed based on cached narrative alone.
 Do not enable an autonomous workflow or download a model without permission.

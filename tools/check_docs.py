@@ -69,10 +69,13 @@ def markdown_anchors(text: str) -> set[str]:
 
 def maintained_documents(root: Path) -> list[Path]:
     paths = set(root.glob("*.md")) | set((root / "docs").glob("*.md"))
-    paths.update((root / "plugins").rglob("*.md"))
-    bridge = root / "browser_bridge/README.md"
-    if bridge.is_file():
-        paths.add(bridge)
+    paths.update((root / "docs" / "adr").glob("*.md"))
+    for directory in ("plugins", "skills", ".github"):
+        paths.update((root / directory).rglob("*.md"))
+    for name in ("browser_bridge/README.md", ".local-ai-hub/README.md"):
+        path = root / name
+        if path.is_file():
+            paths.add(path)
     return sorted(
         path for path in paths
         if HISTORICAL_MARKER not in {

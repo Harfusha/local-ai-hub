@@ -29,4 +29,8 @@ jobs:
       - run: python tools/sync_prompt_policies.py --check
       - run: python tools/surface_inventory.py --check
       - name: Validate instruction and API examples against source contracts
-        run: python -m pytest --no-cache -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py
+        run: >-
+          python -m pytest --no-cache -q
+          tests/test_provider_documentation_sync.py
+          tests/test_technical_documentation.py
+          tests/unit/test_live_search_benchmark.py

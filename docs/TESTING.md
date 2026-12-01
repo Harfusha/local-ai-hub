@@ -59,7 +59,7 @@ python tools/sync_provider_docs.py --check
 python tools/sync_prompt_policies.py --check
 python tools/surface_inventory.py --check
 python -m unittest discover -s tests -p test_documentation_checks.py
-python -m pytest --no-cache -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py
+python -m pytest --no-cache -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py tests/unit/test_live_search_benchmark.py
 ```
 
 [Documentation maintenance](DOCUMENTATION.md) explains regeneration and the

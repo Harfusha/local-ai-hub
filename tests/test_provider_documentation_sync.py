@@ -6,9 +6,17 @@ import json
 from pathlib import Path
 import re
 
+import pytest
+
 from local_ai_hub.agent_task_models import GoalContract
-from local_ai_hub.generator import generate_global_policy, generate_skill_markdown, generate_skill_references
-from local_ai_hub.operation_contracts import validate_operation_call
+from local_ai_hub.features import FeatureSet
+from local_ai_hub.generator import (
+    generate_antigravity_instructions,
+    generate_global_policy,
+    generate_skill_markdown,
+    generate_skill_references,
+)
+from local_ai_hub.operation_contracts import operation_actions, validate_operation_call
 from local_ai_hub.verified_execution import contract_evidence_types
 from tools.sync_provider_docs import expected_files
 
@@ -58,6 +66,24 @@ def test_generated_artifact_examples_use_action_specific_fields():
     assert validate_operation_call("local_ai_artifact", {
         "action": "slice", "artifact_id": "returned-artifact", "offset": 0, "max_chars": 2000,
     }) is None
+
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium", "high", "max"])
+def test_generated_action_examples_respect_profile_gates(profile):
+    cfg = {
+        "hardware": {"profile": profile},
+        "features": {"local_semantic_analysis": True, "bounded_local_work": True},
+    }
+    features = FeatureSet(cfg)
+    documents = {
+        "skill": generate_skill_markdown(cfg),
+        "policy": generate_global_policy(cfg),
+        "antigravity": generate_antigravity_instructions(cfg),
+        **generate_skill_references(cfg),
+    }
+    for name, document in documents.items():
+        for tool, action in re.findall(r'(local_ai_\w+)\(action="([a-z_]+)"', document):
+            assert action in operation_actions(tool, features), (profile, name, tool, action)
 
 
 def test_shared_provider_guidance_uses_advertised_native_subagent_controls():

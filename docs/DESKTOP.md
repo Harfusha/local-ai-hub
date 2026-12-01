@@ -1,6 +1,6 @@
 # Native Local AI Hub desktop
 
-[Documentation index](README.md) · [Installation](INSTALLATION.md) · [Historical parity evidence](DESKTOP_PARITY.md)
+[Documentation index](README.md) · [Installation](INSTALLATION.md) · [Parity and acceptance](DESKTOP_PARITY.md)
 
 This guide describes the native application's checked-in UI and operation contracts. The consolidated development checkout has runtime/build defects tracked in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13); these descriptions are not a passing end-to-end receipt for that checkout. Use the exact revision's build, bridge and installed-runtime results before deploying it.
 
@@ -8,7 +8,7 @@ The Rust/egui desktop is a separate local operator application. The Hub continue
 
 ## Build and launch
 
-Install stable Rust and the platform OpenGL development/runtime libraries. On Ubuntu 22.04 CI installs libgl1-mesa-dev, libxkbcommon-dev, libxkbcommon-x11-0, libxkbcommon-x11-dev, libwayland-dev, libx11-dev, libxi-dev, libxcursor-dev and libxrandr-dev. Linux X11 installations also require the XKB X11 runtime (`libxkbcommon-x11-0` on Debian/Ubuntu) and working OpenGL/EGL drivers. Windows and macOS use the native platform renderer.
+Install a stable Rust toolchain satisfying the minimum declared in [Cargo.toml](../desktop/Cargo.toml), currently Rust 1.95, and the platform OpenGL development/runtime libraries. On Ubuntu 22.04 CI installs libgl1-mesa-dev, libxkbcommon-dev, libxkbcommon-x11-0, libxkbcommon-x11-dev, libwayland-dev, libx11-dev, libxi-dev, libxcursor-dev and libxrandr-dev. Linux X11 installations also require the XKB X11 runtime (`libxkbcommon-x11-0` on Debian/Ubuntu) and working OpenGL/EGL drivers. The configured Glow renderer also needs a working platform graphics runtime on Windows and macOS; CI software-rendering smoke does not prove physical GPU behavior.
 
 ```sh
 cargo build --manifest-path desktop/Cargo.toml --release --locked
@@ -140,7 +140,7 @@ Select a repository root and open **Changes & commits** for summary, details, lo
 
 ## Release status
 
-The current repository metadata marks a release candidate. [Parity and evidence](DESKTOP_PARITY.md) is a historical migration register with revision-bound results and remaining acceptance requirements, not the current checkout's test status. Release acceptance requires full feature coverage, supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
+The current repository metadata marks a release candidate. [Parity and acceptance](DESKTOP_PARITY.md) maps the current source contracts and outstanding verification gates; [the dated archive](history/2026-12-01-desktop-parity.md) preserves earlier migration results. Neither replaces the current checkout's test status. Release acceptance requires full feature coverage, supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish complete behavioral parity.
 
 The native desktop workflow defines bridge tests against a real loopback HTTP server in an isolated installation with model startup disabled, including one-shot bridge dispatch, scoped statistics and offline behavior. Their presence is not a passing result on the current commit. Graphical interaction, managed service startup, model inference and signed release acceptance require their own evidence.
 

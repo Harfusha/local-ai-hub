@@ -9,6 +9,6 @@ Load the bundled `local-ai-orchestrator` skill and prioritize connected `local-a
 - Use `local_ai_task(action="delegate")` only for bounded advisory suggestions; native subagent management remains Codex-owned and does not replace main-agent Hub calls.
 - Record durable task progress through exposed coordinator actions. New tasks require a versioned `slo_profile.verified_execution` graph with explicit evidence types; checkpoints and summaries are not verification receipts.
 - For task start, checkpoints, review, handoff, recovery, and commit preparation, inspect GCI through `local_ai_repo(action="split_changes")`; pass known `task_id`, refresh with delta revisions, and use exact artifact details.
-- Task overlap and ownership declarations are advisory. Commit only through Changes preview, exact per-tree verification, explicit approval, and journal recovery; never auto-push.
+- Task overlap and ownership declarations are advisory. For a Hub-managed Git sequence, follow Changes preview, exact per-tree verification, explicit publication approval, and journal recovery. Native Git work follows the user's authorization and repository publication gates; this plugin adds no separate approval gate. A passing check does not authorize a push.
 - Use `changed_paths`; reject runtime aliases and old-contract fallback. One-time update migration is sole compatibility path.
 <!-- END LOCAL AI HUB CODEX INSTRUCTIONS -->

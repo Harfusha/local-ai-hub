@@ -8,11 +8,11 @@ Use tools and guides from the same revision as the installation you are changing
 
 Run the platform bootstrap from a clean, verified **source checkout**, supplying its exact expected revision. Do not run Git checkout/pull commands inside an unrelated managed installation. Follow [Installation](INSTALLATION.md#choose-the-source-revision) for commands and the distinction between source and installed directories.
 
-In a terminal, the wizard remembers profile and component choices. Without a terminal, use `--non-interactive` with the intended choices. Reruns preserve the installed configuration unless `--config` explicitly imports/replaces it. One-run skip flags do not erase saved preferences.
+Use `--interactive` / `-Interactive` to open the wizard explicitly and save profile/component choices. A terminal also opens it automatically when no profile/component flags suppress it; see [setup mode selection](INSTALLATION.md#choose-the-source-revision). For scripted runs, use `--non-interactive` / `-NonInteractive` with the intended choices. Reruns preserve the installed configuration unless `--config` explicitly imports/replaces it. Wizard component skip flags do not erase saved preferences; `--skip-desktop` separately persists the headless marker.
 
 Inspect `setup-report.json` in the installation. Agent MCP, skills and instruction results are recorded separately; `not_selected`, `configured`, `configured_with_manual_steps` and `failed_or_partial` are meaningful distinctions. Resolve `manual_actions`; generating files is not proof that the host connected or trusted them.
 
-A managed desktop download also needs a verified asset matching the source version and revision. A missing asset is reported independently of the service update. For headless use, Python setup accepts `--skip-desktop`; [Desktop](DESKTOP.md) explains source builds and later installation.
+A managed desktop download also needs a verified asset matching the source version and revision. Source setup reports a missing asset in its final console output after writing `setup-report.json`; the managed updater records its separate desktop result in the update report. For headless use, Python setup accepts `--skip-desktop`; [Desktop](DESKTOP.md) explains source builds and later installation.
 
 ## Managed automatic updates
 

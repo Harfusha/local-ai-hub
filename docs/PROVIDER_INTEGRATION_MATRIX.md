@@ -12,7 +12,7 @@ an absent host or prove a connection.
 
 | Provider | Repository setup surfaces | Important boundary |
 |---|---|---|
-| Codex | Bundled plugin in `plugins/codex/local-ai-hub`; standalone MCP in `~/.codex/config.toml`; skills and managed `AGENTS.md` | An enabled native plugin is an alternative to the standalone Hub entry. Hook trust and approvals remain host-controlled. |
+| Codex | [Bundled stdio plugin](../plugins/codex/local-ai-hub/README.md); standalone stdio or explicitly enabled MCP HTTP in `~/.codex/config.toml`; skills and managed `AGENTS.md` | An enabled native plugin takes precedence over the standalone Hub entry. Setup checks an opted-in HTTP endpoint before replacing that entry. Hook trust and approvals remain host-controlled. |
 | Antigravity | `plugins/antigravity/local-ai-hub`; `.gemini/config/mcp_config.json` and hooks; shared Gemini skills/instructions | Plugin and setup-managed routes must not duplicate MCP/hooks. Use the host's actual lazy-tool alias. |
 | Gemini CLI | `plugins/gemini/local-ai-hub` extension; standalone `~/.gemini/settings.json`; skills and `GEMINI.md` | Extension presence, enablement, trust and live connection are separate observations. Antigravity has separate MCP/hook files. |
 | Claude Code | `plugins/claude/local-ai-hub`; standalone `~/.claude.json`; skills, `~/.claude/CLAUDE.md` and managed settings hooks | Setup detects an enabled plugin route; unrelated host configuration is preserved. |
@@ -25,8 +25,10 @@ an absent host or prove a connection.
 
 Use [installation](INSTALLATION.md) for setup selection and
 [MCP and agents](MCP_AND_AGENTS.md) for explicit roots and tool contracts. Global
-MCP `cwd` is the installation directory; repository requests still require the
-real project root. `LOCAL_AI_AGENT`, `LOCAL_AI_AGENT_PROFILE` and
+stdio MCP `cwd` is the installation directory; repository requests still require
+the real project root. The optional standalone Codex HTTP entry has a URL instead
+of `cwd`; its separate MCP port is described in [MCP and agents](MCP_AND_AGENTS.md#optional-codex-http-transport).
+`LOCAL_AI_AGENT`, `LOCAL_AI_AGENT_PROFILE` and
 `X-LocalAI-Agent` are routing/attribution metadata, not credentials or permission
 principals. Hub access remains loopback-only and single-owner.
 

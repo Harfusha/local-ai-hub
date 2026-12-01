@@ -2,6 +2,8 @@
 
 The source server is a single-owner loopback service, normally at
 `http://127.0.0.1:11435`. `GET /health` is its lightweight liveness endpoint.
+`GET /ready` is the readiness probe used by `HubClient` before sending work; a
+listening service can remain unready while application initialization runs.
 It requires no API token; it is not a remote or multi-tenant authorization
 service. Repository operations additionally validate their root, task scope,
 revision and operation-specific fences. See [the security model](SECURITY_MODEL.md)
@@ -14,6 +16,11 @@ and [operation contracts](../src/local_ai_hub/operation_contracts.py).
 Use [the Python SDK](PYTHON_SDK.md) for client helpers or
 [the MCP guide](MCP_AND_AGENTS.md) for the compact agent interface. Presence of a
 route does not establish a usable model backend or release acceptance.
+
+These are the REST service's routes. Optional Streamable HTTP MCP has a separate
+listener, normally `http://127.0.0.1:11436/mcp`, enabled by `[mcp_http]`. Its MCP
+initialization handshake and session protocol are distinct from REST health
+checks. See [transport configuration](CONFIGURATION.md#optional-codex-http-mcp-transport).
 
 ```sh
 curl --fail http://127.0.0.1:11435/health
@@ -37,7 +44,7 @@ The Laya service stays available for the Hub process lifetime without loading it
 
 `POST /api/laya/decision` accepts exactly `{action:"laya_decision",root,laya_operation}`; `laya_operation.action` is `evaluate_decision`, `evaluate_context_source`, or `runtime_status`. The server forces advisory mode, derives canonical repository identity and optional task/session identity, validates evidence provenance and server baselines, and emits operational telemetry. Request-scoped outcomes do not create task-linked training candidates. Ordinary context retrieval does not trigger background Laya inference. Candidate capture, review, labels, splits and export remain under task-gated `curate_dataset` operations.
 
-Use `local_ai_coord(action="laya_decision", laya_operation={"action":"runtime_status"})` or `POST /api/laya/decision` to inspect status without Agent OS. MCP returns `service_available` and `model_resident`; the HTTP response also includes lifecycle metadata. `runtime_verification` remains `NOT_VERIFIED` until device placement and release are independently confirmed.
+Use `local_ai_coord(action="laya_decision", root=ABSOLUTE_REPOSITORY_ROOT, laya_operation={"action":"runtime_status"})` or `POST /api/laya/decision` with the same required root to inspect status without Agent OS. MCP returns `service_available` and `model_resident`; the HTTP response also includes lifecycle metadata. `runtime_verification` remains `NOT_VERIFIED` until device placement and release are independently confirmed.
 
 For human labeling, submit `laya_operation={"action":"label","candidate_id":"...","target":"..."}`; the Hub binds it to the authorized repository/task/session and candidate. No SSH reviewer keys, per-example consent receipt, or separate approval record is required. A local-model review submits only `candidate_id`; the installed local reasoning route must pass its availability and provenance checks, and the Hub binds the typed result plus actual model/runtime provenance. Model review remains separate from human labels and human-confirmed training export. There is no remote reviewer or cloud fallback. Candidate get stays blind to Laya output and labels; use the bounded `runtime_output_history` operation to inspect runtime outcomes separately. Ordinary diagnostics and ZIP exports remain metadata-only.
 
@@ -124,7 +131,7 @@ For compact symbol-like queries, RAG candidates are retained only when the
 literal appears in the current source excerpt or path; hybrid keeps its
 lexical candidates ahead of semantic neighbors.
 
-`local_ai_repo(action="context")` and `POST /api/context/pack` accept `adaptive` and `fast` context modes. For non-trivial work, pass `task_id` or `phase`, or `guarded: true`; this is default-on guidance for agent integrations. Omitted mode selects `adaptive`; unknown modes reject before retrieval. The HTTP handler also accepts `path_hints`, `directory_hints`, `exclude_paths` and `force_include_paths` lists in adaptive mode only. It resolves `project_config_digest` itself and rejects a caller-supplied digest. See [project configuration](PROJECT_CONFIGURATION.md) for the separate search-hint and context-path-control contracts.
+`local_ai_repo(action="context")` and `POST /api/context/pack` accept `adaptive` and `fast` context modes. For non-trivial work, pass the actual `task_id` or a canonical `phase` to select guarded context. Explicit `guarded: true` additionally requires a nonempty `task_id` at the MCP boundary; HTTP can request a taskless guard directly. Task/phase fields select the guarded handler even with `mode="fast"`; use a plain fast request when the intended operation is bounded deterministic retrieval without task context. Omitted mode selects `adaptive`; unknown modes reject before retrieval. The HTTP handler also accepts `path_hints`, `directory_hints`, `exclude_paths` and `force_include_paths` lists in adaptive mode only. It resolves `project_config_digest` itself and rejects a caller-supplied digest. See [project configuration](PROJECT_CONFIGURATION.md) for the separate search-hint and context-path-control contracts.
 
 Guarded request fields are `guarded`, `task_id`, `phase`, `focus`, `preload_profile`, `changed_paths`, `base`, `staged`, `since_hash`, `approval`, `override_reason`, and `token_budget`. Supported phases are `start`, `plan`, `discover`, `scope`, `edit`, `implementation`, `review`, `test`, `checkpoint`, `handoff`, `resume`, `acceptance`, `commit`, and `complete`; retired aliases reject. The same canonical phase contract drives MCP schema validation and GCI context injection. The response includes a bounded `adaptive_context_pack`/`context_pack`, `context_id`, `repo_revision`, `stale`, `evidence_ids`, `warnings`, `model_warnings`, and (when supplied) `delta_from`/`since_hash` metadata. A matching revision/hash may be reused as an unchanged delta pack; callers should keep the prior useful pack and avoid duplicate discovery.
 
