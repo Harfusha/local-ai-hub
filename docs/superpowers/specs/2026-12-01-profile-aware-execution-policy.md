@@ -846,7 +846,7 @@ project planner owns progress, dependencies and completion state.
 | 5. Unified runtime enforcement | Wire service delegation/review/generation, `model_policy.py`, pipeline, tool/work/critic stages, retrieval, vision/transcription, automation model steps, Laya, resident selection, async and fallback | Runtime obeys current manifest eligibility and request qualification/budgets across all paths; cancellation and deadlines survive nesting; stale generated instructions cannot authorize revoked work |
 | 6. Preprocessing and resource integration | Constrain `preprocess_controls.py` role graphs; reuse card/index phases and scheduler admission | Weak enrichment cannot escalate silently; exact products remain useful; foreground work is protected |
 | 7. Operator surfaces | Extend existing Models/request/preprocessing views and telemetry with semaphore reasons and provider-generation activation | UI/CLI/MCP/HTTP describe the same decision, qualification limits and actual activation state |
-| 8. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | Useful small CPU inference and full advanced work on `high` are demonstrated; `high`/`max` share task families and quality requirements, with measured capacity differences |
+| 8. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | All seven profiles have explicit evidence status; useful CPU assistance, advanced `high` work, effective host calibration and avoidance of unnecessary handoffs are measured; `high`/`max` share task families and quality requirements |
 
 Rollout must include at least one supported, recommended CPU assistance route
 that passes real task-quality and host-latency acceptance. Shipping only
@@ -923,6 +923,9 @@ These are future tests/measurements, not claims that they ran for this PR.
 | A41 | No qualification snapshot at first setup, then a supported small route is qualified | Initial exact/diagnostic/recovery surface works; the next coherent generation adds only the newly eligible assistance; no all-model startup benchmark or fabricated green |
 | A42 | Direct HTTP, internal call or stale MCP client requests a revoked/hidden capability | Service enforces current eligibility and reports a meaningful capability-change result; existing-job recovery remains usable |
 | A43 | Installed route qualifies, but a future request's labels, task binding or operation scope do not exist yet | The supported constrained capability remains discoverable with required fields/preconditions; each call validates them and receives no advance operation permission |
+| A44 | Release evaluation across `cpu`, `integrated`, `low`, `balanced`, `medium`, `high` and `max` | Each profile has an explicit reference configuration and evidence status for its supported work; contract simulation is distinguished from actual host measurements; untested rows remain unverified |
+| A45 | Two materially different hosts share a profile, with workloads crossing their measured feasibility boundary | Host-specific calibration changes the feasible envelope or route where required; performance is not borrowed from the other host and explicit operator limits remain respected |
+| A46 | A qualified alternative can complete the original task within the same scope and budget | Paired measurements expose avoidable hiding, rejection, handoff or inferior selection; the policy selects according to `fast`, `adaptive` or `quality`, accounting for cold/warm costs and uncertainty |
 
 ### Tests and live measurements
 
@@ -956,12 +959,41 @@ coverage, helpful abstention, unsupported claims, p50/p95 total latency,
 time-to-first-useful-evidence, cold/warm costs, memory, switches, retries and
 cache reuse. Keep useful completed tasks separate from fast abstentions.
 
-Include a CPU-only host, an integrated/shared-memory host, a constrained GPU and
-a high-tier workstation. The owner's Ryzen 7 7800X3D / RTX 5070 Ti 16 GB machine
-is a relevant high-tier target when available; enforce its actual configured
-resource allowance rather than assuming all VRAM belongs to the Hub. Validate
-adapter/provider behavior on the supported Windows, Linux and macOS paths.
-Hardware not actually tested remains explicitly unverified.
+Also compare the policy with a bounded, declared set of qualified alternatives
+on the same task, host, resource allowance, cache state and caller preference.
+Include pairs where small assistance is useful, where an advanced route fits,
+and where an exact answer is already complete. Record unnecessary handoffs and
+rejections, completed useful work per budget and the gap to the best measured
+eligible alternative. Count a route hidden by the generated surface even though
+it meets the canonical qualification and installation requirements as a missed
+capability; do not exclude it from the comparison merely because it was hidden.
+
+For `fast`, compare end-to-end latency among routes meeting the required quality;
+for `quality`, compare the task rubric within the agreed budget. For `adaptive`,
+assess the documented quality/cost tradeoff rather than rewarding raw model use.
+Set material-regression tolerances before evaluation and account for measurement
+uncertainty. An unexplained avoidable handoff or materially inferior choice is a
+rollout failure. The comparison establishes the best observed suitable strategy
+among tested candidates, not a universal optimum over every possible model.
+
+Keep one release-evidence row for each of the seven profiles. Each row identifies
+the actual host, OS/provider/runtime, model and quantization, task envelopes,
+configured limits, qualified default routes and measured results. Nominate
+representative CPU-only, shared-memory, constrained-GPU, intermediate, high and
+max configurations covering those rows. Include the CPU-only machine classified
+as `low`, and at least two materially different hosts within one profile. On
+workloads chosen to cross their measured feasibility boundary, demonstrate that
+local calibration affects the effective envelope or selection without raising
+explicit operator limits or granting new permissions.
+
+Run parametrized decision/generation contracts for every profile, but do not
+treat forcing a profile name on one workstation as performance evidence for a
+different physical host. Missing live measurements remain explicitly unverified
+and prevent a claim of complete tier coverage. The owner's Ryzen 7 7800X3D /
+RTX 5070 Ti 16 GB machine is a relevant high-tier target when available; enforce
+its actual configured resource allowance rather than assuming all VRAM belongs
+to the Hub. Validate adapter/provider behavior on the supported Windows, Linux
+and macOS paths and state which combinations were actually tested.
 
 Use a proposed foreground protection gate of **no more than 20% interactive p95
 regression with background preparation enabled**, on the same host, workload,
@@ -970,6 +1002,14 @@ quality rubric; a relative improvement over an unusably slow baseline is
 insufficient. Collect enough independent observations to make p95 informative
 and disclose sample counts. These are release targets to measure, not current
 results.
+
+During the same mixed-load measurements, also report completed useful background
+units and time spent with queued, eligible work waiting despite an admissible
+resource opportunity. Explain waits caused by reservations, memory, affinity,
+foreground priority or the current operating mode. Meeting foreground p95 by
+indefinitely starving permitted background work does not pass; bounded yielding
+and resumed progress must both be demonstrated. These measurements use the
+existing scheduler and calibration owners, not another optimizer or policy loop.
 
 Success on higher profiles means more useful qualified local work, or better
 quality/latency for the same work. Success on lower profiles means useful small
