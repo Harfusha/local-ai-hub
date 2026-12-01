@@ -629,3 +629,28 @@ scenarios including the actual OpenCode launcher with one observed status
 call in acceptance-smoke mode against a fixture backend. The migration,
 canonical HTTP and generated contract selection passed 636 tests with two
 Windows symlink privilege skips.
+
+## 2026-12-01 reachability candidates
+
+The static reachability report is incomplete: duplicate names make 2,204
+symbols ambiguous. Its 1,298 unreachable candidates therefore need caller
+checks before removal. Two candidates had no production or test callers and
+only forwarded arguments to another function: the SQLite degraded-fallback
+wrapper and the OpenVINO probe-cache wrapper. Both were removed. The SQLite
+HTTP fallback behavior remains available through its actual `retry_busy`
+callers.
+
+Other inspected results remain supported. The Codex hook resolver has a live
+hook caller. The benchmark's old ETag implementation is a parity oracle used
+by identity tests. SQLite canonical-state rejection protects against opening
+unmigrated filenames and remains in application and lease startup. The
+single-owner converter is an explicit offline conversion tool documented for
+historical stores, so it remains separate from normal startup. Historical
+board archive code is still called by the update migration.
+
+After the removals, the targeted SQLite fallback, durable state, Codex hook,
+and context identity tests passed. Ruff passed. The release checker reached
+the source tree and failed on existing ignored `.serena/`, `build/`, and
+`src/local_ai_hub.egg-info/` directories. They were left intact. The global
+reachability report remains incomplete and is not sufficient evidence to
+declare every candidate examined.

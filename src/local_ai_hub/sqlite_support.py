@@ -763,27 +763,6 @@ def write_transaction(
         raise
 
 
-def with_degraded_fallback(
-    operation: Callable[[], T],
-    *,
-    retries: int = 5,
-    base_delay_seconds: float = 0.015,
-    max_delay_seconds: float = 2.0,
-    jitter: bool = True,
-    degraded_value: Any = None,
-) -> T | dict[str, Any]:
-    """Execute operation with retry_busy and return a graceful degraded response on persistent locks."""
-    return retry_busy(
-        operation,
-        retries=retries,
-        base_delay_seconds=base_delay_seconds,
-        max_delay_seconds=max_delay_seconds,
-        jitter=jitter,
-        fallback_degraded=True,
-        degraded_value=degraded_value,
-    )
-
-
 def incremental_vacuum(
     path: Path | str,
     *,
