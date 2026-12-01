@@ -320,6 +320,14 @@ class CodeIndexQueryMixin:
                     candidate_args = list(base_args)
             architecture = bool(re.search(r"\b(?:architecture|lifecycle|ownership|orchestration|entrypoints?)\b", query, re.I))
             public_entrypoints = bool(re.search(r"\bpublic\b", query, re.I) and re.search(r"\b(?:tools?|api|exports?|entrypoints?)\b", query, re.I))
+            mcp_tool_surface = bool(
+                re.search(r"\bmcp\b", query, re.I)
+                and re.search(r"\btools?\b", query, re.I)
+                and re.search(
+                    r"\b(?:architecture|dispatch(?:ed|ers?|es|ing)?|entry[ -]?points?|registrations?|surfaces?)\b",
+                    query, re.I,
+                )
+            )
             prefer_tests = bool(re.search(r"\b(?:tests?|pytest)\b|\btest_", query, re.I))
 
             def source_priority(path: Any) -> int:
@@ -332,7 +340,7 @@ class CodeIndexQueryMixin:
                 return _code_index_candidate_score(
                     name, name_path, container, path, terms, exact_identifier,
                     docstring=docstring, kind=kind, architecture=architecture,
-                    public_entrypoints=public_entrypoints,
+                    public_entrypoints=public_entrypoints, mcp_tool_surface=mcp_tool_surface,
                 )
 
             con.create_function("hub_code_index_score", 6, score_match, deterministic=True)
@@ -347,7 +355,7 @@ class CodeIndexQueryMixin:
                 candidate_args = [exact_identifier.lower(), *base_args]
             else:
                 score_sql = "hub_code_index_score(name,name_path,container,path,docstring,kind)"
-            if public_entrypoints:
+            if public_entrypoints or mcp_tool_surface:
                 score_sql = "(" + score_sql + "+ CASE WHEN EXISTS(SELECT 1 FROM symbol_trigrams AS registration " \
                     "WHERE registration.symbol_rowid=symbols.rowid AND registration.root=symbols.root " \
                     "AND registration.field='tool_entrypoint' AND registration.gram='too') THEN 40.0 ELSE 0.0 END)"

@@ -25,6 +25,7 @@ def _code_index_candidate_score(
     kind: Any = "",
     architecture: bool = False,
     public_entrypoints: bool = False,
+    mcp_tool_surface: bool = False,
 ) -> float:
     name_l = str(name or "").lower()
     if exact_identifier is not None and name_l == exact_identifier.lower():
@@ -51,7 +52,7 @@ def _code_index_candidate_score(
         score += 8.0
     if (
         score > 0
-        and public_entrypoints
+        and (public_entrypoints or (mcp_tool_surface and doc_l.startswith("mcp public tool entrypoint.")))
         and kind == "function"
         and not container_l
         and not name_l.startswith("_")

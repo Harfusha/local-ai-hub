@@ -52,15 +52,25 @@ def test_tool_registration_evidence_beats_identical_helper_documentation(tmp_pat
         "z_registered.py": "@registry.tool()\n" + source,
     })
     try:
-        result = _query(root, index, "public tool entrypoints request execution")
-        assert result[0]["path"] == "z_registered.py"
-        assert result[0]["line"] == 2
-        assert {item["path"] for item in result} == {"a_plain.py", "z_registered.py"}
+        entrypoint_queries = (
+            "public tool entrypoints request execution",
+            "How are MCP tools dispatched for request execution?",
+        )
+        for query in entrypoint_queries:
+            result = _query(root, index, query)
+            assert result[0]["path"] == "z_registered.py"
+            assert result[0]["line"] == 2
+            assert {item["path"] for item in result} == {"a_plain.py", "z_registered.py"}
+        for query in ("MCP request execution helper", "MCP tool request execution helper", "execute_request"):
+            result = _query(root, index, query)
+            assert result[0]["path"] == "a_plain.py"
+            assert result[0]["score"] == result[1]["score"]
         (root / "z_registered.py").write_text(source, encoding="utf-8")
         assert index.update_files_batch(str(root), ["z_registered.py"])["success"] is True
-        updated = _query(root, index, "public tool entrypoints request execution")
-        assert updated[0]["path"] == "a_plain.py"
-        assert updated[0]["score"] == updated[1]["score"]
+        for query in entrypoint_queries:
+            updated = _query(root, index, query)
+            assert updated[0]["path"] == "a_plain.py"
+            assert updated[0]["score"] == updated[1]["score"]
     finally:
         index.close()
 
@@ -172,5 +182,26 @@ def lookup_asset():
         assert symbols[0]["line"] == 2
         same_named = [item for item in symbols if item["name"] == "lookup_asset"]
         assert {item["path"] for item in same_named} == {"a_fallback.py", "b_internal.py", "z_public.py"}
+    finally:
+        index.close()
+
+
+def test_mcp_tool_surface_prefers_the_declared_role_of_an_exported_function(tmp_path):
+    root, index = _indexed_repo(tmp_path, {
+        "a_mcp_tool_dispatch.py": '''def lookup_asset():
+    """MCP tool dispatch helper for looking up an asset."""
+    return None
+''',
+        "z_api.py": '''def lookup_asset():
+    """MCP public tool entrypoint. Look up an asset."""
+    return None
+''',
+    })
+    try:
+        assert _query(root, index, "MCP tool dispatch for asset lookup")[0]["path"] == "z_api.py"
+        assert _query(root, index, "MCP tool asset lookup helper")[0]["path"] == "a_mcp_tool_dispatch.py"
+        exact = _query(root, index, "lookup_asset")
+        assert exact[0]["path"] == "a_mcp_tool_dispatch.py"
+        assert exact[0]["score"] == exact[1]["score"]
     finally:
         index.close()
