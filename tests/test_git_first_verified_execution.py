@@ -13,7 +13,7 @@ import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_state_migration import migrate_project_state_on_update
+from tools.agent_state_migration import migrate_project_state_on_update
 from local_ai_hub.agent_task_models import GoalContract
 from local_ai_hub.agent_tasks import TaskStore
 from local_ai_hub.repo_agent_state import rebuild_agent_state_projection

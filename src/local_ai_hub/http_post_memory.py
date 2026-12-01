@@ -95,7 +95,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 "scope": payload.get("scope"),
                 "key": payload.get("key"),
                 "value": payload.get("value"),
-                "scope_id": str(payload.get("scope_id", "")),
                 "confidence": payload.get("confidence", 1.0),
                 "status": payload.get("status"),
                 "source": payload.get("source", actor),
@@ -125,7 +124,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             root_val, repository_id_val = project_identity or (None, None)
             scope_val, resolved_scope_id, ambiguous_scope = services_module._resolve_memory_scope(
                 requested_scope,
-                scope_id=rec_data.get("scope_id") or payload.get("scope_id"),
                 root=root_val,
                 repository_id=repository_id_val,
                 task_id=payload.get("task_id") or rec_data.get("task_id"),
@@ -213,7 +211,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 scope=scope_val,
                 key=str(rec_data.get("key", "")),
                 value=rec_data.get("value"),
-                scope_id=str(resolved_scope_id or rec_data.get("scope_id", "")),
+                scope_id=str(resolved_scope_id or ""),
                 confidence=float(rec_data.get("confidence", 1.0)),
                 status=status_val,
                 source=str(rec_data.get("source", actor)),
@@ -232,7 +230,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
     if action == "get":
         scope_raw = payload.get("scope")
         scope_val = services_module._parse_memory_scope(scope_raw)
-        scope_id_val = payload.get("scope_id")
         requested_root = payload.get("root")
         project_identity = self._memory_project_identity(requested_root)
         if requested_root and project_identity is None:
@@ -245,7 +242,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         branch_val = payload.get("branch")
         scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
             scope_val,
-            scope_id=scope_id_val,
             root=root_val,
             repository_id=repository_id_val,
             task_id=task_id_val,
@@ -332,7 +328,9 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                     self._send(400, {"success": False, "error": "memory project identity could not be resolved", "terminal": True, "retryable": False}); return
                 root_val, _ = project_identity
                 scope_id_val = self._bound_memory_scope_id(
-                    requested_scope, payload.get("scope_id"), payload.get("task_id"),
+                    requested_scope,
+                    payload.get("branch") if requested_scope is services_module.AgentScope.BRANCH else None,
+                    payload.get("task_id"),
                 )
                 try:
                     canonical_records = _canonical_project_memory(
@@ -372,7 +370,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         requested_scope = services_module._parse_memory_scope(payload.get("scope"))
         scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
             requested_scope,
-            scope_id=payload.get("scope_id"),
             root=root_val,
             repository_id=repository_id_val,
             task_id=payload.get("task_id"),
@@ -441,9 +438,14 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         scope_val = services_module._parse_memory_scope(scope_raw)
         key_val = str(payload["key"]) if payload.get("key") else None
         query_val = str(payload["query"]) if payload.get("query") else None
-        status_val = services_module.MemoryStatus(str(payload["status"])) if payload.get("status") else None
+        try:
+            status_val = services_module.MemoryStatus(str(payload["status"])) if payload.get("status") else None
+        except ValueError:
+            self._send(400, {
+                "success": False, "error": "invalid memory status", "terminal": True, "retryable": False,
+            })
+            return
         limit_val = services_module._memory_query_limit(payload.get("limit", 100))
-        scope_id_val = payload.get("scope_id")
         requested_root = payload.get("root")
         project_identity = self._memory_project_identity(requested_root)
         if requested_root and project_identity is None:
@@ -455,13 +457,12 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         worktree_id_val = payload.get("worktree_id")
         branch_val = payload.get("branch")
         if scope_val not in (None, services_module.AgentScope.GLOBAL) and not services_module._memory_lookup_has_identity(
-            scope_id_val, root_val, repository_id_val, task_id_val,
+            root_val, repository_id_val, task_id_val,
             session_id_val, clone_id_val, worktree_id_val, branch_val,
         ):
             self._send(400, {"success": False, "error": "memory lookup requires explicit root or identity", "terminal": True, "retryable": False}); return
         scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
             scope_val,
-            scope_id=scope_id_val,
             root=root_val,
             repository_id=repository_id_val,
             task_id=task_id_val,
@@ -531,7 +532,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         self._send(200, {"success": True, "records": [r.to_dict() for r in records]}); return
     def _memory_mutation_identity() -> tuple[dict[str, Any] | None, str | None]:
         scope_val = services_module._parse_memory_scope(payload.get("scope"))
-        scope_id_val = payload.get("scope_id")
         requested_root = payload.get("root")
         project_identity = self._memory_project_identity(requested_root)
         if requested_root and project_identity is None:
@@ -544,7 +544,6 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         branch_val = payload.get("branch")
         scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
             scope_val,
-            scope_id=scope_id_val,
             root=root_val,
             repository_id=repository_id_val,
             task_id=task_id_val,

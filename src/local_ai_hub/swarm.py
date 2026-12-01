@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .agent_blackboard import BlackboardStore
+from .agent_blackboard import BlackboardStore, scoped_board_id
 from .agent_events import AgentEvent, AgentStateStore
 from .agent_verification import VerificationStore
 from .leases import ScopeLeaseStore
@@ -631,7 +631,7 @@ class SwarmCoordinator:
 
             if board_section and self.blackboard is not None:
                 board_result = self.blackboard.update(
-                    board_id=f"swarm:{swarm_id}",
+                    board_id=scoped_board_id("swarm", str(row[4]), swarm_id),
                     section=board_section,
                     content=pay,
                     author=role,

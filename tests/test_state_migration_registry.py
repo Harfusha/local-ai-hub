@@ -301,15 +301,17 @@ def _laya_pre_runtime_metadata() -> dict[str, object]:
 
 
 def _create_telemetry_database(state: Path, *, legacy: bool = True, bad_schema: bool = False) -> Path:
+    from local_ai_hub.telemetry import TelemetryStore
+
     database = state / "telemetry.sqlite3"
-    with closing(sqlite3.connect(database)) as con:
-        if bad_schema:
+    if bad_schema:
+        with closing(sqlite3.connect(database)) as con:
             con.execute("CREATE TABLE snapshots (id INTEGER PRIMARY KEY, metrics_json TEXT NOT NULL)")
-            return database
-        con.execute(
-            "CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, "
-            "name TEXT NOT NULL, metrics_json TEXT NOT NULL)"
-        )
+        return database
+    TelemetryStore(state).close()
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("ALTER TABLE events DROP COLUMN queue_wait_measured")
+        con.execute("ALTER TABLE events DROP COLUMN service_measured")
         metadata = _laya_pre_runtime_metadata()
         if not legacy:
             metadata.update({
@@ -382,7 +384,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 20
+    assert CURRENT_STATE_VERSION == 23
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
@@ -603,7 +605,7 @@ def test_v6_to_v7_migration_rejects_unknown_agent_schema_without_mutating_source
 
 
 def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chain(tmp_path: Path):
-    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from tools.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
     from tools.state_migrations import inspect_state_migration_path
 
     state = tmp_path / "state"
@@ -615,7 +617,9 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 14}
+    assert plan == {
+        "status": "migratable", "version": 6, "backups": [], "migration_count": CURRENT_STATE_VERSION - 6,
+    }
     assert result["status"] == "migrated"
     assert read_state_version(state) == CURRENT_STATE_VERSION
     archive = state / state_migrations_module._AGENT_STATE_FILENAME_ARCHIVE
@@ -903,7 +907,7 @@ def test_stale_artifact_cleanup_is_empty_for_new_state_path(tmp_path: Path):
 
 
 def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Path):
-    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from tools.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
 
     state = tmp_path / "state"
     state.mkdir()
@@ -1054,7 +1058,7 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
         con.execute("DROP TRIGGER fail_vee_migration")
         con.commit()
     migration = run_state_migrations(state)
-    assert migration["status"] == "migrated" and migration["version"] == 20
+    assert migration["status"] == "migrated" and migration["version"] == CURRENT_STATE_VERSION
     assert migration["backups"]
     assert tasks.get("legacy-task").status.value == "active"
     assert tasks.get("legacy-task").verification_receipts == {}
@@ -1336,6 +1340,129 @@ def test_preprocess_retired_phase_migration_rejects_malformed_schema(tmp_path: P
     assert read_state_version(state) == 19
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute('PRAGMA table_info("projects")')] == ["root"]
+
+
+def test_update_normalizes_legacy_external_index_status_once(tmp_path: Path):
+    from local_ai_hub.preprocess_lexical import initialize_fts_rows
+
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state, target_version=20)
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        initialize_fts_rows(con, allow_create=True)
+        con.execute(
+            "CREATE TABLE external_index_state(root TEXT NOT NULL, backend TEXT NOT NULL, revision_hash TEXT NOT NULL, "
+            "status TEXT NOT NULL, updated_at REAL NOT NULL, error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(root, backend))"
+        )
+        con.executemany("INSERT INTO external_index_state VALUES(?, 'serena', 'revision', ?, 42, ?, 1)", [
+            ("old", "skipped", "index unavailable"),
+            ("current", "ready", ""),
+        ])
+        con.commit()
+    write_state_version(state, version=20)
+
+    result = run_state_migrations(state, target_version=21)
+    assert result["status"] == "migrated"
+    assert result["version"] == 21
+    assert run_state_migrations(state, target_version=21)["status"] == "current"
+    with closing(sqlite3.connect(database)) as con:
+        rows = con.execute(
+            "SELECT root, status, revision_hash, updated_at, error, retry_count FROM external_index_state ORDER BY root"
+        ).fetchall()
+    assert rows == [
+        ("current", "ready", "revision", 42, "", 1),
+        ("old", "unavailable", "revision", 42, "index unavailable", 1),
+    ]
+    with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
+        assert con.execute("SELECT status FROM external_index_state WHERE root='old'").fetchone() == ("skipped",)
+
+
+def test_update_preserves_telemetry_timing_measurement_coverage(tmp_path: Path):
+    from local_ai_hub.telemetry import TelemetryStore
+
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state, target_version=21)
+    store = TelemetryStore(state)
+    store.record_http(action="/api/search", queue_wait_ms=0, service_ms=9)
+    store.record_http(action="/api/rag/search", queue_wait_ms=4, service_ms=0)
+    assert store.flush(5)
+    store.close()
+
+    database = state / "telemetry.sqlite3"
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("ALTER TABLE events DROP COLUMN queue_wait_measured")
+        con.execute("ALTER TABLE events DROP COLUMN service_measured")
+    with pytest.raises(RuntimeError, match="telemetry schema is unsupported"):
+        TelemetryStore(state)
+
+    result = run_state_migrations(state, target_version=22)
+    assert read_state_version(state) == 22
+    assert run_state_migrations(state, target_version=22)["status"] == "current"
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute(
+            "SELECT queue_wait_ms, service_ms, queue_wait_measured, service_measured "
+            "FROM events WHERE event_type='http' ORDER BY id"
+        ).fetchall() == [(0.0, 9.0, 0, 1), (4.0, 0.0, 1, 0)]
+    with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
+        assert con.execute(
+            "SELECT queue_wait_ms, service_ms FROM events WHERE event_type='http' ORDER BY id"
+        ).fetchall() == [(0.0, 9.0), (4.0, 0.0)]
+        assert {row[1] for row in con.execute("PRAGMA table_info(events)")}.isdisjoint({
+            "queue_wait_measured", "service_measured",
+        })
+
+
+def test_update_restores_only_proven_scoped_blackboard_rows(tmp_path: Path, monkeypatch):
+    from local_ai_hub import swarm
+    from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
+
+    state = tmp_path / "state"
+    database = _state_with_v6_agent_schema(state)
+    run_state_migrations(state, target_version=22)
+    root = tmp_path / "project"
+    root.mkdir()
+    store = BlackboardStore(database)
+    coordinator = swarm.SwarmCoordinator(database, blackboard=store)
+    swarm_id = coordinator.dispatch("fixture", root=str(root))["swarm_id"]
+    with monkeypatch.context() as legacy:
+        legacy.setattr(swarm, "scoped_board_id", lambda kind, _root, owner: f"{kind}:{owner}")
+        assert coordinator.step(swarm_id, "Coder", "submit_patch", {"patch": "verified note"})["success"]
+        assert coordinator.step(swarm_id, "Tester", "report_test_results", {"passed": True})["success"]
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute(
+            "UPDATE agent_blackboard SET content=? WHERE board_id=? AND section='test'",
+            (json.dumps({"passed": False}), f"swarm:{swarm_id}"),
+        )
+    assert store.update("task-a", "plan", {"idea": "first"}, "agent")["success"]
+    assert store.update("task:task-a", "plan", {"idea": "second"}, "agent")["success"]
+    assert store.update("global", "plan", {"idea": "global"}, "agent")["success"]
+
+    result = run_state_migrations(state, target_version=23)
+    assert read_state_version(state) == 23
+    assert run_state_migrations(state, target_version=23)["status"] == "current"
+    scoped = scoped_board_id("swarm", root, swarm_id)
+    assert store.get(scoped, "code")["section"]["content"] == {"patch": "verified note"}
+    assert store.get(scoped, "test")["success"] is False
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT board_id FROM agent_blackboard").fetchall() == [(scoped,)]
+        archived = con.execute(
+            "SELECT board_id, content FROM agent_blackboard_unscoped_archive ORDER BY board_id"
+        ).fetchall()
+        assert {board: json.loads(content) for board, content in archived} == {
+            "global": {"idea": "global"},
+            f"swarm:{swarm_id}": {"passed": False},
+            "task-a": {"idea": "first"},
+            "task:task-a": {"idea": "second"},
+        }
+        assert con.execute(
+            "SELECT 1 FROM agent_events WHERE stream_id=? AND kind='blackboard.updated'",
+            (f"blackboard:swarm:{swarm_id}:code",),
+        ).fetchone()
+    with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
+        assert con.execute("SELECT count(*) FROM agent_blackboard").fetchone() == (5,)
 
 
 def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):
@@ -1781,7 +1908,7 @@ def test_v12_snapshot_session_migration_serializes_concurrent_updaters(tmp_path:
 def test_missing_task_checkout_blocks_scope_migration_without_mutation(
     tmp_path: Path, scope_version: int,
 ):
-    from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+    from tools.agent_state_migration import migrate_runtime_task_scopes_on_update
     from tools.state_migrations import _task_scopes_v12, _task_scopes_v13
 
     state = tmp_path / "state"

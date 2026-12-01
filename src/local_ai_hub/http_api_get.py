@@ -3,10 +3,9 @@ from __future__ import annotations
 from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
 from .preprocess_status import project_directory_available
+from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 from .repo_plan.schema_validation import RepoPlanValidationError
 
-_RAG_WORKSPACE_PAGE_LIMIT = 100
-_RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
 _OPERATIONAL_PAGE_LIMIT = 100
 _OPERATIONAL_MAX_OFFSET = 100_000
 
@@ -120,7 +119,7 @@ class HttpGetMixin:
         identified = []
         for item in workspaces:
             workspace_id = str(item.get("workspace", ""))
-            row = {key: value for key, value in item.items() if key != "workspace"}
+            row = dict(item)
             root = roots.get(workspace_id)
             if root:
                 row["root"] = root
@@ -133,30 +132,26 @@ class HttpGetMixin:
         return identified
 
     def _handle_get_rag_workspaces(self, query: dict[str, list[str]]) -> None:
-        if "limit" not in query and "offset" not in query:
-            self._send(200, {"success": True, "workspaces": services_module.APP.rag.list_workspaces()})
-            return
         try:
-            if set(query) & {"limit", "offset"} != {"limit", "offset"}:
+            limit, offset = RAG_WORKSPACE_DEFAULT_LIMIT, 0
+            if query:
+                if set(query) != {"limit", "offset"}:
+                    raise ValueError
+                limit_raw, offset_raw = query["limit"], query["offset"]
+                for values in (limit_raw, offset_raw):
+                    if len(values) != 1 or len(values[0]) > 10 or not values[0].isascii() or not values[0].isdecimal():
+                        raise ValueError
+                limit, offset = int(limit_raw[0]), int(offset_raw[0])
+            if not 1 <= limit <= RAG_WORKSPACE_MAX_LIMIT or offset > RAG_WORKSPACE_MAX_OFFSET:
                 raise ValueError
-            limit_raw, offset_raw = query["limit"], query["offset"]
-            if len(limit_raw) != 1 or len(offset_raw) != 1:
-                raise ValueError
-            if not limit_raw[0].isascii() or not limit_raw[0].isdecimal():
-                raise ValueError
-            if not offset_raw[0].isascii() or not offset_raw[0].isdecimal():
-                raise ValueError
-            limit, offset = int(limit_raw[0]), int(offset_raw[0])
-            if not 1 <= limit <= _RAG_WORKSPACE_PAGE_LIMIT or offset > _RAG_WORKSPACE_MAX_OFFSET:
-                raise ValueError
-        except (KeyError, ValueError):
+        except ValueError:
             self._send(400, {
                 "success": False,
                 "error": "limit and offset must be single integers; limit must be 1..100 and offset 0..2147483647",
                 "error_code": "invalid_page",
             })
             return
-        workspaces, total = services_module.APP.rag.list_workspaces_page(limit, offset)
+        workspaces, total = services_module.APP.rag.list_workspaces(limit, offset)
         self._send(200, {
             "success": True,
             "workspaces": self._identify_rag_workspaces(workspaces),
@@ -214,7 +209,10 @@ class HttpGetMixin:
             self._send(503, mode_error)
             return
         self._begin_trace(path)
-        query = query_params if path in {"/api/logs/sources", "/api/logs/tail", "/api/agent-state/daemons", "/api/agent-state/swarm"} else services_module.parse_qs(parsed.query)
+        query = query_params if path in {
+            "/api/logs/sources", "/api/logs/tail", "/api/agent-state/daemons",
+            "/api/agent-state/memory", "/api/agent-state/swarm",
+        } else services_module.parse_qs(parsed.query)
         trace_store = getattr(services_module.APP, "debug_traces", None) if services_module.APP is not None else None
         trace_id = str(getattr(self, "_debug_trace_id", "") or "")
         detail_enabled = services_module.detailed_diagnostics_enabled(getattr(services_module.APP, "config", {}), store=trace_store)
@@ -452,174 +450,12 @@ class HttpGetMixin:
                     incidents = [item for item in incidents if item.get("resolved") is resolved]
                 self._send(200, {"success": True, "incidents": incidents[:max(1, min(100, limit))]}); return
             if path == "/api/agent-state/memory":
-                if not getattr(services_module.APP, "agent_memory", None) or not services_module.APP.agent_memory.state_store.enabled:
-                    self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
-                rec_id = (query.get("record_id") or [""])[0]
-                if rec_id:
-                    scope_raw = (query.get("scope") or [None])[0]
-                    scope_val = services_module._parse_memory_scope(scope_raw)
-                    scope_id_val = (query.get("scope_id") or [None])[0]
-                    requested_root = (query.get("root") or [None])[0]
-                    project_identity = self._memory_project_identity(requested_root)
-                    if requested_root and project_identity is None:
-                        self._send(400, {"success": False, "error": "memory project identity could not be resolved", "terminal": True, "retryable": False}); return
-                    root_val, repository_id_val = project_identity or (None, None)
-                    task_id_val = (query.get("task_id") or [None])[0]
-                    session_id_val = (query.get("session_id") or [None])[0]
-                    clone_id_val = (query.get("clone_id") or [None])[0]
-                    worktree_id_val = (query.get("worktree_id") or [None])[0]
-                    branch_val = (query.get("branch") or [None])[0]
-                    scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
-                        scope_val,
-                        scope_id=scope_id_val,
-                        root=root_val,
-                        repository_id=repository_id_val,
-                        task_id=task_id_val,
-                        session_id=session_id_val,
-                        clone_id=clone_id_val,
-                        worktree_id=worktree_id_val,
-                        branch=branch_val,
-                    )
-                    if ambiguous_scope:
-                        self._send(400, {"success": False, "error": "ambiguous memory scope identity", "terminal": True, "retryable": False}); return
-                    if scope_val is None:
-                        scope_val = services_module.AgentScope.GLOBAL
-                    scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
-                    if scope_val in (
-                        services_module.AgentScope.REPOSITORY,
-                        services_module.AgentScope.TASK,
-                        services_module.AgentScope.BRANCH,
-                    ):
-                        if not root_val:
-                            self._send(400, {"success": False, "error": "canonical memory requires root", "terminal": True, "retryable": False}); return
-                        from .http_post_memory import _canonical_project_memory
-                        canonical_scope = (
-                            "repository" if scope_val is services_module.AgentScope.REPOSITORY
-                            else scope_val.value
-                        )
-                        try:
-                            records = _canonical_project_memory(
-                                str(root_val), record_id=rec_id, scope=canonical_scope,
-                                scope_id=str(scope_id_val or ""),
-                            )
-                        except (OSError, ValueError, RepoPlanValidationError) as exc:
-                            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-                        if records:
-                            self._send(200, {"success": True, "record": records[0]}); return
-                        if scope_val is services_module.AgentScope.REPOSITORY:
-                            self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
-                    if scope_val is services_module.AgentScope.TASK:
-                        task_id_val = scope_id_val
-                    elif scope_val is services_module.AgentScope.SESSION:
-                        session_id_val = scope_id_val
-                    matches = services_module.APP.agent_memory.find(
-                            record_id=rec_id,
-                            scope=scope_val,
-                            scope_id=str(scope_id_val) if scope_id_val is not None else None,
-                            root=str(root_val) if root_val else None,
-                            repository_id=str(repository_id_val) if repository_id_val else None,
-                            task_id=str(task_id_val) if task_id_val else None,
-                            session_id=str(session_id_val) if session_id_val else None,
-                            clone_id=str(clone_id_val) if clone_id_val else None,
-                            worktree_id=str(worktree_id_val) if worktree_id_val else None,
-                            branch=str(branch_val) if branch_val else None,
-                            limit=1,
-                    )
-                    rec = matches[0] if matches else None
-                    if not rec:
-                        self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
-                    self._send(200, {"success": True, "record": rec.to_dict()}); return
-                scope_raw = (query.get("scope") or [None])[0]
-                scope_val = services_module._parse_memory_scope(scope_raw)
-                key_val = (query.get("key") or [None])[0]
-                query_val = (query.get("query") or [None])[0]
-                status_raw = (query.get("status") or [None])[0]
-                status_val = None
-                if status_raw:
-                    try:
-                        status_val = services_module.MemoryStatus(str(status_raw).lower())
-                    except ValueError:
-                        pass
-                limit_val = services_module._memory_query_limit((query.get("limit") or [20])[0])
-                scope_id_val = (query.get("scope_id") or [None])[0]
-                requested_root = (query.get("root") or [None])[0]
-                project_identity = self._memory_project_identity(requested_root)
-                if requested_root and project_identity is None:
-                    self._send(400, {"success": False, "error": "memory project identity could not be resolved", "terminal": True, "retryable": False}); return
-                root_val, repository_id_val = project_identity or (None, None)
-                task_id_val = (query.get("task_id") or [None])[0]
-                session_id_val = (query.get("session_id") or [None])[0]
-                clone_id_val = (query.get("clone_id") or [None])[0]
-                worktree_id_val = (query.get("worktree_id") or [None])[0]
-                branch_val = (query.get("branch") or [None])[0]
-                if scope_val not in (None, services_module.AgentScope.GLOBAL) and not services_module._memory_lookup_has_identity(
-                    scope_id_val, root_val, repository_id_val, task_id_val,
-                    session_id_val, clone_id_val, worktree_id_val, branch_val,
-                ):
-                    self._send(400, {"success": False, "error": "memory lookup requires explicit root or identity", "terminal": True, "retryable": False}); return
-                scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
-                    scope_val,
-                    scope_id=scope_id_val,
-                    root=root_val,
-                    repository_id=repository_id_val,
-                    task_id=task_id_val,
-                    session_id=session_id_val,
-                    clone_id=clone_id_val,
-                    worktree_id=worktree_id_val,
-                    branch=branch_val,
-                )
-                if ambiguous_scope:
-                    self._send(400, {"success": False, "error": "ambiguous memory scope identity", "terminal": True, "retryable": False}); return
-                scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
-                if scope_val is services_module.AgentScope.REPOSITORY:
-                    if not root_val:
-                        self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
-                    from .http_post_memory import _canonical_project_memory
-                    try:
-                        records = _canonical_project_memory(
-                            str(root_val), key=str(key_val or ""), query=str(query_val or ""),
-                            limit=limit_val, scope="repository",
-                        )
-                    except (OSError, ValueError, RepoPlanValidationError) as exc:
-                        self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-                    self._send(200, {"success": True, "records": records}); return
-                if scope_val is services_module.AgentScope.TASK:
-                    task_id_val = scope_id_val
-                elif scope_val is services_module.AgentScope.SESSION:
-                    session_id_val = scope_id_val
-                include_all_scopes = str((query.get("all") or ["false"])[0]).lower() in ("true", "1", "yes") or (not root_val and not scope_raw)
-                records = services_module.APP.agent_memory.find(
-                    scope=scope_val if scope_raw is not None else None,
-                    scope_id=str(scope_id_val) if scope_id_val is not None else None,
-                    root=str(root_val) if root_val else None,
-                    repository_id=str(repository_id_val) if repository_id_val else None,
-                    task_id=str(task_id_val) if task_id_val else None,
-                    session_id=str(session_id_val) if session_id_val else (str(scope_id_val) if (scope_raw is None and scope_val == services_module.AgentScope.SESSION) else None),
-                    clone_id=str(clone_id_val) if clone_id_val else None,
-                    worktree_id=str(worktree_id_val) if worktree_id_val else None,
-                    branch=str(branch_val) if branch_val else None,
-                    key=key_val,
-                    query=query_val,
-                    status=status_val,
-                    limit=limit_val,
-                    include_all_scopes=include_all_scopes,
-                )
-                records = [r for r in records if r.scope is not services_module.AgentScope.REPOSITORY]
-                serialized = [r.to_dict() for r in records]
-                if root_val:
-                    from .http_post_memory import _canonical_project_memory
-                    try:
-                        canonical_filters = [("repository", "")]
-                        if scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH):
-                            canonical_filters.append((scope_val.value, str(scope_id_val or "")))
-                        for canonical_scope, canonical_scope_id in canonical_filters:
-                            serialized.extend(_canonical_project_memory(
-                                str(root_val), key=str(key_val or ""), query=str(query_val or ""),
-                                limit=limit_val, scope=canonical_scope, scope_id=canonical_scope_id,
-                            ))
-                    except (OSError, ValueError, RepoPlanValidationError) as exc:
-                        self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-                self._send(200, {"success": True, "records": serialized[:limit_val]}); return
+                from .http_post_memory import handle_agent_state_memory
+
+                memory_query = {name: values[0] for name, values in query.items()}
+                memory_query["action"] = "get" if memory_query.get("record_id") else "find"
+                memory_query.setdefault("limit", 20)
+                return handle_agent_state_memory(self, memory_query)
             if path == "/api/agent-state/events":
                 agent_state = getattr(services_module.APP, "agent_state", None)
                 stream_id = (query.get("stream_id") or [""])[0]
@@ -696,9 +532,15 @@ class HttpGetMixin:
             if path == "/api/agent-state/blackboard":
                 if not getattr(services_module.APP, "agent_blackboard", None):
                     self._send(503, {"success": False, "error": "blackboard unavailable"}); return
-                board_id = (query.get("board_id") or [""])[0]
+                board_id = query["board_id"][0]
                 section = (query.get("section") or [None])[0]
-                self._send(200, services_module.APP.agent_blackboard.get(board_id, section=section)); return
+                from .agent_blackboard import scoped_board_id
+
+                storage_id = scoped_board_id("task", query["root"][0], query["task_id"][0])
+                result = services_module.APP.agent_blackboard.get(storage_id, section=section)
+                if "board_id" in result:
+                    result["board_id"] = board_id
+                self._send(200, result); return
             if path == "/api/agent-state/swarm":
                 if not getattr(services_module.APP, "swarm", None):
                     self._send(503, {"success": False, "error": "swarm coordinator unavailable"}); return

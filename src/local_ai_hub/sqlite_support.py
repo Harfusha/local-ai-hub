@@ -191,6 +191,13 @@ def initialize_wal(con: sqlite3.Connection) -> None:
     con.execute("PRAGMA synchronous=NORMAL")
 
 
+def initialize_index_database(con: sqlite3.Connection) -> None:
+    """Configure a new index before WAL creates its first page."""
+    if con.execute("PRAGMA page_count").fetchone()[0] == 0:
+        con.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    initialize_wal(con)
+
+
 def quick_sanity_check(con: sqlite3.Connection) -> bool:
     """Fast integrity check (<1ms) testing that SQLite can read headers and schema version.
 
@@ -756,53 +763,6 @@ def write_transaction(
         raise
 
 
-def with_degraded_fallback(
-    operation: Callable[[], T],
-    *,
-    retries: int = 5,
-    base_delay_seconds: float = 0.015,
-    max_delay_seconds: float = 2.0,
-    jitter: bool = True,
-    degraded_value: Any = None,
-) -> T | dict[str, Any]:
-    """Execute operation with retry_busy and return a graceful degraded response on persistent locks."""
-    return retry_busy(
-        operation,
-        retries=retries,
-        base_delay_seconds=base_delay_seconds,
-        max_delay_seconds=max_delay_seconds,
-        jitter=jitter,
-        fallback_degraded=True,
-        degraded_value=degraded_value,
-    )
-
-
-def ensure_incremental_vacuum(path: Path | str, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
-    """Enable incremental auto-vacuum, converting an existing database once if needed."""
-    p = Path(path)
-    timeout = max(0.1, float(timeout_seconds))
-    deadline = time.monotonic() + timeout
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        con = connect_sqlite(p, timeout_seconds=timeout)
-        try:
-            con.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
-            current = con.execute("PRAGMA auto_vacuum").fetchone()
-            mode = int(current[0]) if current else 0
-            if mode != 2:
-                con.execute("PRAGMA auto_vacuum=INCREMENTAL")
-                con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-                con.execute("VACUUM")
-                con.set_progress_handler(None, 0)
-                current = con.execute("PRAGMA auto_vacuum").fetchone()
-                mode = int(current[0]) if current else 0
-            return {"success": mode == 2, "auto_vacuum": mode}
-        finally:
-            con.close()
-    except (OSError, sqlite3.Error) as exc:
-        return {"success": False, "error": type(exc).__name__, "error_message": str(exc), "path": str(p)}
-
-
 def incremental_vacuum(
     path: Path | str,
     *,
@@ -826,7 +786,12 @@ def incremental_vacuum(
             pages_freed = 0
             if freelist_count >= freelist_threshold:
                 if auto_vac == 2:  # 2 == INCREMENTAL
-                    con.execute(f"PRAGMA incremental_vacuum({max(1, int(pages))})")
+                    deadline = time.monotonic() + timeout
+                    con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+                    try:
+                        con.execute(f"PRAGMA incremental_vacuum({max(1, int(pages))})").fetchall()
+                    finally:
+                        con.set_progress_handler(None, 0)
                     after_row = con.execute("PRAGMA freelist_count").fetchone()
                     after_count = int(after_row[0]) if after_row else 0
                     pages_freed = max(0, freelist_count - after_count)
@@ -932,9 +897,19 @@ def compact_sqlite_database(
         for name in table_names:
             quoted = '"' + name.replace('"', '""') + '"'
             row_counts_before[name] = int(connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
-        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-        connection.execute("VACUUM")
-        connection.set_progress_handler(None, 0)
+        convert = int(connection.execute("PRAGMA auto_vacuum").fetchone()[0]) != 2
+        if convert:
+            if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                return {**result, "success": False, "error": "could_not_leave_wal_for_compaction"}
+        try:
+            if convert:
+                connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
+            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            connection.execute("VACUUM")
+        finally:
+            connection.set_progress_handler(None, 0)
+            if convert:
+                initialize_wal(connection)
         checkpoint_after = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if checkpoint_after and int(checkpoint_after[0]) != 0:
             return {
@@ -942,11 +917,6 @@ def compact_sqlite_database(
                 "checkpoint": list(checkpoint_after), "row_counts_before": row_counts_before,
             }
     except (sqlite3.DatabaseError, OSError, RuntimeError) as exc:
-        if connection is not None:
-            try:
-                connection.set_progress_handler(None, 0)
-            except sqlite3.DatabaseError:
-                pass
         return {
             **result, "success": False, "error": type(exc).__name__,
             "row_counts_before": row_counts_before,
@@ -959,6 +929,8 @@ def compact_sqlite_database(
     try:
         with closing(open_read_only()) as verify:
             integrity = str(verify.execute("PRAGMA integrity_check").fetchone()[0])
+            auto_vacuum = int(verify.execute("PRAGMA auto_vacuum").fetchone()[0])
+            journal_mode = str(verify.execute("PRAGMA journal_mode").fetchone()[0])
             row_counts_after = {
                 name: int(verify.execute('SELECT COUNT(*) FROM "' + name.replace('"', '""') + '"').fetchone()[0])
                 for name in table_names
@@ -970,7 +942,7 @@ def compact_sqlite_database(
             "row_counts_before": row_counts_before,
             "after": measure() if database.exists() else None,
         }
-    verified = integrity == "ok" and row_counts_before == row_counts_after
+    verified = integrity == "ok" and auto_vacuum == 2 and journal_mode == "wal" and row_counts_before == row_counts_after
     return {
         **result,
         "success": verified,
@@ -1030,7 +1002,7 @@ def optimize_db(
                 freelist_before = int(freelist_row[0]) if freelist_row else 0
                 auto_vac_row = con.execute("PRAGMA auto_vacuum").fetchone()
                 if auto_vac_row and int(auto_vac_row[0]) == 2 and freelist_before > 0:
-                    con.execute(f"PRAGMA incremental_vacuum({max(1, int(incremental_vacuum_pages))})")
+                    con.execute(f"PRAGMA incremental_vacuum({max(1, int(incremental_vacuum_pages))})").fetchall()
                 result["freelist_pages"] = freelist_before
             con.execute("PRAGMA optimize")
             if vacuum:

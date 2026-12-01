@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias
+from urllib.parse import urlencode
 
 from local_ai_hub.operation_contracts import operation_actions
+from local_ai_hub.rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT
 
 RagAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_rag"))
 
@@ -21,6 +23,8 @@ def local_ai_rag(
     metadata: dict[str, Any] | None = None,
     image_path: str = "",
     caption: str = "",
+    limit: int = RAG_WORKSPACE_DEFAULT_LIMIT,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Fallback semantic retrieval after deterministic and indexed repository evidence. Search defaults workspace to the explicit repository root. RAG index submits through the durable job queue on cold start or when measured latency exceeds its 30-second budget; use local_ai_task status/wait/result with its returned job_id. Optional reranking is enabled by default on every hardware profile and can be disabled with `features.local_reranking=false`; CUDA is preferred on NVIDIA, with CPU fallback. Document ingestion requires non-empty content; title and metadata are optional. Diagram ingestion requires image_path; caption and metadata are optional. Raster diagrams are indexed as metadata-only; SVG text nodes are indexed with their extraction provenance. Use when: cheaper indexed paths are insufficient. Skip when: deterministic or indexed evidence already answers the question."""
     from . import mcp_server as services_module
@@ -30,6 +34,9 @@ def local_ai_rag(
     if not isinstance(action, str) or action not in valid_actions:
         action_label = action if isinstance(action, str) else f"<{type(action).__name__}>"
         return services_module._invalid_action("local_ai_rag", action_label, valid_actions, "Use RAG only when cheaper Local AI Hub evidence is insufficient.")
+    if action == "list":
+        page = urlencode({"limit": limit, "offset": offset})
+        return services_module._compact(services_module.CLIENT.get(f"/api/rag/workspaces?{page}"))
     if action == "docset_index" and (not isinstance(workspace, str) or not workspace.strip()):
         return {"success": False, "error": "workspace is required for action='docset_index'", "terminal": True, "retryable": False}
     if action == "docset_search" and (
@@ -69,8 +76,6 @@ def local_ai_rag(
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,
         }))
-    if action == "list":
-        return services_module._compact(services_module.CLIENT.get("/api/rag/workspaces"))
     if action == "docset_index":
         return services_module._compact(services_module.CLIENT.post("/api/rag/docset/index", {
             "name": workspace, "root": root,

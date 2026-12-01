@@ -108,6 +108,16 @@ returns exit 2 with an acceptance-blocked message. `--acceptance-smoke` is also
 disabled. The private implementation is not a user-facing fallback. Do not call
 it directly, remove the gate or broaden the sandbox to bypass an error.
 
+The private integration stages a Git worktree in the AppContainer and exports
+successful edits as a patch against a host-owned baseline. If the source changed
+or patch export fails, cleanup removes the relay and session descriptors and
+keeps the staged files for recovery. The source checkout remains under the
+operator's control.
+
+Both managed OpenCode plugins use the authenticated named-pipe `/mcp` route.
+It exposes brief Hub status, `git_status` for the fixed repository, and the
+session-bound goal lifecycle through `local_ai_goal_task`.
+
 The source diagnostics list the missing acceptance areas: live named-pipe/MCP
 round trips, visible Hub tool invocation, model/context and GPU behavior,
 production network boundaries, cleanup and task/session receipts. Reopening the

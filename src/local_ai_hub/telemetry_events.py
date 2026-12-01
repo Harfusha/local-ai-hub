@@ -46,7 +46,8 @@ class TelemetryEventMixin:
         if retired:
             raise ValueError(retired)
         created = float(event.get("created_at", time.time()))
-        queue_wait_ms = _bounded_number(event.get("queue_wait_ms", 0))
+        queue_wait_ms, queue_wait_measured = _phase_timing(event, "queue_wait_ms")
+        service_ms, service_measured = _phase_timing(event, "service_ms")
         event_type = _safe_metadata(event.get("event_type", "inference"), 40)
         db_wait_ms, db_wait_measured = _phase_timing(event, "db_wait_ms")
         exec_ms, exec_measured = _phase_timing(event, "exec_ms")
@@ -86,7 +87,7 @@ class TelemetryEventMixin:
             "queue_age_ms": _bounded_number(event.get("queue_age_ms", queue_wait_ms)),
             "wait_count": max(0, int(event.get("wait_count", 0) or 0)),
             "wait_duration_ms": max(0.0, float(event.get("wait_duration_ms", 0) or 0)),
-            "service_ms": max(0.0, float(event.get("service_ms", 0) or 0)),
+            "service_ms": service_ms,
             "load_duration_ms": max(0.0, float(event.get("load_duration_ms", 0) or 0)),
             "success": 1 if event.get("success", True) else 0,
             "status_code": max(0, int(event.get("status_code", 0) or 0)),
@@ -126,6 +127,8 @@ class TelemetryEventMixin:
             "db_wait_measured": db_wait_measured,
             "exec_measured": exec_measured,
             "serialization_measured": serialization_measured,
+            "queue_wait_measured": queue_wait_measured,
+            "service_measured": service_measured,
         }
 
     def _publish_live(self, kind: str, payload: dict[str, Any]) -> None:

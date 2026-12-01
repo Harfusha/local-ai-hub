@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import importlib.util
-import json
-import sys
 from contextlib import closing
 from pathlib import Path
 import pytest
@@ -11,32 +7,6 @@ import pytest
 from local_ai_hub.debug_traces import DebugTraceStore
 from local_ai_hub.client import HubClient
 from urllib.parse import parse_qs, urlsplit
-
-
-@pytest.fixture
-def isolated_mcp_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    state_dir = tmp_path / "state"
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        "[server]\n"
-        'bind = "127.0.0.1"\n'
-        "port = 49173\n"
-        "auto_start_ollama = false\n"
-        f'state_dir = "{state_dir.as_posix()}"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("LOCAL_AI_CONFIG", str(config_path))
-    module_name = "local_ai_hub._mcp_server_debug_trace_search"
-    source_path = Path(__file__).resolve().parents[2] / "src" / "local_ai_hub" / "mcp_server.py"
-    spec = importlib.util.spec_from_file_location(module_name, source_path)
-    assert spec is not None and spec.loader is not None
-    server = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, module_name, server)
-    spec.loader.exec_module(server)
-    monkeypatch.setattr(server.FEATURES, "status", True)
-    monkeypatch.setattr(server._ACCOUNTING_REPORTER, "record", lambda event: None)
-    monkeypatch.setattr(server.CONTEXT_LEDGER, "record", lambda **kwargs: None)
-    return server
 
 
 def test_trace_list_filters_by_minimum_duration_and_action(tmp_path: Path) -> None:

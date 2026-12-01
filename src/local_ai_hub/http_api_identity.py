@@ -71,6 +71,12 @@ class HttpIdentityMixin:
         if not self._reject_identity_fields(payload):
             return False
         record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        if "scope_id" in payload or "scope_id" in record:
+            self._send(400, {
+                "success": False, "error": "scope_id is retired; use the named scope identity",
+                "terminal": True, "retryable": False,
+            })
+            return False
         containers = [payload, record]
         for item in tuple(containers):
             provenance = item.get("provenance")
@@ -120,8 +126,6 @@ class HttpIdentityMixin:
                 if "root" in item:
                     item["root"] = canonical_root
             task_ids = [item.get("task_id") for item in containers if item.get("task_id") not in (None, "")]
-            if scope is services_module.AgentScope.TASK:
-                task_ids.extend(item.get("scope_id") for item in (payload, record) if item.get("scope_id") not in (None, ""))
             if not self._validate_memory_task_identity(canonical_root, task_ids):
                 return False
             if destination_task and not self._validate_memory_task_identity(
@@ -130,8 +134,8 @@ class HttpIdentityMixin:
                 return False
         if scope is services_module.AgentScope.SESSION:
             identities = [
-                item[name] for item in (payload, record)
-                for name in ("session_id", "scope_id") if name in item and item[name] != ""
+                item["session_id"] for item in (payload, record)
+                if "session_id" in item and item["session_id"] != ""
             ]
             if not identities or any(
                 not isinstance(value, str) or not value or value != value.strip() or "\x00" in value
@@ -139,13 +143,19 @@ class HttpIdentityMixin:
             ) or len(set(identities)) != 1:
                 self._send(400, {"success": False, "error": "explicit matching session identity is required", "terminal": True, "retryable": False})
                 return False
-            payload.update(session_id=identities[0], scope_id=identities[0])
+            payload["session_id"] = identities[0]
             if record:
-                record.update(session_id=identities[0], scope_id=identities[0])
+                record["session_id"] = identities[0]
         return True
 
     def _bind_memory_query(self, query: dict[str, list[str]]) -> bool:
         if not self._reject_identity_fields(query):
+            return False
+        if "all" in query or "action" in query:
+            self._send(400, {
+                "success": False, "error": "memory reads accept named scope filters and record_id",
+                "terminal": True, "retryable": False,
+            })
             return False
         scalar: dict[str, Any] = {"action": "find"}
         for name, values in query.items():
@@ -167,7 +177,7 @@ class HttpIdentityMixin:
                 scalar[name] = values[0]
         if not self._bind_memory_payload(scalar):
             return False
-        for name in ("root", "session_id", "scope_id"):
+        for name in ("root", "session_id"):
             if name in scalar:
                 query[name] = [scalar[name]]
         return True
@@ -551,22 +561,22 @@ class HttpIdentityMixin:
         payload.update(action="export", task_id=task_id)
         return True
 
-    @staticmethod
-    def _task_board_id_allowed(board_id: str, task_id: str) -> bool:
-        return board_id in {task_id, f"task:{task_id}"}
-
     def _bind_task_board_query(self, query: dict[str, list[str]]) -> bool:
         if not self._bind_repository_root_query(query):
             return False
         task_id = (query.get("task_id") or [""])[0]
-        if not isinstance(task_id, str) or not task_id:
+        if not isinstance(task_id, str) or not task_id or task_id != task_id.strip():
             self._send(400, {"success": False, "error": "task_id is required for blackboard access", "terminal": True, "retryable": False})
             return False
         if not self._validate_memory_task_identity(query["root"][0], [task_id]):
             return False
-        board_id = (query.get("board_id") or [task_id])[0]
-        if not self._task_board_id_allowed(board_id, task_id):
-            self._send(403, {"success": False, "error": "blackboard access requires task-owned board id", "terminal": True, "retryable": False})
+        board_ids = query.get("board_id", [])
+        if len(board_ids) != 1 or not board_ids[0]:
+            self._send(400, {"success": False, "error": "one board_id is required for blackboard access", "terminal": True, "retryable": False})
+            return False
+        board_id = board_ids[0]
+        if board_id != task_id:
+            self._send(403, {"success": False, "error": "blackboard board_id must equal task_id", "terminal": True, "retryable": False})
             return False
         query.update(task_id=[task_id], board_id=[board_id])
         return True
@@ -593,12 +603,18 @@ class HttpIdentityMixin:
             return False
         if not self._bind_task_payload(payload):
             return False
-        task_id = str(payload.get("task_id", "") or "").strip()
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id or task_id != task_id.strip():
+            self._send(400, {"success": False, "error": "task_id is required for blackboard access", "terminal": True, "retryable": False})
+            return False
         if self._require_scoped_task(task_id) is None:
             return False
-        board_id = str(payload.get("board_id", task_id)).strip()
-        if not self._task_board_id_allowed(board_id, task_id):
-            self._send(403, {"success": False, "error": "blackboard access requires task-owned board id", "terminal": True, "retryable": False})
+        board_id = payload.get("board_id")
+        if not isinstance(board_id, str) or not board_id:
+            self._send(400, {"success": False, "error": "board_id is required for blackboard access", "terminal": True, "retryable": False})
+            return False
+        if board_id != task_id:
+            self._send(403, {"success": False, "error": "blackboard board_id must equal task_id", "terminal": True, "retryable": False})
             return False
         payload["board_id"] = board_id
         payload["action"] = action
@@ -627,7 +643,6 @@ class HttpIdentityMixin:
 
     def _get_bound_memory_record(self, payload: dict[str, Any], record_id: str) -> Any | None:
         scope_val = services_module._parse_memory_scope(payload.get("scope"))
-        scope_id_val = payload.get("scope_id")
         requested_root = payload.get("root")
         project_identity = self._memory_project_identity(requested_root)
         if requested_root and project_identity is None:
@@ -640,7 +655,6 @@ class HttpIdentityMixin:
         branch_val = payload.get("branch")
         scope_val, scope_id_val, ambiguous_scope = services_module._resolve_memory_scope(
             scope_val,
-            scope_id=scope_id_val,
             root=root_val,
             repository_id=repository_id_val,
             task_id=task_id_val,

@@ -686,8 +686,8 @@ def test_rag_exception_degrades_and_keeps_evidence_traceable(tmp_path: Path) -> 
             assert Path(root).is_dir()
 
         @staticmethod
-        def list_workspaces() -> list[dict]:
-            return [{"workspace": "workspace-1"}]
+        def has_workspace_chunks(*, workspace: str) -> bool:
+            return workspace == "workspace-1"
 
         @staticmethod
         def search(*_args, **_kwargs):
@@ -738,8 +738,8 @@ def test_rag_malformed_chunk_is_skipped_without_failing_context(tmp_path: Path) 
             assert Path(root).is_dir()
 
         @staticmethod
-        def list_workspaces() -> list[dict]:
-            return [{"workspace": "workspace-1"}]
+        def has_workspace_chunks(*, workspace: str) -> bool:
+            return workspace == "workspace-1"
 
         @staticmethod
         def search(*_args, **_kwargs):
@@ -900,8 +900,8 @@ def test_all_adaptive_backends_keep_multifile_evidence_and_report_coverage(tmp_p
             assert Path(root).is_dir()
 
         @staticmethod
-        def list_workspaces() -> list[dict]:
-            return [{"workspace": "workspace-1"}]
+        def has_workspace_chunks(*, workspace: str) -> bool:
+            return workspace == "workspace-1"
 
         @staticmethod
         def search(*_args, **_kwargs) -> dict:

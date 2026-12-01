@@ -98,23 +98,9 @@ def test_checkpoint_failure_does_not_roll_back_committed_pruning(tmp_path, caplo
     assert "checkpoint failed" in caplog.text
 
 
-def test_vacuum_setup_retains_database_and_failure_detail(tmp_path, monkeypatch):
-    database = tmp_path / "derived.sqlite3"
-
-    def locked(*args, **kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(sqlite_support.sqlite3, "connect", locked)
-    result = sqlite_support.ensure_incremental_vacuum(database)
-    assert result["success"] is False
-    assert result["error"] == "OperationalError"
-    assert result["error_message"] == "database is locked"
-    assert result["path"] == str(database)
-
-
 def test_deleted_project_vacuum_logs_path_and_failure_detail(tmp_path, monkeypatch, caplog):
     instance = idle_preprocessor(tmp_path)
-    monkeypatch.setattr(preprocess, "ensure_incremental_vacuum", lambda path: {
+    monkeypatch.setattr(preprocess, "incremental_vacuum", lambda path: {
         "success": False, "error": "OperationalError", "error_message": "database is locked",
     })
     with caplog.at_level(logging.WARNING):

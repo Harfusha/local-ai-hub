@@ -9,7 +9,7 @@ import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+from tools.agent_state_migration import migrate_runtime_task_scopes_on_update
 from local_ai_hub.agent_tasks import TaskCheckpoint, TaskStore
 from local_ai_hub.state_lifecycle import (
     CURRENT_STATE_VERSION, ensure_state_version, read_state_version, write_state_version,

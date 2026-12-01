@@ -9,6 +9,7 @@ import stat
 import time
 from typing import Any, Iterator
 
+from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
 from .process_utils import canonical_root
 
 logger = logging.getLogger(__name__)
@@ -139,13 +140,13 @@ def fetch_file_and_external_counts(
                 f"""SELECT f.root, COUNT(*) FROM file_refs f
                     JOIN content_cards c ON c.card_key=f.card_key
                     WHERE f.root IN ({placeholders})
-                      AND c.model IN ('deterministic','deterministic-stub','deterministic-barrel')
+                      AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                       AND f.size<=? AND NOT EXISTS (
                           SELECT 1 FROM file_card_enrichment e
                           WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
                             AND e.status='failed' AND e.attempts>=3
                       ) GROUP BY f.root""",
-                (*batch, file_card_max_bytes, enrichment_model, enrichment_pipeline),
+                (*batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes, enrichment_model, enrichment_pipeline),
             ).fetchall()
             pending_stub_counts.update({str(item[0]): int(item[1]) for item in stub_rows})
             failed_rows = con.execute(
@@ -154,9 +155,9 @@ def fetch_file_and_external_counts(
                     JOIN file_card_enrichment e ON e.content_hash=f.content_hash
                       AND e.model=? AND e.pipeline_version=? AND e.status='failed'
                     WHERE f.root IN ({placeholders})
-                      AND c.model IN ('deterministic','deterministic-stub','deterministic-barrel')
+                      AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                       AND f.size<=? GROUP BY f.root""",
-                (enrichment_model, enrichment_pipeline, *batch, file_card_max_bytes),
+                (enrichment_model, enrichment_pipeline, *batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes),
             ).fetchall()
             failed_enrichment_counts.update({str(item[0]): int(item[1]) for item in failed_rows})
         external_rows = con.execute(
@@ -165,7 +166,7 @@ def fetch_file_and_external_counts(
         ).fetchall()
         for external_row in external_rows:
             external_by_root[str(external_row[0])][str(external_row[1])] = {
-                "status": "unavailable" if str(external_row[2]) == "skipped" else str(external_row[2]),
+                "status": str(external_row[2]),
                 "error": str(external_row[3] or ""),
                 "updated_at": float(external_row[4] or 0),
             }
@@ -293,7 +294,7 @@ def calculate_speed_and_eta(
             remaining = (
                 0
                 if external_indexes.get("serena", {}).get("status")
-                in {"ready", "unavailable", "skipped", "degraded"}
+                in {"ready", "unavailable", "degraded"}
                 else 1
             )
         else:
@@ -421,7 +422,7 @@ def format_status_details(
         s_st = ext.get("status", "running")
         reason = (
             f": {ext.get('error')}"
-            if s_st in {"unavailable", "skipped", "degraded"} and ext.get("error")
+            if s_st in {"unavailable", "degraded"} and ext.get("error")
             else ""
         )
         active_detail = f"Serena LSP project indexing ({s_st}{reason})"
@@ -659,7 +660,7 @@ def derive_preprocess_status(
                 )
             elif phase_str in {"serena", "serena_optional"}:
                 ext_state = external_indexes.get("serena", {}).get("status", "")
-                phase_pct = 100.0 if ext_state in {"ready", "unavailable", "skipped", "degraded"} else 25.0
+                phase_pct = 100.0 if ext_state in {"ready", "unavailable", "degraded"} else 25.0
                 frac = phase_pct / 100.0
                 overall_progress = (
                     round(min(100.0, max(0.0, ((phase_index - 1 + frac) / total_phases) * 100)), 1)

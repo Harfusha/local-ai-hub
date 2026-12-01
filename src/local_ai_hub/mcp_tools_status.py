@@ -11,14 +11,8 @@ def local_ai_status(
     reuse_key: str = "",
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Compact Hub and local-model readiness: availability, active model, and VRAM pressure."""
-    import sys
-    services_module = None
-    for mod_name, mod in list(sys.modules.items()):
-        if mod_name.startswith("local_ai_hub._mcp_server_") and mod is not None:
-            services_module = mod
-            break
-    if services_module is None:
-        from . import mcp_server as services_module
+    from . import mcp_server as services_module
+
     if detail != "brief":
         return services_module.contract_error("detail supports only brief")
     if not services_module.FEATURES.status:

@@ -7,7 +7,7 @@ from threading import Thread
 
 import pytest
 
-from local_ai_hub import agent_state_migration
+from tools import agent_state_migration
 from local_ai_hub.project_identity import project_scope_id
 from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, read_state_version, write_state_version
 from tools import state_migrations, update_install

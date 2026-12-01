@@ -25,7 +25,7 @@ from local_ai_hub import (
 )
 from local_ai_hub.agent_policy import PolicyEngine
 from local_ai_hub.command_broker import CommandBroker
-from local_ai_hub.process_utils import hidden_run_kwargs
+from local_ai_hub.process_utils import close_job_object, hidden_run_kwargs
 from local_ai_hub.services import LocalAIServices
 
 
@@ -197,7 +197,7 @@ def test_windows_recovery_requires_live_named_job_for_exited_leader(
             broker._close_daemon_log(info)
             process = info["process"]
             if process._local_ai_job_handle:
-                commands_module.close_job_object(process._local_ai_job_handle)
+                close_job_object(process._local_ai_job_handle)
                 process._local_ai_job_handle = None
             broker._release_daemon_slot(info)
 
@@ -410,14 +410,14 @@ def test_process_group_liveness_is_tristate(
 
     patch_split_command_module(monkeypatch, "os", SimpleNamespace(name="posix", killpg=killpg))
 
-    assert commands_module._process_group_liveness(4321) is expected
+    assert command_daemon_process._process_group_liveness(4321) is expected
 
 
 def test_recovered_daemon_stop_fails_closed_without_process_tree_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     identity = {"pid": 4321, "start_time": "leader-start"}
-    process = commands_module._RecoveredDaemonProcess(4321, identity, 4321)
+    process = command_daemon_process._RecoveredDaemonProcess(4321, identity, 4321)
     info = {"process": process, "pid": 4321, "identity": identity}
     patch_split_command_module(monkeypatch, "terminate_tree",
         lambda *_args, **_kwargs: pytest.fail("recovered daemon must not be signaled"),
@@ -428,7 +428,7 @@ def test_recovered_daemon_stop_fails_closed_without_process_tree_handle(
             process.kill()
     else:
         assert process.kill() is False
-    assert commands_module._stop_daemon_tree(info) is False
+    assert command_daemon_process._stop_daemon_tree(info) is False
 
 
 def _patch_daemon_popen(monkeypatch: pytest.MonkeyPatch, launch):
@@ -1310,7 +1310,7 @@ def test_spawn_daemon_retries_cleanup_when_registry_persistence_fails(
     patch_split_command_module(monkeypatch, "_resume_suspended_process", lambda _child: True)
     patch_split_command_module(monkeypatch, "close_job_object", lambda _handle: True)
     stop_calls = 0
-    original_stop_daemon_tree = commands_module._stop_daemon_tree
+    original_stop_daemon_tree = command_daemon_process._stop_daemon_tree
 
     def stop_then_confirm(candidate_info: dict[str, Any]) -> bool:
         nonlocal stop_calls
@@ -1428,14 +1428,14 @@ def test_recovered_daemon_fails_closed_without_live_kernel_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     identity = {"pid": 4321, "start_time": "stable-looking-but-not-a-handle"}
-    recovered = commands_module._RecoveredDaemonProcess(4321, identity)
+    recovered = command_daemon_process._RecoveredDaemonProcess(4321, identity)
     patch_split_command_module(monkeypatch, "os", SimpleNamespace(name="posix"))
     patch_split_command_module(monkeypatch, "process_identity", lambda _pid: identity)
     terminate = mock.Mock(side_effect=AssertionError("recovered PID must not be signaled"))
     patch_split_command_module(monkeypatch, "terminate_tree", terminate)
 
     assert recovered.poll() is None
-    assert commands_module._stop_daemon_tree(
+    assert command_daemon_process._stop_daemon_tree(
         {"process": recovered, "pid": 4321, "identity": identity, "process_group_id": 4321}
     ) is False
     with pytest.raises(OSError, match="no stable process-tree ownership handle"):
@@ -1447,13 +1447,13 @@ def test_recovered_daemon_fails_closed_on_windows_without_job_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     identity = {"pid": 4321, "creation_identity": 1234}
-    recovered = commands_module._RecoveredDaemonProcess(4321, identity)
+    recovered = command_daemon_process._RecoveredDaemonProcess(4321, identity)
     patch_split_command_module(monkeypatch, "os", SimpleNamespace(name="nt"))
     patch_split_command_module(monkeypatch, "process_identity", lambda _pid: identity)
     terminate = mock.Mock(side_effect=AssertionError("recovered PID must not be signaled"))
     patch_split_command_module(monkeypatch, "terminate_tree", terminate)
 
-    assert commands_module._stop_daemon_tree(
+    assert command_daemon_process._stop_daemon_tree(
         {"process": recovered, "pid": 4321, "identity": identity}
     ) is False
     with pytest.raises(OSError, match="no stable process-tree ownership handle"):
@@ -1474,7 +1474,7 @@ def test_live_windows_daemon_uses_stable_job_handle(
     monkeypatch.setattr(command_daemon_process, "_wait_windows_job_empty", lambda *_args: True)
     patch_split_command_module(monkeypatch, "close_job_object", close)
 
-    assert commands_module._stop_daemon_tree({"process": LiveProcess(), "pid": 4321}) is True
+    assert command_daemon_process._stop_daemon_tree({"process": LiveProcess(), "pid": 4321}) is True
     terminate.assert_called_once_with(77)
     close.assert_called_once_with(77)
 
@@ -1563,7 +1563,7 @@ def test_stop_daemon_leaves_no_child_process_orphan(
 def test_daemon_job_stops_descendants_after_leader_exits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stop_tree = commands_module._stop_daemon_tree
+    stop_tree = command_daemon_process._stop_daemon_tree
     attempts = 0
 
     def fail_once(info: dict[str, object]) -> bool:
@@ -1858,7 +1858,7 @@ def test_named_daemon_job_survives_restart_and_stops_descendants(
     first_process = first._daemons[daemon["daemon_id"]]["process"]
     old_job_handle = getattr(first_process, "_local_ai_job_handle", None)
     assert isinstance(old_job_handle, int) and not isinstance(old_job_handle, bool)
-    assert commands_module.close_job_object(old_job_handle) is True
+    assert close_job_object(old_job_handle) is True
     first_process._local_ai_job_handle = None
 
     second = _broker(tmp_path)
@@ -1921,7 +1921,7 @@ def test_named_daemon_job_survives_restart_and_stops_descendants(
     owner_process = first._daemons[exited["daemon_id"]]["process"]
     owner_handle = getattr(owner_process, "_local_ai_job_handle", None)
     if isinstance(owner_handle, int) and not isinstance(owner_handle, bool):
-        assert commands_module.close_job_object(owner_handle) is True
+        assert close_job_object(owner_handle) is True
         owner_process._local_ai_job_handle = None
 
     # If the dead daemon's duplicate and the broker's final handle close, the
@@ -1951,7 +1951,7 @@ def test_named_daemon_job_survives_restart_and_stops_descendants(
     last_process = first._daemons[last["daemon_id"]]["process"]
     last_handle = getattr(last_process, "_local_ai_job_handle", None)
     assert isinstance(last_handle, int) and not isinstance(last_handle, bool)
-    assert commands_module.close_job_object(last_handle) is True
+    assert close_job_object(last_handle) is True
     last_process._local_ai_job_handle = None
     deadline = time.monotonic() + 5.0
     while commands_module.process_identity(last_child_pid) is not None and time.monotonic() < deadline:
@@ -2147,7 +2147,7 @@ def test_live_posix_daemon_tree_preserves_process_group_termination(
     terminate = mock.Mock(return_value=True)
     patch_split_command_module(monkeypatch, "terminate_tree", terminate)
 
-    result = commands_module._stop_daemon_tree(
+    result = command_daemon_process._stop_daemon_tree(
         {"process": LiveProcess(), "pid": 4321, "identity": {"pid": 4321}, "process_group_id": 4321}
     )
 

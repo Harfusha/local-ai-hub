@@ -908,6 +908,9 @@ def hidden_run_kwargs(
     return kwargs
 
 
+GIT_METADATA_TIMEOUT_SECONDS = 5.0
+
+
 def clean_git_env(
     base_env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,

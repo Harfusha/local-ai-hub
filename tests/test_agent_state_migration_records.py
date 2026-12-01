@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
-from local_ai_hub.agent_state_migration import (
+from tools.agent_state_migration import (
     migrate_runtime_task_scopes_on_update,
     migrate_project_state_on_update,
     preview_legacy_canonical_task_batch,
@@ -305,7 +305,7 @@ def test_memory_update_and_clean_clone_preserve_value_lifetime_and_links(tmp_pat
     def reject_legacy_read(*args, **kwargs):
         pytest.fail("A completed one-time migration must not read its legacy database again")
 
-    monkeypatch.setattr("local_ai_hub.agent_state_migration._database_snapshot", reject_legacy_read)
+    monkeypatch.setattr("tools.agent_state_migration._database_snapshot", reject_legacy_read)
     assert migrate_project_state_on_update(state_dir, root)["status"] == "already_migrated"
 
 
@@ -360,7 +360,7 @@ def test_update_migration_pages_project_roots_over_64(tmp_path: Path):
 
 def test_update_migration_rejects_source_change_between_record_kinds(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
-    import local_ai_hub.agent_state_migration as migration
+    import tools.agent_state_migration as migration
     import local_ai_hub.repo_knowledge_batch as knowledge_batch
 
     # Force the cheap stat identity to stay constant: migration must bind its
@@ -448,7 +448,7 @@ def test_update_migration_can_publish_valid_records_and_resume_blocked_task(tmp_
 
 
 def test_legacy_database_snapshot_hashes_only_bounded_migration_inputs(tmp_path: Path, monkeypatch):
-    import local_ai_hub.agent_state_migration as migration
+    import tools.agent_state_migration as migration
 
     db = tmp_path / "agent_state.sqlite"
     with closing(sqlite3.connect(db)) as con:
@@ -571,7 +571,7 @@ def test_update_migration_recognizes_registered_linked_worktree_roots(tmp_path: 
 
 
 def test_completed_migration_does_not_read_legacy_database_again(tmp_path: Path, monkeypatch):
-    import local_ai_hub.agent_state_migration as migration
+    import tools.agent_state_migration as migration
 
     root, _, state_dir = _setup_migration_env(tmp_path)
     first = migrate_project_state_on_update(state_dir, root)
@@ -586,7 +586,7 @@ def test_completed_migration_does_not_read_legacy_database_again(tmp_path: Path,
 
 
 def test_update_without_legacy_database_does_not_scan_or_create_a_marker(tmp_path: Path, monkeypatch):
-    import local_ai_hub.agent_state_migration as migration
+    import tools.agent_state_migration as migration
 
     root, _, state_dir = _setup_migration_env(tmp_path)
     (state_dir / "agent_state.sqlite").unlink()

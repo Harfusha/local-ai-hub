@@ -109,11 +109,26 @@ def test_global_memory_rejects_task_selector_even_when_empty(memory_transport, t
     assert calls == []
 
 
+@pytest.mark.parametrize("field", ("repository_id", "coordination_id", "scope_id"))
+def test_sdk_rejects_retired_repository_memory_selectors(memory_transport, tmp_path, field):
+    client, calls = memory_transport
+    result = client.coord(
+        "memory_find", root=str(tmp_path), scope="repository", key="finding",
+        **{field: "old-selector"},
+    )
+
+    assert result["success"] is False
+    assert field in result["error"]
+    assert calls == []
+
+
 @pytest.mark.parametrize("action", ("memory_delete", "memory_promote"))
 def test_scope_id_never_replaces_or_conflicts_with_named_identity(memory_transport, tmp_path, action):
     client, calls = memory_transport
     request = _request(action, tmp_path, "task")
     request["scope_id"] = "different-task"
+    assert client.coord(**request)["success"] is False
+    request["scope_id"] = request["task_id"]
     assert client.coord(**request)["success"] is False
     request["scope_id"] = request.pop("task_id")
     assert client.coord(**request)["success"] is False

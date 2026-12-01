@@ -19,7 +19,7 @@ def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     )
 
 
-def test_workspace_snapshot_copies_dirty_and_untracked_files_into_independent_repository(tmp_path):
+def test_workspace_snapshot_copies_dirty_and_untracked_files_into_independent_repository(tmp_path, request):
     source = tmp_path / "source"
     source.mkdir()
     _git(source, "init", "--quiet")
@@ -38,6 +38,7 @@ def test_workspace_snapshot_copies_dirty_and_untracked_files_into_independent_re
     untracked.write_text("new_value = 1\n", encoding="utf-8")
     destination = tmp_path / "private-stage" / "workspace"
     snapshot = create_git_workspace_snapshot(source, destination)
+    request.addfinalizer(snapshot.close)
 
     assert snapshot.workspace_root == destination
     assert snapshot.baseline_commit
@@ -85,7 +86,7 @@ def test_workspace_snapshot_rejects_project_root_symlink(tmp_path):
         create_git_workspace_snapshot(link, tmp_path / "stage")
 
 
-def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_path):
+def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_path, request):
     source = tmp_path / "source"
     source.mkdir()
     _git(source, "init", "--quiet")
@@ -94,21 +95,26 @@ def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_pa
     _git(source, "add", "tracked.py")
     _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid", "commit", "--quiet", "-m", "initial")
     snapshot = create_git_workspace_snapshot(source, tmp_path / "stage" / "workspace")
+    request.addfinalizer(snapshot.close)
     (snapshot.workspace_root / "tracked.py").write_text("base = False\n", encoding="utf-8")
     (snapshot.workspace_root / "generated.py").write_text("answer = 42\n", encoding="utf-8")
+    (snapshot.workspace_root / ".git" / "config").write_text("malformed config\n", encoding="utf-8")
 
     patch = export_workspace_patch(snapshot)
 
     assert b"tracked.py" in patch and b"base = False" in patch
     assert b"generated.py" in patch and b"answer = 42" in patch
     assert tracked.read_text(encoding="utf-8") == "base = True\n"
+    assert export_workspace_patch(snapshot) == patch
 
     tracked.write_text("operator edit = True\n", encoding="utf-8")
     with pytest.raises(WorkspaceSnapshotError, match="source project changed"):
         export_workspace_patch(snapshot)
+    snapshot.close()
+    assert not Path(snapshot.host_metadata.name).exists()
 
 
-def test_managed_session_prepares_and_exports_private_workspace(tmp_path):
+def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkeypatch, request):
     source = tmp_path / "source"
     source.mkdir()
     _git(source, "init", "--quiet")
@@ -121,9 +127,14 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path):
     session.stage = stage
     session.state = "created"
     session.processes = []
+    session.process_exit_codes = {}
+    session.job_handle = 11
     session.workspace_snapshot = None
+    session.workspace_finalized = False
+    monkeypatch.setattr("local_ai_hub.opencode_appcontainer.wait_job_object_empty", lambda *_args, **_kwargs: True)
 
     workspace = session.prepare_workspace(source)
+    request.addfinalizer(session.workspace_snapshot.close)
     (workspace / "tracked.py").write_text("value = 2\n", encoding="utf-8")
 
     assert workspace == stage / "project"
@@ -133,4 +144,15 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path):
         session.export_workspace_patch()
     session.processes = []
     session.state = "exited"
-    assert b"value = 2" in session.export_workspace_patch()
+
+    def failed_save(_patch):
+        raise OSError("disk unavailable")
+
+    with pytest.raises(OSError, match="disk unavailable"):
+        session.export_workspace_patch(failed_save)
+    assert not session.workspace_finalized
+
+    saved = []
+    assert b"value = 2" in session.export_workspace_patch(saved.append)
+    assert len(saved) == 1 and b"value = 2" in saved[0]
+    assert session.workspace_finalized

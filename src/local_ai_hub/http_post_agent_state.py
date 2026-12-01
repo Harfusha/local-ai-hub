@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .agent_blackboard import scoped_board_id
 from .repo_plan.schema_validation import RepoPlanValidationError
 
 
@@ -731,7 +732,10 @@ def handle_agent_state_blackboard(self: Any, payload: dict[str, Any]) -> None:
     if not getattr(services_module.APP, "agent_blackboard", None):
         self._send(503, {"success": False, "error": "blackboard unavailable"}); return
     action = payload.get("action", "get")
-    board_id = str(payload.get("board_id", payload.get("task_id", "default")))
+    if action not in ("update", "get", "merge", "delete"):
+        self._send(400, {"success": False, "error": f"unknown blackboard action '{action}'"}); return
+    board_id = scoped_board_id("task", payload["root"], payload["board_id"])
+    store = services_module.APP.agent_blackboard
     if action == "update":
         section = str(payload.get("section", "main"))
         content = payload.get("content")
@@ -739,21 +743,15 @@ def handle_agent_state_blackboard(self: Any, payload: dict[str, Any]) -> None:
         clock = payload.get("clock")
         exp_v = payload.get("expected_version")
         exp_v_int = int(exp_v) if exp_v is not None else None
-        res = services_module.APP.agent_blackboard.update(board_id, section, content, author, clock=clock, expected_version=exp_v_int)
-        self._send(200, res); return
-    if action == "get":
+        res = store.update(board_id, section, content, author, clock=clock, expected_version=exp_v_int)
+    elif action == "get":
         section = payload.get("section")
-        res = services_module.APP.agent_blackboard.get(board_id, section=str(section) if section else None)
-        self._send(200, res); return
-    if action == "list":
-        boards = services_module.APP.agent_blackboard.list_boards()
-        self._send(200, {"success": True, "boards": boards, "count": len(boards)}); return
-    if action == "merge":
-        remote = payload.get("remote_sections", {})
-        res = services_module.APP.agent_blackboard.merge(board_id, remote)
-        self._send(200, res); return
-    if action == "delete":
+        res = store.get(board_id, section=str(section) if section else None)
+    elif action == "merge":
+        res = store.merge(board_id, payload.get("remote_sections"))
+    else:
         section = payload.get("section")
-        res = services_module.APP.agent_blackboard.delete(board_id, section=str(section) if section else None)
-        self._send(200, res); return
-    self._send(400, {"success": False, "error": f"unknown blackboard action '{action}'"}); return
+        res = store.delete(board_id, section=str(section) if section else None)
+    if "board_id" in res:
+        res["board_id"] = payload["board_id"]
+    self._send(400 if action == "merge" and not res.get("success") else 200, res)

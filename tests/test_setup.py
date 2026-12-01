@@ -2690,7 +2690,7 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
 
 
 def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Path, monkeypatch):
-    from local_ai_hub import agent_state_migration
+    from tools import agent_state_migration
     from tools import setup
     from tests.test_state_migration_registry import _state_with_v6_agent_schema
 

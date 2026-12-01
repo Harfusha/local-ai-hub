@@ -12,6 +12,7 @@ from local_ai_hub.config import ConfigError, validate_config
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
+from local_ai_hub.sqlite_support import incremental_vacuum
 
 
 def _make_index(tmp_path):
@@ -68,17 +69,25 @@ def test_write_growth_estimate_covers_measured_trigram_heavy_file(tmp_path, monk
     index.close()
 
 
-def test_oversized_database_skips_startup_vacuum_conversion(tmp_path, monkeypatch):
+def test_code_index_startup_preserves_existing_database_storage_mode(tmp_path):
     index, _root = _make_index(tmp_path)
-    index.max_index_bytes = 1
-    monkeypatch.setattr(
-        "local_ai_hub.code_index.ensure_incremental_vacuum",
-        lambda *_args, **_kwargs: pytest.fail("large database must not start a full VACUUM"),
-    )
-
-    index._init_db()
-
+    with closing(sqlite3.connect(index.db_path)) as con:
+        assert con.execute("PRAGMA auto_vacuum").fetchone() == (2,)
     index.close()
+    with closing(sqlite3.connect(index.db_path)) as con:
+        con.execute("PRAGMA journal_mode=DELETE")
+        con.execute("PRAGMA auto_vacuum=NONE")
+        con.execute("VACUUM")
+        assert con.execute("PRAGMA auto_vacuum").fetchone() == (0,)
+
+    reopened = CodeIndex(index.config, index.repo_tools)
+    try:
+        assert incremental_vacuum(reopened.db_path, freelist_threshold=0)["auto_vacuum"] == 0
+        with closing(sqlite3.connect(reopened.db_path)) as con:
+            assert con.execute("PRAGMA auto_vacuum").fetchone() == (0,)
+            assert con.execute("SELECT COUNT(*) FROM files").fetchone() == (8,)
+    finally:
+        reopened.close()
 
 
 def test_code_index_budget_dry_run_is_read_only_and_orders_cold_files(tmp_path):

@@ -9,7 +9,7 @@ import pytest
 from unittest.mock import MagicMock
 from local_ai_hub import http_server
 from local_ai_hub.http_server import Handler
-from local_ai_hub.sqlite_support import retry_busy, with_degraded_fallback, connect_sqlite
+from local_ai_hub.sqlite_support import retry_busy, connect_sqlite
 
 
 class _LockedDatabase:
@@ -97,19 +97,6 @@ def test_retry_busy_returns_custom_degraded_value():
         degraded_value=custom_fallback,
     )
     assert result == custom_fallback
-
-def test_with_degraded_fallback_convenience_function():
-    def failing_op():
-        raise sqlite3.OperationalError("database is locked")
-    
-    res = with_degraded_fallback(failing_op, retries=2, base_delay_seconds=0.001)
-    assert res["success"] is False
-    assert res["degraded"] is True
-    assert res["error"] == "database_locked"
-
-def test_with_degraded_fallback_succeeds_when_operation_succeeds():
-    assert with_degraded_fallback(lambda: {"data": 42}) == {"data": 42}
-
 
 @pytest.mark.parametrize(
     ("method", "path", "install_operation"),

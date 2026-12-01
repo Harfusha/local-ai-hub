@@ -99,7 +99,7 @@ def _state_with_incomplete_last_step(state: Path) -> None:
     write_state_version(state, version=20)
 
 
-def test_latest_composed_step_replay_preserves_modern_snapshot_database_and_backup(tmp_path: Path):
+def test_composed_step_replay_preserves_modern_snapshot_database_and_backup(tmp_path: Path):
     state = tmp_path / "state"
     _state_with_incomplete_last_step(state)
     before = _contents(state)
@@ -107,7 +107,7 @@ def test_latest_composed_step_replay_preserves_modern_snapshot_database_and_back
     plan = inspect_state_migration_path(state)
 
     assert plan["replay_from_version"] == 19
-    assert plan["migration_count"] == 1
+    assert plan["migration_count"] == CURRENT_STATE_VERSION - 19
     assert _contents(state) == before
     with pytest.raises(RuntimeError, match="safe replay requires a verified backup"):
         run_state_migrations(state, create_backup=False)

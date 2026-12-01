@@ -13,7 +13,6 @@ from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.rag import RAGStore
-from local_ai_hub.sqlite_support import ensure_incremental_vacuum
 
 
 class _StubEmbeddings:
@@ -76,10 +75,6 @@ def test_deleted_project_cleanup_prunes_only_its_rag_paths(
     )
     assert live_index["success"], live_index
     large = "derived project payload " * 9000
-    for db_path in (preprocessor.db_path, code_index.db_path, rag.db_path):
-        with closing(sqlite3.connect(db_path)) as con:
-            con.execute("PRAGMA auto_vacuum=NONE")
-            con.execute("VACUUM")
     with closing(sqlite3.connect(preprocessor.db_path)) as con:
         con.execute(
             "INSERT INTO source_index(root,path,content_hash,text,updated_at) VALUES(?,?,?,?,?)",
@@ -501,9 +496,6 @@ def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_path
         )
         con.commit()
 
-    with closing(sqlite3.connect(rag.db_path)) as con:
-        con.execute("PRAGMA auto_vacuum=NONE")
-        con.execute("VACUUM")
     indexed = rag.index_paths_step(
         str(dead_root), workspace=workspace, paths=["stale.md"]
     )
@@ -530,30 +522,3 @@ def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_path
             (workspace, "unrelated.md"),
         ).fetchone() is not None
     assert rag.db_path.stat().st_size < before_cleanup_bytes
-
-
-def test_incremental_vacuum_setup_closes_connection_after_sqlite_error(tmp_path: Path) -> None:
-    corrupt = tmp_path / "corrupt.sqlite3"
-    corrupt.write_bytes(b"not a sqlite database")
-    assert ensure_incremental_vacuum(corrupt, timeout_seconds=0.1)["success"] is False
-    moved = tmp_path / "renamed.sqlite3"
-    corrupt.rename(moved)
-    moved.unlink()
-
-
-def test_incremental_vacuum_setup_interrupt_closes_connection(tmp_path: Path, monkeypatch) -> None:
-    db_path = tmp_path / "interrupted.sqlite3"
-    with closing(sqlite3.connect(db_path)) as con:
-        con.execute("CREATE TABLE payload(value TEXT)")
-        con.executemany("INSERT INTO payload(value) VALUES(?)", [("x" * 1024,) for _ in range(4000)])
-        con.commit()
-    ticks = iter((10.0, 11.0))
-    monkeypatch.setattr(sqlite_support.time, "monotonic", lambda: next(ticks, 11.0))
-    result = ensure_incremental_vacuum(db_path, timeout_seconds=0.1)
-    monkeypatch.undo()
-    assert result["success"] is False
-    with closing(sqlite3.connect(db_path)) as con:
-        assert con.execute("SELECT COUNT(*) FROM payload").fetchone() == (4000,)
-    renamed = tmp_path / "interrupted-renamed.sqlite3"
-    db_path.rename(renamed)
-    renamed.unlink()

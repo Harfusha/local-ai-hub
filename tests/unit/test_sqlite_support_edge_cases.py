@@ -13,14 +13,11 @@ def test_sqlite_support_functions_accept_string_paths(tmp_path: Path) -> None:
     db_str = str(db_path)
 
     # connect_sqlite with str
-    con = sqlite_support.connect_sqlite(db_str)
+    con = sqlite_support.connect_sqlite(db_str, wal=False)
+    sqlite_support.initialize_index_database(con)
     con.execute("CREATE TABLE test (id INT)")
     con.commit()
     con.close()
-
-    # ensure_incremental_vacuum with str
-    res1 = sqlite_support.ensure_incremental_vacuum(db_str)
-    assert res1["success"] is True
 
     # incremental_vacuum with str
     res2 = sqlite_support.incremental_vacuum(db_str)

@@ -757,17 +757,13 @@ def test_local_ai_coord_blackboard_get_forwards_board_and_section(monkeypatch, t
     )]
 
 
-def test_local_ai_coord_blackboard_list_forwards_action_and_root(monkeypatch, tmp_path):
-    root = str(tmp_path.resolve())
+def test_local_ai_coord_rejects_retired_global_blackboard_list(monkeypatch, tmp_path):
     backend = _prepare_coord_api(monkeypatch)
-    result = mcp_server.local_ai_coord(action='blackboard_list', root=root)
-    assert result["success"] is True
-    calls = backend.calls
-    assert calls[0][0] == "/api/agent-state/blackboard"
-    assert calls[0][1] == {
-        "action": "list", "root": root,
-    }
-    assert calls[0][2] == {"timeout": mcp_server._timeout("quick")}
+
+    result = mcp_server.local_ai_coord(action="blackboard_list", root=str(tmp_path))
+
+    assert result["success"] is False
+    assert backend.calls == []
 
 
 def test_local_ai_coord_blackboard_merge_forwards_remote_sections(monkeypatch, tmp_path):

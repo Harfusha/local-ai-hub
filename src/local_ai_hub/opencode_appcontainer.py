@@ -14,7 +14,7 @@ import uuid
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .process_utils import (
     close_job_object,
@@ -24,10 +24,6 @@ from .process_utils import (
 )
 from .opencode_workspace import (
     GitWorkspaceSnapshot,
-    WorkspaceSnapshot,
-    WorkspaceTransferResult,
-    apply_workspace_changes,
-    create_workspace_snapshot,
     create_git_workspace_snapshot,
     export_workspace_patch,
 )
@@ -378,27 +374,22 @@ def _current_windows_session_id() -> int:
 class ManagedAppContainerProcessSession:
     """Own one AppContainer profile and its Job-fenced child lifecycle.
 
-    The session creates its stage inside its private AppContainer profile path.
-    The legacy copyback mode uses conflict-aware Windows-handle operations only
-    after all children exit successfully. The explicit Git workspace mode exports
-    a baseline-guarded patch and never applies it to the source checkout. Both
-    modes grant access only to the private stage, not the checkout.
+    The private AppContainer stage holds an independent Git workspace.
+    Workspace export produces a baseline-guarded patch for the operator.
     Pipe/listener and GPU ownership remain separate launch gates.
     """
 
     def __init__(self, profile: AppContainerProfile, stage: Path, package_sid: str,
-                 stage_handle: Any, job_handle: int, windows_session_id: int,
-                 workspace_snapshot: WorkspaceSnapshot | GitWorkspaceSnapshot | None = None) -> None:
+                 stage_handle: Any, job_handle: int, windows_session_id: int) -> None:
         self.profile = profile
         self.stage = Path(stage)
         self.package_sid = package_sid
         self.stage_handle = stage_handle
         self.job_handle = job_handle
         self.windows_session_id = windows_session_id
-        self.workspace_snapshot = workspace_snapshot
+        self.workspace_snapshot: GitWorkspaceSnapshot | None = None
         self.workspace_owner_pid: int | None = None
         self.process_exit_codes: dict[int, int] = {}
-        self.workspace_transfer_result: WorkspaceTransferResult | None = None
         self.workspace_finalized = False
         self.session_id = uuid.uuid4().hex
         self.secret = os.urandom(32)
@@ -411,12 +402,11 @@ class ManagedAppContainerProcessSession:
         self.state = "created"
 
     @classmethod
-    def create(cls, project_root: str | os.PathLike[str] | None = None) -> "ManagedAppContainerProcessSession":
+    def create(cls) -> "ManagedAppContainerProcessSession":
         profile = AppContainerProfile.create()
         sid_text = wintypes.LPWSTR()
         stage_handle = None
         job_handle = None
-        workspace_snapshot = None
         try:
             advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
             advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
@@ -428,16 +418,12 @@ class ManagedAppContainerProcessSession:
             stage = package_temp / ("workspace-" + uuid.uuid4().hex)
             stage.mkdir()
             stage_path, stage_handle = grant_staged_workspace_access(stage, sid_text.value, retain_handle=True)
-            if project_root is not None:
-                workspace_stage = stage_path / "workspace"
-                workspace_stage.mkdir()
-                workspace_snapshot = create_workspace_snapshot(project_root, workspace_stage)
             job_handle = create_job_object_kill_on_close()
             if not job_handle:
                 raise OSError("could not create the session kill-on-close Job Object")
             return cls(
                 profile, stage_path, sid_text.value, stage_handle, job_handle,
-                _current_windows_session_id(), workspace_snapshot,
+                _current_windows_session_id(),
             )
         except Exception:
             if job_handle:
@@ -485,13 +471,20 @@ class ManagedAppContainerProcessSession:
         self.workspace_snapshot = create_git_workspace_snapshot(source_root, self.stage / "project")
         return self.workspace_snapshot.workspace_root
 
-    def export_workspace_patch(self) -> bytes:
+    def export_workspace_patch(self, save: Callable[[bytes], None] | None = None) -> bytes:
         """Return a baseline-guarded patch after every managed child has exited."""
         if not isinstance(self.workspace_snapshot, GitWorkspaceSnapshot):
             raise RuntimeError("session has no staged project workspace")
-        if self.processes or self.state in {"running", "cleanup_failed", "launch_failed"}:
+        if self.processes or self.state not in {"exited", "cancelled"}:
             raise RuntimeError("workspace patch cannot be exported while child state is live or uncertain")
+        if any(self.process_exit_codes.values()):
+            raise RuntimeError("workspace patch requires successful child exits")
+        if not wait_job_object_empty(self.job_handle, timeout_ms=5000):
+            self.state = "cleanup_failed"
+            raise AppContainerCleanupError("workspace export blocked because session Job is not empty")
         patch = export_workspace_patch(self.workspace_snapshot)
+        if patch and save is not None:
+            save(patch)
         self.workspace_finalized = True
         return patch
 
@@ -544,7 +537,7 @@ class ManagedAppContainerProcessSession:
             win32api.CloseHandle(path_handle)
         working_directory = self.stage
         if not bridge_client and self.workspace_snapshot is not None:
-            working_directory = self.workspace_snapshot.staging_root
+            working_directory = self.workspace_snapshot.workspace_root
             workspace_info = working_directory.lstat()
             if (working_directory.parent != self.stage
                     or not stat.S_ISDIR(workspace_info.st_mode)
@@ -611,10 +604,9 @@ class ManagedAppContainerProcessSession:
         if self.pipe_error is not None:
             raise RuntimeError("pipe listener exited during startup") from self.pipe_error
 
-    def start_pipe_listener(self, *, hub_port: int, hub_api_token: str | None = None,
+    def start_pipe_listener(self, *, hub_port: int,
+                            hub_api_token: str | None = None,
                             mcp_status_handler=None,
-                            mcp_repo_search_handler=None,
-                            mcp_goal_handler=None, mcp_goal_root: str | None = None,
                             repository_root: str | None = None,
                             mcp_repo_status_handler=None,
                             mcp_goal_task_handler=None,
@@ -631,9 +623,6 @@ class ManagedAppContainerProcessSession:
             hub_api_token=hub_api_token,
             repository_root=repository_root,
             mcp_status_handler=mcp_status_handler,
-            mcp_repo_search_handler=mcp_repo_search_handler,
-            mcp_goal_handler=mcp_goal_handler,
-            mcp_goal_root=mcp_goal_root,
             mcp_repo_status_handler=mcp_repo_status_handler,
             mcp_goal_task_handler=mcp_goal_task_handler,
             io_timeout=io_timeout,
@@ -650,7 +639,6 @@ class ManagedAppContainerProcessSession:
             self.state = "cleanup_failed"
             raise AppContainerCleanupError("pipe listener cleanup could not be confirmed")
         listener.secret = b""
-        listener.hub_api_token = None
         self.pipe_listener = None
         self.pipe_thread = None
 
@@ -669,12 +657,12 @@ class ManagedAppContainerProcessSession:
                 if (self.bridge_pid is None or len(self.processes) != 1
                         or self.processes[0].pid != self.bridge_pid):
                     self.state = "cleanup_failed"
-                    raise AppContainerCleanupError("unexpected child remains before workspace copyback")
+                    raise AppContainerCleanupError("unexpected child remains after OpenCode exited")
                 self._stop_pipe_listener()
                 if (not terminate_job_object(self.job_handle)
                         or not wait_job_object_empty(self.job_handle, timeout_ms=5000)):
                     self.state = "cleanup_failed"
-                    raise AppContainerCleanupError("session relay did not stop before workspace copyback")
+                    raise AppContainerCleanupError("session relay did not stop after OpenCode exited")
                 for remaining in self.processes:
                     remaining.close()
                 self.processes.clear()
@@ -689,38 +677,7 @@ class ManagedAppContainerProcessSession:
         except Exception:
             self.state = "cleanup_failed"
             raise
-        self._complete_workspace_if_ready()
         return exit_code
-
-    def _complete_workspace_if_ready(self) -> WorkspaceTransferResult | None:
-        """Copy back only after the main child and every session child exited cleanly."""
-        snapshot = self.workspace_snapshot
-        owner_pid = self.workspace_owner_pid
-        if self.workspace_finalized:
-            return self.workspace_transfer_result
-        if (not isinstance(snapshot, WorkspaceSnapshot) or owner_pid is None
-                or self.state != "exited" or self.processes):
-            return None
-        if owner_pid not in self.process_exit_codes:
-            return None
-        self.workspace_finalized = True
-        if any(code != 0 for code in self.process_exit_codes.values()):
-            return None
-        if not wait_job_object_empty(self.job_handle, timeout_ms=5000):
-            self.state = "cleanup_failed"
-            raise AppContainerCleanupError("workspace copyback blocked because session Job is not empty")
-        try:
-            result = apply_workspace_changes(
-                snapshot,
-                staging_handle=self.stage_handle if snapshot.staging_root == self.stage else None,
-            )
-        except Exception:
-            self.state = "cleanup_failed"
-            raise
-        self.workspace_transfer_result = result
-        if result.conflicts:
-            self.state = "workspace_conflict"
-        return result
 
     def wait(self, timeout_ms: int = 20_000) -> int:
         if len(self.processes) != 1:
@@ -819,7 +776,10 @@ class ManagedAppContainerProcessSession:
             self.cancel()
         if self.state == "cleanup_failed":
             raise AppContainerCleanupError("session cleanup state is unknown; profile retained")
-        preserve_recovery = self.state == "workspace_conflict"
+        preserve_recovery = (
+            self.workspace_snapshot is not None and self.workspace_owner_pid is not None
+            and not self.workspace_finalized
+        )
         self._stop_pipe_listener()
         self.secret = b""
         if self.job_handle:
@@ -831,16 +791,17 @@ class ManagedAppContainerProcessSession:
             import win32api
             win32api.CloseHandle(self.stage_handle)
             self.stage_handle = None
-        remove_stage = self.workspace_snapshot is None or self.workspace_finalized
+        if isinstance(self.workspace_snapshot, GitWorkspaceSnapshot):
+            self.workspace_snapshot.close()
         self.stage_cleanup_confirmed = self._remove_session_stage(remove=False)
         if self.stage_cleanup_confirmed:
             self._remove_session_descriptors()
-            if remove_stage and not preserve_recovery:
+            if not preserve_recovery:
                 self.stage_cleanup_confirmed = self._remove_session_stage(remove=True)
         if preserve_recovery:
             if not self.stage_cleanup_confirmed:
                 self.state = "cleanup_failed"
-                raise AppContainerCleanupError("conflicted workspace recovery stage could not be confirmed")
+                raise AppContainerCleanupError("workspace recovery stage could not be confirmed")
             self.state = "recovery_required"
             return
         self.profile.close()

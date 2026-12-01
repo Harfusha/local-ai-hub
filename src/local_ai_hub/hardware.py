@@ -105,12 +105,6 @@ def _nvidia() -> list[dict[str, Any]]:
         ])
         has_free_vram = False
     if not cp or cp.returncode != 0:
-        # Fallback without compute_cap for legacy drivers
-        cp = _run([
-            smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"
-        ])
-        has_free_vram = False
-    if not cp or cp.returncode != 0:
         return []
     out: list[dict[str, Any]] = []
     for line in cp.stdout.splitlines():

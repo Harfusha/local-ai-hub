@@ -47,10 +47,6 @@ def openvino_runtime() -> dict[str, Any]:
         }
 
 
-def reset_openvino_probe_cache() -> None:
-    openvino_runtime.cache_clear()
-
-
 def openvino_device_candidates(config: dict[str, Any], requested: str = "auto") -> list[str]:
     """Resolve actual OpenVINO devices in preference order.
 

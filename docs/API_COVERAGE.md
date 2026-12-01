@@ -296,7 +296,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action local_ai_coord | ask | confirmed | src/local_ai_hub/generator.py | op-b8a2064bab16 |
 | MCP action local_ai_coord | blackboard_delete | confirmed | src/local_ai_hub/generator.py | op-2d04626be1a8 |
 | MCP action local_ai_coord | blackboard_get | confirmed | src/local_ai_hub/generator.py | op-b6818d96d166 |
-| MCP action local_ai_coord | blackboard_list | confirmed | src/local_ai_hub/generator.py | op-d138e229e2bb |
 | MCP action local_ai_coord | blackboard_merge | confirmed | src/local_ai_hub/generator.py | op-3733f6a6f447 |
 | MCP action local_ai_coord | blackboard_update | confirmed | src/local_ai_hub/generator.py | op-eaf280d32e3e |
 | MCP action local_ai_coord | claim | confirmed | src/local_ai_hub/generator.py | op-d75292991551 |
@@ -480,19 +479,14 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action local_ai_work | status | confirmed | src/local_ai_hub/generator.py | op-3acb31e4fc5b |
 | MCP action local_ai_work | wait | confirmed | src/local_ai_hub/generator.py | op-ca22142c0f79 |
 | MCP action schema gap local_ai_coord |  | confirmed | src/local_ai_hub/mcp_server.py | op-6d567ad7dccd |
-| MCP action schema gap local_ai_coord | delete | confirmed | src/local_ai_hub/mcp_server.py | op-b0d3c8bd69ad |
-| MCP action schema gap local_ai_coord | get | confirmed | src/local_ai_hub/mcp_server.py | op-9205ce46f2ca |
-| MCP action schema gap local_ai_coord | list | confirmed | src/local_ai_hub/mcp_server.py | op-b1cb625a2e0c |
 | MCP action schema gap local_ai_coord | local_ai_coord | confirmed | src/local_ai_hub/mcp_server.py | op-34677482e869 |
 | MCP action schema gap local_ai_coord | markdown | confirmed | src/local_ai_hub/mcp_server.py | op-980db1e41c65 |
 | MCP action schema gap local_ai_coord | memory_reap | confirmed | src/local_ai_hub/mcp_server.py | op-6b44ba5235e0 |
-| MCP action schema gap local_ai_coord | merge | confirmed | src/local_ai_hub/mcp_server.py | op-4ae1b9fe51e3 |
 | MCP action schema gap local_ai_coord | plans | confirmed | src/local_ai_hub/mcp_server.py | op-af09d9135c87 |
 | MCP action schema gap local_ai_coord | relation_find | confirmed | src/local_ai_hub/mcp_server.py | op-b1cf01dbfd56 |
 | MCP action schema gap local_ai_coord | relation_record | confirmed | src/local_ai_hub/mcp_server.py | op-82d193562e1f |
 | MCP action schema gap local_ai_coord | relation_traverse | confirmed | src/local_ai_hub/mcp_server.py | op-4788e51bcd53 |
 | MCP action schema gap local_ai_coord | response_budget_tokens | confirmed | src/local_ai_hub/mcp_server.py | op-aee76d4d711f |
-| MCP action schema gap local_ai_coord | update | confirmed | src/local_ai_hub/mcp_server.py | op-7895aef1d660 |
 | MCP action schema gap local_ai_repo | adaptive | confirmed | src/local_ai_hub/mcp_server.py | op-8a5e7e14dbba |
 | MCP action schema gap local_ai_repo | delegate | confirmed | src/local_ai_hub/mcp_server.py | op-f4fd3aad1a27 |
 | MCP action schema gap local_ai_repo | fast | confirmed | src/local_ai_hub/mcp_server.py | op-27c91cdf402d |

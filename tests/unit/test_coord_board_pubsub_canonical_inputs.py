@@ -99,6 +99,25 @@ def test_board_and_pubsub_aliases_are_rejected_before_backend(monkeypatch, tmp_p
     assert client.calls == []
 
 
+@pytest.mark.parametrize("method", ["mcp", "sdk"])
+def test_blackboard_get_requires_explicit_board_id(monkeypatch, tmp_path, method):
+    client = RecordingClient()
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    arguments = {"root": str(tmp_path), "task_id": "task-a"}
+
+    if method == "mcp":
+        result = mcp_server.local_ai_coord(action="blackboard_get", **arguments)
+    else:
+        sdk = HubClient()
+        monkeypatch.setattr(sdk, "post", client.post)
+        result = sdk.coord("blackboard_get", **arguments)
+
+    assert result["success"] is False
+    assert "board_id" in result["error"]
+    assert client.calls == []
+
+
 def test_contract_requires_canonical_write_payloads_and_limits_action_fields():
     contract = operation_contract("local_ai_coord")
     assert "content" in contract["actions"]["blackboard_update"]["required"]

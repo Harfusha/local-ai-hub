@@ -27,7 +27,7 @@ from local_ai_hub.state_lifecycle import (
     write_state_version,
 )
 from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
-from local_ai_hub.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
+from tools.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
 from local_ai_hub.endpoint_stats import ENDPOINT_CALL_IDS_TABLE_SIGNATURE, ENDPOINT_STATS_TABLE_SIGNATURE
 from local_ai_hub.telemetry_contracts import (
     _LAYA_DECISION_FIELDS,
@@ -1781,22 +1781,24 @@ def _state_schema_v20(state: Path) -> bool:
     return _state_schema_v19(state) and _preprocess_phase_state_v20(state)
 
 
-def _migrate_preprocess_phase_19_to_20(state: Path) -> None:
+def _preprocess_migration_database(state: Path) -> Path | None:
     database = state / "preprocess.sqlite3"
-    if _is_link(database):
+    sidecars = [state / f"{database.name}{suffix}" for suffix in ("-wal", "-shm", "-journal")]
+    if _is_link(database) or (database.exists() and not database.is_file()):
         raise RuntimeError("preprocessing database path is not a regular database file")
-    if not database.exists():
-        if any(
-            _is_link(state / f"{database.name}{suffix}")
-            or (state / f"{database.name}{suffix}").exists()
-            for suffix in ("-wal", "-shm")
-        ):
-            raise RuntimeError("preprocessing database sidecar exists without its database")
-        return
-    if not database.is_file():
-        raise RuntimeError("preprocessing database path is not a regular database file")
-    if any(_is_link(state / f"{database.name}{suffix}") for suffix in ("-wal", "-shm")):
+    if any(_is_link(path) for path in sidecars):
         raise RuntimeError("preprocessing database sidecar must not be a link")
+    if not database.exists():
+        if any(path.exists() for path in sidecars):
+            raise RuntimeError("preprocessing database sidecar exists without its database")
+        return None
+    return database
+
+
+def _migrate_preprocess_phase_19_to_20(state: Path) -> None:
+    database = _preprocess_migration_database(state)
+    if database is None:
+        return
     uri = database.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
         con.execute("PRAGMA busy_timeout=15000")
@@ -1827,6 +1829,211 @@ def _migrate_preprocess_phase_19_to_20_checked(state: Path) -> None:
     _migrate_preprocess_phase_19_to_20(state)
     if not _state_schema_v20(state):
         raise RuntimeError("preprocessing phase migration failed verification")
+
+
+def _has_external_index_state(con: sqlite3.Connection) -> bool:
+    return con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_index_state'"
+    ).fetchone() is not None
+
+
+def _migrate_preprocess_external_status_20_to_21(state: Path) -> None:
+    database = _preprocess_migration_database(state)
+    if database is None:
+        return
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con, con:
+        if _has_external_index_state(con):
+            con.execute("UPDATE external_index_state SET status='unavailable' WHERE status='skipped'")
+
+
+def _state_schema_v21(state: Path) -> bool:
+    try:
+        database = _preprocess_migration_database(state)
+        if not _state_schema_v20(state):
+            return False
+        if database is None:
+            return True
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=15.0)) as con:
+            return (
+                not _has_external_index_state(con)
+                or con.execute("SELECT 1 FROM external_index_state WHERE status='skipped' LIMIT 1").fetchone() is None
+            )
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
+
+
+_TELEMETRY_TIMING_COLUMNS = (
+    ("queue_wait_ms", "queue_wait_measured"),
+    ("service_ms", "service_measured"),
+)
+
+
+def _telemetry_timing_database(state: Path) -> Path | None:
+    database = state / "telemetry.sqlite3"
+    if _is_link(database) or (database.exists() and not database.is_file()):
+        raise RuntimeError("telemetry path is not a regular database file")
+    if database.exists():
+        return database
+    if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm")):
+        raise RuntimeError("telemetry sidecar exists without its database")
+    return None
+
+
+def _telemetry_timing_columns(con: sqlite3.Connection) -> dict[str, tuple[str, int, str | None]]:
+    return {str(row[1]): (str(row[2]), int(row[3]), row[4]) for row in con.execute("PRAGMA table_info(events)")}
+
+
+def _migrate_telemetry_timing_21_to_22(state: Path) -> None:
+    database = _telemetry_timing_database(state)
+    if database is None:
+        return
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        columns = _telemetry_timing_columns(con)
+        if any(columns.get(value) != ("REAL", 1, "0") for value, _ in _TELEMETRY_TIMING_COLUMNS):
+            raise RuntimeError("unsupported telemetry timing schema for state 21->22 migration")
+        if any(flag in columns for _, flag in _TELEMETRY_TIMING_COLUMNS):
+            if all(columns.get(flag) == ("INTEGER", 1, "0") for _, flag in _TELEMETRY_TIMING_COLUMNS):
+                return
+            raise RuntimeError("incomplete telemetry timing coverage columns")
+        for value, flag in _TELEMETRY_TIMING_COLUMNS:
+            con.execute(f"ALTER TABLE events ADD COLUMN {flag} INTEGER NOT NULL DEFAULT 0 CHECK({flag} IN (0,1))")
+            # A positive old value establishes a measurement. A zero is ambiguous.
+            con.execute(
+                f"UPDATE events SET {flag}=1 "
+                f"WHERE typeof({value}) IN ('integer','real') AND {value}>0 AND {value}<1e999"
+            )
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("telemetry timing migration failed database integrity check")
+
+
+def _state_schema_v22(state: Path) -> bool:
+    try:
+        if not _state_schema_v21(state):
+            return False
+        database = _telemetry_timing_database(state)
+        if database is None:
+            return True
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=15.0)) as con:
+            columns = _telemetry_timing_columns(con)
+            return all(columns.get(value) == ("REAL", 1, "0") and columns.get(flag) == ("INTEGER", 1, "0")
+                       for value, flag in _TELEMETRY_TIMING_COLUMNS)
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
+
+
+_UNSCOPED_BOARD_ARCHIVE = "agent_blackboard_unscoped_archive"
+
+
+def _verified_legacy_swarm_board(con: sqlite3.Connection, row: tuple[Any, ...]) -> str | None:
+    from local_ai_hub.agent_blackboard import scoped_board_id
+
+    board_id, section, content, author, clock, timestamp, version = row
+    swarm_id = board_id.removeprefix("swarm:")
+    if swarm_id == board_id or section not in {"code", "test", "review"}:
+        return None
+    swarm = con.execute("SELECT root FROM agent_swarms WHERE swarm_id=?", (swarm_id,)).fetchone()
+    if swarm is None or not isinstance(swarm[0], str) or not Path(swarm[0]).is_absolute():
+        return None
+    # HTTP task boards did not accept a caller-supplied idempotency key.
+    prefix = f"swarm-step:{swarm_id}:"
+    event = con.execute(
+        "SELECT idempotency_key, payload FROM agent_events "
+        "WHERE stream_id=? AND kind='blackboard.updated' AND substr(idempotency_key, 1, ?)=? "
+        "ORDER BY seq DESC LIMIT 1",
+        (f"blackboard:{board_id}:{section}", len(prefix), prefix),
+    ).fetchone()
+    if event is None:
+        return None
+    step_version, _, event_section = event[0][len(prefix):].partition(":")
+    if not step_version.isascii() or not step_version.isdecimal() or event_section != section:
+        return None
+    try:
+        snapshot = {
+            "board_id": board_id,
+            "section": {
+                "section": section, "content": json.loads(content), "author": author,
+                "clock": json.loads(clock), "timestamp": timestamp, "version": version, "etag": f"v{version}",
+            },
+            "expected_version": 0,
+        }
+        if json.dumps(json.loads(event[1]), sort_keys=True, allow_nan=False) != json.dumps(
+            snapshot, sort_keys=True, allow_nan=False
+        ):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return scoped_board_id("swarm", swarm[0], swarm_id)
+
+
+def _migrate_blackboard_scope_22_to_23(state: Path) -> None:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return
+    if _is_link(database) or not database.is_file():
+        raise RuntimeError("blackboard database path is invalid")
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=15.0)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "agent_blackboard" not in tables:
+            return
+        if _sqlite_table_shape(con, "main", "agent_blackboard") != _BOARD_SHAPE:
+            raise RuntimeError("unsupported blackboard schema for state 22->23 migration")
+        original_count = con.execute("SELECT COUNT(*) FROM agent_blackboard").fetchone()[0]
+        if not original_count:
+            return
+        con.execute(
+            "CREATE TEMP TABLE restored_boards("
+            "board_id TEXT NOT NULL, section TEXT NOT NULL, scoped_id TEXT NOT NULL, PRIMARY KEY(board_id, section))"
+        )
+        if {"agent_swarms", "agent_events"} <= tables:
+            for row in con.execute(
+                "SELECT board_id, section, content, author, vector_clock, timestamp, version "
+                "FROM agent_blackboard WHERE board_id GLOB 'swarm:*'"
+            ):
+                if key := _verified_legacy_swarm_board(con, row):
+                    con.execute("INSERT INTO restored_boards VALUES(?,?,?)", (row[0], row[1], key))
+        con.execute(
+            f"CREATE TABLE {_UNSCOPED_BOARD_ARCHIVE} ("
+            "board_id TEXT NOT NULL, section TEXT NOT NULL, content TEXT NOT NULL, author TEXT NOT NULL, "
+            "vector_clock TEXT NOT NULL, timestamp REAL NOT NULL, version INTEGER NOT NULL, "
+            "PRIMARY KEY(board_id, section))"
+        )
+        lookup = (
+            "SELECT scoped_id FROM restored_boards "
+            "WHERE board_id=agent_blackboard.board_id AND section=agent_blackboard.section"
+        )
+        archived = con.execute(
+            f"INSERT INTO {_UNSCOPED_BOARD_ARCHIVE} SELECT * FROM agent_blackboard WHERE NOT EXISTS ({lookup})"
+        ).rowcount
+        con.execute(f"DELETE FROM agent_blackboard WHERE NOT EXISTS ({lookup})")
+        restored = con.execute(f"UPDATE agent_blackboard SET board_id=({lookup})").rowcount
+        if archived + restored != original_count or con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("blackboard scope migration failed verification")
+
+
+def _state_schema_v23(state: Path) -> bool:
+    try:
+        if not _state_schema_v22(state):
+            return False
+        database = state / "agent_state.sqlite"
+        if not database.exists():
+            return True
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=15.0)) as con:
+            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if _UNSCOPED_BOARD_ARCHIVE in tables and _sqlite_table_shape(con, "main", _UNSCOPED_BOARD_ARCHIVE) != _BOARD_SHAPE:
+                return False
+            if "agent_blackboard" not in tables:
+                return True
+            for (board_id,) in con.execute("SELECT DISTINCT board_id FROM agent_blackboard"):
+                scope, _, digest = board_id.rpartition(":")
+                if scope not in {"board:task", "board:swarm"} or len(digest) != 64 or set(digest) - set("0123456789abcdef"):
+                    return False
+            return True
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
 
 
 def _migrate_preprocess_schema_13_to_14(state: Path) -> None:
@@ -2243,7 +2450,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
 def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
     database = state / "agent_state.sqlite"
     if migrate:
-        from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+        from tools.agent_state_migration import migrate_runtime_task_scopes_on_update
 
         migrate_runtime_task_scopes_on_update(state)
     if not database.is_file():
@@ -2476,6 +2683,9 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(17, 18, _migrate_vee_contract_state_17_to_18, _state_schema_v18),
     StateMigration(18, 19, _migrate_blackboard_json_18_to_19, _state_schema_v19),
     StateMigration(19, 20, _migrate_preprocess_phase_19_to_20_checked, _state_schema_v20),
+    StateMigration(20, 21, _migrate_preprocess_external_status_20_to_21, _state_schema_v21),
+    StateMigration(21, 22, _migrate_telemetry_timing_21_to_22, _state_schema_v22),
+    StateMigration(22, 23, _migrate_blackboard_scope_22_to_23, _state_schema_v23),
 )
 
 

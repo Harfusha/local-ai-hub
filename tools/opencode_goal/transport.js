@@ -284,7 +284,7 @@ export async function saveGoalState(state, sessionId, options) {
       !state.criteria.every((item, index) => item === task.contract.acceptance_criteria[index])) {
     return { success: false, error: "Agent OS goal task binding changed" }
   }
-  if (typeof task.updated_at !== "number" || !Number.isFinite(task.updated_at) || task.updated_at < 0) {
+  if (typeof task.checkpoint_revision !== "string" || !/^[a-f0-9]{64}$/.test(task.checkpoint_revision)) {
     return { success: false, error: "Agent OS goal task revision is unavailable" }
   }
   const stateData = task.checkpoint.state_data ?? {}
@@ -310,7 +310,7 @@ export async function saveGoalState(state, sessionId, options) {
     action: "checkpoint", root: state.root, task_id: state.taskId, session_id: sessionId, checkpoint,
     attempt_fence: claimed.attempt_fence,
     expected_binding: { goal: state.goal, session_id: sessionId }, expected_root: state.root,
-    expected_criteria: state.criteria, expected_revision: task.updated_at,
+    expected_criteria: state.criteria, expected_revision: task.checkpoint_revision,
     idempotency_key: `opencode-goal-${requestId}`,
   }, true, requestId)
   if (saved?.status_code === 409) return { success: false, conflict: true, error: "Agent OS goal checkpoint changed; reload before writing" }

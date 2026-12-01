@@ -190,6 +190,20 @@ def test_gaming_mode_keeps_agent_event_export_available(monkeypatch, tmp_path) -
     })]
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"action": "get"}, "gaming_read"),
+        ({"action": "find", "key": "policy"}, "gaming_read"),
+        ({"action": "find", "query": "semantic lookup"}, "blocked"),
+        ({"action": "list"}, "blocked"),
+        ({"action": "search"}, "blocked"),
+    ],
+)
+def test_gaming_mode_uses_canonical_memory_read_actions(payload, expected):
+    assert http_server._http_mode_policy("POST", "/api/agent-state/memory", payload) == expected
+
+
 def test_gaming_mode_blocks_workspace_memory_but_allows_artifact_reads(monkeypatch, tmp_path) -> None:
     _install_mode_api(monkeypatch, "gaming")
     app = SimpleNamespace(

@@ -167,7 +167,7 @@ test("goal checkpoint uses the bound task revision and attempt fence without sto
   const sessionID = "ses-opencode-checkpoint"
   const current = {
     ...task("active", sessionID),
-    updated_at: 41,
+    checkpoint_revision: "a".repeat(64),
     checkpoint: {
       phase: "implementation",
       next_action: "continue",
@@ -207,7 +207,7 @@ test("goal checkpoint uses the bound task revision and attempt fence without sto
 
   assert.equal(result.success, true)
   const saved = calls.find((payload) => payload.action === "checkpoint")
-  assert.equal(saved.expected_revision, current.updated_at)
+  assert.equal(saved.expected_revision, current.checkpoint_revision)
   assert.equal(saved.session_id, sessionID)
   assert.deepEqual(saved.expected_binding, { goal: state.goal, session_id: sessionID })
   assert.equal(saved.expected_root, state.root)
@@ -228,7 +228,7 @@ test("goal transport adopts a renewed fence from an error response without expos
   Date.now = () => now * 1000
   let current = {
     ...task("active", sessionID),
-    updated_at: 21,
+    checkpoint_revision: "b".repeat(64),
     checkpoint: {
       phase: "implementation", next_action: "continue", affected_paths: [],
       evidence_ids: [], blockers: [],
@@ -264,7 +264,7 @@ test("goal transport adopts a renewed fence from an error response without expos
           attempt_fence: { ...payload.attempt_fence, expires_at: now + 300 },
         }), { status: 409 })
       }
-      current = { ...current, updated_at: 22, checkpoint: payload.checkpoint }
+      current = { ...current, checkpoint_revision: "c".repeat(64), checkpoint: payload.checkpoint }
       return new Response(JSON.stringify({
         success: true, task: current,
         attempt_fence: { ...payload.attempt_fence, expires_at: now + 300 },

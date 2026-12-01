@@ -10,19 +10,29 @@ from queue import Queue
 import time
 from pathlib import Path
 
+import pytest
+
+from local_ai_hub.config import load_config
+from local_ai_hub.generator import generate_mcp_tool_schemas
 from local_ai_hub.operation_contracts import (
+    HARDWARE_PROFILE_ORDER,
     OPERATION_CONTRACTS,
     operation_tool_input_schema,
     operation_tool_output_schema,
 )
-from mcp_stdio_catalog_support import explicit_catalog_environment
+from mcp_stdio_catalog_support import explicit_catalog_environment, stdio_catalog
 
 
-def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(tmp_path: Path) -> None:
+@pytest.mark.parametrize("agent", ["codex", "opencode"])
+@pytest.mark.parametrize("profile", HARDWARE_PROFILE_ORDER)
+def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(
+    tmp_path: Path, agent: str, profile: str,
+) -> None:
     from local_ai_hub import mcp_server
 
     root = Path(__file__).resolve().parents[1]
-    env, features = explicit_catalog_environment(tmp_path, root=root)
+    env, features = explicit_catalog_environment(tmp_path, root=root, profile=profile)
+    env["LOCAL_AI_AGENT"] = agent
     messages = [
         {
             "jsonrpc": "2.0",
@@ -123,44 +133,41 @@ def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(tmp_pat
     wire_tools = {tool["name"]: tool for tool in tool_list["result"]["tools"]}
     enabled_tools = set(features.enabled_tools)
     assert set(wire_tools) == enabled_tools
+    generated = generate_mcp_tool_schemas(load_config(env["LOCAL_AI_CONFIG"], probe_hardware=False))
+    assert set(generated) == enabled_tools
 
-    from unittest.mock import patch
+    for name, selector, default in (
+        ("local_ai_status", "detail", "brief"),
+        ("local_ai_artifact", "action", "get"),
+    ):
+        schema = wire_tools[name]["inputSchema"]
+        assert selector not in schema.get("required", []), name
+        assert schema["properties"][selector]["default"] == default
 
-    with patch.object(mcp_server, "FEATURES", features):
-        for name in enabled_tools:
-            expected_input = operation_tool_input_schema(name, features)
-            if name == "local_ai_task":
-                expected_input["properties"]["request_id"] = {
-                    "type": "string", "default": "",
-                    "description": "Stable async-job idempotency key and request correlation ID.",
-                }
-                non_async_actions = sorted(set(mcp_server.operation_actions(name, features)) - {"submit", "status", "wait", "result", "cancel"})
+    if agent == "opencode":
+        schema = wire_tools["local_ai_coord"]["inputSchema"]
+        assert "allOf" not in schema and "then" not in schema
+        assert len(json.dumps(schema, separators=(",", ":"))) < 40000
+
+    for name in enabled_tools:
+        selector = OPERATION_CONTRACTS[name]["selector_field"]
+        selector_schema = wire_tools[name]["inputSchema"]["properties"][selector]
+        assert selector_schema["enum"] == generated[name]["parameters"]["properties"][selector]["enum"]
+        expected_input = operation_tool_input_schema(name, features, compact=agent == "opencode")
+        if name == "local_ai_task":
+            expected_input["properties"]["request_id"] = {
+                "type": "string", "default": "",
+                "description": "Stable async-job idempotency key and request correlation ID.",
+            }
+            non_async_actions = sorted(set(mcp_server.operation_actions(name, features)) - {"submit", "status", "wait", "result", "cancel"})
+            if non_async_actions:
                 expected_input.setdefault("if", {})
                 expected_input.setdefault("then", {}).setdefault("allOf", []).append({
                     "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
                     "then": {"not": {"required": ["request_id"]}},
                 })
-            assert wire_tools[name]["inputSchema"] == expected_input, name
-            assert wire_tools[name]["outputSchema"] == operation_tool_output_schema(
-                name, features
-            ), name
-
-
-def test_opencode_mcp_schema_keeps_action_enum_but_omits_large_conditional_union() -> None:
-    from types import SimpleNamespace
-    from unittest.mock import patch
-    from local_ai_hub import mcp_server
-
-    adapter = SimpleNamespace(capabilities=SimpleNamespace(compact_mcp_schemas=True))
-    with patch.object(mcp_server, "_client_adapter", adapter):
-        schema = mcp_server._mcp_input_schema_for_client("local_ai_coord")
-
-    assert schema["properties"]["action"]["enum"] == list(mcp_server.operation_actions(
-        "local_ai_coord", mcp_server.FEATURES
-    ))
-    assert "allOf" not in schema
-    assert schema["additionalProperties"] is False
-    assert len(json.dumps(schema, separators=(",", ":"))) < 40000
+        assert wire_tools[name]["inputSchema"] == expected_input, name
+        assert wire_tools[name]["outputSchema"] == operation_tool_output_schema(name, features), name
 
 
 def _isolated_config(tmp_path: Path) -> tuple[Path, Path, int]:
@@ -176,6 +183,12 @@ def _isolated_config(tmp_path: Path) -> tuple[Path, Path, int]:
         'bind = "127.0.0.1"\n'
         f"port = {port}\n"
         f'state_dir = "{state_dir.as_posix()}"\n'
+        "[hardware]\n"
+        'profile = "cpu"\n'
+        "[headless]\n"
+        "manage_ollama = false\n"
+        "[llama_cpp]\n"
+        'mode = "off"\n'
         "[client]\n"
         "startup_wait_seconds = 20.0\n"
         "startup_poll_seconds = 0.1\n"
@@ -207,6 +220,51 @@ def _mcp_env(root: Path, config_path: Path, extra_pythonpath: Path | None = None
         parts.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(parts)
     return env
+
+
+def test_module_entrypoint_runs_the_canonical_mcp_instance(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    env, _ = explicit_catalog_environment(tmp_path, root=root)
+    script = """
+import runpy
+from mcp.server.fastmcp import FastMCP
+
+def require_canonical_instance(server):
+    from local_ai_hub import mcp_server
+    assert server is mcp_server.mcp, 'the module entrypoint initialized a second MCP server'
+
+FastMCP.run = require_canonical_instance
+runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')
+"""
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", script], cwd=root, env=env,
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+
+
+def test_stdio_auto_profile_exposes_resolved_hardware_actions(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    env, _ = explicit_catalog_environment(tmp_path, root=root, profile="auto")
+    env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env["PYTHONPATH"]
+    env["LOCAL_AI_AGENT"] = "codex"
+    (tmp_path / "sitecustomize.py").write_text(
+        "from local_ai_hub import hardware\n"
+        "hardware.detect_hardware = lambda profile: {'profile': 'high', 'gpus': []}\n",
+        encoding="utf-8",
+    )
+
+    _, catalog = stdio_catalog(
+        [sys.executable, "-B", "-m", "local_ai_hub.mcp_server"], cwd=root, env=env,
+        initialize_params={
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "auto-profile-test", "version": "1"},
+        },
+    )
+
+    tools = {tool["name"]: tool for tool in catalog["tools"]}
+    actions = tools["local_ai_task"]["inputSchema"]["properties"]["action"]["enum"]
+    assert {"review", "reason", "second_opinion"} <= set(actions)
 
 
 def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None:
@@ -364,23 +422,28 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
         )
         stdout_reader.start()
         stderr_reader.start()
-        process.stdin.write(
-            "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in messages)
-        )
-        process.stdin.flush()
-        deadline = time.monotonic() + 45
-        response_received = False
-        consumed_lines = 0
-        while time.monotonic() < deadline:
-            while consumed_lines < len(stdout_lines):
-                line = stdout_lines[consumed_lines]
-                consumed_lines += 1
-                if line.strip() and json.loads(line).get("id") == 2:
-                    response_received = True
+
+        def send(rows):
+            process.stdin.write("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+            process.stdin.flush()
+
+        def wait_for_responses(pending: set[int], timeout: float) -> None:
+            deadline = time.monotonic() + timeout
+            consumed = 0
+            while pending and time.monotonic() < deadline:
+                for line in stdout_lines[consumed:]:
+                    consumed += 1
+                    if line.strip():
+                        pending.discard(json.loads(line).get("id"))
+                if not pending or process.poll() is not None:
                     break
-            if response_received or process.poll() is not None:
-                break
-            time.sleep(0.05)
+                time.sleep(0.05)
+            assert not pending, f"MCP responses missing for {sorted(pending)}: {''.join(stderr_lines)[-2000:]}"
+
+        send(messages[:1])
+        wait_for_responses({1}, timeout=15)
+        send(messages[1:])
+        wait_for_responses({2, 3}, timeout=45)
         process.stdin.close()
         try:
             process.wait(timeout=45)
@@ -429,22 +492,15 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
         assert (state_dir / "hub.pid").is_file()
         assert child_log.is_file()
     finally:
+        if process is not None and process.poll() is None:
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                terminate_tree(process.pid, process_handle=process, grace_seconds=2.0)
+                process.wait(timeout=5)
         stop_env = dict(env)
-        stopped = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                "-c",
-                "from tools import service; service.kill_supervisor(); service.kill_hub()",
-            ],
-            cwd=root,
-            env=stop_env,
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-        assert stopped.returncode == 0, stopped.stderr[-1000:]
         pids: set[int] = set()
         if child_log.is_file():
             pids.update(int(line) for line in child_log.read_text(encoding="ascii").splitlines() if line.strip())
@@ -453,8 +509,20 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
                 pids.add(int((state_dir / name).read_text(encoding="utf-8").strip()))
             except (OSError, ValueError):
                 pass
-        for pid in pids:
-            terminate_tree(pid, grace_seconds=2.0)
+        try:
+            stopped = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "from tools import service; service.kill_supervisor(); service.kill_hub()",
+                ],
+                cwd=root, env=stop_env, capture_output=True, text=True, timeout=20, check=False,
+            )
+            assert stopped.returncode == 0, stopped.stderr[-1000:]
+        finally:
+            for pid in pids:
+                terminate_tree(pid, grace_seconds=2.0)
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and any(pid_alive(pid) for pid in pids):
             time.sleep(0.1)

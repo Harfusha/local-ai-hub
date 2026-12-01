@@ -1,12 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import importlib.util
 import json
-import sys
-from pathlib import Path
-from types import ModuleType
 
 import pytest
 
@@ -14,83 +9,13 @@ from local_ai_hub.token_accounting import json_tokens
 
 
 @pytest.fixture
-def isolated_mcp_server(tmp_path_factory):
-    root = tmp_path_factory.mktemp("brief-status-authority")
-    state_dir = root / "state"
-    config_path = root / "config.toml"
-    config_path.write_text(
-        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-        "[server]\n"
-        'bind = "127.0.0.1"\n'
-        "port = 49173\n"
-        "auto_start_ollama = false\n"
-        f'state_dir = "{state_dir.as_posix()}"\n',
-        encoding="utf-8",
-    )
-    patcher = pytest.MonkeyPatch()
-    try:
-        server = _import_mcp_server(root, config_path, patcher)
-        yield server
-    finally:
-        patcher.undo()
+def mcp_server_for_status(monkeypatch):
+    from local_ai_hub import mcp_server
 
-
-def _import_mcp_server(root, config_path, patcher):
-    patcher.setenv("LOCAL_AI_CONFIG", str(config_path))
-    module_name = "local_ai_hub._mcp_server_brief_status_authority"
-    source_path = Path(__file__).resolve().parents[2] / "src" / "local_ai_hub" / "mcp_server.py"
-    spec = importlib.util.spec_from_file_location(module_name, source_path)
-    assert spec is not None and spec.loader is not None
-    server = importlib.util.module_from_spec(spec)
-    patcher.setitem(sys.modules, module_name, server)
-    spec.loader.exec_module(server)
-    patcher.setattr(server.FEATURES, "status", True)
-    patcher.setattr(server._ACCOUNTING_REPORTER, "record", lambda event: None)
-    patcher.setattr(server.CONTEXT_LEDGER, "record", lambda **kwargs: None)
-    return server
-
-
-def _write_test_config(root):
-    state_dir = root / "state"
-    config_path = root / "config.toml"
-    config_path.write_text(
-        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-        "[server]\n"
-        'bind = "127.0.0.1"\n'
-        "port = 49173\n"
-        "auto_start_ollama = false\n"
-        f'state_dir = "{state_dir.as_posix()}"\n',
-        encoding="utf-8",
-    )
-    return config_path
-
-
-@pytest.fixture
-def existing_canonical_mcp_module(monkeypatch):
-    module_name = "local_ai_hub.mcp_server"
-    canonical = sys.modules.get(module_name)
-    if canonical is None:
-        canonical = ModuleType(module_name)
-        monkeypatch.setitem(sys.modules, module_name, canonical)
-    return module_name, canonical
-
-
-def test_brief_status_import_coexists_with_existing_canonical_module(
-    existing_canonical_mcp_module, isolated_mcp_server, monkeypatch
-):
-    module_name, canonical = existing_canonical_mcp_module
-    server = isolated_mcp_server
-    raw = {"success": False, "degraded": True, "hub_online": True}
-    monkeypatch.setattr(server.CLIENT, "get", lambda path, **kwargs: dict(raw))
-    contents, structured = asyncio.run(
-        server.mcp.call_tool(
-            "local_ai_status",
-            {"detail": "brief", "response_profile": "compact", "max_response_tokens": 1600},
-        )
-    )
-    assert json.loads(contents[0].text)["hub_online"] is True
-    assert structured["hub_online"] is True
-    assert sys.modules[module_name] is canonical
+    monkeypatch.setattr(mcp_server.FEATURES, "status", True)
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda event: None)
+    monkeypatch.setattr(mcp_server.CONTEXT_LEDGER, "record", lambda **kwargs: None)
+    return mcp_server
 
 
 @pytest.mark.parametrize(
@@ -112,9 +37,9 @@ def test_brief_status_import_coexists_with_existing_canonical_module(
     ],
 )
 def test_brief_status_preserves_authoritative_online_state_on_wire(
-    isolated_mcp_server, monkeypatch, raw, expected_online
+    mcp_server_for_status, monkeypatch, raw, expected_online
 ):
-    server = isolated_mcp_server
+    server = mcp_server_for_status
 
     def get(path, **kwargs):
         assert path.startswith(("/api/status", "/api/live/status"))
@@ -157,9 +82,9 @@ def test_brief_status_preserves_authoritative_online_state_on_wire(
 
 
 def test_brief_status_rejects_unrepresentable_budget_without_false_success(
-    isolated_mcp_server, monkeypatch
+    mcp_server_for_status, monkeypatch
 ):
-    server = isolated_mcp_server
+    server = mcp_server_for_status
     raw = {
         "success": False,
         "degraded": True,

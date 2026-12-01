@@ -52,7 +52,7 @@ On Linux/macOS, stop/restart may wait for closed sockets to release the loopback
 
 Runtime startup requires its current configuration/state schema. It does not silently adopt unknown or retired layouts. Setup/update validates the migration chain, preserves verified recovery copies, migrates a staged state directory and publishes the result only after the required checks. Unsupported schemas or conflicting histories must remain visible failures.
 
-The current source declares state version **20** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The registered conversion functions and validators are in [`tools/state_migrations.py`](../tools/state_migrations.py):
+The current source declares state version **23** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The [migration registry](../tools/state_migrations.py) defines the registered conversions and validators.
 
 | Step | Conversion purpose |
 | --- | --- |
@@ -70,6 +70,9 @@ The current source declares state version **20** in [`state_lifecycle.py`](../sr
 | 17 → 18 | Introduce explicit execution contracts and require review for ambiguous criteria. Preserve complete event-only task histories without recreating writable task attempts. |
 | 18 → 19 | Canonical blackboard JSON and validated vector clocks. |
 | 19 → 20 | Retired preprocessing `serena` checkpoint becomes `lexical`. |
+| 20 → 21 | External index records with the retired `skipped` status become `unavailable`. |
+| 21 → 22 | Record the measurement status of queue and service timing. Positive historical samples remain measured and historical zero remains unknown. Preserve the stored durations. |
+| 22 → 23 | Scope live board keys to the checkout and task or swarm. Restore a swarm section when its stored snapshot matches the recorded swarm step. Preserve unresolved sections in the offline `agent_blackboard_unscoped_archive` table. Historical events retain their original stream IDs. |
 
 The table summarizes registered intent; inspect the actual error and validator for a concrete source layout. It does not authorize skipping a step or stamping a version manually. Only recognized historical/unversioned signatures can enter the registered chain. Preserve verified migration backup paths from `backups` and `migration.backups` in reports; an empty list is not evidence of a backup.
 
@@ -77,7 +80,7 @@ Before restore, the updater verifies the complete backup inventory, file sizes a
 
 The consolidated state migration moves a retired `agent_state.sqlite3` into `archives/agent-state-filename-v1/` only if the database is empty or matches the updater’s one-time receipt in the canonical database. A changed source, an unproven collision or an existing archive blocks conversion. Preserve the reported backup and both histories in that case.
 
-Configuration migration is separate: unversioned user/runtime TOML must be converted by the supported updater, with adjacent recovery copies, before runtime accepts it. Deprecated `[debug_traces]`, old telemetry settings and the former dashboard flag are not current configuration instructions.
+Configuration migration handles the user and runtime TOML files and retains adjacent recovery copies. The updater converts unversioned TOML, retired telemetry settings and the former dashboard flags. It moves `models.model_digest` and `models.model_revision` to `models.embedding_digest` and `models.embedding_revision`. Conflicting values in one file require an explicit resolution before that file can be updated.
 
 Project intelligence also has repository-backed canonical records. Preserve `.local-ai-hub/` in affected projects as well as the complete installation state; see [storage ownership](OPERATIONS.md#storage-ownership-and-backups). A migration of local databases does not replace a backup of uncommitted project records.
 

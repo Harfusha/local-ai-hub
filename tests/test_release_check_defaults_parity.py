@@ -1,7 +1,16 @@
 import json
 from pathlib import Path
+import tomllib
 
 from tools.release_check import _release_status_error, run_checks
+
+
+def test_source_and_packaged_defaults_have_identical_values():
+    root = Path(__file__).resolve().parents[1]
+    with (root / "defaults.toml").open("rb") as source, (
+        root / "src" / "local_ai_hub" / "defaults.toml"
+    ).open("rb") as packaged:
+        assert tomllib.load(source) == tomllib.load(packaged)
 
 
 def test_candidate_status_is_allowed_only_outside_strict_release_checks():

@@ -189,6 +189,7 @@ def test_cached_external_unavailability_is_retried_when_backend_is_available(tmp
         row = {"root": str(repo), "workspace": "test", "generation": 0}
 
         assert pre._step_external_index(row, "serena", "lexical") is True
+        assert pre._step_external_index(row, "serena", "lexical") is True
         assert external.calls == 1
         with closing(pre._connect()) as con:
             state = con.execute(
@@ -217,7 +218,7 @@ def test_startup_requeues_complete_project_with_available_external_backend(tmp_p
             )
             con.execute(
                 "INSERT INTO external_index_state(root,backend,revision_hash,status,updated_at,error) VALUES(?,?,?,?,?,?)",
-                (str(repo), "serena", "same", "skipped", now, "Serena indexing exceeded 120s"),
+                (str(repo), "serena", "same", "unavailable", now, "Serena indexing exceeded 120s"),
             )
             con.commit()
     finally:
@@ -763,7 +764,7 @@ def test_force_refresh_requeues_complete_project_from_inventory(tmp_path: Path):
             )
             con.execute(
                 "INSERT INTO external_index_state(root,backend,revision_hash,status,updated_at,error) VALUES(?,?,?,?,?,?)",
-                (str(repo), "serena", "old", "skipped", now, "old timeout"),
+                (str(repo), "serena", "old", "unavailable", now, "old timeout"),
             )
             con.commit()
         pre.refresh(str(repo))

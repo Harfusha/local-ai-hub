@@ -28,7 +28,7 @@ def make_source(root):
 @pytest.mark.parametrize(("bump", "expected"), [("patch", "6.10.3"), ("minor", "6.11.0"), ("major", "7.0.0")])
 def test_prepare_release_uses_highest_version_and_aligns_metadata(tmp_path, bump, expected):
     init = make_source(tmp_path)
-    tag = prepare_release(tmp_path, bump, ["v6.1", "v6.9.9", "v6.10.2", "v9.0.0-rc.1"], date(2026, 11, 19))
+    tag = prepare_release(tmp_path, bump, ["v6.1", "v6.9.9", "v6.10.2", "v9.0.0-rc.1", "v9.1"], date(2026, 11, 19))
 
     assert tag == f"v{expected}"
     assert tomllib.loads((tmp_path / "pyproject.toml").read_text())["project"]["version"] == expected

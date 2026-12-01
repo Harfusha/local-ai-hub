@@ -112,7 +112,7 @@ test("managed goal pause persists the exact fenced Agent OS checkpoint", async t
   const state = { taskId, root: repositoryRoot, goal, criteria, status: "CONTINUE",
     turns: 0, maxTurns: 4, epoch: "running" }
   let task = {
-    task_id: taskId, repo_root: repositoryRoot, owner: "opencode-local", status: "active", updated_at: 41,
+    task_id: taskId, repo_root: repositoryRoot, owner: "opencode-local", status: "active", checkpoint_revision: "a".repeat(64),
     context: { session_id: sessionID },
     contract: { goal, acceptance_criteria: criteria },
     checkpoint: { state_data: {
@@ -133,7 +133,7 @@ test("managed goal pause persists the exact fenced Agent OS checkpoint", async t
       return { success: true, attempt_fence: fence }
     }
     if (args.action === "checkpoint") {
-      assert.equal(args.expected_revision, task.updated_at)
+      assert.equal(args.expected_revision, task.checkpoint_revision)
       assert.deepEqual(args.expected_binding, { goal, session_id: sessionID })
       assert.deepEqual(args.expected_criteria, criteria)
       assert.equal(args.expected_root, repositoryRoot)

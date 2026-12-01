@@ -5,6 +5,7 @@ import os
 import stat
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,7 +15,7 @@ from local_ai_hub.opencode_appcontainer import (
     build_environment_block,
     file_info_identity,
 )
-from local_ai_hub.opencode_workspace import WorkspaceSnapshot, WorkspaceTransferResult
+from local_ai_hub.opencode_workspace import GitWorkspaceSnapshot
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
@@ -122,121 +123,29 @@ def test_file_info_identity_uses_volume_and_file_index_fields():
     assert file_info_identity(replacement) == (11, 3, 5)
 
 
-def _copyback_snapshot(tmp_path):
-    return WorkspaceSnapshot(tmp_path / "source", tmp_path / "stage", (1, 1), (1, 2), {})
-
-
-def test_workspace_copyback_waits_for_all_successful_children_and_empty_job(monkeypatch, tmp_path):
+@pytest.mark.parametrize("exit_codes,job_empty,error", [
+    ({11: 1}, True, "successful child exits"),
+    ({11: 0}, False, "Job is not empty"),
+])
+def test_workspace_export_fails_closed(monkeypatch, exit_codes, job_empty, error):
     import local_ai_hub.opencode_appcontainer as appcontainer
 
     session = object.__new__(ManagedAppContainerProcessSession)
-    session.workspace_snapshot = _copyback_snapshot(tmp_path)
-    session.stage = session.workspace_snapshot.staging_root
-    session.workspace_transfer_result = None
-    session.workspace_owner_pid = 11
-    session.process_exit_codes = {11: 0}
-    session.processes = [type("Child", (), {"pid": 22})()]
-    session.job_handle = 99
-    session.stage_handle = 77
+    session.workspace_snapshot = Mock(spec=GitWorkspaceSnapshot)
     session.workspace_finalized = False
-    session.state = "running"
-    calls = []
-    monkeypatch.setattr(appcontainer, "wait_job_object_empty", lambda *args, **kwargs: calls.append((args, kwargs)) or True)
-    transfer = WorkspaceTransferResult((), ())
-    monkeypatch.setattr(appcontainer, "apply_workspace_changes", lambda *args, **kwargs: calls.append((args, kwargs)) or transfer)
-
-    assert session._complete_workspace_if_ready() is None
-    assert calls == []
-
-    session.processes.clear()
-    session.process_exit_codes[22] = 0
-    session.state = "exited"
-    result = session._complete_workspace_if_ready()
-    repeated_result = session._complete_workspace_if_ready()
-
-    assert result is transfer
-    assert repeated_result is transfer
-    assert len(calls) == 2
-    assert calls[0][0] == (99,)
-    assert calls[1][1] == {"staging_handle": 77}
-
-
-def test_workspace_copyback_is_skipped_after_nonzero_child_exit(monkeypatch, tmp_path):
-    import local_ai_hub.opencode_appcontainer as appcontainer
-
-    session = object.__new__(ManagedAppContainerProcessSession)
-    session.workspace_snapshot = _copyback_snapshot(tmp_path)
-    session.stage = session.workspace_snapshot.staging_root
-    session.workspace_owner_pid = 11
-    session.process_exit_codes = {11: 1}
+    session.process_exit_codes = exit_codes
     session.processes = []
     session.job_handle = 99
-    session.stage_handle = 77
-    session.workspace_finalized = False
     session.state = "exited"
-    calls = []
-    monkeypatch.setattr(appcontainer, "wait_job_object_empty", lambda *args, **kwargs: calls.append("job") or True)
-    monkeypatch.setattr(appcontainer, "apply_workspace_changes", lambda *args, **kwargs: calls.append("copy"), raising=False)
+    export = Mock()
+    monkeypatch.setattr(appcontainer, "export_workspace_patch", export)
+    monkeypatch.setattr(appcontainer, "wait_job_object_empty", lambda *_args, **_kwargs: job_empty)
 
-    assert session._complete_workspace_if_ready() is None
-    assert calls == []
+    with pytest.raises(RuntimeError, match=error):
+        session.export_workspace_patch()
 
-
-def test_successful_main_child_exit_triggers_workspace_copyback(monkeypatch, tmp_path):
-    import local_ai_hub.opencode_appcontainer as appcontainer
-
-    session = object.__new__(ManagedAppContainerProcessSession)
-    session.workspace_snapshot = _copyback_snapshot(tmp_path)
-    session.stage = session.workspace_snapshot.staging_root
-    session.workspace_owner_pid = 11
-    session.process_exit_codes = {}
-    session.workspace_transfer_result = None
-    session.workspace_finalized = False
-    session.processes = []
-    child = type("Child", (), {
-        "pid": 11,
-        "wait": lambda self, timeout_ms: 0,
-        "close": lambda self: None,
-    })()
-    session.processes.append(child)
-    session.process = child
-    session.job_handle = 99
-    session.stage_handle = 77
-    session.state = "running"
-    calls = []
-    monkeypatch.setattr(appcontainer, "wait_job_object_empty", lambda *args, **kwargs: calls.append("job") or True)
-    transfer = WorkspaceTransferResult(("module.py",), ())
-    monkeypatch.setattr(appcontainer, "apply_workspace_changes", lambda *args, **kwargs: transfer)
-
-    assert session.wait_child(11) == 0
-
-    assert session.workspace_transfer_result is transfer
-    assert session.state == "exited"
-    assert calls == ["job"]
-
-
-def test_workspace_copyback_fails_closed_when_job_empty_is_unknown(monkeypatch, tmp_path):
-    import local_ai_hub.opencode_appcontainer as appcontainer
-
-    session = object.__new__(ManagedAppContainerProcessSession)
-    session.workspace_snapshot = _copyback_snapshot(tmp_path)
-    session.stage = session.workspace_snapshot.staging_root
-    session.workspace_owner_pid = 11
-    session.process_exit_codes = {11: 0}
-    session.processes = []
-    session.job_handle = 99
-    session.stage_handle = 77
-    session.workspace_finalized = False
-    session.state = "exited"
-    calls = []
-    monkeypatch.setattr(appcontainer, "wait_job_object_empty", lambda *args, **kwargs: calls.append("job") or False)
-    monkeypatch.setattr(appcontainer, "apply_workspace_changes", lambda *args, **kwargs: calls.append("copy"), raising=False)
-
-    with pytest.raises(AppContainerCleanupError, match="Job is not empty"):
-        session._complete_workspace_if_ready()
-
-    assert session.state == "cleanup_failed"
-    assert calls == ["job"]
+    assert not session.workspace_finalized
+    export.assert_not_called()
 
 
 def _cleanup_session(tmp_path, *, workspace_snapshot=None):
@@ -255,6 +164,7 @@ def _cleanup_session(tmp_path, *, workspace_snapshot=None):
     session.pipe_listener = None
     session.secret = b"s" * 32
     session.workspace_snapshot = workspace_snapshot
+    session.workspace_owner_pid = 11 if workspace_snapshot is not None else None
     session.workspace_finalized = False
     session.bridge_port_path = stage / "bridge-0123456789abcdef0123456789abcdef.port"
     (stage / "opencode.json").write_text('{"secret":"temporary"}', encoding="utf-8")
@@ -282,6 +192,6 @@ def test_session_close_preserves_unfinalized_workspace_but_removes_secret_files(
     session.close()
 
     assert session.secret == b""
-    assert session.state == "closed"
+    assert session.state == "recovery_required"
     assert recoverable.read_text(encoding="utf-8") == "keep"
     assert list(session.stage.iterdir()) == [recoverable]

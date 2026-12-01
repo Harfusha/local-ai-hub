@@ -13,6 +13,7 @@ from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
 from .context_phases import CONTEXT_PHASES
+from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 
 REPO_PHASES = ("", *CONTEXT_PHASES)
 SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
@@ -320,7 +321,7 @@ _COORD_ACTIONS = (
     "task_complete", "task_fail", "task_heartbeat", "ask", "answer", "memory_record", "memory_get", "memory_find",
     "memory_promote", "memory_delete", "context_compile",
     "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find", "incident_decision",
-    "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_merge", "blackboard_delete",
+    "blackboard_update", "blackboard_get", "blackboard_merge", "blackboard_delete",
     "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease",
     "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "curate_dataset", "task_sync",
     "task_zombie_reap", "task_cleanup_worktree",
@@ -419,6 +420,7 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
 }
 _ACTION_SCOPED_FIELDS = {
     "local_ai_status": {},
+    "local_ai_rag": {"limit": frozenset({"list"}), "offset": frozenset({"list"})},
     "local_ai_artifact": {
         "path": frozenset({"source"}),
         "root": frozenset({"source"}),
@@ -947,7 +949,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         required={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         non_empty={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
-        allowed={"docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k")},
+        allowed={
+            "docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k"),
+            "list": ("limit", "offset"),
+        },
         properties={
             "action": {"type": "string"},
             "query": {"type": "string", "default": ""},
@@ -959,6 +964,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "metadata": {"type": "object"},
             "image_path": {"type": "string", "default": ""},
             "caption": {"type": "string", "default": ""},
+            "limit": {"type": "integer", "minimum": 1, "maximum": RAG_WORKSPACE_MAX_LIMIT, "default": RAG_WORKSPACE_DEFAULT_LIMIT},
+            "offset": {"type": "integer", "minimum": 0, "maximum": RAG_WORKSPACE_MAX_OFFSET, "default": 0},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
         },
     ),
@@ -967,7 +974,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         projection="coordination result", default_effect="coordination_state", read_only=(
             "gpu_reservation_status",
             "leases", "client_status", "task_get", "task_list", "memory_get", "memory_find",
-            "blackboard_get", "blackboard_list", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
+            "blackboard_get", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
             "wait_for_event", "semaphore_status", "session_briefing",
             "plan_list", "plan_get", "plan_validate", "plan_board_view",
         ),
@@ -1007,7 +1014,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_sync": ("root", "sync_action", "stream_id", "after_seq", "limit", "events"),
             "blackboard_update": ("root", "task_id", "board_id", "section", "content", "author", "expected_version"),
             "blackboard_get": ("root", "task_id", "board_id", "section"),
-            "blackboard_list": ("root", "task_id"),
             "blackboard_merge": ("root", "task_id", "board_id", "remote_sections"),
             "blackboard_delete": ("root", "task_id", "board_id", "section"),
             "pubsub_publish": ("root", "topic", "message", "publisher"),
@@ -1034,8 +1040,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "memory_get": ("root", "scope", "record_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
             "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
             "memory_record": ("root", "scope", "key", "value", "kind", "status", "confidence", "ttl_seconds", "task_id", "session_id", "clone_id", "worktree_id", "branch", "contradicts_record_id", "supersedes_record_id"),
-            "memory_delete": ("root", "scope", "record_id", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
-            "memory_promote": ("root", "scope", "record_id", "target_scope", "target_scope_id", "scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "memory_delete": ("root", "scope", "record_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
+            "memory_promote": ("root", "scope", "record_id", "target_scope", "target_scope_id", "task_id", "session_id", "clone_id", "worktree_id", "branch"),
             "task_fail": ("root", "task_id", "reason", "session_id", "attempt_fence"),
             "task_list": ("root", "query", "status", "owner", "limit", "offset", "include_stale"),
             "record_native_receipt": ("root", "task_id", "criterion", "command_id"),
@@ -1081,8 +1087,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "verify_receipt": ("receipt",),
             "verify_completion": ("task_id",),
             "verify_export": ("task_id",),
-            "blackboard_update": ("content",),
-            "blackboard_merge": ("remote_sections",),
+            "blackboard_update": ("board_id", "content"),
+            "blackboard_get": ("board_id",),
+            "blackboard_merge": ("board_id", "remote_sections"),
+            "blackboard_delete": ("board_id",),
             "pubsub_publish": ("message",),
             "swarm_dispatch": ("goal",),
             "swarm_step": ("swarm_id",),
@@ -1120,6 +1128,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "context_compile": ("task_id",),
             "verify_completion": ("task_id",),
             "verify_export": ("task_id",),
+            "blackboard_update": ("board_id",),
+            "blackboard_get": ("board_id",),
+            "blackboard_merge": ("board_id",),
+            "blackboard_delete": ("board_id",),
             "swarm_dispatch": ("goal",),
             "swarm_step": ("swarm_id",),
             "swarm_status": ("swarm_id",),
@@ -1153,7 +1165,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         action_effects={name: "coordination_state" for name in _COORD_ACTIONS if name not in {
             "leases", "task_get", "task_list", "memory_get", "memory_find",
-            "blackboard_get", "blackboard_list", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
+            "blackboard_get", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
             "wait_for_event", "semaphore_status", "session_briefing",
             "plan_list", "plan_get", "plan_validate", "plan_board_view",
         }},
@@ -1169,7 +1181,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             **{name: {"type": "string", "default": ""} for name in (
                 "lease_id", "task_id", "key", "value", "query", "command", "command_id", "task", "status",
                 "record_id", "target_scope", "approver", "criterion", "board_id", "section", "scope",
-                "scope_id", "clone_id", "worktree_id", "branch", "repository_id", "session_id",
+                "clone_id", "worktree_id", "branch", "repository_id", "session_id",
                 "repository_revision", "phase", "preload_profile", "since_hash",
                 "question_id", "question", "answer", "state_revision", "generation", "audit_reason",
                 "name", "item_id", "title", "priority", "assignee", "milestone", "linked_task_id",
@@ -1670,14 +1682,22 @@ def operation_argument_hint(tool: str, action: str, features: Any = None) -> dic
             "required_arguments": schema.get("required", [])}
 
 
-def operation_tool_input_schema(tool: str, features: Any = None) -> dict[str, Any]:
-    """Return the MCP tool schema with action-specific requirements encoded."""
+def operation_tool_input_schema(
+    tool: str, features: Any = None, *, compact: bool = False,
+) -> dict[str, Any]:
+    """Return the feature-aware MCP schema for the client's catalog."""
     contract = operation_contract(tool)
     if contract is None:
         return {"type": "object", "properties": {}, "additionalProperties": False}
 
-    actions = operation_actions(tool, features)
     schema = operation_parameters_schema(tool, features)
+    schema["additionalProperties"] = False
+    if compact:
+        # Dispatch still validates action-specific arguments against the full contract.
+        schema.pop("allOf", None)
+        return schema
+
+    actions = operation_actions(tool, features)
     selector = str(contract.get("selector_field", "action"))
     properties = schema.setdefault("properties", {})
     if tool == "local_ai_coord" and "receipt" in properties:
@@ -1693,7 +1713,6 @@ def operation_tool_input_schema(tool: str, features: Any = None) -> dict[str, An
             )
     selector_schema = properties.setdefault(selector, {"type": "string"})
     selector_schema["enum"] = list(actions)
-    schema["additionalProperties"] = False
 
     conditions: list[dict[str, Any]] = []
     for action in actions:
@@ -1853,6 +1872,17 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
         status_variants = _status_output_variants(action)
         if status_variants:
             schema["anyOf"] = status_variants
+    elif tool == "local_ai_rag" and action == "list":
+        properties.update({
+            "limit": {"type": "integer"}, "offset": {"type": "integer"}, "total": {"type": "integer"},
+            "workspaces": {
+                "type": "array", "items": {"type": "object", "properties": {
+                    "workspace": {"type": "string"}, "root": {"type": "string"},
+                    "chunks": {"type": "integer"}, "files": {"type": "integer"},
+                    "registration_status": {"type": "string", "enum": ["registered", "unregistered", "unknown"]},
+                }},
+            },
+        })
     elif tool == "local_ai_rag" and action == "search":
         properties.update({
             "workspace": {"type": "string"},
@@ -2809,10 +2839,6 @@ def validate_operation_arguments(
                 if (not isinstance(identity, str) or not identity or identity != identity.strip()
                         or "\x00" in identity):
                     return f"{identity_field} must be a non-empty canonical string for scope='{scope}'"
-                if "scope_id" in arguments and arguments["scope_id"] != identity:
-                    return f"scope_id must match {identity_field} for scope='{scope}'"
-            elif "scope_id" in arguments:
-                return f"scope_id is not valid for scope='{scope}'"
         if action == "memory_promote":
             target_scope = arguments.get("target_scope")
             target_id = arguments.get("target_scope_id")

@@ -11,7 +11,7 @@ from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.repo_agent_state import _ensure_projection_schema
-from local_ai_hub.state_lifecycle import ensure_state_version, read_state_version
+from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, ensure_state_version, read_state_version
 from tools.state_migrations import StateMigrationError, run_state_migrations
 
 
@@ -50,9 +50,9 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert result["version"] == 20
+    assert result["version"] == CURRENT_STATE_VERSION
     assert len(result["backups"]) == 1
-    assert read_state_version(state) == 20
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     assert not any((state / name).exists() for name in (
         "leases.sqlite3", "agent_blackboard.sqlite3",
     ))
@@ -125,7 +125,7 @@ def test_update_migration_invalidates_untyped_verification_receipts_and_preserve
 
     result = run_state_migrations(state)
 
-    assert result["version"] == 20
+    assert result["version"] == CURRENT_STATE_VERSION
     assert len(result["backups"]) == 1
     with closing(sqlite3.connect(database)) as con:
         assert con.execute(
@@ -232,7 +232,7 @@ def test_legacy_path_conversion_uses_verified_backup(tmp_path):
         assert con.execute(
             "SELECT payload FROM agent_events WHERE stream_id='history:task-legacy'"
         ).fetchone()
-    assert read_state_version(state) == 20
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     assert not (state / "agent_state.sqlite3").exists()
     assert (state / "archives/agent-state-filename-v1/agent_state.sqlite3").is_file()
     assert (state / "agent_state.sqlite").exists()

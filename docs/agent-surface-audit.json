@@ -130,7 +130,7 @@
     "GET /api/agent-state/blackboard": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
+      "reason": "Reads the authorized checkout's task board and preserves the public task ID in the response.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
@@ -140,7 +140,8 @@
           "success"
         ],
         "response_producers": [
-          "APP.agent_blackboard.get"
+          "APP.agent_blackboard.get",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -252,20 +253,15 @@
     "GET /api/agent-state/memory": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
+      "reason": "Reads one memory scope through the shared Git-authoritative lookup and fixed get/find actions.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
-        "literal_response_fields": [
-          "error",
-          "record",
-          "records",
-          "retryable",
-          "success",
-          "terminal"
+        "literal_response_fields": [],
+        "response_producers": [
+          "handle_agent_state_memory"
         ],
-        "response_producers": [],
         "action_literals": []
       }
     },
@@ -1721,28 +1717,6 @@
       }
     },
     "MCP local_ai_coord.blackboard_get": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Scoped durable task/memory/verification/lease/board/event coordination; these are agent working state and safety controls, not operator profiling.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/operation_contracts.py",
-        "selector": "action",
-        "output_schema_fields": [
-          "cancel_reason",
-          "cancel_requested",
-          "cancelled",
-          "degraded",
-          "error",
-          "evidence_ids",
-          "retryable",
-          "stale",
-          "success",
-          "terminal"
-        ]
-      }
-    },
-    "MCP local_ai_coord.blackboard_list": {
       "decision": "retain",
       "role": "agent",
       "reason": "Scoped durable task/memory/verification/lease/board/event coordination; these are agent working state and safety controls, not operator profiling.",
@@ -3439,7 +3413,7 @@
     "MCP local_ai_rag.list": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Authorized retrieval/index/ingestion of user documents and managed docsets; passages, scores and provenance are task evidence.",
+      "reason": "Pages the authorized RAG workspace inventory and exposes IDs used to select a workspace.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
@@ -3451,10 +3425,19 @@
           "degraded",
           "error",
           "evidence_ids",
+          "limit",
+          "offset",
           "retryable",
           "stale",
           "success",
-          "terminal"
+          "terminal",
+          "total",
+          "workspaces",
+          "workspaces.[].chunks",
+          "workspaces.[].files",
+          "workspaces.[].registration_status",
+          "workspaces.[].root",
+          "workspaces.[].workspace"
         ]
       }
     },

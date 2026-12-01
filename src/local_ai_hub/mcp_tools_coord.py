@@ -134,7 +134,6 @@ def local_ai_coord(
     board_id: str = "",
     section: str = "",
     scope: str = "",
-    scope_id: str = "",
     target_scope: str = "",
     target_scope_id: str | None = None,
     approver: str = "",
@@ -532,33 +531,6 @@ def local_ai_coord(
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/events/delta", {
             "action": "import", "events": events,
         }, timeout=services_module._timeout("quick")), "status")
-    incident_legacy_values: dict[str, dict[str, services_module.Any]] = {
-        "negative_knowledge_preview": {
-            "key": key, "value": value, "query": query, "reason": reason, "status": status,
-            "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
-            "state_revision": state_revision, "limit": limit,
-        },
-        "negative_knowledge_record": {
-            "key": key, "value": value, "query": query, "reason": reason, "status": status,
-            "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
-            "state_revision": state_revision, "limit": limit, "paths": paths,
-        },
-        "negative_knowledge_find": {
-            "key": key, "value": value, "reason": reason, "status": status,
-            "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
-            "record": record, "state_revision": state_revision,
-        },
-        "incident_decision": {
-            "value": value, "query": query, "reason": reason, "status": status,
-            "record_id": record_id, "tool_outcome": tool_outcome, "record": record,
-            "repository_revision": repository_revision, "key": key, "limit": limit,
-        },
-    }
-    if action in incident_legacy_values and any(
-        item is not None and item != "" and item != 0
-        for item in incident_legacy_values[action].values()
-    ):
-        return services_module.contract_error(f"action='{action}' accepts only canonical incident fields", status_code=400)
     sync_only_inputs = {
         name: value for name, value in {
             "sync_action": sync_action,
@@ -571,10 +543,10 @@ def local_ai_coord(
         if sync_error is not None:
             return services_module.contract_error(sync_error, status_code=400)
     board_actions = {
-        "blackboard_update", "blackboard_get", "blackboard_list",
-        "blackboard_merge", "blackboard_delete",
+        "blackboard_update", "blackboard_get", "blackboard_merge", "blackboard_delete",
     }
     pubsub_actions = {"pubsub_publish", "pubsub_poll"}
+    board_arguments: dict[str, services_module.Any] | None = None
     if action in board_actions | pubsub_actions:
         ignored_values = {
             "paths": paths, "lease_id": lease_id, "key": key, "value": value,
@@ -583,7 +555,7 @@ def local_ai_coord(
             "question": question, "answer": answer, "contract": contract,
             "receipt": receipt, "checkpoint": checkpoint, "status": status,
             "reason": reason, "record": record, "record_id": record_id,
-            "criterion": criterion, "scope": scope, "scope_id": scope_id,
+            "criterion": criterion, "scope": scope,
             "target_scope": target_scope, "approver": approver,
             "fingerprint": fingerprint, "tool_outcome": tool_outcome,
             "include_diagnostics": include_diagnostics, "include_stale": include_stale,
@@ -610,8 +582,8 @@ def local_ai_coord(
                 return services_module.contract_error("task_id, board_id, and section must be strings", status_code=400)
             if task_id:
                 canonical_inputs["task_id"] = task_id
-            if action != "blackboard_list":
-                canonical_inputs["board_id"] = board_id or task_id or "default"
+            if board_id:
+                canonical_inputs["board_id"] = board_id
             if action in {"blackboard_update", "blackboard_get", "blackboard_delete"} and section:
                 canonical_inputs["section"] = section
             if action == "blackboard_update":
@@ -626,10 +598,9 @@ def local_ai_coord(
                 return services_module.contract_error("content, author, and expected_version are only valid for action='blackboard_update'", status_code=400)
             if action != "blackboard_merge" and remote_sections is not None:
                 return services_module.contract_error("remote_sections is only valid for action='blackboard_merge'", status_code=400)
-            if action in {"blackboard_list", "blackboard_merge"} and section:
+            if action == "blackboard_merge" and section:
                 return services_module.contract_error(f"section is not valid for action='{action}'", status_code=400)
-            if action == "blackboard_list" and board_id:
-                return services_module.contract_error("board_id is not valid for action='blackboard_list'", status_code=400)
+            board_arguments = canonical_inputs
         else:
             if task_id or board_id or section or content is not None or author != "agent" or remote_sections is not None or expected_version is not None:
                 return services_module.contract_error(f"task and blackboard fields are not valid for action='{action}'", status_code=400)
@@ -652,7 +623,7 @@ def local_ai_coord(
         )
         if validation_error is not None:
             return services_module.contract_error(validation_error, status_code=400)
-    legacy_coord_values: dict[str, dict[str, services_module.Any]] = {
+    unexpected_coord_values: dict[str, dict[str, services_module.Any]] = {
         "ask": {"record_id": record_id, "key": key, "query": query, "value": value, "answer": answer},
         "answer": {"record_id": record_id, "key": key, "query": query, "value": value, "question": question},
         "task_cleanup_worktree": {"key": key},
@@ -705,7 +676,7 @@ def local_ai_coord(
             "key": key, "value": value, "query": query, "reason": reason,
             "status": status, "record_id": record_id, "tool_outcome": tool_outcome,
             "fingerprint": fingerprint, "state_revision": state_revision,
-            "repository_revision": repository_revision,
+            "repository_revision": repository_revision, "paths": paths,
         },
         "negative_knowledge_find": {
             "key": key, "value": value, "reason": reason, "status": status,
@@ -719,9 +690,9 @@ def local_ai_coord(
             "repository_revision": repository_revision, "key": key,
         },
     }
-    if action in legacy_coord_values and any(
+    if action in unexpected_coord_values and any(
         (value != "" if isinstance(value, str) else value != 0 if type(value) is int else value is not None)
-        for value in legacy_coord_values[action].values()
+        for value in unexpected_coord_values[action].values()
     ):
         return services_module.contract_error(f"action='{action}' accepts only canonical fields", status_code=400)
     if action in {"negative_knowledge_preview", "negative_knowledge_record", "incident_decision"} and limit is not None:
@@ -1166,7 +1137,7 @@ def local_ai_coord(
                 supplied["target_scope_id"] = target_scope_id
         for field, field_value in (
             ("task_id", task_id), ("session_id", session_id), ("clone_id", clone_id),
-            ("worktree_id", worktree_id), ("branch", branch), ("scope_id", scope_id),
+            ("worktree_id", worktree_id), ("branch", branch),
         ):
             if field_value:
                 supplied[field] = field_value
@@ -1183,11 +1154,11 @@ def local_ai_coord(
         mem_include_all = True if (action == "memory_find" and not requested_root and not scope) else False
         memory_kwargs = {"action": action, "root": mem_root}
         for field, field_value in (
-            ("scope", scope), ("scope_id", scope_id), ("task_id", task_id),
+            ("scope", scope), ("task_id", task_id),
             ("session_id", session_id), ("clone_id", clone_id),
             ("worktree_id", worktree_id), ("branch", branch),
         ):
-            if field_value and not (action == "memory_record" and field == "scope_id"):
+            if field_value:
                 memory_kwargs[field] = field_value
         if action == "memory_record":
             memory_kwargs.update(key=key, value=value)
@@ -1323,24 +1294,8 @@ def local_ai_coord(
         return services_module._compact(services_module.CLIENT.post("/api/leases/renew", {"owner": owner, "lease_id": lease_id, "ttl_seconds": 900 if ttl_seconds is None else ttl_seconds}))
     if action == "leases":
         return services_module._compact(services_module.CLIENT.get(f"/api/leases?root={services_module.quote(root)}"))
-    if action.startswith("blackboard_"):
-        sub = action[len("blackboard_"):]
-        payload: dict[str, services_module.Any] = {
-            "action": sub,
-            "root": root,
-        }
-        if sub != "list":
-            payload["board_id"] = board_id or task_id or "default"
-        if task_id:
-            payload["task_id"] = task_id
-        if sub in {"update", "get", "delete"}:
-            payload["section"] = (section or "main") if sub == "update" else (section or None)
-        if sub == "update":
-            payload.update(content=content, author=author)
-            if expected_version is not None:
-                payload["expected_version"] = expected_version
-        elif sub == "merge":
-            payload["remote_sections"] = remote_sections
+    if board_arguments is not None:
+        payload = {"action": action.removeprefix("blackboard_"), **board_arguments}
         return services_module._compact(services_module.CLIENT.post(
             "/api/agent-state/blackboard", payload, timeout=services_module._timeout("quick")
         ), "status")

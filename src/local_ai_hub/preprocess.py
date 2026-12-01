@@ -41,9 +41,7 @@ from .project_config import (
 )
 from .sqlite_support import (
     connect_sqlite,  # noqa: F401
-    ensure_incremental_vacuum,
     incremental_vacuum,  # noqa: F401
-    initialize_wal,  # noqa: F401
     is_busy_error,
     retry_busy,  # noqa: F401
     sqlite_batches as sqlite_batches,
@@ -206,12 +204,6 @@ def _ensure_file_refs_revision_tracking(
         END;
         """
     )
-
-
-_DETERMINISTIC_FILE_CARD_MODELS = frozenset({
-    "deterministic", "deterministic-stub", "deterministic-barrel",
-    "deterministic-oversized", "deterministic-unreadable",
-})
 
 
 CARD_SCHEMA = {
@@ -450,10 +442,9 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         from .state_paths import configured_state_dir
 
         self.state_dir = configured_state_dir(config)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / "preprocess.sqlite3"
         self._preprocess_db_preexisting = self.db_path.exists()
-        if not ensure_incremental_vacuum(self.db_path).get("success"):
-            logger.warning("preprocessing database incremental vacuum setup incomplete")
         self._db_lock = threading.RLock()
         self._stop = threading.Event()
         self._cpu_wakeup = threading.Event()
@@ -529,7 +520,6 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._write_actor = PreprocessWriteActor(
             self.db_path, connection_timeout_seconds=self._sqlite_busy_seconds
         )
-        self._write_actor.start()
         self._lookup_cache_lock = threading.Lock()
         self._lookup_cache: dict[str, tuple[float, str, dict[str, Any]]] = {}
         self._lookup_cache_ttl = max(1.0, _safe_float(self.cfg.get("lookup_l1_ttl_seconds"), 30.0))
@@ -561,6 +551,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         except sqlite3.DatabaseError as exc:
             if not is_busy_error(exc):
                 self._recover_db()
+        self._write_actor.start()
         if bool(getattr(self.rag, "index_reset", False)):
             self._invalidate_rag_sync_state()
         self._repair_registry()
@@ -726,7 +717,6 @@ __all__ = [
     'ThreadPoolExecutor',
     'WriteQueueTimeout',
     '_CallablePathPolicy',
-    '_DETERMINISTIC_FILE_CARD_MODELS',
     '_FileCardClaim',
     '_LEXICAL_WRITE_BATCH_SIZE',
     '_MISSING_REF_WRITE_BATCH_SIZE',
@@ -748,11 +738,9 @@ __all__ = [
     'derive_barrel_card_data',
     'derive_preprocess_status',
     'discover_worktree_roots',
-    'ensure_incremental_vacuum',
     'has_canonical_shared_fts',
     'incremental_vacuum',
     'initialize_fts_rows',
-    'initialize_wal',
     'insert_fts_rows',
     'is_busy_error',
     'is_rooted_path',

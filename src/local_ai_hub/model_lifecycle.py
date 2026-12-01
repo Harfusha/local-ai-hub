@@ -53,20 +53,6 @@ def _cuda_guard(operation: str, timeout_seconds: float = 5.0):
                 _METRICS["active_operation"], _METRICS["active_since"] = previous
 
 
-def _safe_timeout(timeout_seconds: Any) -> float:
-    if timeout_seconds is None or isinstance(timeout_seconds, bool):
-        return 0.0
-    try:
-        parsed = float(timeout_seconds)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
-    if math.isnan(parsed) or parsed < 0.0:
-        return 0.0
-    if math.isinf(parsed):
-        return _MAX_LOCK_TIMEOUT_SECONDS
-    return min(parsed, _MAX_LOCK_TIMEOUT_SECONDS)
-
-
 @contextmanager
 def acquire_locks(locks: tuple[Any, ...], timeout_seconds: float):
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, numbers.Real):

@@ -344,23 +344,20 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 def _tail_latency(rows: list[tuple[Any, ...]], key_name: str) -> list[dict[str, Any]]:
-    """Aggregate metadata-only HTTP tail latency without schema changes."""
-    groups: dict[str, list[tuple[float, float, float, int]]] = {}
+    """Aggregate HTTP latencies with explicit per-phase measurement coverage."""
+    groups: dict[str, list[tuple[float, float | None, float | None, int]]] = {}
     for key, duration_ms, queue_wait_ms, service_ms, success in rows:
         group = str(key or "uncategorized")[:160]
         groups.setdefault(group, []).append((
-            float(duration_ms or 0), float(queue_wait_ms or 0),
-            float(service_ms or 0), int(success or 0),
+            float(duration_ms or 0), queue_wait_ms, service_ms, int(success or 0),
         ))
     result: list[dict[str, Any]] = []
     for key, items in groups.items():
         durations = [item[0] for item in items]
-        queue_waits = [item[1] for item in items]
-        services = [item[2] for item in items]
-        # Legacy rows encode both an unmeasured phase and a measured zero as 0.
-        # A percentile across such rows cannot distinguish those two cases.
-        queue_complete = all(value > 0 for value in queue_waits)
-        service_complete = all(value > 0 for value in services)
+        queue_waits = [item[1] for item in items if item[1] is not None]
+        services = [item[2] for item in items if item[2] is not None]
+        queue_complete = len(queue_waits) == len(items)
+        service_complete = len(services) == len(items)
         result.append({
             key_name: key, "events": len(items), "failures": sum(1 for item in items if not item[3]),
             "failure_rate": round(sum(1 for item in items if not item[3]) / len(items), 4) if items else 0.0,
@@ -980,7 +977,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         "net_after_schema_token_delta", "schema_adjusted_overhead",
         "savings_source", "input_savings_source", "output_savings_source", "savings_breakdown_json",
         "preprocessed_hit", "root", "db_wait_ms", "exec_ms", "serialization_ms",
-        "db_wait_measured", "exec_measured", "serialization_measured",
+        "db_wait_measured", "exec_measured", "serialization_measured", "queue_wait_measured", "service_measured",
     )
 
     def __init__(
@@ -1227,6 +1224,8 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     wait_count INTEGER NOT NULL DEFAULT 0,
                     wait_duration_ms REAL NOT NULL DEFAULT 0,
                     service_ms REAL NOT NULL DEFAULT 0,
+                    queue_wait_measured INTEGER NOT NULL DEFAULT 0 CHECK(queue_wait_measured IN (0,1)),
+                    service_measured INTEGER NOT NULL DEFAULT 0 CHECK(service_measured IN (0,1)),
                     status_code INTEGER NOT NULL DEFAULT 0,
                     degraded INTEGER NOT NULL DEFAULT 0,
                     retry_count INTEGER NOT NULL DEFAULT 0,

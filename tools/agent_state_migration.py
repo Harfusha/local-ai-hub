@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .agent_state_inventory import _identity, _sidecars_absent
-from .repo_knowledge import RepoKnowledgeStore, _MAX_TASK_BYTES, _encode, _path_for, validate_knowledge_file
-from .repo_knowledge_batch import preview_knowledge_batch
-from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
-from .project_identity import (
+from local_ai_hub.agent_state_inventory import _identity, _sidecars_absent
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore, _MAX_TASK_BYTES, _encode, _path_for, validate_knowledge_file
+from local_ai_hub.repo_knowledge_batch import preview_knowledge_batch
+from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
+from local_ai_hub.project_identity import (
     persist_git_project_id, project_scope_id, read_git_project_id,
     repository_snapshot_id, worktree_scope_id,
 )
@@ -299,7 +299,7 @@ def preview_legacy_canonical_task_batch(
     after_task_id: str = "", expected_snapshot: str = "", repository_roots: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Prepare reviewed canonical task record batch from clean offline database."""
-    from .repo_project_tasks import build_project_task_record
+    from local_ai_hub.repo_project_tasks import build_project_task_record
 
     if (
         type(limit) is not int or not 1 <= limit <= _MAX_BATCH
@@ -404,7 +404,7 @@ def preview_legacy_memory_batch(
     after_record_id: str = "", expected_snapshot: str = "", repository_roots: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Prepare reviewed memory records batch from clean offline database."""
-    from .repo_project_memory import build_project_memory_record
+    from local_ai_hub.repo_project_memory import build_project_memory_record
 
     if (
         type(limit) is not int or not 1 <= limit <= _MAX_BATCH
@@ -474,7 +474,7 @@ def preview_legacy_memory_batch(
                     states.append(entry)
                     continue
             elif scope == "branch":
-                from .repo_plan.storage import get_git_context
+                from local_ai_hub.repo_plan.storage import get_git_context
 
                 branch, _ = get_git_context(store.root)
                 if not scope_id or branch != scope_id:
@@ -540,8 +540,8 @@ def preview_legacy_incident_batch(
     repository_key_aliases: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Prepare reviewed incident records batch from clean offline database."""
-    from .agent_incidents import _incident_scope_key
-    from .repo_project_incidents import build_project_incident_record
+    from local_ai_hub.agent_incidents import _incident_scope_key
+    from local_ai_hub.repo_project_incidents import build_project_incident_record
 
     if (
         type(limit) is not int or not 1 <= limit <= _MAX_BATCH
@@ -647,7 +647,7 @@ def migrate_project_state_on_update(
     state_dir: Path | str, repo_root: Path | str, *, allow_partial: bool = False,
 ) -> dict[str, Any]:
     """One-time, restartable import of portable records during an explicit Hub update."""
-    from .repo_knowledge_batch import apply_knowledge_batch
+    from local_ai_hub.repo_knowledge_batch import apply_knowledge_batch
 
     state = Path(state_dir).resolve(strict=True)
     root = Path(repo_root).resolve(strict=True)
@@ -655,7 +655,7 @@ def migrate_project_state_on_update(
     manifest_path = root / ".local-ai-hub" / "project.json"
     legacy_repository_keys: tuple[str, ...] = ()
     if not manifest_path.exists():
-        from .agent_incidents import _incident_scope_key
+        from local_ai_hub.agent_incidents import _incident_scope_key
 
         path_identity = "local:" + hashlib.sha256(str(root).casefold().encode("utf-8")).hexdigest()
         legacy_repository_keys = tuple(dict.fromkeys((
@@ -892,8 +892,8 @@ def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dic
     if imported or snapshot_roots:
         if db.is_symlink() or getattr(db, "is_junction", lambda: False)():
             raise RepoPlanValidationError("Projection ownership database cannot be a link")
-        from .agent_events import AgentStateStore
-        from .agent_tasks import TaskStore
+        from local_ai_hub.agent_events import AgentStateStore
+        from local_ai_hub.agent_tasks import TaskStore
 
         state_store = AgentStateStore(db)
         state_store._ensure_schema()

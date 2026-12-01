@@ -1457,12 +1457,6 @@ class MemoryStore:
         )
         return os.path.normcase(os.path.relpath(path_abs, root_abs)).replace("\\", "/")
 
-    @classmethod
-    def _paths_overlap(cls, left: str, right: str, *, root: str = "") -> bool:
-        if root:
-            return cls._canonical_repo_path(root, left) == cls._canonical_repo_path(root, right)
-        return cls._normalise_path(left).strip("/") == cls._normalise_path(right).strip("/")
-
     def mark_stale_for_revision(self, root: str, revision: str, changed_paths: Collection[str] | None) -> int:
         """Atomically stale matching memories; transition or event errors roll back the batch."""
         if not self.state_store.enabled or not self.state_store.db_path.exists():

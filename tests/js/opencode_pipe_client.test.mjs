@@ -43,7 +43,7 @@ test("bridge preserves HTTP responses after a client half-closes its request", a
   try {
     const response = await new Promise((resolve, reject) => {
       const request = http.request({
-        host: "127.0.0.1", port: bridge.address().port, method: "POST", path: "/api/opencode/mcp",
+        host: "127.0.0.1", port: bridge.address().port, method: "POST", path: "/mcp",
         headers: { "Content-Type": "application/json", "Content-Length": 2, Connection: "close" },
       })
       request.on("response", incoming => {

@@ -4,7 +4,6 @@ import ast
 from collections import Counter
 from contextlib import closing
 import json
-import logging
 from pathlib import Path
 import re
 import sqlite3
@@ -46,8 +45,7 @@ from .repo_tools import FileTooLargeError, is_root_archive_path
 from .sqlite_counts import initialize_row_counts
 from .sqlite_support import (
     connect_sqlite,
-    ensure_incremental_vacuum,
-    initialize_wal,
+    initialize_index_database,
     is_busy_error,
     quick_sanity_check,
     sqlite_batches,
@@ -271,7 +269,7 @@ class CodeIndexFileMixin:
         # The registry is shared by CodeIndex instances that use this database.
         _advance_query_cache_generation(self._query_cache_generation_key)
 
-    def _connect(self, *, register_archive_function: bool = True) -> sqlite3.Connection:
+    def _connect(self, *, register_archive_function: bool = True, wal: bool = True) -> sqlite3.Connection:
         if self._read_only:
             uri = self.db_path.resolve(strict=True).as_uri() + "?mode=ro"
             con = connect_sqlite(uri, uri=True, timeout_seconds=5.0, row_factory=sqlite3.Row, read_only=True)
@@ -279,7 +277,7 @@ class CodeIndexFileMixin:
             con.execute("PRAGMA busy_timeout=5000")
             con.execute("PRAGMA query_only=ON")
         else:
-            con = connect_sqlite(self.db_path, timeout_seconds=5.0, row_factory=sqlite3.Row)
+            con = connect_sqlite(self.db_path, timeout_seconds=5.0, row_factory=sqlite3.Row, wal=wal)
         try:
             con.execute("PRAGMA recursive_triggers=ON")
             if register_archive_function:
@@ -447,39 +445,11 @@ class CodeIndexFileMixin:
     def _init_db(self) -> None:
         with _code_index_initialization_lock(self.db_path):
             self._initialize_db()
-            # Converting a legacy database to INCREMENTAL auto-vacuum requires a
-            # full VACUUM. Do not make Hub startup attempt that conversion on an
-            # already oversized index: the bounded conversion can still hold a
-            # large database lock for seconds on every restart. Large legacy DBs
-            # remain usable; eviction reports that physical compaction needs a
-            # separately scheduled maintenance window.
-            try:
-                physical_bytes = sum(
-                    candidate.stat().st_size
-                    for candidate in (
-                        self.db_path,
-                        Path(str(self.db_path) + "-wal"),
-                        Path(str(self.db_path) + "-shm"),
-                    )
-                    if candidate.exists()
-                )
-                if physical_bytes > self.max_index_bytes:
-                    logging.getLogger(__name__).warning(
-                        "Skipping code-index auto-vacuum setup for oversized database (%s bytes)",
-                        physical_bytes,
-                    )
-                    return
-            except (OSError, sqlite3.Error, TypeError, ValueError):
-                # Keep the index available; normal database health checks report
-                # corruption separately and the bounded eviction path can retry.
-                return
-            if not ensure_incremental_vacuum(self.db_path).get("success"):
-                logging.getLogger(__name__).warning("code-index database incremental vacuum setup incomplete")
 
     def _initialize_db(self) -> None:
         try:
-            with self._lock, closing(self._connect()) as con:
-                initialize_wal(con)
+            with self._lock, closing(self._connect(wal=False)) as con:
+                initialize_index_database(con)
                 if not quick_sanity_check(con):
                     raise sqlite3.DatabaseError("code-index sanity check failed")
                 self._schema(con)
@@ -504,8 +474,8 @@ class CodeIndexFileMixin:
                 raise sqlite3.DatabaseError(
                     f"{reason}: unable to archive cache ({type(archive_error).__name__})"
                 ) from exc
-            with self._lock, closing(self._connect()) as con:
-                initialize_wal(con)
+            with self._lock, closing(self._connect(wal=False)) as con:
+                initialize_index_database(con)
                 self._schema(con)
                 con.commit()
 

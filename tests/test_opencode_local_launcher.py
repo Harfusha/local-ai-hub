@@ -248,6 +248,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
 ):
     launcher = _load_launcher_module()
     _isolate_windows_launcher(launcher, monkeypatch, tmp_path)
+    monkeypatch.setitem(launcher.os.environ, "LOCAL_AI_HUB_API_TOKEN", "host-only-test-token")
     expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
     stage.mkdir()
@@ -261,7 +262,6 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     class Session:
         def __init__(self):
             self.stage = stage
-            self.workspace_snapshot = SimpleNamespace(staging_root=workspace)
             self.profile = SimpleNamespace(name="test-profile")
             self.secret = bytes(range(32))
             self.pipe_listener = SimpleNamespace(
@@ -277,6 +277,11 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
             self.closed = False
             self.job_handle = 1
             self.stage_handle = object()
+            self.exported = False
+
+        def prepare_workspace(self, project):
+            assert project == tmp_path.resolve()
+            return workspace
 
         def start_pipe_listener(self, **kwargs):
             self.listener_args = kwargs
@@ -304,6 +309,10 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
                 self.pipe_listener.mcp_status_handler({"detail": "brief"})
             return 0
 
+        def export_workspace_patch(self, _save):
+            self.exported = True
+            return b""
+
         def close(self):
             self.secret = b""
             self.pipe_listener = None
@@ -328,27 +337,32 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
         acceptance_smoke=acceptance_smoke,
     )
 
-    result = launcher._run_managed_after_acceptance(args, session_factory=lambda _project: session,
+    result = launcher._run_managed_after_acceptance(args, session_factory=lambda: session,
                                                     opencode_args=opencode_args)
 
     assert result == expected_result
+    assert session.exported is (expected_result == 0)
     assert session.closed is True
     assert session.state == "closed"
     assert session.secret == b""
     assert session.processes == []
     assert not stage.exists()
     assert session.listener_args["hub_port"] == 11435
+    assert session.listener_args["hub_api_token"] == "host-only-test-token"
     assert session.listener_args["repository_root"] == str(tmp_path.resolve())
     bridge_application, bridge_arguments, bridge_environment = session.bridge
     assert bridge_application == str(node)
     assert "LOCAL_AI_PIPE_SECRET" not in bridge_environment
+    assert "LOCAL_AI_HUB_API_TOKEN" not in bridge_environment
     assert bridge_arguments[-1] == str(stage / "opencode_pipe_client.cjs")
     application, command, environment = session.child
     assert application == str(stage / "opencode.exe")
     assert command == expected_command
     assert environment["OPENCODE_CONFIG"] == str(stage / "opencode.json")
     assert "LOCAL_AI_PIPE_SECRET" not in environment
+    assert "LOCAL_AI_HUB_API_TOKEN" not in environment
     config = session.config_at_launch
+    assert "host-only-test-token" not in json.dumps(config)
     assert config["model"] == "local-ai-hub/managed"
     provider = config["providers"]["local-ai-hub"]
     assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
@@ -379,7 +393,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     ]
 
 
-def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monkeypatch, capsys):
+def test_managed_launcher_reports_and_retains_failed_patch_export(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
     _isolate_windows_launcher(launcher, monkeypatch, tmp_path)
     stage = tmp_path / "session-stage"
@@ -395,17 +409,18 @@ def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monk
         def __init__(self):
             self.stage = stage
             self.profile = SimpleNamespace(name="test-profile")
-            self.workspace_snapshot = SimpleNamespace(staging_root=workspace)
-            self.workspace_transfer_result = SimpleNamespace(conflicts=("src/main.py",))
             self.secret = bytes(range(32))
             self.pipe_listener = SimpleNamespace(
                 pipe_name=r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
             )
             self.pipe_thread = object()
             self.processes = [object()]
-            self.state = "workspace_conflict"
+            self.state = "running"
             self.job_handle = 1
             self.stage_handle = object()
+
+        def prepare_workspace(self, _project):
+            return workspace
 
         def start_pipe_listener(self, **_kwargs):
             pass
@@ -421,6 +436,9 @@ def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monk
 
         def wait_child(self, *_args):
             return 0
+
+        def export_workspace_patch(self, _save):
+            raise RuntimeError("source project changed since the managed workspace was created")
 
         def close(self):
             (stage / "opencode.json").unlink(missing_ok=True)
@@ -440,7 +458,7 @@ def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monk
             model="gemma4:12b-128k", context_tokens=8192, project=tmp_path,
             executable=executable, timeout_seconds=30, hub_port=11435, config=None,
         ),
-        session_factory=lambda _project: session,
+        session_factory=lambda: session,
         opencode_args=["run", "edit a file"],
     )
 
@@ -448,6 +466,5 @@ def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monk
     assert session.state == "recovery_required"
     assert stage.is_dir()
     error = capsys.readouterr().err
-    assert "src/main.py" in error
+    assert "source project changed" in error
     assert str(workspace) in error
-    assert "pipe secret" in error.lower()

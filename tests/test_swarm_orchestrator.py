@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pytest
 
-from local_ai_hub.agent_blackboard import BlackboardStore
+from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.leases import ScopeLeaseStore
@@ -48,7 +48,7 @@ def test_swarm_lifecycle_success(tmp_path: Path) -> None:
     assert step1["state"] == SwarmState.TESTING.value
 
     # Check blackboard updated
-    sec_res = blackboard.get(f"swarm:{swarm_id}", "code")
+    sec_res = blackboard.get(scoped_board_id("swarm", tmp_path, swarm_id), "code")
     assert sec_res["success"] is True
     assert "patch" in sec_res["section"]["content"]
 
@@ -220,9 +220,10 @@ def test_swarm_step_uses_blackboard_cas_with_one_concurrent_winner(
     assert sum(result["success"] is True for result in results) == 1
     assert sum(result.get("version_conflict") is True for result in results) == 1
     assert board_versions == [0]
-    section = blackboard.get(f"swarm:{swarm_id}", board_section)["section"]
+    board_id = scoped_board_id("swarm", tmp_path, swarm_id)
+    section = blackboard.get(board_id, board_section)["section"]
     assert section["version"] == 1
-    board_events = agent_state.events(f"blackboard:swarm:{swarm_id}:{board_section}")
+    board_events = agent_state.events(f"blackboard:{board_id}:{board_section}")
     assert sum(event.kind == "blackboard.updated" for event in board_events) == 1
 
 

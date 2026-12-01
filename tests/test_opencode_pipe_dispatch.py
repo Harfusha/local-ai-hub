@@ -148,6 +148,7 @@ def test_managed_mcp_dispatch_binds_goal_task_call_to_host_session_and_fixed_roo
     ("complete", GOAL_METADATA, {**GOAL_BINDING, "attempt_fence": {**GOAL_FENCE, "owner_id": f"opencode-local:{'b' * 32}"}}),
     ("complete", GOAL_METADATA, {**GOAL_BINDING, "attempt_fence": {**GOAL_FENCE, "work_id": "another-task"}}),
     ("checkpoint", GOAL_METADATA, {**GOAL_BINDING, "checkpoint": {}, "expected_revision": False}),
+    ("checkpoint", GOAL_METADATA, {**GOAL_BINDING, "checkpoint": {}, "expected_revision": 23.5}),
     ("project_command", GOAL_METADATA, {"alias": "pytest; command", "request_id": "d" * 32, "attempt_fence": GOAL_FENCE}),
     ("project_command", GOAL_METADATA, {"alias": "pytest-critical", "attempt_fence": GOAL_FENCE}),
 ])
@@ -300,6 +301,11 @@ def test_managed_listener_forwards_fixed_goal_routes_and_preserves_http_failures
                 result["task"]["status"] = "completed" if action == "complete" else "cancelled"
             elif action == "checkpoint":
                 status, result = 409, {"success": False, "mutation_applied": False, "attempt_fence": GOAL_FENCE}
+            elif action == "resume" and payload["reason"] == "reconcile":
+                status, result = 500, {
+                    "success": False, "mutation_applied": True, "terminal": True,
+                    "retryable": False, "reconciliation_required": True,
+                }
             elif action in {"completion", "project_command"}:
                 result = {"success": True}
             data = json.dumps(result).encode()
@@ -330,13 +336,19 @@ def test_managed_listener_forwards_fixed_goal_routes_and_preserves_http_failures
 
             assert call("get", {"task_id": "missing"})["status_code"] == 404
             assert call("claim")["attempt_fence"] == GOAL_FENCE
-            conflict = call("checkpoint", {**GOAL_BINDING, "checkpoint": {}, "expected_revision": 23.5})
+            conflict = call("checkpoint", {**GOAL_BINDING, "checkpoint": {}, "expected_revision": "c" * 64})
             assert conflict == {"success": False, "mutation_applied": False, "status_code": 409, "attempt_fence": GOAL_FENCE}
             assert call("completion")["success"] is True
             assert call("project_command", {
                 "alias": "pytest-critical", "request_id": "d" * 32, "attempt_fence": GOAL_FENCE,
             })["success"] is True
             assert call("resume", {**GOAL_BINDING, "reason": "resume"})["success"] is True
+            applied = call("resume", {**GOAL_BINDING, "reason": "reconcile"})
+            assert applied == {
+                "success": False, "status_code": 500, "mutation_applied": True,
+                "outcome_unknown": False, "terminal": True, "retryable": False,
+                "reconciliation_required": True,
+            }
             assert call("complete", GOAL_BINDING)["success"] is True
             assert call("transition", {**GOAL_BINDING, "status": "cancelled", "reason": "stop"})["success"] is True
         finally:
@@ -344,7 +356,8 @@ def test_managed_listener_forwards_fixed_goal_routes_and_preserves_http_failures
             worker.join(timeout=3)
 
     assert [payload["action"] for _, _, payload in requests] == [
-        "get", "claim", "checkpoint", "get", "completion", "project_command", "resume", "complete", "transition",
+        "get", "claim", "checkpoint", "get", "completion", "project_command", "resume", "resume", "complete",
+        "transition",
     ]
     for route, headers, payload in requests:
         action = payload["action"]

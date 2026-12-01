@@ -7,6 +7,15 @@ if TYPE_CHECKING:
     from .preprocess import _FileCardClaim  # noqa: F401
 
 
+ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")
+ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_MODELS)
+DETERMINISTIC_FILE_CARD_MODELS = frozenset({
+    *ENRICHABLE_DETERMINISTIC_MODELS,
+    "deterministic-oversized",
+    "deterministic-unreadable",
+})
+
+
 class PreprocessCardStoreMixin:
     def candidate_paths(
         self, root: str, query: str, limit: int = 32, *, include_semantic: bool = True,
@@ -125,7 +134,7 @@ class PreprocessCardStoreMixin:
 
     def _reusable_file_card(self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False) -> bool:
         from . import preprocess as services_module
-        deterministic = allow_deterministic and row["model"] in services_module._DETERMINISTIC_FILE_CARD_MODELS
+        deterministic = allow_deterministic and row["model"] in DETERMINISTIC_FILE_CARD_MODELS
         if not deterministic and (
             row["model"] not in models or row["card_key"] != self._content_card_key(row["content_hash"])
         ):
@@ -277,9 +286,9 @@ class PreprocessCardStoreMixin:
         now = services_module.time.time()
         with self._db_lock, services_module.closing(self._connect()) as con:
             if enrich_cards:
-                card_filter = """(card_key IS NULL OR card_key IN (
+                card_filter = f"""(card_key IS NULL OR card_key IN (
                     SELECT card_key FROM content_cards
-                    WHERE model IN ('deterministic','deterministic-stub','deterministic-barrel')
+                    WHERE model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                 )) AND NOT EXISTS (
                     SELECT 1 FROM file_card_enrichment e
                     WHERE e.content_hash=file_refs.content_hash AND e.model=? AND e.pipeline_version=?
@@ -288,7 +297,8 @@ class PreprocessCardStoreMixin:
                            OR (e.status='running' AND e.lease_until>?))
                 )"""
                 selection_params: tuple[Any, ...] = (
-                    root, background_model, self._file_card_pipeline_version(), now, now, max_bytes,
+                    root, *ENRICHABLE_DETERMINISTIC_MODELS, background_model,
+                    self._file_card_pipeline_version(), now, now, max_bytes,
                 )
             else:
                 card_filter = "card_key IS NULL"
@@ -669,7 +679,7 @@ class PreprocessCardStoreMixin:
             except (TypeError, ValueError, RecursionError):
                 data = None
             valid = row["cached_hash"] == row["content_hash"] and isinstance(data, dict)
-            if (valid and model and row["model"] not in services_module._DETERMINISTIC_FILE_CARD_MODELS
+            if (valid and model and row["model"] not in DETERMINISTIC_FILE_CARD_MODELS
                     and row["card_key"] == self._content_card_key(row["content_hash"])):
                 valid = row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION and self._valid_enriched_file_card(data)
             if not valid:

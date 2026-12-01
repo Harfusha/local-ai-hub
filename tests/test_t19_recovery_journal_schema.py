@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -102,3 +103,24 @@ def test_wal_tenant_schema_is_rejected_without_changing_sidecars(
         assert not list(tmp_path.glob(".recovery-schema-*"))
     finally:
         connection.close()
+
+
+def test_startup_keeps_interrupted_rows_unknown_even_if_response_bytes_exist(tmp_path: Path) -> None:
+    journal = RecoveryJournal(tmp_path)
+    fingerprint = journal.fingerprint_payload({"root": "repo"})
+    with closing(sqlite3.connect(journal.path)) as con:
+        con.execute(
+            "INSERT INTO requests VALUES(?, ?, ?, 'running', 1.0, 2.0, '', 200, ?)",
+            ("interrupted", "/api/tasks", fingerprint, '{"success":true}'),
+        )
+        con.commit()
+
+    restarted = RecoveryJournal(tmp_path)
+    outcome = restarted.lookup(
+        "interrupted", action="/api/tasks", payload_fingerprint=fingerprint,
+    )
+
+    assert outcome["state"] == "abandoned"
+    assert outcome["outcome_unknown"] is True
+    with closing(sqlite3.connect(journal.path)) as con:
+        assert con.execute("SELECT response_json FROM requests").fetchone() == ('{"success":true}',)

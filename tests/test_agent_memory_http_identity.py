@@ -6,6 +6,7 @@ import sys
 import threading
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import closing
 from pathlib import Path
@@ -14,7 +15,8 @@ import pytest
 
 from local_ai_hub import http_server
 from local_ai_hub.agent_identity import AgentScope
-from local_ai_hub.agent_memory import MemoryKind, MemoryRecord
+from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStore
 from local_ai_hub.app import LocalAIApp
 
 
@@ -52,6 +54,58 @@ def test_repository_memory_listing_maps_invalid_canonical_inventory_to_client_er
     assert status == 400
     assert payload["error"] == "incomplete canonical inventory"
     assert payload["terminal"] is True and payload["retryable"] is False
+
+
+def test_http_memory_get_uses_scoped_git_authority(monkeypatch, tmp_path):
+    root = str(tmp_path.resolve())
+    store = MemoryStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
+    provenance = {"root": root, "repository_id": "repo-test"}
+    unpublished_fact = MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="task-one",
+        key="shared", value="unpublished", provenance=provenance,
+    )
+    store._save_record(unpublished_fact)
+    finding = store.record(MemoryRecord.create(
+        kind=MemoryKind.FINDING, scope=AgentScope.TASK, scope_id="task-one",
+        key="shared", value="current finding", provenance=provenance,
+    ), actor="user")
+    store.record(MemoryRecord.create(
+        kind=MemoryKind.FINDING, scope=AgentScope.SESSION, scope_id="session-one",
+        key="shared", value="session finding",
+    ), actor="user")
+    canonical = {"record_id": "mem-task-policy", "value": "published"}
+
+    def canonical_memory(_root, *, scope, record_id="", **_filters):
+        if scope == "repository":
+            return [{"record_id": "mem-repo-policy", "value": "project defaults"}]
+        assert scope == "task"
+        return [canonical] if not record_id or record_id == canonical["record_id"] else []
+
+    monkeypatch.setattr("local_ai_hub.http_post_memory._canonical_project_memory", canonical_memory)
+    monkeypatch.setattr(store, "_canonical_project_memory", lambda **_filters: [])
+    monkeypatch.setattr(http_server, "APP", types.SimpleNamespace(agent_memory=store, config={}))
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args: None)
+    handler = object.__new__(http_server.Handler)
+    handler.headers = {}
+    handler._require_authorized = lambda: True
+    handler._begin_trace = lambda *_args: None
+    handler._memory_project_identity = lambda requested: (root, "repo-test") if requested else ("", "")
+    handler._bind_memory_query = lambda _query: True
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    def get(**filters):
+        handler.path = "/api/agent-state/memory?" + urllib.parse.urlencode(filters)
+        handler.do_GET()
+        return responses.pop()
+
+    identity = {"root": root, "scope": "task", "task_id": "task-one"}
+    status, payload = get(**identity, key="shared")
+    assert status == 200
+    assert [row["record_id"] for row in payload["records"]] == [canonical["record_id"], finding.record_id]
+    assert get(**identity, record_id=canonical["record_id"]) == (200, {"success": True, "record": canonical})
+    assert get(**identity, record_id=unpublished_fact.record_id)[0] == 404
+    assert get(key="shared") == (200, {"success": True, "records": []})
 
 
 def test_http_repository_memory_is_git_owned_and_global_identity_stays_scoped(tmp_path, monkeypatch):

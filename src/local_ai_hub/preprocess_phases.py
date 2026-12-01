@@ -371,24 +371,19 @@ class PreprocessPhaseMixin:
             prior_error = str(state[2] or "")
             retry_count = max(0, int(state[3] or 0))
             permanent_error = self._external_error_is_revision_scoped(prior_error)
-            if prior_status in {"ready", "skipped"} or permanent_error:
-                if prior_status != "ready" and retry_count < 1 and self._external_backend_available(backend):
-                    # A previous process may have timed out before the optional
-                    # backend was installed/discovered. Retry it now instead of
-                    # treating the old derived state as a permanent skip. Once
-                    # that recovery attempt has failed, do not loop forever on
-                    # the same unchanged revision.
-                    pass
-                else:
-                    if prior_status not in {"unavailable"}:
-                        with self._db_lock, services_module.closing(self._connect()) as con:
-                            con.execute(
-                                "UPDATE external_index_state SET status='unavailable' WHERE root=? AND backend=? AND revision_hash=?",
-                                (root, backend, revision),
-                            )
-                            con.commit()
-                    self._set_project(root, phase=next_phase)
-                    return True
+            if prior_status == "ready":
+                self._set_project(root, phase=next_phase)
+                return True
+            if permanent_error and (retry_count >= 1 or not self._external_backend_available(backend)):
+                if prior_status != "unavailable":
+                    with self._db_lock, services_module.closing(self._connect()) as con:
+                        con.execute(
+                            "UPDATE external_index_state SET status='unavailable' WHERE root=? AND backend=? AND revision_hash=?",
+                            (root, backend, revision),
+                        )
+                        con.commit()
+                self._set_project(root, phase=next_phase)
+                return True
             if prior_status in {"degraded", "unavailable"} and retry_count > 0:
                 elapsed = max(0.0, services_module.time.time() - float(state[4] or 0.0))
                 if elapsed < self._external_retry_delay(retry_count):

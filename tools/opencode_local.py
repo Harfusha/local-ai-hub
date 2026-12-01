@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 _DEFAULT_EXECUTABLE = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "OpenCode-LocalAIHub" / "2.2.5" / "opencode.exe"
@@ -120,12 +121,25 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
     session = None
     result = 2
     cleanup_error = None
-    workspace_conflicts = ()
-    recovery_root = None
+    workspace_root = None
+
+    def save_patch(patch: bytes) -> None:
+        with tempfile.NamedTemporaryFile(prefix="lah-opencode-", suffix=".patch", delete=False) as handle:
+            path = Path(handle.name)
+            try:
+                handle.write(patch)
+                handle.flush()
+                os.fsync(handle.fileno())
+            except OSError:
+                handle.close()
+                path.unlink(missing_ok=True)
+                raise
+        print(f"Managed OpenCode workspace patch saved to {path}")
+
     try:
-        session = session_factory(project)
+        session = session_factory()
         stage = session.stage
-        workspace = session.workspace_snapshot.staging_root
+        workspace_root = session.prepare_workspace(project)
         session.start_pipe_listener(
             hub_port=hub_port,
             hub_api_token=os.environ.get("LOCAL_AI_HUB_API_TOKEN"),
@@ -213,7 +227,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 {"package": str(staged_plugin), "options": {"server": pipe_server}},
                 {"package": str(staged_goal), "options": {
                     "server": pipe_server,
-                    "workspaceRoot": str(workspace),
+                    "workspaceRoot": str(workspace_root),
                     "repositoryRoot": str(project),
                 }},
             ],
@@ -250,11 +264,6 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             command.insert(0, "--standalone")
         child_pid = session.launch(str(staged_executable), command, opencode_environment)
         result = session.wait_child(child_pid, int(float(args.timeout_seconds) * 1000))
-        transfer = getattr(session, "workspace_transfer_result", None)
-        workspace_conflicts = tuple(getattr(transfer, "conflicts", ()))
-        if workspace_conflicts:
-            recovery_root = session.workspace_snapshot.staging_root
-            result = 2
         if getattr(args, "acceptance_smoke", False):
             if (len(status_results) != 1 or not isinstance(status_results[0], dict)
                     or status_results[0].get("success") is not True
@@ -264,6 +273,8 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 result = 2
             elif result == 0:
                 print(f"Acceptance smoke verified Hub status request {status_results[0]['request_id']}.")
+        if result == 0:
+            session.export_workspace_patch(save_patch)
     except TimeoutError:
         print("Managed OpenCode reached its timeout and the owned Job was cancelled.", file=sys.stderr)
         result = 124
@@ -285,13 +296,13 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                     and not descriptors_live
                 )
                 if session.state == "recovery_required":
-                    if (not workspace_conflicts or not session_released or not session.stage.exists()
+                    if (workspace_root is None or not session_released or not workspace_root.is_dir()
                             or not getattr(session, "stage_cleanup_confirmed", False)):
                         raise RuntimeError("workspace recovery state was not safely retained")
+                    if result == 0:
+                        result = 2
                     print(
-                        "Managed OpenCode workspace conflict; generated config and pipe secret removed. "
-                        f"Changes retained at {recovery_root}; conflicts="
-                        f"{json.dumps(workspace_conflicts, ensure_ascii=True)}",
+                        f"Managed OpenCode workspace retained for recovery at {workspace_root}.",
                         file=sys.stderr,
                     )
                 elif (session.state != "closed" or not session_released

@@ -288,16 +288,14 @@ def test_task_store_lock_and_retry(tmp_path: Path):
 
 
 def test_blackboard_store_retry(tmp_path: Path):
-    """Verify BlackboardStore get and list_boards work cleanly with retry_busy."""
+    """Verify BlackboardStore reads are scoped by board and section."""
     bb_path = tmp_path / "blackboard.sqlite3"
     bstore = BlackboardStore(bb_path)
 
     bstore.update("board_1", "plan", {"step": 1}, author="agent")
     bstore.update("board_2", "results", {"status": "ok"}, author="agent")
 
-    boards = bstore.list_boards()
-    assert "board_1" in boards
-    assert "board_2" in boards
+    assert bstore.get("board_2", "results")["section"]["content"] == {"status": "ok"}
 
     res = bstore.get("board_1", "plan")
     assert res["success"] is True

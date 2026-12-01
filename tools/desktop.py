@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from local_ai_hub.client import HubClient
 from local_ai_hub.process_utils import hidden_run_kwargs
+from local_ai_hub.rag_constants import RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 
 LIFECYCLE = frozenset({"start", "stop", "restart"})
 MODES = ("active", "gaming", "maintenance", "preprocessing")
@@ -71,8 +72,6 @@ VIEWS = {
     "Audit": "/api/audit/tail",
 }
 
-_RAG_WORKSPACE_PAGE_MAX_LIMIT = 100
-_RAG_WORKSPACE_PAGE_MAX_OFFSET = 2_147_483_647
 SCOPED = frozenset({"Tasks", "Memory", "Incidents", "File leases"})
 MAINTENANCE = {
     "Optimize databases": ("/api/maintenance/optimize_db", {}),
@@ -171,9 +170,9 @@ class HubControl:
             elif view == "Search workspaces":
                 if (
                     type(limit) is not int
-                    or not 1 <= limit <= _RAG_WORKSPACE_PAGE_MAX_LIMIT
+                    or not 1 <= limit <= RAG_WORKSPACE_MAX_LIMIT
                     or type(offset) is not int
-                    or not 0 <= offset <= _RAG_WORKSPACE_PAGE_MAX_OFFSET
+                    or not 0 <= offset <= RAG_WORKSPACE_MAX_OFFSET
                 ):
                     raise ValueError("Invalid Search workspaces page")
                 path += "?" + urlencode({"limit": limit, "offset": offset})
@@ -218,6 +217,11 @@ class HubControl:
             )
             if (data.get("success") is False and not degraded_health) or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
+            if view == "Search workspaces" and isinstance(data.get("workspaces"), list):
+                data["workspaces"] = [
+                    {key: value for key, value in item.items() if key != "workspace"}
+                    for item in data["workspaces"] if isinstance(item, dict)
+                ]
             if view == "Activity":
                 status_path = "/api/live/status?" + urlencode({"light": 1, "scope": period})
                 try:

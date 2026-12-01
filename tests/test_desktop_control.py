@@ -1398,15 +1398,19 @@ def test_search_workspace_read_forwards_a_bounded_page_to_http():
     with patch.object(desktop, "HubClient") as factory:
         client = factory.return_value
         client._online.return_value = True
-        client.get.return_value = {"success": True, "workspaces": [], "total": 0}
+        client.get.return_value = {
+            "success": True, "total": 201,
+            "workspaces": [{"workspace": "private-id", "root": "/repo", "registration_status": "registered"}],
+        }
 
-        desktop.HubControl().read("Search workspaces", limit=100, offset=200)
+        page = desktop.HubControl().read("Search workspaces", limit=100, offset=200)
 
         client.get.assert_called_once_with(
             "/api/rag/workspaces?limit=100&offset=200",
             timeout=15.0,
             requires_heavy_work=False,
         )
+        assert page["workspaces"] == [{"root": "/repo", "registration_status": "registered"}]
         client.close.assert_called_once()
 
 

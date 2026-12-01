@@ -668,18 +668,6 @@ class AppBundleMixin:
             value = tables.get(name, [])
             return value if isinstance(value, list) else []
 
-        def _str(d: dict[str, Any], key: str, default: str = "") -> str:
-            """Type-safe string extraction — prevents empty-path bugs from malformed bundles."""
-            v = d.get(key, default)
-            return str(v) if v is not None else default
-
-        def _int(d: dict[str, Any], key: str, default: int = 0) -> int:
-            """Type-safe int extraction with graceful fallback."""
-            try:
-                return int(d.get(key) or default)
-            except (TypeError, ValueError):
-                return default
-
         try:
             manifest = create_import_intent(root_path)
         except Exception as exc:

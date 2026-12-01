@@ -64,7 +64,6 @@ from .scheduler import QueueFullError
 from .search_modes import search_execution_stopped
 from .sqlite_support import (
     connect_sqlite,
-    ensure_incremental_vacuum,
     initialize_wal,
     is_busy_error,
     retry_busy,
@@ -207,7 +206,6 @@ __all__ = [
     'canonical_root',
     'canonical_workspace_id',
     'connect_sqlite',
-    'ensure_incremental_vacuum',
     'importlib',
     'initialize_wal',
     'is_busy_error',

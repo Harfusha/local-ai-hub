@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS
+
 
 def _is_safe_vram_budget_admission_rejection(result: dict[str, Any]) -> bool:
     """Permit bounded fallback only when the scheduler rejected before dispatch."""
@@ -349,9 +351,7 @@ class PreprocessCardsMixin:
                         "SELECT model,card_json FROM content_cards WHERE card_key=?",
                         (str(item["card_key"]),),
                     ).fetchone()
-                if prior and str(prior["model"]) in {
-                    "deterministic", "deterministic-stub", "deterministic-barrel",
-                }:
+                if prior and prior["model"] in ENRICHABLE_DETERMINISTIC_MODELS:
                     try:
                         parsed_prior = services_module.json.loads(str(prior["card_json"]))
                         provisional_data = parsed_prior if isinstance(parsed_prior, dict) else None

@@ -1,9 +1,21 @@
-# Local AI Hub canonical cleanup: initial inventory
+# Local AI Hub canonical cleanup audit
 
-**Status:** Partial inventory; board retirement and several contract migrations are implemented in the current dirty worktree. Broad runtime, generator, package, dependency, and documentation audit remains open.
-**Root:** `~/.local-ai-hub`
-**Branch / base:** `master` / `1b3b8819d6a36a3e938c642f8b27f4f9fe6ddf7b` (revision returned by active plan service).
-**Plan:** `plan_e2840d6c5f47`, task `task_canonical_cleanup` (authoritative master plan).
+## Integrated scope
+
+The candidate lives on `codex/hub-canonical-cleanup`. It consolidates the
+runtime configuration, stored state, HTTP and MCP contracts, generated
+provider surfaces, and desktop data contracts. The dated entries below
+preserve the evidence for each change and its tested revision.
+
+Old stored formats are handled by versioned update migrations. The separate
+single-owner converter remains documented for one-time offline recovery of
+explicitly supported tenant stores. Unknown persisted layouts still fail
+closed. The remaining POST dispatch branches implement active API operations.
+
+The initial inventory used `~/.local-ai-hub` on `master` at
+`1b3b8819d6a36a3e938c642f8b27f4f9fe6ddf7b`. The original overlap and plan
+snapshot below refer to that checkout. The authoritative plan is
+`plan_e2840d6c5f47`, task `task_canonical_cleanup`.
 
 ## Existing work and overlap
 
@@ -103,7 +115,7 @@ Dynamic MCP action/schema generation already uses the canonical operation model.
 - Artifact slice checks: `python tools/surface_inventory.py --check`, `python -m compileall -q src tools tests`, and `python tools/release_check.py --allow-installed` pass. The artifact-focused pytest selection passes 57 tests with 2 symlink skips.
 - Integrated local checks: `python tools/release_check.py --allow-installed` passed; `python -m compileall -q src tools tests` passed; `git diff --check` passes (Git emits only line-ending normalization warnings on other dirty files).
 
-## Not yet audited
+## Open at initial inventory
 
 - Complete persisted-store inventory and update-migration chain, including configuration, Agent OS state, telemetry, RAG/index caches, and user-managed provider files.
 - Every HTTP/MCP/SDK action and every source alias across current runtime.
@@ -113,7 +125,7 @@ Dynamic MCP action/schema generation already uses the canonical operation model.
 - The action list in `docs/agent-evaluation/mcp-action-coverage.md` and the paired prompt scenario is a captured pre-retirement scope, not a current installed action surface; confirm and label archival fixture boundaries during the docs/evaluation audit.
 - Focused migration and generator acceptance on the integrated revision.
 
-## Next action
+## Next action at initial inventory
 
 Next inventory persisted layouts and runtime parsing aliases/fallbacks across the remaining stores, config, HTTP/MCP/SDK, and provider routes. Reconcile canonical generator output against provider bundles and profile/action parity in `plan_4fc62af31642`; then audit package reachability, dependencies, docs, and historical fixture retention. Preserve other active plans and dirty paths.
 
@@ -399,10 +411,283 @@ ew_code, while atch_replace uses dits. ind_files uses pattern, structural sea
 
 - The runtime serves `ui_static/dashboard.html`; `dashboard_agent_os.ts` is the editable dashboard source, but its current build emits a JS bundle and does not regenerate the served HTML. Removed the stale `scoped_page=true` request from the shipped HTML copy to match the canonical root-scoped pagination contract.
 - Verification: `python tools/check_dashboard.py` passed (358 unique IDs; Node syntax check available). The dashboard/task selection passed 8 tests; one unrelated existing Laya telemetry fixture failed because its metadata fields no longer match the strict runtime contract. Do not count this selection as green. `tests/test_laya_candidates.py` passed (102). `git diff --check` returned 0; Git reported an existing extra blank line at EOF in `docs/audits/2026-11-24-project-wide-audit.md`.
-- Generator audit remains open. `tools/build_dashboard.mjs` combines TypeScript chunks into `ui_static/dist/dashboard.js`, while the live `dashboard.html` embeds a separate copy. Do not infer that one can be deleted until packaging/runtime callers are mapped. Provider static bundle generation has a documented tracked-config mismatch and unresolved profile policy; `plan_4fc62af31642/task_endpoint_routing` owns overlapping provider/skill generation work.
+- **Resolved after the initial inventory:** the native desktop cutover removed the dashboard, editable browser sources, TypeScript build files, and their runtime routes. `tools/check_desktop_cutover.py` rejects a reintroduced dashboard, retired imports, or browser build steps in CI. The earlier bundled-HTML duplication is no longer a current source-generation candidate. Provider/skill output reproducibility remains open.
 
 ## 2026-11-24 config validator fragment contract
 
 - Rechecked the apparent `validate_config` default `config_schema_version = 1`. It does not let runtime startup accept an unversioned file: `load_config` explicitly checks every existing base/runtime TOML before merging defaults and before calling `validate_config`. The updater migrates v0 configs through `tools/config_migrations.py` and installs the current marker.
 - `validate_config` is also used by the dashboard for prospective settings and by focused callers/tests that intentionally pass partial config fragments (for example `[server]`, `[security]`, `[laya]`, or `[code_index]` only). Requiring the marker in this fragment validator would change that deliberate interface; the only accepted disk-config path already has the strict version gate. Classify this default as partial-config validation behavior, not proven runtime backward compatibility. No source change warranted by this finding.
 - Evidence: `src/local_ai_hub/config.py` call sites and load ordering; `tools/config_migrations.py` v0→v1 migration; direct fragment callers in `http_admin.py` and the focused tests listed above. No tests run for this read-only classification.
+
+## 2026-12-01 isolated cleanup candidate
+
+The candidate was built in the `codex/hub-canonical-cleanup` worktree. The
+dirty primary checkout contains separately owned edits. The unified plan still
+tracks `plan_e2840d6c5f47/task_canonical_cleanup`.
+
+| Area | Classification and evidence |
+|---|---|
+| Recovery journal and OpenCode authorization | Removed terminal-state inference from raw historical response bytes and the retired OpenCode HTTP token. Journal/replay, bridge tests, and an AppContainer named-pipe status read passed. An inconsistent request remains explicitly unknown. |
+| Boards and memory | Retired implicit board IDs, the global list action, and public memory identity aliases. HTTP GET and POST now share Git-authoritative, single-scope memory reads. The focused memory suite passed 96 tests, including transport over loopback. |
+| Previously persisted state | Archived board and historical Agent OS readers live in update tooling. Migration 20→21 converts retired external-index status `skipped` to `unavailable`. It retains backup, validates the result and leaves `ready` intact. The preprocessing/migration suite passed 106 tests. |
+| RAG | Search probes the selected workspace directly. HTTP and MCP expose one bounded inventory shape. API clients keep workspace IDs and desktop rows present registered roots. Search/retrieval passed 118 tests and inventory/bridge passed 48 tests. |
+| OpenCode workspace | Removed the private launcher's automatic copyback and its Windows replacement machinery. Patch export uses a host-owned Git baseline and waits for an empty Job. Windows tests cover export, preservation when the source changes, and checkout isolation. OpenCode 2.2.5 exercised a real MCP tool call through the managed relay against a fixture backend after the broker's metadata contract was aligned. The public launcher remains gated. |
+| Generated artifacts | Provider docs check passed for 59 files. The API inventory check matched 677 rows and the surface audit passed. |
+
+Integrated revision `9f6096cb` includes the then-current master
+`3c7958b8`. A focused integration run passed 259 tests with one Windows
+directory-symlink skip. It covered migrations, provider surfaces, RAG, memory
+binding and the real OpenCode fixture. Sdist and wheel contents were checked.
+The sdist carries the offline migration tools and the wheel carries the
+canonical runtime. Full release and live provider acceptance remain open.
+
+The HTTP latency path previously stored both a missing phase and a measured
+zero as zero. The update migration 21→22 preserves the raw durations, marks
+positive historical samples as measured and keeps ambiguous historical zeros
+unknown. Current HTTP events record phase measurement coverage explicitly,
+including measured zero.
+
+The state 22→23 update replaces the two task-board spellings with storage keys
+bound to the authorized checkout. It restores swarm sections backed by the
+matching durable step snapshot. Sections without that provenance are preserved
+in the offline archive. Context compilation now reads scoped boards only.
+The focused migration, task-board, swarm and context checks passed 152 tests.
+
+The asynchronous job schema check and RAG workspace root check reject
+unrecognized state before changing it. The file-lock implementation still
+coordinates current ordinary path writers with current directory-descriptor
+writers. These are storage guards that remain in use.
+
+Derived index initialization used to run a full SQLite vacuum when opening an
+existing database in a different storage mode. Startup and deleted-project
+cleanup now preserve existing modes. New code, RAG, deterministic and
+preprocessing indexes enable incremental vacuum before opening WAL. Offline
+compaction can convert an existing code index. The incremental vacuum call now
+consumes its full bounded batch instead of stopping after the first page.
+Storage and cleanup checks passed 114 tests. Write-actor and wheel startup
+checks passed another 43.
+
+The updater moves the retired embedding provenance keys in both TOML files
+and keeps verified adjacent backups. Conflicting pins in one file require
+operator resolution. Embedding initialization and RAG fingerprinting now read
+the explicit embedding keys. Configuration migration passed 22 tests.
+
+## 2026-12-01 generated MCP catalog and handshake
+
+OpenCode's compact projection had made `local_ai_status.detail` and
+`local_ai_artifact.action` mandatory despite their registered defaults. The
+shared MCP schema builder now owns both projections. The compact catalog
+still omits the large action-conditional union, and dispatch still enforces
+action-specific arguments. The regression reproduced on real MCP `tools/list`.
+
+The handshake verifier now checks the tool set selected by the effective
+configuration and client adapter. When a clean source checkout has no config,
+it uses defaults with an isolated state directory. Missing and unexpectedly
+advertised tools both fail the probe. The previous probe falsely rejected
+intentional CPU configurations with local model and RAG tools disabled.
+
+Provider and generator baseline checks passed 869 tests. After the changes,
+137 focused tests passed, including real stdio exchanges for Codex and OpenCode
+across all seven hardware profiles, generated versus observed action enums,
+and the isolated loopback Hub cold start. A previous cold-start run failed
+before the isolated rerun and final focused run passed. Provider snapshots
+matched all 59 checked files. The stdio matrix exercises server adapters. Real
+provider applications and model-backed calls are separate acceptance checks.
+
+## 2026-12-01 coordination configuration and update recovery
+
+Historical `[coord]` and `[coordination]` tables provided a second switch beside
+the documented `features.coord`. Config loading now requires the single
+boolean switch. The updater preserves the effective base and override values,
+the priority of the old tables, and verified originals of changed documents.
+An override that enables coordination despite a base veto is anchored in the
+canonical switch before either legacy gate is removed. Each replacement keeps
+the effective setting stable, and the next update can finish interrupted work.
+
+Migration now prepares and validates both config files before replacing either.
+A conflicting embedding setting in the override previously left the base
+partially migrated. A denied replacement keeps the verified original backup
+and removes the unused temporary file. The coordination transition was checked
+against 2,304 setting pairs and 2,354 interruption boundaries. The selected
+configuration, migration, generator and documentation checks passed 55 tests.
+
+## 2026-12-01 release candidate defaults
+
+The first clean-checkout gate found a source default of 2.5 seconds and a
+packaged default of 5 seconds for foreground Git status. The earlier timeout
+change had updated only the packaged file. Both now use the reviewed
+5-second budget. The focused parity suite now compares the actual checked-in
+TOML files as well as controlled fixtures. The version remains marked
+`release-candidate`, which the production-only gate rejects.
+
+## 2026-12-01 integrated candidate and stdio process ownership
+
+Candidate `312b7db900182d15639230fefd8179f6595ef3b1` passed the clean checkout
+candidate gate, 59 provider snapshots, 677 API coverage rows and wheel/sdist
+content checks. The wheel SHA-256 was
+`c49bd26bea7eec329382a1b11aa08d31ff106fbe94a2facd09e59710614630cc`.
+It passed dependency checking and the installed-wheel health, MCP status and
+planner smoke tests in a fresh virtual environment. Real Codex app-server
+listed seven tools from the wheel and preserved the two selector defaults.
+Real OpenCode 2.2.5 connected to the wheel through independently scoped stdio.
+These checks use isolated state and exercise transport without model inference.
+Native Windows desktop tests passed 438 cases. The provider manifest and
+desktop bridge selection passed 53 Python cases.
+
+The candidate's larger Python selection returned 316 passes and a cold-start
+failure. The cold-start test passed on its own. An independent regression
+proved that `python -m local_ai_hub.mcp_server` initialized two server objects.
+The client adapter requested the canonical module while the script instance
+was still initializing, before the tools handshake.
+The CLI now enters the canonical module before constructing any runtime
+services. Status uses the same canonical import as other tools. The cold
+wire test now finishes initialization before sending calls and keeps stdin
+open until both outstanding responses arrive. The 104-test focused MCP replay
+passed, including the concurrent first tool requests.
+
+The follow-up automatic hardware profile regression reproduced with one `auto`
+configuration and a high inventory. The daemon exposed review while stdio
+used the low profile and omitted it. The MCP catalog and its verifier now
+use the canonical hardware detection for `auto`. Explicit profiles keep
+their fast path. On Windows, the measured cold handshake and tool list took
+2.47 seconds with explicit high and 7.11 seconds with automatic high. Both
+published review without starting a daemon. The selected hardware, MCP,
+manifest and handshake checks passed 125 cases.
+
+## 2026-12-01 OpenCode integration
+
+Merged the upstream verified binding and attempt-fence fixes. The local pipe
+continues to require canonical session IDs. Read-only calls can use session
+metadata without a client instance ID. Task mutation requires both IDs.
+Updated the Windows bridge fixtures to use the bridge's real MCP request
+function. The fixture observes that the workspace owner and bridge share the
+managed session and that both exit when the workspace owner finishes.
+The focused suite passed 200 Python cases and skipped one Windows symlink
+case. The OpenCode JavaScript suite passed 41 cases. Two Windows AppContainer
+checks passed, including a real OpenCode launcher test with a fixture backend.
+
+The named-pipe broker still has two MCP dispatch routes. The main OpenCode
+plugin uses `/mcp` for catalog status, repository status and its typed task
+tool. The bridge and goal plugin use `/api/opencode/mcp` for bounded search
+and verified task actions. The launcher starts the bridge and configures the
+main plugin. References alone do not justify deleting either route. A future
+consolidation has to preserve the transports' fixed repository, caller
+identity, operation allowlist and attempt-fence checks.
+
+## 2026-12-01 direct OpenCode task mutation and package acceptance
+
+Candidate `0e8e5e33726fa022494b562ba265ae6ef4cde68b` passed the candidate
+release gate, all 59 provider snapshots, 677 API rows, package contents and
+the installed-wheel smoke. Wheel SHA-256 was
+`c79b47d7b5e4389ff16251211197f2e57df23bb42b5bd327e2281dfe31ea1bac`.
+Codex and OpenCode 2.2.5 established real automatic-profile handshakes from
+that wheel. Codex exposed review and both existing selector defaults.
+
+The model-facing `local_ai_goal_task` tool remains used by the managed
+OpenCode plugin. Its direct checkpoint had forwarded the old binding fields
+without the revision required by the current HTTP handler. Mutations now pass
+the exact session and immutable binding revision, claim the active attempt
+using the host client identifier, and forward the returned fence. Checkpoint
+also sends the current checkpoint revision. The fence is stripped from the
+model-facing reply. A loopback test with a real bootstrapped project and local
+Agent OS store accepted and persisted the direct checkpoint. The Git identity
+write uses the shared metadata deadline, matching identity reads. Another
+139 focused broker, project identity and HTTP authorization tests passed.
+
+The older full AppContainer profile-boundary fixture stopped during setup
+before it exercised this action. Its task fixture predates the required
+typed execution contract and bootstrapped Git project identity. The dedicated
+HTTP check and the two earlier managed AppContainer checks have independent
+evidence.
+
+## 2026-12-01 authenticated managed OpenCode integration
+
+Integrated the upstream authenticated managed goal route over `/mcp`. The
+controller reads the canonical 64-character checkpoint revision and rejects
+the retired timestamp precondition. The fixed repository and the host-only
+Hub token stay with the broker. The launcher continues to grant OpenCode an
+isolated Git workspace and requires an explicit patch export to transfer edits.
+
+The focused broker, dispatcher, AppContainer and launcher suites passed 142
+Python tests with one platform-specific skip. All 66 JavaScript tests passed.
+The real loopback task request persisted a checkpoint. Windows tests passed
+the profile boundary, receipt and cancellation scenarios, patch export, and
+the real OpenCode launcher round trip against a fixture backend.
+
+## 2026-12-01 one managed MCP dispatcher
+
+The private `/api/opencode/mcp` adapter had no production caller after the
+goal controller switched to the authenticated `/mcp` route. Removed the old
+dispatcher, the unused callback wiring, and the standalone stdio bridge that
+targeted it. The launcher smoke capture now wraps the handler that serves
+the actual managed status request. A Hub response that confirms persistence
+before failed reconciliation retains that evidence through the active route.
+
+The focused broker and launcher suite passed 112 tests with one platform
+skip. JavaScript passed 68 tests. Windows and loopback checks passed eight
+scenarios including the actual OpenCode launcher with one observed status
+call in acceptance-smoke mode against a fixture backend. The migration,
+canonical HTTP and generated contract selection passed 636 tests with two
+Windows symlink privilege skips.
+
+## 2026-12-01 reachability candidates
+
+The static reachability report is incomplete: duplicate names make 2,204
+symbols ambiguous. Its 1,298 unreachable candidates therefore need caller
+checks before removal. Two candidates had no production or test callers and
+only forwarded arguments to another function: the SQLite degraded-fallback
+wrapper and the OpenVINO probe-cache wrapper. Both were removed. The SQLite
+HTTP fallback behavior remains available through its actual `retry_busy`
+callers.
+
+Other inspected results remain supported. The Codex hook resolver has a live
+hook caller. The benchmark's old ETag implementation is a parity oracle used
+by identity tests. SQLite canonical-state rejection protects against opening
+unmigrated filenames and remains in application and lease startup. The
+single-owner converter is an explicit offline conversion tool documented for
+historical stores, so it remains separate from normal startup. Historical
+board archive code is still called by the update migration.
+
+After the removals, the targeted SQLite fallback, durable state, Codex hook,
+and context identity tests passed. Ruff passed. The release checker reached
+the source tree and failed on existing ignored `.serena/`, `build/`, and
+`src/local_ai_hub.egg-info/` directories. They were left intact. The global
+reachability report remains incomplete and is not sufficient evidence to
+declare every candidate examined.
+
+## 2026-12-01 continued source review
+
+Reviewed remaining source hits for `legacy`, `fallback`, and compatibility.
+`agent_memory.py`, async job startup and incident startup reject retired stored
+fields before normal operation. Their matching conversion and state migration
+logic is under `tools/`; these are fail-closed boundaries around one-time
+conversion, not dual-read behavior. The benchmark's old ETag implementation
+is retained as a parity oracle. The benchmark-only legacy scan simulates a
+removed query and does not participate in runtime retrieval. The project
+command compatibility check and the desktop `fallback_to_ollama` setting
+have production or generated-contract callers, so they were not classified as
+dead code from their names alone.
+
+This source review did not prove the status of every static dead-code
+candidate. Reachability analysis is still incomplete, and generated provider
+bundles, full persisted-store origins, and
+provider/profile parity remain open in the original inventory. No broad
+cleanup claim follows from the targeted removals.
+
+Current-source confirmation: `python -B tools/check_desktop_cutover.py`
+passes on this candidate. `git show v5.1.4:src/local_ai_hub/async_jobs.py`
+has the same `async_jobs` and progress columns as current startup checks; the
+column-order guard is for unknown layouts and does not provide a legacy read.
+
+## 2026-12-01 orphaned utility removal
+
+Repository-wide exact-reference search found `dead_code_pruner.py` referenced
+only by its own implementation and two isolated tests. It was not exported,
+registered as a command, or called by runtime/tool code. Removed the unused
+AST rewriting utility and its tests; the live read-only reachability report is
+separate and remains available. No persisted data or current API is affected.
+
+The NVIDIA probe also had a third `nvidia-smi` query that omitted
+`compute_cap` specifically for legacy drivers. Removed that compatibility
+query; discovery now stops when both canonical queries fail. A focused test
+asserts that no third query runs.

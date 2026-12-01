@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # Tool handlers import the canonical module to share one set of runtime services.
+    from local_ai_hub.mcp_server import main as _main
+
+    _main()
+    raise SystemExit(0)
+
 from .mcp_context_guard import _guarded_context_input, _guarded_field_is_safe  # noqa: F401
 
 import atexit
@@ -53,7 +60,7 @@ from local_ai_hub.response_budget import (
 from local_ai_hub.context_ledger import ContextLedger
 from local_ai_hub.budget import RootFamilyBudget
 from local_ai_hub.projection import AgentProjector
-from local_ai_hub.config import load_config
+from local_ai_hub.config import load_config as load_config, load_mcp_config
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.operation_contracts import (
     HARDWARE_PROFILE_ORDER as HARDWARE_PROFILE_ORDER,
@@ -108,7 +115,6 @@ from local_ai_hub.operation_contracts import (
     operation_contract,
     operation_actions,
     operation_enabled as operation_enabled,
-    operation_parameters_schema,
     operation_tool_output_schema,
     operation_tool_input_schema,
     validate_operation_arguments,  # noqa: F401
@@ -239,7 +245,7 @@ def _operational_mode_rejection(
 
 try:
     CLIENT = _build_mcp_client(CONFIG_PATH)
-    CFG = load_config(CONFIG_PATH, probe_hardware=False)
+    CFG = load_mcp_config(CONFIG_PATH)
     atexit.register(CLIENT.close)
     FEATURES = FeatureSet.from_config(CFG)
     MCP_CFG = CFG.get("mcp", {})
@@ -1013,25 +1019,6 @@ _client_filtered = set(_client_adapter.filter_tools(list(_ALL_REGISTERED_TOOLS.k
 _adapter_disabled = set(_ALL_REGISTERED_TOOLS.keys()) - _client_filtered
 
 
-def _mcp_input_schema_for_client(tool_name: str) -> dict[str, Any]:
-    """Project a bounded client schema while keeping dispatch validation authoritative."""
-    if not _client_adapter.capabilities.compact_mcp_schemas:
-        return operation_tool_input_schema(tool_name, FEATURES)
-    contract = operation_contract(tool_name)
-    schema = operation_parameters_schema(tool_name, FEATURES)
-    if contract is None:
-        return schema
-    selector = str(contract.get("selector_field", "action"))
-    properties = schema.setdefault("properties", {})
-    selector_schema = properties.setdefault(selector, {"type": "string"})
-    selector_schema["enum"] = list(operation_actions(tool_name, FEATURES))
-    # Per-action required/forbidden fields are enforced by validate_operation_call.
-    # The MCP schema stays compact enough for OpenCode's initial tools/list handshake.
-    schema.pop("allOf", None)
-    schema["required"] = list(dict.fromkeys([*schema.get("required", []), selector]))
-    schema["additionalProperties"] = False
-    return schema
-
 for _disabled in set(FEATURES.disabled_tools) | _adapter_disabled:
     if hasattr(mcp, "_tool_manager") and hasattr(mcp._tool_manager, "_tools"):
         mcp._tool_manager._tools.pop(_disabled, None)
@@ -1088,7 +1075,9 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         if _registered_tool is None or not _actions:
             continue
         if hasattr(_registered_tool, "parameters"):
-            _input_schema = _mcp_input_schema_for_client(_tool_name)
+            _input_schema = operation_tool_input_schema(
+                _tool_name, FEATURES, compact=_client_adapter.capabilities.compact_mcp_schemas,
+            )
             if _tool_name == "local_ai_task":
                 _input_schema.setdefault("properties", {})["request_id"] = {
                     "type": "string", "default": "",
@@ -1124,12 +1113,6 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
 def main() -> None:
     """Run MCP stdio; HubClient starts the HTTP daemon when a tool needs it."""
     mcp.run()
-
-
-if __name__ == "__main__":
-    main()
-
-
 
 
 __all__ = [

@@ -4,16 +4,18 @@ import sqlite3
 import threading
 from typing import Any
 
+from .sqlite_support import initialize_index_database
+
 
 class PreprocessStorageMixin:
-    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
+    def _connect(self, *, read_only: bool = False, wal: bool = True) -> sqlite3.Connection:
         from . import preprocess as services_module
         con = services_module.connect_sqlite(
             self.db_path,
             timeout_seconds=self._sqlite_busy_seconds,
             row_factory=services_module.sqlite3.Row,
             read_only=read_only,
-            wal=not read_only,
+            wal=wal and not read_only,
         )
         try:
             con.execute("PRAGMA cache_size=-65536")
@@ -181,7 +183,7 @@ class PreprocessStorageMixin:
 
     def _init_db(self) -> None:
         from . import preprocess as services_module
-        with self._db_lock, services_module.closing(self._connect()) as con:
+        with self._db_lock, services_module.closing(self._connect(wal=False)) as con:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='source_fts'").fetchone() is not None:
                 if not services_module.has_canonical_shared_fts(con):
                     raise services_module.sqlite3.DatabaseError(
@@ -189,7 +191,7 @@ class PreprocessStorageMixin:
                     )
             # Set WAL once. The mode is persisted in the database header.
             try:
-                services_module.initialize_wal(con)
+                initialize_index_database(con)
             except services_module.sqlite3.OperationalError as exc:
                 if not self._is_locked_error(exc):
                     raise

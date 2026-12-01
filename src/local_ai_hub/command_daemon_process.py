@@ -11,12 +11,10 @@ import time
 from typing import Any
 
 from .command_jobs import (
-    close_job_object,
-    terminate_job_object,
     wait_windows_job_empty as _wait_windows_job_empty,
     windows_job_has_processes as _windows_job_has_processes,
 )
-from .process_utils import process_identity, terminate_tree
+from .process_utils import close_job_object, terminate_job_object, process_identity, terminate_tree
 
 def _daemon_process_group_alive(process_group_id: int) -> bool:
     """Return true only when a POSIX process group can be verified as present."""

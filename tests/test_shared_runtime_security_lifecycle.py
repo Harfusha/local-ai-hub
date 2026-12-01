@@ -1129,9 +1129,10 @@ def test_global_memory_stays_owner_global_and_session_scope_is_explicit(monkeypa
     assert http_server.Handler._bind_memory_query(query_handler, query) is True
     assert query == {"scope": ["global"]}
 
-    session = {"scope": "session", "session_id": "session-actual", "scope_id": "session-actual"}
+    session = {"scope": "session", "session_id": "session-actual"}
     assert http_server.Handler._bind_memory_payload(_handler({}), session) is True
-    assert session["session_id"] == session["scope_id"] == "session-actual"
+    assert session["session_id"] == "session-actual"
+    assert "scope_id" not in session
 
     denied = _handler({})
     responses = []
@@ -2617,16 +2618,24 @@ def test_task_blackboard_access_requires_owned_task_board(tmp_path, monkeypatch)
         agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
 
     allowed = _handler({})
-    payload = {"action": "update", "root": str(root), "task_id": "task-a", "board_id": "task:task-a"}
+    payload = {"action": "update", "root": str(root), "task_id": "task-a", "board_id": "task-a"}
     assert http_server.Handler._bind_task_board_payload(allowed, payload) is True
 
     denied = _handler({})
     responses = []
     denied._send = lambda status, value: responses.append((status, value))
-    assert http_server.Handler._bind_task_board_payload(
-        denied, {"action": "update", "root": str(root), "task_id": "task-a", "board_id": "global"}
-    ) is False
-    assert responses[0][0] == 403
+    for unsupported_board in ("global", "task:task-a"):
+        assert http_server.Handler._bind_task_board_payload(
+            denied, {**payload, "board_id": unsupported_board}
+        ) is False
+    assert [status for status, _ in responses] == [403, 403]
+
+    responses.clear()
+    assert not denied._bind_task_board_payload({"action": "get", "root": str(root), "task_id": "task-a"})
+    assert not denied._bind_task_board_query({"root": [str(root)], "task_id": ["task-a"]})
+    assert [status for status, _ in responses] == [400, 400]
+    assert all("board_id" in response["error"] for _, response in responses)
+
 
 def test_supervisor_restart_gracefully_reaps_owned_hub_before_respawn(tmp_path, monkeypatch):
     headless = (

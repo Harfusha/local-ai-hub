@@ -47,8 +47,6 @@ class FeatureSet:
         mdl = _tbl("models")
         sub = _tbl("ollama_subagents")
         cmd = _tbl("commands")
-        coord_raw = clean_cfg.get("coord")
-        coord_cfg = coord_raw if isinstance(coord_raw, dict) else _tbl("coordination")
         tok = _tbl("token_saving")
         art = _tbl("artifacts")
         prep = _tbl("preprocessing")
@@ -61,7 +59,7 @@ class FeatureSet:
         self.status: bool = bool(feat.get("status", True))
         self.repo: bool = bool(feat.get("repo", True))
         self.commands: bool = bool(feat.get("commands", True)) and bool(cmd.get("enabled", True))
-        self.coord: bool = bool(feat.get("coord", True)) and bool(coord_cfg.get("enabled", True))
+        self.coord: bool = bool(feat.get("coord", True))
         self.artifacts: bool = (
             bool(feat.get("artifacts", True))
             and bool(art.get("enabled", True))

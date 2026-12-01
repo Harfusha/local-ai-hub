@@ -1214,9 +1214,10 @@ async function resumeTask(task,purpose,criterion,fence){
    const receiptFence=await prepareTask(receiptTask,receiptGoal,criterion);
    const running=await resumeTask(receiptTask,receiptGoal,criterion,receiptFence);
    assert.equal(running.success,true,JSON.stringify(running));
+   const current=await goal(receiptTask,'get');
    const checkpointed=await goal(receiptTask,'checkpoint',{
     ...binding(receiptGoal,criterion,running.attempt_fence,'checkpoint-'+receiptTask),
-    expected_revision:running.task.updated_at,
+    expected_revision:current.task.checkpoint_revision,
     checkpoint:{state_data:{memory_audit:{used_ids:[],not_used_reason:'The test consults no repository memory'}}},
    });
    assert.equal(checkpointed.success,true,JSON.stringify(checkpointed));
@@ -1670,16 +1671,29 @@ def test_managed_appcontainer_opencode_mcp_reads_live_hub_status_without_autosta
             client.close()
 
 
-def test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files(tmp_path):
+def _init_managed_workspace(project: Path) -> None:
+    project.mkdir()
+    (project / "existing.txt").write_text("baseline", encoding="utf-8")
+    for arguments in (
+        ("init", "--quiet"),
+        ("add", "existing.txt"),
+        ("-c", "user.name=Workspace fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "--quiet", "-m", "baseline"),
+    ):
+        subprocess.run(["git", "-C", str(project), *arguments], check=True, timeout=20)
+
+
+def test_managed_workspace_export_waits_for_bridge_and_excludes_runtime_files(tmp_path):
     from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
 
     node = shutil.which("node")
     powershell = shutil.which("powershell")
     assert node and powershell
     project = tmp_path / "project"
-    project.mkdir()
-    session = ManagedAppContainerProcessSession.create(project)
+    _init_managed_workspace(project)
+    session = ManagedAppContainerProcessSession.create()
     try:
+        session.prepare_workspace(project)
         session.start_pipe_listener(hub_port=1, io_timeout=5)
         environment = {
             "SystemRoot": os.environ["SystemRoot"],
@@ -1702,28 +1716,33 @@ def test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files(
 
         assert session.wait_child(pid, 10_000) == 0
 
-        assert (project / "created.txt").read_text(encoding="utf-8") == "from-opencode"
-        assert not (project / "opencode.json").exists()
-        assert session.workspace_transfer_result.applied == ("created.txt",)
-        assert session.workspace_transfer_result.conflicts == ()
         assert session.processes == []
+        patch = session.export_workspace_patch()
+        assert b"created.txt" in patch and b"from-opencode" in patch
+        assert b"opencode.json" not in patch
+        assert not (project / "created.txt").exists()
+        assert not (project / "opencode.json").exists()
     finally:
         session.close()
+        if session.state == "recovery_required":
+            assert session._remove_session_stage(remove=True)
+            session.profile.close()
 
 
 def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path):
     from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
+    from local_ai_hub.opencode_workspace import WorkspaceSnapshotError
 
     node = shutil.which("node")
     powershell = shutil.which("powershell")
     assert node and powershell
     project = tmp_path / "project"
-    project.mkdir()
+    _init_managed_workspace(project)
     source_file = project / "existing.txt"
-    source_file.write_text("baseline", encoding="utf-8")
-    session = ManagedAppContainerProcessSession.create(project)
+    session = ManagedAppContainerProcessSession.create()
     recovery_stage = session.stage
     try:
+        workspace = session.prepare_workspace(project)
         session.start_pipe_listener(hub_port=1, io_timeout=5)
         environment = {
             "SystemRoot": os.environ["SystemRoot"],
@@ -1736,7 +1755,6 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         }
         os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
         session.launch_bridge(node, ["-e", _BRIDGE_READY_SCRIPT], environment)
-        workspace = session.workspace_snapshot.staging_root
         ready = workspace / "ready.txt"
         script = (
             "[IO.File]::WriteAllText('existing.txt','opencode'); "
@@ -1753,10 +1771,10 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
 
         assert session.wait_child(pid, 10_000) == 0
 
-        assert session.workspace_transfer_result.conflicts == ("existing.txt",)
+        with pytest.raises(WorkspaceSnapshotError, match="source project changed"):
+            session.export_workspace_patch()
         assert source_file.read_text(encoding="utf-8") == "user-edit"
         assert (workspace / "existing.txt").read_text(encoding="utf-8") == "opencode"
-        assert session.state == "workspace_conflict"
         session.close()
         assert session.state == "recovery_required"
         assert recovery_stage.is_dir()
@@ -1769,27 +1787,36 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
     finally:
         if session.state == "running":
             session.cancel()
+        session.close()
         if session.state == "recovery_required":
-            shutil.rmtree(recovery_stage, ignore_errors=False)
+            assert session._remove_session_stage(remove=True)
             session.profile.close()
-        else:
-            session.close()
 
 
-def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch):
+@pytest.mark.parametrize("acceptance_smoke", [False, True], ids=["repo-status", "acceptance-smoke"])
+def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch, acceptance_smoke):
     import importlib.util
     from types import SimpleNamespace
 
     observed: dict[str, object] = {"requests": [], "repo_roots": []}
+    tool_name = "local_ai_status" if acceptance_smoke else "local_ai_repo"
+    tool_arguments = {"detail": "brief"} if acceptance_smoke else {"action": "git_status"}
+    tool_result = "smoke-status-request" if acceptance_smoke else "mcp-e2e"
+    prompt = f"call {tool_name} once, then report its result"
 
     def fake_repo_status(root):
         observed["repo_roots"].append(root)
         return {"success": True, "root": root, "branch": "mcp-e2e", "is_git": True}
 
+    def fake_hub_status(arguments):
+        observed.setdefault("status_calls", []).append(arguments)
+        return {"success": True, "gpu_admission_state": "available", "request_id": "smoke-status-request"}
+
     real_listener = broker.WindowsOpenCodePipeListener
 
     def test_listener(**kwargs):
         kwargs["mcp_repo_status_handler"] = fake_repo_status
+        kwargs["mcp_status_handler"] = fake_hub_status
         listener = real_listener(**kwargs)
         serve_once = listener.serve_once
         def track_pipe_instance():
@@ -1838,10 +1865,10 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                     message.get("role") == "system" and "You name conversations" in str(message.get("content", ""))
                     for message in request.get("messages", [])
                 )
-                if "local_ai_repo" in tool_names and not tool_result_seen:
+                if tool_name in tool_names and not tool_result_seen:
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                          "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_repo_status","type":"function","function":{"name":"local_ai_repo","arguments":"{\"action\":\"git_status\"}"}}]},"finish_reason":None}]},
+                          "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_status","type":"function","function":{"name":tool_name,"arguments":json.dumps(tool_arguments)}}]},"finish_reason":None}]},
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                          "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
                     ]
@@ -1884,7 +1911,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
     try:
         with tempfile.TemporaryDirectory(prefix="lah-opencode-managed-roundtrip-") as temp_root:
             project_root = Path(temp_root) / "authorized-project"
-            project_root.mkdir()
+            _init_managed_workspace(project_root)
             opencode = shutil.which("opencode") or (
                 str(Path.home() / "AppData" / "Local" / "Programs" / "OpenCode-LocalAIHub"
                     / "2.2.5" / "opencode.exe")
@@ -1903,9 +1930,11 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 timeout_seconds=45,
                 hub_port=hub.server_port,
                 config=None,
+                acceptance_smoke=acceptance_smoke,
+                context_tokens=8192 if acceptance_smoke else 131072,
                 opencode_args=[
                     "--print-logs", "--log-level", "error", "run", "--standalone",
-                    "--format", "json", "call local_ai_repo git_status, then report its branch",
+                    "--format", "json", prompt,
                 ],
             )
             # Exercise the isolated mechanics without opening the public launcher gate.
@@ -1939,18 +1968,21 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
             assert first_request["model"] == "auto"
             assert first_request.get("root") == str(project_root.resolve())
             assert any(
-                tool.get("function", {}).get("name") == "local_ai_repo"
+                tool.get("function", {}).get("name") == tool_name
                 for request in requests for tool in request.get("tools", [])
-            ), f"local_ai_repo tool was not advertised in model requests: {requests}"
-            assert observed["repo_roots"] == [str(project_root.resolve())]
+            ), f"{tool_name} was not advertised in model requests: {requests}"
+            if acceptance_smoke:
+                assert observed["status_calls"] == [{"detail": "brief", "response_profile": "minimal"}]
+                assert observed["repo_roots"] == []
+            else:
+                assert observed["repo_roots"] == [str(project_root.resolve())]
             tool_messages = [
                 message for request in requests for message in request.get("messages", [])
                 if message.get("role") == "tool"
             ]
             assert len(tool_messages) == 1
-            assert "mcp-e2e" in str(tool_messages[0].get("content", ""))
-            assert any("call local_ai_repo git_status" in str(message.get("content"))
-                       for message in first_request["messages"])
+            assert tool_result in str(tool_messages[0].get("content", ""))
+            assert any(prompt in str(message.get("content")) for message in first_request["messages"])
             assert int(observed.get("request_count", 0)) >= 2
             assert observed.get("response_sent_count") == observed.get("request_count")
             assert observed.get("model") == "auto"

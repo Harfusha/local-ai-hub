@@ -1159,7 +1159,8 @@ class TelemetryAggregateMixin:
             http_tail_sample = con.execute(
                 """SELECT action, CASE WHEN cache_layer='' THEN 'uncategorized' ELSE cache_layer END,
                           CASE WHEN agent='' THEN 'unknown' ELSE agent END,
-                          duration_ms, queue_wait_ms, service_ms, success
+                          duration_ms, CASE WHEN queue_wait_measured=1 THEN queue_wait_ms END,
+                          CASE WHEN service_measured=1 THEN service_ms END, success
                    FROM events WHERE created_at>=? AND event_type='http'
                    ORDER BY id DESC LIMIT 10000""",
                 (cutoff,),

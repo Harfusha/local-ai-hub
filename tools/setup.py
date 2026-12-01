@@ -388,7 +388,7 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_bac
 
     def migrate_project(staged_state: Path) -> None:
         nonlocal project_migration
-        from local_ai_hub.agent_state_migration import migrate_project_state_on_update
+        from tools.agent_state_migration import migrate_project_state_on_update
 
         project_migration = migrate_project_state_on_update(staged_state, SOURCE_ROOT, allow_partial=True)
 
@@ -399,7 +399,7 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_bac
     if project_migration is not None:
         result["project_state_migration"] = project_migration
     if state_dir.is_dir():
-        from local_ai_hub.agent_state_migration import migrate_project_projection_ownership_on_update
+        from tools.agent_state_migration import migrate_project_projection_ownership_on_update
 
         result["project_projection_ownership_migration"] = (
             migrate_project_projection_ownership_on_update(state_dir)

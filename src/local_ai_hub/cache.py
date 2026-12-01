@@ -1095,22 +1095,6 @@ class SingleFlightCache:
         return out
 
     @property
-    def _inflight_started(self) -> dict[str, float]:
-        out: dict[str, float] = {}
-        for idx in range(self.num_shards):
-            with self._locks[idx]:
-                out.update(self._inflight_started_shards[idx])
-        return out
-
-    @property
-    def _errors(self) -> dict[str, tuple[float, str]]:
-        out: dict[str, tuple[float, str]] = {}
-        for idx in range(self.num_shards):
-            with self._locks[idx]:
-                out.update(self._errors_shards[idx])
-        return out
-
-    @property
     def hits(self) -> int:
         return sum(self._hits)
 

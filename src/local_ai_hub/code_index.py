@@ -66,7 +66,6 @@ from .process_utils import canonical_root
 from .sqlite_counts import global_row_counts, initialize_row_counts
 from .sqlite_support import (
     connect_sqlite,
-    ensure_incremental_vacuum,
     incremental_vacuum,
     initialize_wal,
     is_busy_error,
@@ -238,7 +237,6 @@ __all__ = [
     'annotations',
     'canonical_root',
     'connect_sqlite',
-    'ensure_incremental_vacuum',
     'global_row_counts',
     'incremental_vacuum',
     'initialize_row_counts',

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .cache import MemoryLRUCache, stable_hash
-from .process_utils import canonical_path, canonical_root, hidden_run_kwargs
+from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, canonical_path, canonical_root, hidden_run_kwargs
 from .project_identity import CANONICAL_PROGRESS_GIT_EXCLUSIONS, is_canonical_progress_path
 
 
@@ -29,7 +29,7 @@ class RepoStateTracker:
         cfg = config.get("workspace_cache", {})
         self.ttl = max(0.1, float(cfg.get("fingerprint_ttl_seconds", 2.0)))
         self.git_probe_timeout = max(0.2, float(cfg.get("git_probe_timeout_seconds", 1.0)))
-        self.git_status_timeout = max(0.5, float(cfg.get("git_status_timeout_seconds", 5.0)))
+        self.git_status_timeout = max(0.5, float(cfg.get("git_status_timeout_seconds", GIT_METADATA_TIMEOUT_SECONDS)))
         # Waiting behind another fingerprint owner is bounded independently from Git
         # itself. If an owner stalls in a pathological filesystem call, a waiter may
         # do one bounded duplicate probe rather than inheriting an unbounded lock wait.

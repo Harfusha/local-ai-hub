@@ -18,7 +18,7 @@ from local_ai_hub.sqlite_support import DurableSchemaMismatchError
 
 
 def test_one_time_memory_migration_maps_repository_and_task_scopes(tmp_path: Path):
-    from local_ai_hub.agent_state_migration import preview_legacy_memory_batch
+    from tools.agent_state_migration import preview_legacy_memory_batch
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_project_tasks import build_project_task_record
 

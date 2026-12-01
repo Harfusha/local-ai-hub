@@ -15,8 +15,7 @@ from .rag_chunking import _regex_ast_chunks
 from .rag_constants import RAG_INDEX_COMPAT_VERSION
 from .sqlite_support import (
     connect_sqlite,
-    ensure_incremental_vacuum,
-    initialize_wal,
+    initialize_index_database,
     is_busy_error,
     retry_busy,
 )
@@ -34,8 +33,8 @@ def rag_index_fingerprint(config: dict[str, Any]) -> str:
         "embedding": model_cfg.get("embedding"),
         "backend": model_cfg.get("embedding_backend"),
         "device": model_cfg.get("embedding_device"),
-        "digest": model_cfg.get("embedding_digest") or model_cfg.get("model_digest"),
-        "revision": model_cfg.get("embedding_revision") or model_cfg.get("model_revision"),
+        "digest": model_cfg.get("embedding_digest"),
+        "revision": model_cfg.get("embedding_revision"),
         "dimension": model_cfg.get("embedding_dimension", cpu_cfg.get("embedding_dimension")),
         "normalized": model_cfg.get("embedding_normalized"),
         "max_seq": cpu_cfg.get("embedding_max_seq_length", 8192),
@@ -76,8 +75,6 @@ class RAGStorageMixin:
             logging.getLogger(__name__).warning(
                 "RAG index fingerprint differs; continuing with per-workspace embedding-space checks and lexical fallback"
             )
-        if not ensure_incremental_vacuum(self.db_path).get("success"):
-            logging.getLogger(__name__).warning("RAG database incremental vacuum setup incomplete")
         workspace_cfg = config.get("workspace_cache", {})
         self.search_cache = TieredCache(
             SQLiteCache(
@@ -185,8 +182,8 @@ class RAGStorageMixin:
                 self._workspace_locks[ws_key] = threading.RLock()
             return self._workspace_locks[ws_key]
 
-    def _connect(self) -> sqlite3.Connection:
-        con = connect_sqlite(self.db_path, timeout_seconds=5.0)
+    def _connect(self, *, wal: bool = True) -> sqlite3.Connection:
+        con = connect_sqlite(self.db_path, timeout_seconds=5.0, wal=wal)
         try:
             con.execute("PRAGMA cache_size=-16000")
             con.execute("PRAGMA mmap_size=134217728")
@@ -204,8 +201,8 @@ class RAGStorageMixin:
 
     def _init_db(self) -> None:
         fingerprint_mismatch = self._validate_existing_database(self.db_path, self.index_fingerprint)
-        with closing(self._connect()) as con:
-            initialize_wal(con)
+        with closing(self._connect(wal=False)) as con:
+            initialize_index_database(con)
             con.execute(
                 """CREATE TABLE IF NOT EXISTS chunks (
                     workspace TEXT NOT NULL,
