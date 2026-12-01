@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-import hashlib
+import math
 import http.client
 import json
 import ntpath
@@ -28,6 +28,21 @@ MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_STATUS_TOOL_NAME = "local_ai_status"
 MCP_REPO_TOOL_NAME = "local_ai_repo"
 MCP_GOAL_TASK_TOOL_NAME = "local_ai_goal_task"
+_MANAGED_GOAL_ACTOR = "opencode-local"
+_OPENCODE_SESSION_META = "ai.opencode/sessionID"
+_OPENCODE_CLIENT_META = "ai.opencode/clientInstanceID"
+_MANAGED_GOAL_BINDING_FIELDS = {"expected_binding", "expected_root", "expected_criteria", "idempotency_key", "attempt_fence"}
+_MANAGED_GOAL_ACTION_FIELDS = {
+    "create": {"contract", "idempotency_key"},
+    "get": set(),
+    "claim": set(),
+    "checkpoint": _MANAGED_GOAL_BINDING_FIELDS | {"checkpoint", "expected_revision"},
+    "resume": _MANAGED_GOAL_BINDING_FIELDS | {"reason"},
+    "transition": _MANAGED_GOAL_BINDING_FIELDS | {"status", "reason"},
+    "complete": _MANAGED_GOAL_BINDING_FIELDS,
+    "completion": set(),
+    "project_command": {"alias", "request_id", "attempt_fence"},
+}
 MCP_STATUS_TOOL_SCHEMA = {
     "name": MCP_STATUS_TOOL_NAME,
     "description": "Read-only Hub and local-model readiness status.",
@@ -54,85 +69,146 @@ MCP_REPO_TOOL_SCHEMA = {
 }
 MCP_GOAL_TASK_TOOL_SCHEMA = {
     "name": MCP_GOAL_TASK_TOOL_NAME,
-    "description": "Create, inspect, checkpoint, resume, cancel, or receipt-gated complete a task bound to this OpenCode session and managed project.",
+    "description": "Operate on the fixed managed repository and authenticated OpenCode session with Agent OS binding, attempt, and receipt checks.",
     "inputSchema": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["create", "get", "checkpoint", "resume", "cancel", "complete", "verify"]},
+            "action": {"type": "string", "enum": list(_MANAGED_GOAL_ACTION_FIELDS)},
+            "root": {"type": "string", "maxLength": 4096},
             "task_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "goal": {"type": "string", "minLength": 1, "maxLength": 2048},
-            "acceptance_criteria": {
-                "type": "array", "minItems": 1, "maxItems": 32,
-                "items": {"type": "string", "minLength": 1, "maxLength": 512},
-            },
-            EXECUTION_KEY: {"type": "object", "description": "Explicit version 1 evidence type for each criterion on create."},
+            "contract": {"type": "object"},
             "checkpoint": {"type": "object"},
+            "expected_binding": {"type": "object"},
+            "expected_root": {"type": "string", "maxLength": 4096},
+            "expected_criteria": {"type": "array", "items": {"type": "string"}},
+            "expected_revision": {"type": "number"},
+            "idempotency_key": {"type": "string", "maxLength": 256},
+            "attempt_fence": {"type": "object"},
+            "status": {"type": "string", "const": "cancelled"},
+            "reason": {"type": "string", "maxLength": 1024},
             "alias": {"type": "string", "minLength": 1, "maxLength": 128},
+            "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
         },
-        "required": ["action"],
+        "required": ["action", "root", "task_id"],
         "additionalProperties": False,
     },
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }
 
 
-def _valid_goal_task_arguments(arguments: Any) -> bool:
-    if not isinstance(arguments, dict):
+def _managed_goal_text(value: Any, limit: int) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit and value == value.strip() and "\x00" not in value
+
+
+def _managed_goal_root_matches(value: Any, root: str) -> bool:
+    return (
+        _managed_goal_text(value, 4096)
+        and _is_local_absolute_windows_path(value)
+        and ntpath.normcase(ntpath.normpath(value)) == ntpath.normcase(ntpath.normpath(root))
+    )
+
+
+def _managed_goal_fence_matches(value: Any, task_id: str, session_id: str, client_id: str) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == {"resource", "work_id", "attempt_id", "owner_id", "fencing_token", "expires_at", "scope_id"}
+        and _managed_goal_text(value["resource"], 4096)
+        and isinstance(value["attempt_id"], str)
+        and _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(value["attempt_id"]) is not None
+        and value["work_id"] == task_id
+        and value["owner_id"] == f"{_MANAGED_GOAL_ACTOR}:{client_id}"
+        and value["scope_id"] == f"project:{session_id}"
+        and type(value["fencing_token"]) is int and value["fencing_token"] > 0
+        and type(value["expires_at"]) in (int, float) and 0 < value["expires_at"] < math.inf
+    )
+
+
+def _valid_managed_goal_task_arguments(arguments: Any, metadata: Any, repository_root: str) -> bool:
+    if (
+        not isinstance(arguments, dict)
+        or not isinstance(metadata, dict) or set(metadata) != {_OPENCODE_SESSION_META, _OPENCODE_CLIENT_META}
+        or not isinstance(metadata[_OPENCODE_SESSION_META], str)
+        or _OPENCODE_SESSION_ID.fullmatch(metadata[_OPENCODE_SESSION_META]) is None
+        or not isinstance(metadata[_OPENCODE_CLIENT_META], str)
+        or _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(metadata[_OPENCODE_CLIENT_META]) is None
+    ):
         return False
     action = arguments.get("action")
-    task_id = arguments.get("task_id")
-    if (not isinstance(task_id, str) or not task_id or task_id != task_id.strip()
-            or "\x00" in task_id or len(task_id) > 128):
+    if not isinstance(action, str) or action not in _MANAGED_GOAL_ACTION_FIELDS:
         return False
+    if (
+        set(arguments) != {"action", "root", "task_id"} | _MANAGED_GOAL_ACTION_FIELDS[action]
+        or not _managed_goal_root_matches(arguments["root"], repository_root)
+        or not _managed_goal_text(arguments["task_id"], 128)
+    ):
+        return False
+    session_id = metadata[_OPENCODE_SESSION_META]
+    if "idempotency_key" in arguments and not _managed_goal_text(arguments["idempotency_key"], 256):
+        return False
+    if "attempt_fence" in arguments and not _managed_goal_fence_matches(
+        arguments["attempt_fence"], arguments["task_id"], session_id, metadata[_OPENCODE_CLIENT_META],
+    ):
+        return False
+    if "expected_binding" in arguments:
+        binding = arguments["expected_binding"]
+        criteria = arguments["expected_criteria"]
+        if (
+            not isinstance(binding, dict) or set(binding) != {"goal", "session_id"}
+            or binding["session_id"] != session_id or not _managed_goal_text(binding["goal"], 2048)
+            or not _managed_goal_root_matches(arguments["expected_root"], repository_root)
+            or not _managed_goal_criteria(criteria)
+        ):
+            return False
     if action == "create":
-        criteria = arguments.get("acceptance_criteria")
-        if (set(arguments) != {"action", "task_id", "goal", "acceptance_criteria", EXECUTION_KEY}
-                or not isinstance(arguments.get("goal"), str)
-                or not arguments["goal"].strip() or len(arguments["goal"]) > 2048
-                or not isinstance(criteria, list) or not 1 <= len(criteria) <= 32
-                or not all(isinstance(item, str) for item in criteria)):
-            return False
-        try:
-            normalize_execution(criteria, arguments[EXECUTION_KEY])
-        except ValueError:
-            return False
-        return True
+        return _valid_managed_goal_contract(arguments["contract"])
     if action == "checkpoint":
-        checkpoint = arguments.get("checkpoint")
-        required = {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}
-        if (set(arguments) != {"action", "task_id", "checkpoint"}
-                or not isinstance(checkpoint, dict) or set(checkpoint) != required
-                or not isinstance(checkpoint.get("phase"), str) or not checkpoint["phase"].strip()
-                or not isinstance(checkpoint.get("next_action"), str) or not checkpoint["next_action"].strip()
-                or not isinstance(checkpoint.get("state_data"), dict)):
-            return False
-        if any(not isinstance(checkpoint.get(field), list) or
-               any(not isinstance(item, str) or len(item) > 1024 for item in checkpoint[field])
-               for field in ("affected_paths", "evidence_ids", "blockers")):
-            return False
-        try:
-            return len(json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) <= 16_384
-        except (TypeError, ValueError):
-            return False
-    if action == "verify":
-        alias = arguments.get("alias")
+        revision = arguments["expected_revision"]
+        return isinstance(arguments["checkpoint"], dict) and type(revision) in (int, float) and 0 <= revision < math.inf
+    if action == "transition":
+        return arguments["status"] == "cancelled" and _managed_goal_text(arguments["reason"], 1024)
+    if action == "resume":
+        return _managed_goal_text(arguments["reason"], 1024)
+    if action == "project_command":
         return (
-            set(arguments) == {"action", "task_id", "alias"}
-            and isinstance(alias, str)
-            and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", alias) is not None
+            isinstance(arguments["alias"], str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", arguments["alias"]) is not None
+            and isinstance(arguments["request_id"], str)
+            and _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(arguments["request_id"]) is not None
         )
-    return action in {"get", "resume", "cancel", "complete"} and set(arguments) == {"action", "task_id"}
+    return True
+
+
+def _managed_goal_criteria(value: Any) -> bool:
+    return isinstance(value, list) and 1 <= len(value) <= 32 and all(
+        _managed_goal_text(item, 512) for item in value
+    ) and len(set(value)) == len(value)
+
+
+def _valid_managed_goal_contract(contract: Any) -> bool:
+    if (
+        not isinstance(contract, dict) or set(contract) != {"goal", "acceptance_criteria", "slo_profile"}
+        or not _managed_goal_text(contract["goal"], 2048) or not _managed_goal_criteria(contract["acceptance_criteria"])
+    ):
+        return False
+    profile = contract["slo_profile"]
+    if not isinstance(profile, dict) or set(profile) != {EXECUTION_KEY}:
+        return False
+    try:
+        normalize_execution(contract["acceptance_criteria"], profile[EXECUTION_KEY])
+    except ValueError:
+        return False
+    return True
 
 
 def _task_is_bound_to_opencode_session(
     task: Any, *, task_id: str, session_id: str, repository_root: str,
 ) -> bool:
-    if not isinstance(task, dict) or task.get("task_id") != task_id or task.get("owner") != "opencode-local":
+    if not isinstance(task, dict) or task.get("task_id") != task_id or task.get("owner") != _MANAGED_GOAL_ACTOR:
         return False
     context = task.get("context")
     contract = task.get("contract")
     checkpoint = task.get("checkpoint")
-    scope = checkpoint.get("state_data", {}).get("_agent_task_scope") if isinstance(checkpoint, dict) else None
+    state_data = checkpoint.get("state_data") if isinstance(checkpoint, dict) else None
+    scope = state_data.get("_agent_task_scope") if isinstance(state_data, dict) else None
     criteria = contract.get("acceptance_criteria") if isinstance(contract, dict) else None
     return (
         task.get("repo_root") == repository_root
@@ -142,119 +218,6 @@ def _task_is_bound_to_opencode_session(
         and isinstance(scope, dict) and scope.get("version") == 4 and scope.get("repo_root") == repository_root
         and all(isinstance(scope.get(key), str) and scope[key] for key in ("project_id", "worktree_id", "snapshot_id"))
     )
-
-
-def _task_operation_key(action: str, task_id: str, session_id: str, root: str, payload: dict[str, Any], task: dict[str, Any] | None = None) -> str:
-    canonical = json.dumps(
-        {"action": action, "task_id": task_id, "session_id": session_id, "root": root,
-         "payload": payload, "task": task},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
-    )
-    return "opencode-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, repository_root: str) -> dict[str, Any]:
-    """Run a typed task API operation without starting the Hub service."""
-    action = arguments.get("action") if isinstance(arguments, dict) else ""
-    if (not _valid_goal_task_arguments(arguments) or not isinstance(session_id, str)
-            or not session_id or session_id != session_id.strip() or "\x00" in session_id
-            or len(session_id) > 128 or not _is_local_absolute_windows_path(repository_root)):
-        return {"success": False, "error": "invalid managed task request", "terminal": True, "retryable": False}
-    task_id = arguments["task_id"]
-    mutating = action != "get"
-    client = None
-    try:
-        from .client import HubClient
-
-        client = HubClient(auto_start=False)
-        client.agent = "opencode-local"
-        client.max_request_timeout = min(client.max_request_timeout, 30.0)
-        if action == "create":
-            contract = {
-                "goal": arguments["goal"],
-                "acceptance_criteria": arguments["acceptance_criteria"],
-                "slo_profile": {EXECUTION_KEY: arguments[EXECUTION_KEY]},
-            }
-            result = client.coord(
-                action="task_create", root=repository_root, repo_root=repository_root,
-                task_id=task_id, contract=contract,
-                context={"session_id": session_id},
-                idempotency_key=_task_operation_key(action, task_id, session_id, repository_root, contract),
-                response_budget_tokens=3072,
-            )
-            expected_status = "planned"
-        else:
-            current_result = client.coord(
-                action="task_get", root=repository_root, task_id=task_id, response_budget_tokens=3072,
-            )
-            current = current_result.get("task") if isinstance(current_result, dict) else None
-            if not isinstance(current_result, dict) or current_result.get("success") is not True:
-                return current_result if isinstance(current_result, dict) else {"success": False, "error": "Hub task lookup failed"}
-            if not _task_is_bound_to_opencode_session(
-                current, task_id=task_id, session_id=session_id, repository_root=repository_root,
-            ):
-                return {"success": False, "error": "task/session binding did not match", "terminal": True, "retryable": False}
-            if action == "get":
-                return current_result
-            key = _task_operation_key(action, task_id, session_id, repository_root, arguments, current)
-            if action == "verify":
-                # shortcut: attempts deduplicate per checkpoint; record a new checkpoint before rerunning an alias.
-                request_id = hashlib.sha256(key.encode("ascii")).hexdigest()[:32]
-                return client.post(
-                    "/api/agent-state/verification",
-                    {"action": "project_command", "root": repository_root, "task_id": task_id,
-                     "session_id": session_id, "alias": arguments["alias"]},
-                    timeout=30.0, request_id=request_id,
-                )
-            elif action == "checkpoint":
-                result = client.coord(
-                    action="task_checkpoint", root=repository_root, task_id=task_id,
-                    checkpoint=arguments["checkpoint"], idempotency_key=key, response_budget_tokens=3072,
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                )
-                expected_status = None
-            elif action == "resume":
-                result = client.coord(
-                    action="task_resume", root=repository_root, task_id=task_id,
-                    idempotency_key=key, response_budget_tokens=3072,
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                )
-                expected_status = None
-            elif action == "cancel":
-                result = client.coord(
-                    action="task_transition", root=repository_root, task_id=task_id, status="cancelled",
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                    idempotency_key=key, response_budget_tokens=3072,
-                )
-                expected_status = "cancelled"
-            else:
-                result = client.coord(
-                    action="task_complete", root=repository_root, task_id=task_id,
-                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
-                    expected_root=repository_root,
-                    expected_criteria=current["contract"]["acceptance_criteria"],
-                    idempotency_key=key, response_budget_tokens=3072,
-                )
-                expected_status = "completed"
-        task = result.get("task") if isinstance(result, dict) else None
-        if (not isinstance(result, dict) or result.get("success") is not True
-                or not _task_is_bound_to_opencode_session(
-                    task, task_id=task_id, session_id=session_id, repository_root=repository_root,
-                ) or (expected_status is not None and task.get("status") != expected_status)):
-            return {"success": False, "outcome_unknown": mutating,
-                    "error": "Hub task operation was not confirmed against the bound session"}
-        return result
-    except Exception:
-        return {"success": False, "outcome_unknown": mutating, "error": "Hub task operation was not confirmed"}
-    finally:
-        if client is not None:
-            client.close()
 
 
 def _is_local_absolute_windows_path(value: str) -> bool:
@@ -415,6 +378,113 @@ def _goal_mcp_arguments_valid(arguments: object, metadata: object, goal_root: ob
     return True
 
 
+def _send_hub_goal_request(
+    *, hub_port: int, route: str, payload: dict[str, Any], actor: str, api_token: str | None,
+    timeout: float, request_id: str | None = None,
+) -> tuple[int | None, dict[str, Any]]:
+    mutating = payload["action"] not in {"get", "completion"}
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError):
+        return None, {"success": False, "outcome_unknown": False, "error": "Hub goal request is not valid JSON"}
+    if len(body) > MAX_MCP_MESSAGE_BYTES:
+        return None, {"success": False, "outcome_unknown": False, "error": "goal request exceeds the permitted size"}
+    headers = {"Content-Type": "application/json", "Content-Length": str(len(body)),
+               "X-LocalAI-Agent": actor, "Connection": "close"}
+    if request_id is not None:
+        headers["X-LocalAI-Request-ID"] = request_id
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
+    status = None
+    connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
+    try:
+        connection.request("POST", route, body=body, headers=headers)
+        response = connection.getresponse()
+        status = response.status
+        raw = response.read(MAX_MCP_MESSAGE_BYTES + 1)
+        if len(raw) > MAX_MCP_MESSAGE_BYTES:
+            return status, {"success": False, "outcome_unknown": mutating, "error": "Hub goal response exceeds the permitted size"}
+        if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+            return status, {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is not JSON"}
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            return status, {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is invalid"}
+        if status >= 500 and mutating and result.get("success") is not True:
+            result.setdefault("outcome_unknown", not isinstance(result.get("mutation_applied"), bool))
+        return status, result
+    except (OSError, http.client.HTTPException, ValueError):
+        return status, {"success": False, "outcome_unknown": mutating, "error": "Hub goal request was not confirmed"}
+    finally:
+        connection.close()
+
+
+def _make_managed_goal_task_handler(
+    *, hub_port: int, repository_root: str, api_token: str | None, timeout: float,
+) -> Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]:
+    tasks_route = "/api/agent-state/tasks"
+    verification_route = "/api/agent-state/verification"
+
+    def send(route: str, payload: dict[str, Any], request_id: str | None = None) -> dict[str, Any]:
+        status, result = _send_hub_goal_request(
+            hub_port=hub_port, route=route, payload=payload, actor=_MANAGED_GOAL_ACTOR,
+            api_token=api_token, timeout=timeout, request_id=request_id,
+        )
+        if status is not None and not 200 <= status < 300:
+            if result.get("success") is True:
+                result = {"success": False, "outcome_unknown": payload["action"] not in {"get", "completion"},
+                          "error": "Hub goal response did not confirm the operation"}
+            result["status_code"] = status
+        return result
+
+    def handle(arguments: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+        action = arguments["action"]
+        task_id = arguments["task_id"]
+        session_id = metadata[_OPENCODE_SESSION_META]
+        client_id = metadata[_OPENCODE_CLIENT_META]
+        payload = {**arguments, "root": repository_root}
+        request_id = payload.pop("request_id", None)
+        if action == "create":
+            payload["context"] = {"session_id": session_id}
+        else:
+            payload["session_id"] = session_id
+        if "expected_root" in payload:
+            payload["expected_root"] = repository_root
+        if action == "claim":
+            payload.update(owner=_MANAGED_GOAL_ACTOR, client_instance_id=client_id, same_owner_only=True)
+        if action == "completion":
+            binding = send(tasks_route, {"action": "get", "root": repository_root,
+                                         "task_id": task_id, "session_id": session_id})
+            if binding.get("success") is not True:
+                return binding
+            if not _task_is_bound_to_opencode_session(
+                binding.get("task"), task_id=task_id, session_id=session_id, repository_root=repository_root,
+            ):
+                return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
+                        "mutation_applied": False, "error": "task owner or session binding did not match",
+                        "error_code": "task_owner_or_session_mismatch"}
+
+        result = send(verification_route if action in {"project_command", "completion"} else tasks_route, payload, request_id)
+        confirmed = result.get("success") is True
+        if confirmed and action not in {"project_command", "completion"} and not _task_is_bound_to_opencode_session(
+            result.get("task"), task_id=task_id, session_id=session_id, repository_root=repository_root,
+        ):
+            return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
+                    "outcome_unknown": action != "get", "error": "task/session binding did not match"}
+        expected_status = {"create": "planned", "complete": "completed", "transition": "cancelled"}.get(action)
+        if confirmed and expected_status is not None and result["task"].get("status") != expected_status:
+            return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
+                    "outcome_unknown": True, "error": "Hub goal task status was not confirmed"}
+        if "attempt_fence" in result or (action == "claim" and confirmed):
+            if not _managed_goal_fence_matches(result.get("attempt_fence"), task_id, session_id, client_id):
+                result.pop("attempt_fence", None)
+                if confirmed:
+                    return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
+                            "outcome_unknown": True, "error": "Hub attempt fence was not confirmed for this client"}
+        return result
+
+    return handle
+
+
 def make_hub_goal_handler(
     *, hub_port: int, goal_root: str, api_token: str | None = None,
     actor: str = "opencode-local", timeout: float = 15.0,
@@ -456,35 +526,10 @@ def make_hub_goal_handler(
                 payload["session_id"] = session_id
                 payload.pop("request_id", None)
             route = "/api/agent-state/verification"
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(body) > MAX_MCP_MESSAGE_BYTES:
-            return {"success": False, "outcome_unknown": False, "error": "goal request exceeds the permitted size"}
-        headers = {"Content-Type": "application/json", "Content-Length": str(len(body)),
-                   "X-LocalAI-Agent": actor, "Connection": "close"}
-        if action == "project_command":
-            headers["X-LocalAI-Request-ID"] = arguments["request_id"]
-        if api_token:
-            headers["Authorization"] = f"Bearer {api_token}"
-        mutating = action not in {"get", "completion"}
-        connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
-        try:
-            connection.request("POST", route, body=body, headers=headers)
-            response = connection.getresponse()
-            raw = response.read(MAX_MCP_MESSAGE_BYTES + 1)
-            if len(raw) > MAX_MCP_MESSAGE_BYTES:
-                return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response exceeds the permitted size"}
-            if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
-                return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is not JSON"}
-            result = json.loads(raw)
-            if not isinstance(result, dict):
-                return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is invalid"}
-            if response.status >= 500 and mutating and result.get("success") is not True:
-                result.setdefault("outcome_unknown", not isinstance(result.get("mutation_applied"), bool))
-            return result
-        except (OSError, http.client.HTTPException, json.JSONDecodeError):
-            return {"success": False, "outcome_unknown": mutating, "error": "Hub goal request was not confirmed"}
-        finally:
-            connection.close()
+        return _send_hub_goal_request(
+            hub_port=hub_port, route=route, payload=payload, actor=actor, api_token=api_token,
+            timeout=timeout, request_id=arguments.get("request_id") if action == "project_command" else None,
+        )[1]
 
     return handle
 
@@ -654,7 +699,7 @@ def dispatch_managed_mcp_request(
     payload: dict[str, Any], status_handler: Callable[[dict[str, Any]], Any],
     *, session_state: dict[str, Any] | None = None,
     repo_status_handler: Callable[[str], Any] | None = None,
-    goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
+    goal_task_handler: Callable[[dict[str, Any], dict[str, Any]], Any] | None = None,
     repository_root: str | None = None,
 ) -> dict[str, Any] | None:
     """Implement a deliberately narrow MCP surface for one managed session.
@@ -733,7 +778,7 @@ def dispatch_managed_mcp_request(
         if set(params) - {"name", "arguments", "_meta"} or not {"name", "arguments"}.issubset(params):
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": "Invalid tool parameters"}}
-        opencode_session_id = None
+        metadata = None
         if "_meta" in params:
             metadata = params["_meta"]
             session_id = metadata.get("ai.opencode/sessionID") if isinstance(metadata, dict) else None
@@ -746,7 +791,6 @@ def dispatch_managed_mcp_request(
                         or re.fullmatch(r"[a-f0-9]{32}", client_instance_id) is None))):
                 return {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32602, "message": "Invalid OpenCode session metadata"}}
-            opencode_session_id = session_id
         arguments = params.get("arguments")
         tool_name = params.get("name")
         if tool_name == MCP_STATUS_TOOL_NAME:
@@ -775,11 +819,10 @@ def dispatch_managed_mcp_request(
         elif tool_name == MCP_GOAL_TASK_TOOL_NAME:
             if (goal_task_handler is None or not isinstance(repository_root, str)
                     or not _is_local_absolute_windows_path(repository_root)
-                    or not isinstance(opencode_session_id, str)
-                    or not _valid_goal_task_arguments(arguments)):
+                    or not _valid_managed_goal_task_arguments(arguments, metadata, repository_root)):
                 return {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32602, "message": "Invalid or unavailable session-bound task request"}}
-            handler = lambda safe: goal_task_handler(safe, opencode_session_id, repository_root)
+            handler = lambda safe: goal_task_handler(safe, metadata)
             safe_arguments = dict(arguments)
             error_label = MCP_GOAL_TASK_TOOL_NAME
         else:
@@ -790,16 +833,27 @@ def dispatch_managed_mcp_request(
             if not isinstance(result, dict):
                 raise TypeError("managed MCP handler returned a non-object")
             encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            if len(encoded.encode("utf-8")) > MAX_MCP_RESPONSE_BYTES - 512:
+            if tool_name != MCP_GOAL_TASK_TOOL_NAME and len(encoded.encode("utf-8")) > MAX_MCP_RESPONSE_BYTES - 512:
                 raise ValueError("managed MCP response exceeds limit")
         except Exception:
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": f"{error_label} failed"}], "isError": True,
             }}
-        return {"jsonrpc": "2.0", "id": request_id, "result": {
-            "content": [{"type": "text", "text": encoded}],
-            "isError": False,
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {
+            "content": [{"type": "text", "text": encoded}], "isError": False,
         }}
+        if tool_name == MCP_GOAL_TASK_TOOL_NAME:
+            response["result"]["structuredContent"] = result
+            if len(json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_MCP_RESPONSE_BYTES:
+                response["result"]["content"] = []
+                if len(json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_MCP_RESPONSE_BYTES:
+                    result = {key: result[key] for key in ("mutation_applied", "operation_not_started") if type(result.get(key)) is bool}
+                    response["result"]["structuredContent"] = {
+                        **result, "success": False, "status_code": 413,
+                        "outcome_unknown": arguments["action"] not in {"get", "completion"} and "mutation_applied" not in result,
+                        "error": "Hub goal response exceeds the managed pipe budget",
+                    }
+        return response
 
     return {"jsonrpc": "2.0", "id": request_id,
             "error": {"code": -32601, "message": "Method is unavailable"}}
@@ -1302,7 +1356,7 @@ class WindowsOpenCodePipeListener:
         mcp_status_handler: Callable[[], Any] | None = None,
         mcp_status_arguments_handler: Callable[[dict[str, Any]], Any] | None = None,
         mcp_repo_status_handler: Callable[[str], Any] | None = None,
-        mcp_goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
+        mcp_goal_task_handler: Callable[[dict[str, Any], dict[str, Any]], Any] | None = None,
         mcp_repo_search_handler: Callable[..., Any] | None = None,
         mcp_goal_handler: Callable[..., Any] | None = None,
         mcp_goal_root: str | None = None,
@@ -1368,7 +1422,11 @@ class WindowsOpenCodePipeListener:
         self.mcp_status_handler = mcp_status_handler or _call_local_ai_status
         self.mcp_status_arguments_handler = mcp_status_arguments_handler or _call_local_ai_status
         self.mcp_repo_status_handler = mcp_repo_status_handler or _call_local_ai_repo_status
-        self.mcp_goal_task_handler = mcp_goal_task_handler or _call_local_ai_goal_task
+        self.mcp_goal_task_handler = mcp_goal_task_handler
+        if repository_root is not None and mcp_goal_task_handler is None:
+            self.mcp_goal_task_handler = _make_managed_goal_task_handler(
+                hub_port=hub_port, repository_root=repository_root, api_token=hub_api_token, timeout=min(float(io_timeout), 120.0),
+            )
         self.mcp_repo_search_handler = mcp_repo_search_handler
         self.mcp_goal_handler = mcp_goal_handler
         self.mcp_goal_root = mcp_goal_root

@@ -1,86 +1,173 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
-import http from "node:http"
-import os from "node:os"
+import { createHash } from "node:crypto"
+import { EventEmitter } from "node:events"
+import { realpath } from "node:fs/promises"
+import net from "node:net"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
-import { resolveManagedPipeServer } from "../../tools/opencode_goal/index.js"
-import { openMcp } from "../../plugins/opencode/local-ai-hub/index.js"
+import { fileURLToPath } from "node:url"
+import goalPlugin, { resolveManagedPipeServer } from "../../tools/opencode_goal/index.js"
 
-test("managed goal plugin resolves the session-provided pipe port and staged adapter", async (t) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "opencode-goal-pipe-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(path.join(root, "tools", "opencode_goal"), { recursive: true })
-  mkdirSync(path.join(root, "tools"), { recursive: true })
-  const bin = path.join(root, "bin")
-  mkdirSync(bin)
-  writeFileSync(path.join(bin, process.platform === "win32" ? "node.exe" : "node"), "not the runtime")
-  const adapter = path.join(root, "tools", "opencode_pipe_mcp.cjs")
-  copyFileSync(new URL("../../tools/opencode_pipe_mcp.cjs", import.meta.url), adapter)
-  const observed = []
-  const bridge = http.createServer((request, response) => {
-    const chunks = []
-    request.on("data", chunk => chunks.push(chunk))
-    request.on("end", () => {
-      const message = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-      observed.push({ method: request.method, path: request.url, message })
-      const result = message.method === "initialize"
-        ? { protocolVersion: message.params.protocolVersion }
-        : message.method === "tools/list" ? { tools: [{ name: "local_ai_goal" }] }
-          : { structuredContent: { success: true } }
-      const body = JSON.stringify({ jsonrpc: "2.0", id: message.id, result })
-      response.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) })
-      response.end(body)
-    })
-  })
-  await new Promise(resolve => bridge.listen(0, "127.0.0.1", resolve))
-  t.after(() => new Promise(resolve => bridge.close(() => resolve())))
-  const moduleURL = pathToFileURL(path.join(root, "tools", "opencode_goal", "index.js")).href
+const environment = {
+  LOCAL_AI_PIPE_NAME: "\\\\.\\pipe\\lah-opencode-" + "a".repeat(32),
+  LOCAL_AI_PIPE_SECRET: "b".repeat(64),
+}
+const server = { transport: "managed_pipe", environment }
 
-  const server = resolveManagedPipeServer({
-    moduleURL,
-    environment: { LOCAL_AI_PIPE_PORT: String(bridge.address().port), PATH: bin },
+function stubNativePipe(t, toolName = "local_ai_goal_task",
+  goalReply = () => ({ success: false, status_code: 404 })) {
+  const calls = []
+  t.mock.method(net, "connect", name => {
+    assert.equal(name, environment.LOCAL_AI_PIPE_NAME)
+    const socket = new EventEmitter()
+    let replied = false
+    socket.write = (bytes, acknowledge) => {
+      if (replied) {
+        assert.deepEqual(bytes, Buffer.from([6]))
+        queueMicrotask(acknowledge)
+        return true
+      }
+      replied = true
+      assert.equal(bytes.subarray(0, 32).toString("hex"), environment.LOCAL_AI_PIPE_SECRET)
+      const separator = bytes.indexOf("\r\n\r\n", 32)
+      assert.match(bytes.subarray(32, separator).toString("ascii"), /^POST \/mcp HTTP\/1\.1\r\n/)
+      const message = JSON.parse(bytes.subarray(separator + 4).toString("utf8"))
+      calls.push(message)
+      let response
+      if (message.method === "notifications/initialized") {
+        response = Buffer.from("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+      } else {
+        const result = message.method === "initialize" ? { protocolVersion: "2025-03-26" }
+          : message.method === "tools/list" ? { tools: [{ name: toolName }] }
+            : { structuredContent: goalReply(message.params) }
+        const body = JSON.stringify({ jsonrpc: "2.0", id: message.id, result })
+        response = Buffer.from(
+          `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+        )
+      }
+      const length = Buffer.alloc(4)
+      length.writeUInt32BE(response.length)
+      queueMicrotask(() => socket.emit("data", Buffer.concat([length, response, Buffer.alloc(4)])))
+      return true
+    }
+    socket.end = () => {}
+    socket.destroy = () => {}
+    queueMicrotask(() => socket.emit("connect"))
+    return socket
   })
+  return calls
+}
 
-  assert.deepEqual(server, {
-    command: [process.execPath, adapter, String(bridge.address().port)],
-    cwd: root,
-    environment: {},
-  })
-  assert.equal(resolveManagedPipeServer({ environment: {}, moduleURL }), null)
-  const runtimeServer = {
-    ...server,
-    command: [path.join(root, "opencode.exe"), ...server.command.slice(1)],
+async function managedContext() {
+  const workspaceRoot = await realpath(path.dirname(fileURLToPath(import.meta.url)))
+  const repositoryRoot = path.resolve(workspaceRoot, "../..")
+  let directory = workspaceRoot
+  const commands = new Map()
+  const ctx = {
+    options: { server, workspaceRoot, repositoryRoot },
+    session: { get: async () => ({ location: { directory } }) },
+    client: { session: { interrupt: async () => ({ interrupted: true }) } },
+    storage: { get: async () => undefined, set: async () => {} },
+    command: { transform: async fn => fn({ add: value => commands.set(value.name, value) }) },
+    tool: { transform: async fn => fn({ add: () => {} }) },
+    event: { subscribe: ({ signal }) => (async function* () {
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }))
+    })() },
   }
-  const mcp = openMcp(runtimeServer)
-  try {
-    const initialized = await mcp.request("initialize", {
-      protocolVersion: "2025-11-25", capabilities: {},
-      clientInfo: { name: "goal-test", version: "1" },
-    })
-    mcp.notify("notifications/initialized")
-    const catalog = await mcp.request("tools/list", {})
-    const probe = await mcp.request("tools/call", { name: "probe", arguments: {} })
-    assert.equal(initialized.protocolVersion, "2025-11-25")
-    assert.equal(catalog.tools[0].name, "local_ai_goal")
-    assert.equal(probe.structuredContent.success, true)
-    assert.deepEqual(observed.map(item => [item.method, item.path, item.message.method]), [
-      ["POST", "/api/opencode/mcp", "initialize"],
-      ["POST", "/api/opencode/mcp", "tools/list"],
-      ["POST", "/api/opencode/mcp", "tools/call"],
-    ])
-  } finally {
-    await mcp.stop()
-    await new Promise((resolve, reject) => bridge.close(error => error ? reject(error) : resolve()))
-  }
+  return { ctx, commands, repositoryRoot, moveSession: value => { directory = value } }
+}
+
+test("managed goal setup uses the canonical named pipe and exact workspace binding", async t => {
+  const calls = stubNativePipe(t)
+  const { ctx, commands, repositoryRoot, moveSession } = await managedContext()
+  const stop = await goalPlugin.setup(ctx)
+  t.after(stop)
+
+  const sessionID = "ses-managed-goal-status"
+  const status = () => commands.get("goal").execute({ sessionID, prompt: { text: "/goal status" } })
+  await assert.rejects(status, /Goal status: \{"status":"NO_GOAL"\}/)
+
+  assert.equal(calls.find(call => call.method === "initialize").params.protocolVersion, "2025-03-26")
+  assert.equal(calls.some(call => call.method === "tools/list"), true)
+  const request = calls.find(call => call.method === "tools/call").params
+  assert.equal(request.name, "local_ai_goal_task")
+  assert.equal(request.arguments.action, "get")
+  assert.equal(request.arguments.root, repositoryRoot)
+  assert.equal(Object.hasOwn(request.arguments, "session_id"), false)
+  assert.deepEqual(Object.keys(request._meta).sort(), ["ai.opencode/clientInstanceID", "ai.opencode/sessionID"])
+  assert.equal(request._meta["ai.opencode/sessionID"], sessionID)
+  assert.match(request._meta["ai.opencode/clientInstanceID"], /^[a-f0-9]{32}$/)
+
+  moveSession(repositoryRoot)
+  await assert.rejects(status, /session directory does not match the managed workspace/)
+  assert.equal(calls.filter(call => call.method === "tools/call").length, 1)
 })
 
-test("managed goal plugin rejects invalid session pipe ports", () => {
-  for (const port of ["0", "65536", "https://127.0.0.1", "01"]) {
-    assert.throws(() => resolveManagedPipeServer({
-      environment: { LOCAL_AI_PIPE_PORT: port },
-      moduleURL: import.meta.url,
-    }), /managed pipe port is invalid/)
+test("managed goal pause persists the exact fenced Agent OS checkpoint", async t => {
+  const { ctx, commands, repositoryRoot } = await managedContext()
+  const sessionID = "ses-managed-goal-pause"
+  const taskId = `goal-${createHash("sha256").update(sessionID).digest("hex")}`
+  const goal = "Verify the project"
+  const criteria = ["configured test"]
+  const state = { taskId, root: repositoryRoot, goal, criteria, status: "CONTINUE",
+    turns: 0, maxTurns: 4, epoch: "running" }
+  let task = {
+    task_id: taskId, repo_root: repositoryRoot, owner: "opencode-local", status: "active", updated_at: 41,
+    context: { session_id: sessionID },
+    contract: { goal, acceptance_criteria: criteria },
+    checkpoint: { state_data: {
+      _agent_task_scope: { version: 4, repo_root: repositoryRoot, project_id: "fixture",
+        worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" },
+      _opencode_goal: { version: 1, revision: 1, state },
+    } },
   }
+  let fence
+  const calls = stubNativePipe(t, "local_ai_goal_task", request => {
+    const { arguments: args, _meta } = request
+    assert.equal(_meta["ai.opencode/sessionID"], sessionID)
+    assert.equal(args.root, repositoryRoot)
+    if (args.action === "claim") {
+      fence = { resource: "fixture-task", work_id: taskId, attempt_id: "c".repeat(32),
+        owner_id: `opencode-local:${_meta["ai.opencode/clientInstanceID"]}`,
+        fencing_token: 7, expires_at: 9_999_999_999, scope_id: `project:${sessionID}` }
+      return { success: true, attempt_fence: fence }
+    }
+    if (args.action === "checkpoint") {
+      assert.equal(args.expected_revision, task.updated_at)
+      assert.deepEqual(args.expected_binding, { goal, session_id: sessionID })
+      assert.deepEqual(args.expected_criteria, criteria)
+      assert.equal(args.expected_root, repositoryRoot)
+      assert.deepEqual(args.attempt_fence, fence)
+      assert.match(args.idempotency_key, /^opencode-goal-[a-f0-9]{32}$/)
+      assert.equal(Object.hasOwn(args, "session_id"), false)
+      task = { ...task, checkpoint: args.checkpoint }
+    } else {
+      assert.equal(args.action, "get")
+    }
+    return { success: true, task }
+  })
+  const stop = await goalPlugin.setup(ctx)
+  t.after(stop)
+
+  await commands.get("goal").execute({ sessionID, prompt: { text: "/goal pause" } })
+  assert.equal(task.checkpoint.state_data._opencode_goal.revision, 2)
+  assert.equal(task.checkpoint.state_data._opencode_goal.state.status, "PAUSED")
+  assert.equal(calls.filter(call => call.params?.arguments?.action === "checkpoint").length, 1)
+})
+
+test("managed goal setup rejects an obsolete tool catalog", async t => {
+  stubNativePipe(t, "local_ai_goal")
+  const { ctx } = await managedContext()
+  await assert.rejects(goalPlugin.setup(ctx), /managed goal MCP tool is unavailable/)
+})
+
+test("managed goal resolves native credentials and ignores the obsolete loopback port", () => {
+  assert.deepEqual(resolveManagedPipeServer({ environment }), server)
+  assert.equal(resolveManagedPipeServer({ environment: { LOCAL_AI_PIPE_PORT: "11436" } }), null)
+})
+
+test("managed goal setup rejects an invalid explicit server before using a configured Hub URL", async () => {
+  const { ctx } = await managedContext()
+  ctx.options = { ...ctx.options, server: false, hubURL: "http://127.0.0.1:11435" }
+  await assert.rejects(goalPlugin.setup(ctx), /invalid managed MCP pipe configuration/)
 })

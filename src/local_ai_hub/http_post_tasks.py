@@ -207,8 +207,16 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
             )
             with store.attempt_guard(attempt):
                 claimed = services_module.APP.agent_tasks.claim(
-                    task_id, str(payload.get("owner") or actor), actor=actor
+                    task_id, str(payload.get("owner") or actor), actor=actor,
+                    **({"same_owner_only": True} if payload.get("same_owner_only") is True else {}),
                 )
+        except PermissionError as exc:
+            if attempt is not None:
+                store.release_attempt(attempt)
+            self._send(409, {
+                "success": False, "error_code": "task_owner_mismatch", "error": str(exc),
+                "terminal": True, "retryable": False, "mutation_applied": False,
+            }); return
         except LeaseUnavailableError as exc:
             self._send(409, {
                 "success": False, "error_code": "task_attempt_already_active",
@@ -239,6 +247,12 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
+
+    if "same_owner_only" in payload and (payload.get("action") != "claim" or type(payload["same_owner_only"]) is not bool):
+        self._send(400, {
+            "success": False, "error": "same_owner_only must be a boolean on claim",
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return
 
     try:
         return _handle_agent_state_tasks_with_fence(self, payload)
@@ -865,8 +879,16 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         try:
             task_id = str(payload.get("task_id", "")).strip()
             new_owner = str(payload.get("owner") or actor or "").strip()
-            task = services_module.APP.agent_tasks.claim(task_id, new_owner, actor=actor)
+            task = services_module.APP.agent_tasks.claim(
+                task_id, new_owner, actor=actor,
+                **({"same_owner_only": True} if payload.get("same_owner_only") is True else {}),
+            )
             self._send(200, {"success": True, "task": _task_with_binding_revision(task)}); return
+        except PermissionError as exc:
+            self._send(409, {
+                "success": False, "error_code": "task_owner_mismatch", "error": str(exc),
+                "terminal": True, "retryable": False, "mutation_applied": False,
+            }); return
         except (KeyError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "complete":

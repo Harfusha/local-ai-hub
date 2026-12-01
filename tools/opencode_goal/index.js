@@ -1,23 +1,14 @@
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { createGoal, hasCurrentTaskScope, pauseGoal, requireVerifiedExecution, resumeGoal, settleGoal } from "./core.js"
 import { cancelTask, completeTask, createTask, getBoundTask, getCancelledTask, getCompletedTask, getGoalStateForSession, runProjectCommand, saveGoalState, validateTransportOptions } from "./transport.js"
-import { openMcp, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
+import { openManagedMcpPipe, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
 
-export function resolveManagedPipeServer({ environment = process.env, moduleURL = import.meta.url } = {}) {
-  const port = environment.LOCAL_AI_PIPE_PORT
-  if (port === undefined) return null
-  if (typeof port !== "string" || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) {
-    throw new Error("managed pipe port is invalid")
-  }
-  const installRoot = path.resolve(path.dirname(fileURLToPath(moduleURL)), "../..")
-  const node = process.execPath
-  const adapter = path.join(installRoot, "tools", "opencode_pipe_mcp.cjs")
-  if (!path.isAbsolute(node) || !existsSync(adapter)) throw new Error("managed pipe runtime is unavailable")
-  return { command: [node, adapter, port], cwd: installRoot, environment: {} }
+export function resolveManagedPipeServer({ environment = process.env } = {}) {
+  const { LOCAL_AI_PIPE_NAME, LOCAL_AI_PIPE_SECRET } = environment
+  if (LOCAL_AI_PIPE_NAME === undefined && LOCAL_AI_PIPE_SECRET === undefined) return null
+  return { transport: "managed_pipe", environment: { LOCAL_AI_PIPE_NAME, LOCAL_AI_PIPE_SECRET } }
 }
 
 // Controllers loaded from this module share admission and state-write locks.
@@ -64,15 +55,25 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       if (locks.get(id) === next) locks.delete(id)
     }
   }
+  const managed = typeof transport.goalMcpCall === "function"
+  const durable = managed || typeof transport.baseURL === "string"
   const sessionRoot = async (id) => {
     const session = await ctx.session.get({ sessionID: id })
     if (typeof session?.location?.directory !== "string") throw new Error("session directory unavailable")
-    return resolveRoot(session.location.directory)
+    if (managed && !path.isAbsolute(session.location.directory)) throw new Error("session directory is not absolute")
+    const directory = await resolveRoot(session.location.directory)
+    if (!managed) return directory
+    if (path.relative(transport.workspaceRoot, directory) !== "") {
+      throw new Error("session directory does not match the managed workspace")
+    }
+    return transport.repositoryRoot
   }
   const read = async (id) => {
     const local = await readLocal(id)
-    if (typeof transport.baseURL !== "string") return local
-    const result = await getGoalStateImpl(id, local?.root ?? await sessionRoot(id), transport)
+    if (!durable) return local
+    const root = managed ? await sessionRoot(id) : local?.root ?? await sessionRoot(id)
+    if (managed && local && local.root !== root) throw new Error("goal repository does not match the managed workspace")
+    const result = await getGoalStateImpl(id, root, transport)
     if (result?.success === true) {
       if (local?.pendingOperation === "task_checkpoint" && local.outcomeUnknown === true &&
           (result.state.epoch !== local.epoch || result.state.status !== "PAUSED")) return local
@@ -89,7 +90,8 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     throw new Error(result?.error ?? "Agent OS goal recovery state is unavailable")
   }
   const write = async (id, state) => {
-    if (typeof transport.baseURL !== "string") return writeLocal(id, state)
+    if (!durable) return writeLocal(id, state)
+    if (managed && state.root !== await sessionRoot(id)) throw new Error("goal repository does not match the managed workspace")
     const result = await saveGoalStateImpl(state, id, transport)
     if (result?.success === true) {
       state._hubRevision = result.revision
@@ -654,23 +656,33 @@ export default {
     if (ctx.options && Object.hasOwn(ctx.options, "tokenEnv")) throw new Error("Hub tokenEnv option was removed")
     const settings = { baseURL: ctx.options?.hubURL, actor: ctx.options?.actor ?? "opencode-local" }
     let goalMcp = null
-    const pipeServer = ctx.options?.pipeServer ?? resolveManagedPipeServer()
-    if (pipeServer) {
-      goalMcp = openMcp(pipeServer)
+    const configuredPipe = Object.hasOwn(ctx.options ?? {}, "server")
+    const pipeServer = configuredPipe ? ctx.options.server : resolveManagedPipeServer()
+    if (configuredPipe || pipeServer !== null) {
+      const { workspaceRoot, repositoryRoot } = ctx.options ?? {}
+      if (settings.actor !== "opencode-local" ||
+          ![workspaceRoot, repositoryRoot].every(root =>
+            typeof root === "string" && root === root.trim() && !root.includes("\0") && path.isAbsolute(root))) {
+        throw new Error("managed goal repository binding is invalid")
+      }
+      settings.workspaceRoot = await realpath(workspaceRoot)
+      settings.repositoryRoot = repositoryRoot
+      goalMcp = openManagedMcpPipe(pipeServer)
+      settings.managedPipeName = pipeServer.environment.LOCAL_AI_PIPE_NAME
       try {
         const initialized = await goalMcp.request("initialize", {
-          protocolVersion: "2025-11-25", capabilities: {},
+          protocolVersion: "2025-03-26", capabilities: {},
           clientInfo: { name: "local-ai-hub-goal", version: "1" },
         })
-        if (initialized?.protocolVersion !== "2025-11-25") throw new Error("managed goal MCP protocol negotiation failed")
+        if (initialized?.protocolVersion !== "2025-03-26") throw new Error("managed goal MCP protocol negotiation failed")
         goalMcp.notify("notifications/initialized")
         const catalog = await goalMcp.request("tools/list", {})
-        if (!Array.isArray(catalog?.tools) || !catalog.tools.some((tool) => tool?.name === "local_ai_goal")) {
+        if (!Array.isArray(catalog?.tools) || !catalog.tools.some((tool) => tool?.name === "local_ai_goal_task")) {
           throw new Error("managed goal MCP tool is unavailable")
         }
         settings.clientInstanceID = opencodeClientInstanceID
         settings.goalMcpCall = (goalArgs, sessionID, options) => goalMcp.request(
-          "tools/call", opencodeMcpCallParams("local_ai_goal", goalArgs, { sessionID }), options?.signal,
+          "tools/call", opencodeMcpCallParams("local_ai_goal_task", goalArgs, { sessionID }), options?.signal,
         )
       } catch (error) {
         goalMcp.stop()

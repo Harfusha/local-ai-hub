@@ -125,6 +125,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
     try:
         session = session_factory(project)
         stage = session.stage
+        workspace = session.workspace_snapshot.staging_root
         session.start_pipe_listener(
             hub_port=hub_port,
             hub_api_token=os.environ.get("LOCAL_AI_HUB_API_TOKEN"),
@@ -140,14 +141,20 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 return response
 
             session.pipe_listener.mcp_status_handler = capture_status
-        bridge_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_client.cjs"
+        package_root = Path(__file__).resolve().parents[1]
+        bridge_source = package_root / "tools" / "opencode_pipe_client.cjs"
         bridge_copy = stage / "opencode_pipe_client.cjs"
         shutil.copy2(bridge_source, bridge_copy)
-        plugin_source = Path(__file__).resolve().parents[1] / "plugins" / "opencode" / "local-ai-hub"
-        staged_plugin = stage / "plugins" / "local-ai-hub"
+        plugin_path = Path("plugins", "opencode", "local-ai-hub")
+        goal_path = Path("tools", "opencode_goal")
+        staged_plugin = stage / plugin_path
         staged_plugin.mkdir(parents=True, exist_ok=False)
-        shutil.copy2(plugin_source / "index.js", staged_plugin / "index.js")
-        shutil.copy2(plugin_source / "package.json", staged_plugin / "package.json")
+        for name in ("index.js", "package.json"):
+            shutil.copy2(package_root / plugin_path / name, staged_plugin / name)
+        staged_goal = stage / goal_path
+        staged_goal.mkdir(parents=True, exist_ok=False)
+        for name in ("index.js", "core.js", "transport.js", "package.json"):
+            shutil.copy2(package_root / goal_path / name, staged_goal / name)
         staged_executable = stage / "opencode.exe"
         shutil.copy2(executable, staged_executable)
 
@@ -174,6 +181,13 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
         bridge_port = session.wait_bridge_port()
 
         config_path = stage / "opencode.json"
+        pipe_server = {
+            "transport": "managed_pipe",
+            "environment": {
+                "LOCAL_AI_PIPE_NAME": session.pipe_listener.pipe_name,
+                "LOCAL_AI_PIPE_SECRET": session.secret.hex(),
+            },
+        }
         config = {
             "providers": {
                 "local-ai-hub": {
@@ -195,16 +209,14 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 }
             },
             "model": "local-ai-hub/managed",
-            "plugins": [{
-                "package": str(staged_plugin),
-                "options": {"server": {
-                    "transport": "managed_pipe",
-                    "environment": {
-                        "LOCAL_AI_PIPE_NAME": session.pipe_listener.pipe_name,
-                        "LOCAL_AI_PIPE_SECRET": session.secret.hex(),
-                    },
+            "plugins": [
+                {"package": str(staged_plugin), "options": {"server": pipe_server}},
+                {"package": str(staged_goal), "options": {
+                    "server": pipe_server,
+                    "workspaceRoot": str(workspace),
+                    "repositoryRoot": str(project),
                 }},
-            }],
+            ],
         }
         if getattr(args, "acceptance_smoke", False):
             config["compaction"] = {"buffer": 1024}

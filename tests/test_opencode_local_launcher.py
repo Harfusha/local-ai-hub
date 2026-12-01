@@ -251,6 +251,8 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
     stage.mkdir()
+    workspace = stage / "workspace"
+    workspace.mkdir()
     executable = tmp_path / "opencode.exe"
     executable.write_bytes(b"verified executable placeholder")
     node = tmp_path / "node.exe"
@@ -259,6 +261,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     class Session:
         def __init__(self):
             self.stage = stage
+            self.workspace_snapshot = SimpleNamespace(staging_root=workspace)
             self.profile = SimpleNamespace(name="test-profile")
             self.secret = bytes(range(32))
             self.pipe_listener = SimpleNamespace(
@@ -288,7 +291,10 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
         def launch(self, application, arguments, environment):
             self.child = (application, arguments, environment)
             self.config_at_launch = json.loads((stage / "opencode.json").read_text(encoding="utf-8"))
-            self.plugin_files = sorted(path.name for path in (stage / "plugins" / "local-ai-hub").iterdir())
+            self.plugin_files = [
+                sorted(path.name for path in Path(plugin["package"]).iterdir())
+                for plugin in self.config_at_launch["plugins"]
+            ]
             return 202
 
         def wait_child(self, pid, timeout_ms):
@@ -349,14 +355,30 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     assert provider["models"]["managed"]["limit"]["context"] == (8192 if acceptance_smoke else 131072)
     assert provider["headers"]["X-LocalAI-Cancel-On-Disconnect"] == "1"
     assert config.get("compaction") == ({"buffer": 1024} if acceptance_smoke else None)
-    plugin = config["plugins"][0]
-    assert plugin["package"] == str(stage / "plugins" / "local-ai-hub")
-    assert plugin["options"]["server"]["transport"] == "managed_pipe"
-    assert plugin["options"]["server"]["environment"] == {
-        "LOCAL_AI_PIPE_NAME": expected_pipe_name,
-        "LOCAL_AI_PIPE_SECRET": bytes(range(32)).hex(),
+    plugin, goal = config["plugins"]
+    assert plugin["package"] == str(stage / "plugins" / "opencode" / "local-ai-hub")
+    server = plugin["options"]["server"]
+    assert server == {
+        "transport": "managed_pipe",
+        "environment": {
+            "LOCAL_AI_PIPE_NAME": expected_pipe_name,
+            "LOCAL_AI_PIPE_SECRET": bytes(range(32)).hex(),
+        },
     }
-    assert session.plugin_files == ["index.js", "package.json"]
+    assert goal == {
+        "package": str(stage / "tools" / "opencode_goal"),
+        "options": {
+            "server": server,
+            "workspaceRoot": str(workspace),
+            "repositoryRoot": str(tmp_path.resolve()),
+        },
+    }
+    assert session.plugin_files == [
+        ["index.js", "package.json"],
+        ["core.js", "index.js", "package.json", "transport.js"],
+    ]
+
+
 def test_managed_launcher_reports_and_retains_workspace_conflicts(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
     _isolate_windows_launcher(launcher, monkeypatch, tmp_path)

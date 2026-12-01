@@ -112,7 +112,7 @@ test("managed OpenCode context hook gives accurate static guidance without proje
   assert.match(event.system.at(-1).text, /local_ai_status/)
   assert.match(event.system.at(-1).text, /local_ai_repo.*git_status/)
   assert.match(event.system.at(-1).text, /local_ai_goal_task.*tasks bound to this OpenCode session/)
-  assert.match(event.system.at(-1).text, /verify.*Hub-configured command alias.*authentic receipts/)
+  assert.match(event.system.at(-1).text, /project_command.*Hub-configured command alias.*authentic receipts/)
   assert.match(event.system.at(-1).text, /Completion remains receipt-gated/)
   assert.equal(event.system.some(part => part.text.includes("Laya")), false)
 })
