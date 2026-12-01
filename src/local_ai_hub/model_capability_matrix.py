@@ -1,0 +1,211 @@
+"""Evidence-based eligibility for bounded local semantic assistance.
+
+This module never runs inference, pulls weights, or probes hardware.  It combines
+explicit installed-model identity, reproducible task evaluation and measured
+host performance.  Missing evidence is unknown, not a model-size guess.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+ASSIST_KINDS = ("classify", "extract", "summarize")
+_MIN_EVALUATED_CASES = 20
+_RECEIPT_FIELDS = ("receipt_id", "model_digest", "suite_version", "dataset_hash", "run_id", "evaluator_id")
+
+
+def _positive_int(value: Any) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+def _positive_finite(value: Any) -> float:
+    return float(value) if type(value) in (int, float) and math.isfinite(float(value)) and value > 0 else 0.0
+
+
+def _identity_matches(model: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+    return all(
+        type(model.get(key)) is str and bool(model[key])
+        and receipt.get(key) == model.get(key)
+        for key in ("model_digest", "provider", "quantization")
+    )
+
+
+def _receipt_qualified(receipt: Mapping[str, Any]) -> bool:
+    if any(type(receipt.get(field)) is not str or not receipt[field].strip() for field in _RECEIPT_FIELDS):
+        return False
+    return (
+        receipt.get("passed") is True
+        and _positive_int(receipt.get("case_count")) >= _MIN_EVALUATED_CASES
+        and receipt.get("critical_failures") == 0
+        and _positive_int(receipt.get("max_input_tokens")) > 0
+        and _positive_int(receipt.get("max_output_tokens")) > 0
+        and _positive_int(receipt.get("max_context_tokens")) > 0
+        and type(receipt.get("purpose")) is str and bool(receipt["purpose"].strip())
+        and type(receipt.get("language")) is str and bool(receipt["language"].strip())
+    )
+
+
+def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
+                            receipt: Mapping[str, Any]) -> bool:
+    if host.get("measured") is not True:
+        return False
+    if not _identity_matches(model, host):
+        return False
+    if type(host.get("device")) is not str or not host["device"].strip():
+        return False
+    if host.get("backend_ready") is not True:
+        return False
+    if _positive_int(host.get("max_input_tokens")) < _positive_int(receipt.get("max_input_tokens")):
+        return False
+    if _positive_int(host.get("max_output_tokens")) < _positive_int(receipt.get("max_output_tokens")):
+        return False
+    if _positive_finite(host.get("p95_total_ms")) <= 0:
+        return False
+    if _positive_int(host.get("peak_memory_bytes")) <= 0:
+        return False
+    memory_limit = _positive_int(host.get("memory_budget_bytes"))
+    if memory_limit and _positive_int(host["peak_memory_bytes"]) > memory_limit:
+        return False
+    return True
+
+
+def resolve_assist_manifest(
+    config: Mapping[str, Any],
+    *,
+    installed: Sequence[Mapping[str, Any]],
+    qualifications: Sequence[Mapping[str, Any]],
+    host_results: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Resolve the installation's eligible bounded-assistance *variants*.
+
+    Every green cell names an actual installed and task-qualified model, a
+    specific purpose/language, the enforceable input/output envelope and a host
+    measurement.  The caller must enforce these constraints at request time.
+    """
+    cfg = config if isinstance(config, Mapping) else {}
+    features = cfg.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    models_cfg = cfg.get("models", {})
+    models_cfg = models_cfg if isinstance(models_cfg, Mapping) else {}
+    enabled = features.get("tasks", True) is True and features.get("local_models", True) is not False
+    known_models = {
+        str(m.get("model")): m for m in installed
+        if isinstance(m, Mapping) and type(m.get("model")) is str and m.get("model")
+    }
+    cells: dict[str, dict[str, Any]] = {}
+    for kind in ASSIST_KINDS:
+        matches: list[dict[str, Any]] = []
+        incomplete = False
+        rejected = False
+        for record in qualifications:
+            if not isinstance(record, Mapping) or record.get("task_kind") != kind:
+                continue
+            model_name = record.get("model")
+            model = known_models.get(model_name) if isinstance(model_name, str) else None
+            if model is None or not _identity_matches(model, record):
+                rejected = True
+                continue
+            if not _receipt_qualified(record):
+                rejected = True
+                continue
+            context = _positive_int(model.get("max_context_tokens"))
+            need = _positive_int(record["max_input_tokens"]) + _positive_int(record["max_output_tokens"])
+            if context < need or context < _positive_int(record["max_context_tokens"]):
+                rejected = True
+                continue
+            if model.get("backend_ready") is not True or model.get("installed") is not True:
+                rejected = True
+                continue
+            matched_host = next(
+                (h for h in host_results if isinstance(h, Mapping) and
+                 h.get("model") == model_name and _measured_host_eligible(h, model, record)),
+                None,
+            )
+            if matched_host is None:
+                incomplete = True
+                continue
+            limits = {
+                "max_input_tokens": record["max_input_tokens"],
+                "max_output_tokens": record["max_output_tokens"],
+                "max_context_tokens": min(record["max_context_tokens"], context),
+            }
+            if kind == "classify":
+                limits["max_labels"] = _positive_int(record.get("max_labels"))
+                if not limits["max_labels"]:
+                    rejected = True
+                    continue
+            if kind == "extract":
+                limits["max_fields"] = _positive_int(record.get("max_fields"))
+                if not limits["max_fields"]:
+                    rejected = True
+                    continue
+            matches.append({
+                "model": model_name, "model_digest": model["model_digest"],
+                "provider": model["provider"], "quantization": model["quantization"],
+                "purpose": record["purpose"], "language": record["language"],
+                "limits": limits, "receipt_id": record["receipt_id"],
+                "device": matched_host["device"], "p95_total_ms": matched_host["p95_total_ms"],
+            })
+        if not enabled:
+            cell = {"state": "red", "reason": "tasks_disabled", "routes": []}
+        elif matches:
+            matches.sort(key=lambda m: (float(m["p95_total_ms"]), m["model"], m["purpose"], m["language"]))
+            cell = {"state": "green", "reason": "qualified_and_measured", "routes": matches}
+        elif incomplete:
+            cell = {"state": "amber", "reason": "host_measurement_missing", "routes": []}
+        elif rejected:
+            cell = {"state": "red", "reason": "identity_or_qualification_failed", "routes": []}
+        else:
+            cell = {"state": "grey", "reason": "insufficient_task_evidence", "routes": []}
+        cells[kind] = cell
+    # Stable identity represents model/qualification/host evidence, not queue
+    # pressure or a temporary residency choice.
+    basis = {
+        "schema_version": 1,
+        "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping) else
+                    cfg.get("hardware", {})).get("profile", "unknown"),
+        "tasks": cells,
+    }
+    encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return {
+        **basis,
+        "generation_id": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+        "available_kinds": [kind for kind in ASSIST_KINDS if cells[kind]["state"] == "green"],
+    }
+
+
+def select_assist_route(
+    manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str,
+    input_tokens: int, output_tokens: int, variant: str = "", label_count: int = 0,
+    field_count: int = 0,
+) -> dict[str, Any] | None:
+    """Enforce the complete qualified task envelope, not only an action name."""
+    tasks = manifest.get("tasks", {})
+    cell = tasks.get(kind) if isinstance(tasks, Mapping) else None
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    if not isinstance(input_tokens, int) or input_tokens < 0:
+        return None
+    if not isinstance(output_tokens, int) or output_tokens < 1:
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        limits = route.get("limits", {})
+        if not isinstance(limits, Mapping):
+            continue
+        if route.get("purpose") != purpose or route.get("language") not in (language, "*"):
+            continue
+        if variant and route.get("model") != variant:
+            continue
+        if input_tokens > _positive_int(limits.get("max_input_tokens")) or output_tokens > _positive_int(limits.get("max_output_tokens")):
+            continue
+        if kind == "classify" and (label_count < 1 or label_count > _positive_int(limits.get("max_labels"))):
+            continue
+        if kind == "extract" and (field_count < 1 or field_count > _positive_int(limits.get("max_fields"))):
+            continue
+        return dict(route)
+    return None
