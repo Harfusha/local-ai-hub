@@ -27,7 +27,7 @@ from local_ai_hub.state_lifecycle import (
     write_state_version,
 )
 from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
-from local_ai_hub.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
+from tools.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
 from local_ai_hub.endpoint_stats import ENDPOINT_CALL_IDS_TABLE_SIGNATURE, ENDPOINT_STATS_TABLE_SIGNATURE
 from local_ai_hub.telemetry_contracts import (
     _LAYA_DECISION_FIELDS,
@@ -2239,7 +2239,7 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
 def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
     database = state / "agent_state.sqlite"
     if migrate:
-        from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+        from tools.agent_state_migration import migrate_runtime_task_scopes_on_update
 
         migrate_runtime_task_scopes_on_update(state)
     if not database.is_file():

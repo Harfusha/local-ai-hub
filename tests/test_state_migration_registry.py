@@ -603,7 +603,7 @@ def test_v6_to_v7_migration_rejects_unknown_agent_schema_without_mutating_source
 
 
 def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chain(tmp_path: Path):
-    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from tools.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
     from tools.state_migrations import inspect_state_migration_path
 
     state = tmp_path / "state"
@@ -903,7 +903,7 @@ def test_stale_artifact_cleanup_is_empty_for_new_state_path(tmp_path: Path):
 
 
 def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Path):
-    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from tools.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
 
     state = tmp_path / "state"
     state.mkdir()
@@ -1706,7 +1706,7 @@ def test_v12_snapshot_session_migration_serializes_concurrent_updaters(tmp_path:
 def test_missing_task_checkout_blocks_scope_migration_without_mutation(
     tmp_path: Path, scope_version: int,
 ):
-    from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
+    from tools.agent_state_migration import migrate_runtime_task_scopes_on_update
     from tools.state_migrations import _task_scopes_v12, _task_scopes_v13
 
     state = tmp_path / "state"

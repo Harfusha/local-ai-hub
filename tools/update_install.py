@@ -175,7 +175,7 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
 
         def migrate_project(staged_state: Path) -> None:
             nonlocal project_migration
-            from local_ai_hub.agent_state_migration import migrate_project_state_on_update
+            from tools.agent_state_migration import migrate_project_state_on_update
 
             project_migration = migrate_project_state_on_update(staged_state, install, allow_partial=True)
         try:

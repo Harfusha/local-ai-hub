@@ -24,7 +24,7 @@ from local_ai_hub.repo_plan.agent_bridge import (
     TaskBindingManager,
     reconcile_contract_revision,
 )
-from local_ai_hub.legacy_board_archive import migrate_legacy_board_database
+from tools.legacy_board_archive import migrate_legacy_board_database
 from local_ai_hub.agent_context import ContextCompiler, ContextRequest
 from local_ai_hub.services import LocalAIServices, AgentStateStore
 from local_ai_hub.agent_tasks import (
@@ -314,7 +314,7 @@ def test_update_migrates_legacy_board_to_archive_without_runtime_import(repo_env
     services = make_services(state_dir)
     assert not hasattr(services, "plan_adopt_legacy_board")
     assert not hasattr(RepoPlanWorkspace(str(root)), "adopt_legacy_board_items")
-    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from tools.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
     from local_ai_hub.client import HubClient
     assert not db_path.exists()
     assert not hasattr(HubClient, "adopt_legacy_board")
