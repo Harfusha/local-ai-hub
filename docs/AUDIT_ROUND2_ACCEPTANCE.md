@@ -1,5 +1,13 @@
 # Second Audit Acceptance Evidence
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 Date: 2026-11-14
 Scope: HUB-031–048 from the 2026-11-12 second audit plan. HUB-001–030 are out of scope.
 

@@ -1,64 +1,167 @@
-# Testing and release gate
+# Testing and release verification
 
-Performance experiments are separate from release acceptance. The queue runner accepts
-`--resource-mode live` (default) or explicit `nominal-fixture`, stores same-decision
-resource metadata, synchronized burst observations and drained-state evidence. Slots
-within a burst are dependent; a short smoke does not meet the 1,000-independent-pair
-tail gate. Rejection latency is separate from successful enqueue/cancel latency.
+Use checks that exercise the changed contract. A source review, valid plan,
+generated inventory and passing runtime test are different kinds of evidence.
+Report the command, revision, scope and actual result; record skips or blocked
+checks explicitly. See [the documentation baseline](history/2026-12-01-documentation-baseline.md)
+for known failures on the revision used for this documentation refresh.
 
-`python tools/cython_experiment.py --work-dir ABS_EXTERNAL_BUILD_DIR --output ABS_EXTERNAL_RESULT_JSON`
-requires the optional `performance` dependencies and a complete existing compiler/SDK.
-It rejects checkout build/output paths, preserves failures with exit 1, validates native
-parity and compares an allocation-inclusive adapter against current production SimHash.
-Votes-only reference speedup is explicitly separate. The dedicated Windows CI workflow
-retains compiler, SDK, binary provenance and three fresh-process sample records. This
-does not enable a production kernel, satisfy whole-indexing adoption, or prove local
-host speedup. See `docs/FINAL_COMPLETION_PLAN.md`.
+## Prepare an isolated development environment
 
-Release gate order matches CI. Preserve a live working checkout; use a separate clean release checkout for packaging and run `python tools/release_check.py --strict-tree` there. Do not use `git clean` to prepare a developer checkout. In an installed development checkout, use `python tools/release_check.py --allow-installed`.
+Follow [Contributing](../CONTRIBUTING.md) and install `.[dev]`.
+The supported Python floor is defined in [pyproject.toml](../pyproject.toml).
+The [CI workflow](../.github/workflows/ci.yml) owns the exact dependency constraints
+and platform/interpreter matrix.
 
-During implementation, run only explicit test files or selected markers; unconstrained pytest collection is blocked for this repository. Run `python -m compileall -q src tools tests` and the configured lint/type checks. After implementation and targeted validation, run the full suite with `python -m pytest --run-all --no-cache -q` only when full-suite validation is required, then run `python tools/selftest.py`. For post-test checks use `python tools/release_check.py --post-test` on the appropriate working checkout; `--strict-tree` cannot be combined with `--post-test` or `--allow-installed`. Install development dependencies only in the isolated release environment. Build the wheel and source distribution, install the wheel into a fresh environment, and smoke-test its version. The release check rejects local config, runtime databases, generated/cache payloads and internal workspaces. Pytest is configured to fail on resource leaks, unraisable exceptions and unhandled thread exceptions. The desktop cutover gate checks native desktop source and package inventory.
+Do not run tests or setup against a user's live state directory. Keep existing
+configuration, models, canonical Git records and runtime data intact.
 
-For a live developer installation that intentionally contains managed runtime state, use `python tools/release_check.py --allow-installed`. This allows only the documented installation/runtime directories and generated payloads; the clean-checkout and CI commands above remain strict.
+## Select a bounded test cohort
 
-Focused release coverage includes `tests/test_release_contract.py`, `tests/test_release_runtime.py`, `tests/test_async_coordination_reliability.py`, and `tests/test_agent_state_reliability.py`. It checks guarded context documentation and schema, deterministic evidence precedence, concise machine-readable degradation warnings, missing preload/code-intelligence/local-model fallbacks, disabled Agent OS behavior, unchanged delta reuse, and rejection of retired context modes.
+[tests/conftest.py](../tests/conftest.py) rejects an unselected full-suite run.
+Use explicit files, node IDs, `-k`, or registered markers. For example:
 
-For every degraded response, assert both: (1) a bounded warning object with a stable `code` and actionable `message`, when that fallback emits a warning; and (2) useful deterministic/indexed content, evidence, or continuation metadata. Deterministic fast fallback is identified by `degraded`, `context_source`, and `continuation`; guarded local-model fallback is identified by `model_degraded` and `model_degraded_reason`. A timeout or unavailable optional backend is not permission to invent facts. Run the focused gate with:
-
-```powershell
-python -m pytest -q tests/test_release_contract.py tests/test_release_runtime.py tests/test_async_coordination_reliability.py tests/test_agent_state_reliability.py
+```bash
+python -m pytest --no-cache -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
+python -m pytest --no-cache -q tests/test_generator.py
+python -m pytest --no-cache -q -m "mcp and fast"
 ```
 
-Regression tests cover configuration/hardware profiles, setup behavior, repository filtering, external MCP transport/session lifecycle, preprocessing controls, deterministic/security/import analysis, code-index queries, cache recovery/LRU, semantic-cache vector decoding, command policy, bundles including binary embeddings/integrity/path limits, native desktop and bridge controls, retired dashboard CLI rejection, GCI snapshot/commit flows, and a real HTTP subprocess with request authentication, body limits, security headers and binary bundle upload.
+Markers and their categorization live in `pyproject.toml` and `tests/conftest.py`.
+The categories include domain markers such as `mcp`, `http`, `repo`, `agent`,
+`rag`, `preprocess`, `models` and `storage`, plus `fast`, `slow`, `critical`,
+`unit`, `integration` and `acceptance`. Marker labels do not prove that a test uses
+a real model, network service or physical device.
 
-## Performance probes
+Default execution is fresh. `--test-result-cache` is an explicit local-development
+optimization; it is disabled under CI, coverage and full-suite mode. Use
+`--no-cache` or `NO_TEST_CACHE=1` for authoritative regression evidence.
 
-Use the bounded probe for representative workloads. It reports wall-clock min/mean/P50/P95/P99/max and suppresses target stdout/stderr:
+## Static and documentation checks
 
-```powershell
-python tools/performance_probe.py --stage preprocess --iterations 3 --warmup 1 -- python -m pytest -q tests/test_performance.py -k preprocessor
+From the repository root:
+
+```bash
+python -m compileall -q src tools tests
+python -m pyflakes src tools
+python -m ruff check src tools tests
+python -m mypy
+```
+
+Mypy covers its explicit configured module list, not the entire application.
+See [type-safety scope](TYPE_SAFETY_ROLLOUT.md).
+
+For prose and generated instruction changes:
+
+```bash
+python tools/check_docs.py
+python tools/sync_provider_docs.py --check
+python tools/sync_prompt_policies.py --check
+python tools/surface_inventory.py --check
+python -m unittest discover -s tests -p test_documentation_checks.py
+python -m pytest --no-cache -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py
+```
+
+[Documentation maintenance](DOCUMENTATION.md) explains regeneration and the
+separate reviewed response-policy ledger. Use existing example/contract tests
+when changing a documented schema or generator. The lightweight docs checks do
+not start the Hub or require model downloads.
+
+For changes to CI selectors, `python tools/validate_ci_selectors.py --no-collect`
+checks referenced files only. Omit `--no-collect` to also validate collection and
+selected test nodes; that stronger check requires the applicable test imports
+and can expose existing application errors.
+
+## Native desktop
+
+The supported UI is the Rust desktop. The Python bridge and HTTP/API service
+remain part of its integration. Use:
+
+```bash
+python tools/check_desktop_cutover.py
+cargo fmt --manifest-path desktop/Cargo.toml --check
+cargo test --manifest-path desktop/Cargo.toml --locked
+```
+
+The Cargo checks require the platform dependencies in [Desktop](DESKTOP.md).
+Choose the relevant Python bridge/operator tests for a change; for example
+`tests/test_desktop_cli_contract.py` and `tests/test_desktop_operator_catalog.py`.
+[Desktop CI](../.github/workflows/desktop.yml) owns its platform jobs and packaging.
+A successful build or mocked bridge test does not replace interactive native
+window, installed-binary and platform acceptance in [Desktop parity](DESKTOP_PARITY.md).
+
+## Release validation
+
+Use a separate clean release checkout. Do not use `git clean -fdX` to turn a live
+developer installation into one.
+
+| Context | Release-check command |
+| --- | --- |
+| Source checkout before testing | `python tools/release_check.py` |
+| Live development installation with managed state | `python tools/release_check.py --allow-installed` |
+| Strict clean release tree | `python tools/release_check.py --strict-tree` |
+| Checkout after tests generated allowed caches | `python tools/release_check.py --post-test` |
+
+`--strict-tree` cannot be combined with `--post-test` or `--allow-installed`.
+A hygiene check does not establish runtime readiness.
+
+When a full-suite release/integration run is requested, use the explicit opt-in:
+
+```bash
+python -m pytest --run-all --no-cache -q
+python tools/selftest.py
+```
+
+Follow the current CI jobs for the complete release sequence: static and focused
+contract checks, platform tests and self-test, clean packaging, installation into
+a fresh environment, installed version/dependency checks, and real MCP wheel
+smoke. A failed or interrupted command does not produce a passing receipt.
+
+The source packaging commands used by CI are:
+
+```bash
+python -m pip wheel . --no-deps --no-build-isolation -w dist
+python -c "import setuptools.build_meta as b; print(b.build_sdist('dist'))"
+```
+
+Run them in the prepared release environment with its build dependencies.
+The workflow also records provenance for the actual wheel bytes and tested
+commit. Results for a previous commit, a source import, or a different artifact
+do not validate that wheel.
+
+## Performance, models and hardware
+
+[Performance budgets](PERFORMANCE_REGRESSION_BUDGET.md) distinguishes executable
+microbenchmark gates from historical measurements. The bounded probe can wrap a
+representative workload:
+
+```bash
 python tools/performance_probe.py --stage index --iterations 3 --warmup 1 -- python -m pytest -q tests/test_performance.py -k batch_indexes
-python tools/performance_probe.py --stage rag --iterations 3 --warmup 1 -- python -m pytest -q tests/test_rag_fragment_cache.py
-python tools/performance_probe.py --stage mcp --iterations 3 --warmup 1 -- python -m pytest -q tests/test_mcp_server.py
-python tools/performance_probe.py --stage http --iterations 3 --warmup 1 -- python -m pytest -q tests/test_http_server.py
 ```
 
-All optional extras can be installed with `pip install -e ".[local-nlp,intel-accelerators,token-economy,performance,profiling,dev]"`. Add `--profiler py-spy` or `--profiler scalene` to print the exact wrapper command and availability. Do not accept an optimization based only on repository complexity; require a representative end-to-end improvement of roughly 15–20%.
+Report repository/fixture size, cache state, host, model/backend, repetitions,
+quality and latency together. Synthetic, nominal-resource and mocked workloads
+must retain those labels. Short repeated samples do not satisfy a gate requiring
+1,000 independent pairs.
 
-The isolated Cython candidate can be measured with `python tools/cython_experiment.py`. Native SimHash acceleration is integrated in `src/local_ai_hub/native_kernels.py` and optional extra `[native]`. When available and enabled on Windows, it accelerates SimHash deduplication with 100% bitwise parity and seamless Python fallback.
+`tools/cython_experiment.py` is an isolated optional compiler experiment; it
+requires the `performance` extra and a compiler/SDK, with output outside the
+checkout. Installing `.[native]` supplies Cython, not proof of a compiled kernel.
+[src/local_ai_hub/native_kernels.py](../src/local_ai_hub/native_kernels.py) chooses
+an available extension or the Python implementation; validate parity and
+end-to-end benefit on the actual platform before making acceleration claims.
 
-T0 candidate benchmarking uses `tools/benchmark_native_candidates.py` and emits `perf_candidate.v1`. Tail acceptance requires at least 1,000 independently measured pairs, parity, a clean identified source, and p95 and p99 gates; synthetic diagnostic baselines cannot pass it. The 117-query relevance quality corpus is tested in `tests/test_relevance_quality_corpus.py`. Profiling evidence for F17/F18/F19/F22 is captured via `tools/profile_evidence_collector.py` and stored in `docs/evidence/performance_profile_evidence_f17_f18_f19_f22.json`.
+Hardware-profile tests can simulate detected devices. They do not prove GPU
+allocation, unload, model quality, Windows automation or another platform's
+driver behavior. Those need explicit live evidence.
 
-CI runs CPython 3.11–3.14 on Windows, macOS and Linux. A release is packaged only after tests and self-test pass from a clean export; the final ZIP should then be extracted and tested again. Physical GPU/driver permutations cannot be executed in one CI host, so hardware detection/profile behavior is simulated in deterministic tests and platform matrix jobs.
+## Browser evidence review
 
-## Frontend vision review
+`python -m pytest --no-cache -q tests/test_frontend_review_e2e.py` exercises an
+offline synthetic page/evidence workflow. It uses a mocked screenshot bundle;
+it does not prove the native Hub UI, current-tab extension or live vision model.
 
-The offline end-to-end contract is covered by `tests/test_frontend_review_e2e.py` and the deterministic page in `tests/fixtures/frontend_review/`. Run it without a browser, Ollama, network, credentials, or GPU:
-
-```powershell
-python -m pytest -q tests/test_frontend_review_e2e.py
-```
-
-The test feeds a mocked screenshot/evidence bundle through the public frontend-review context builders, maps findings to stable DOM IDs, keeps only relevant bounded coder context, repairs a temporary copy of the fixture, then rechecks the repaired state. The fixture intentionally contains a below-fold mobile CTA, low contrast, an unlabeled icon button, one console error, and a fake authenticated marker with no credentials.
-
-For a real local review, use the current-tab bridge only after explicit user capture. Qwen3-VL:4B is selected through the configured llama.cpp vision route; the screenshot remains useful without DOM, while DOM/a11y/styles/runtime data improves finding-to-code mapping.
+For a real capture, use the explicit capture modes and local-origin setup in
+[browser automation](BROWSER_AUTOMATION.md). Record whether the selected vision
+backend actually ran and keep that result separate from deterministic fixture
+validation.

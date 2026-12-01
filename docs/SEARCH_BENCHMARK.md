@@ -35,9 +35,9 @@ cross-lingual semantics. "How to configure the software" has no lexical overlap
 with that document and correctly exposes the missing semantic recall while the
 RAG backend is disabled. Natural-query false positives show why recall alone
 is insufficient. These small synthetic results do not compare healthy lexical,
-RAG, hybrid, or reranker variants. The live Hub currently has high-profile
-configuration and reranking enabled, but no models are loaded and GPU
-admission is unknown. A healthy RAG/reranker run remains pending.
+RAG, hybrid, or reranker variants. At the time of these November 6 observations, the live Hub had high-profile
+configuration and reranking enabled, with no models loaded and unknown GPU
+admission. A healthy RAG/reranker run was not established by these results.
 
 ## Bounded hybrid fallback — 2026-11-06
 

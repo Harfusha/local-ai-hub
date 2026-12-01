@@ -1,5 +1,13 @@
 # Preprocess demand-priority benchmark — 2026-11-06
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 These measurements cover bounded file-card scheduling and deterministic `context_pack_paths`. No model inference ran. Synthetic fixtures and the sampled real repository are reported separately.
 
 ## Synthetic fixture

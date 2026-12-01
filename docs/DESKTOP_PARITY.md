@@ -1,9 +1,12 @@
-# Native desktop migration — evidence and parity register
+# Native desktop migration — historical evidence and parity register
 
-Status: **draft cutover; runtime web UI disconnected, legacy frontend sources and build removed; full desktop parity and verification incomplete. Do not merge as a replacement release.** This is the
-requested feature/verification matrix, not a second project plan. The authoritative
-work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
-maintained through the Local AI Hub planner API. This report snapshot comes from `607f7403a7f0df933952caf67674884e5ac69d11` (`origin/feat/native-desktop-hub`); per-section code revisions and dates bound each recorded result. It is not a fresh runtime receipt.
+**Document role:** revision-bound PR #10 migration history. For current usage, read [DESKTOP.md](DESKTOP.md); for current repository status, read the [documentation index](README.md).
+
+The entries below preserve implementation notes and test/review results from the original native-desktop work, including source snapshot `607f7403a7f0df933952caf67674884e5ac69d11` (`origin/feat/native-desktop-hub`) and per-section dates/revisions. They are not fresh receipts for consolidated `master` or a later documentation PR. Do not add overlapping historical test counts or interpret a feature row as verified deployment coverage.
+
+The consolidated `master` at `77fa31e55deafd3922c07dd89809b3ccff31e874` reintroduced retired frontend files and contains runtime/build failures; repair work is tracked in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13). Thus earlier statements that frontend sources were removed or an entire suite passed describe their original revisions, not the current checkout. Native desktop is the supported graphical interface; the HTTP service is an API.
+
+The canonical project plan is maintained through the supported planner under `.local-ai-hub/plans/`. This historical register is not a competing task board, a production-ready assertion, or authority to merge/release. Current acceptance still requires the actual integrated revision's platform builds, HTTP/bridge journeys, graphical review, installed service behavior and required signed-release checks.
 
 ## In-app observability completion — 2026-11-30
 

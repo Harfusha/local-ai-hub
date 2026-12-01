@@ -282,14 +282,9 @@ class TestGlobalPolicyGeneration:
     def test_canonical_prompts_share_hardware_tier_policy(self):
         install = (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
         update = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
-        section_title = "## Hardware-tiered local-model capabilities"
-
-        assert section_title in install and section_title in update
-        install_section = install.split(section_title, 1)[1].split("\n## ", 1)[0]
-        update_section = update.split(section_title, 1)[1].split("\n## ", 1)[0]
-        assert install_section == update_section
-        assert "features.search_summaries=true" in install_section
-        assert 'mode="bounded"' in install_section
+        assert "(MODEL_CAPABILITIES.md)" in install and "(MODEL_CAPABILITIES.md)" in update
+        assert install.split("## Agent instructions", 1)[1] == update.split("## Agent instructions", 1)[1]
+        assert "Do not copy a static catalog or a hardware-profile model table" in install
 
     def test_tiered_instructions_promote_only_exposed_actions(self):
         low = generate_skill_markdown({"hardware": {"profile": "low"}})

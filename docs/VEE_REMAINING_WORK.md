@@ -1,5 +1,13 @@
 # Verified Execution Engine: zbývající práce
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 Stav k 2026-11-30. Původní zadání je v příloze úkolu `d0deaef4-7225-4310-97dc-9ccae54a26dd/Pasted text.txt`; směrodatný pracovní plán je `plan_vee_completion`. Tento dokument je předání, nikoliv náhrada plánu nebo důkaz dokončení. Podrobné otevřené položky a předchozí výsledky jsou v `docs/VERIFIED_EXECUTION.md` (Remaining acceptance work) a `docs/DESKTOP_PARITY.md` (Remaining acceptance gates).
 
 ## Integrace

@@ -1,5 +1,13 @@
 # Local AI Hub preprocessing repair handoff
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 **State:** paused at operator request on 2026-11-17. The goal is incomplete. Hub stayed in `Active`; it was not switched to `Preprocessing`.
 
 ## Target and acceptance still open

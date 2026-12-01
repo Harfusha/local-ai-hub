@@ -1,20 +1,36 @@
 # Local AI Hub current-tab bridge
 
-The extension captures only after the user clicks its browser action. Chrome
-passes that clicked tab to the service worker; the bridge never activates,
-navigates, submits, logs in, or searches for another tab. The content script
-only reads the active document, computed styles, accessibility attributes, and
-resource timing metadata. It never reads cookies, form values, authorization
-headers, or request/response bodies.
+This Chromium extension captures the active tab after the user opens the popup,
+chooses a privacy mode and clicks Capture. It supplies evidence for review; it
+does not navigate, click page controls or log in on the user's behalf. Interactive
+automation is a separate capability described in
+[browser and desktop automation](../docs/BROWSER_AUTOMATION.md).
 
-Configure the exact generated extension origin in `browser_bridge.allowed_origins`
-or authenticate the bridge request with the Hub API token. The default allow-list
-is empty and never grants a wildcard extension origin. The capability is one-use,
-short-lived, origin-bound, and bound to the explicit tab/window. Agents and chats
-do not introduce a separate human identity or capability namespace.
-Capture aborts if the active tab changes before or after the screenshot, and
-returns explicit timeout, permission, closed-tab, or mismatch errors. Password
-input values/defaults are cleared only on a cloned DOM snapshot; the page itself
-is not mutated. A bounded URL/origin/document token is attested before and after
-the screenshot; same-tab navigation aborts with `target_changed`. Bundles include
-bounded capture-time and target-origin provenance.
+Load this directory as an unpacked extension and add its exact
+`chrome-extension://<extension-id>` origin to `browser_bridge.allowed_origins`
+in the Hub configuration. The default list is empty. Hub API tokens are not
+supported; configuring a token does not replace the extension-origin check.
+The manifest permits only the local Hub endpoints on port 11435.
+
+## Capture modes
+
+| Mode | Evidence |
+| --- | --- |
+| `privacy_redacted` (default) | Masks form fields and recognized credential/email patterns in page evidence and the screenshot. Detection is incomplete; inspect before sharing. |
+| `screenshot_only` | Screenshot and limited page metadata, without DOM, accessibility, styles or resource references. |
+| `full_local_capture` | Unredacted page evidence, with a separate acknowledgement for each capture. |
+
+The general local-storage notice is remembered after acceptance; the full-capture
+acknowledgement is not a permanent grant. The extension does not request cookie
+or network-request interception permissions. Captured page content can still
+contain sensitive information, especially in full capture mode.
+
+Each transfer uses a short-lived, one-use capability bound to the exact origin,
+tab and window. Tab switches or same-tab navigation during capture abort with
+explicit target/timeout errors. Password input values are cleared on the cloned
+DOM snapshot, leaving the page unchanged. The popup can delete its last stored
+capture; copies already exported elsewhere are outside that operation.
+
+Source contracts: [manifest](manifest.json), [popup](popup.js),
+[capture transport](background.js), [page extraction](capture.js), and
+[Hub capability handling](../src/local_ai_hub/browser_bridge.py).

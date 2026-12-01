@@ -1,47 +1,94 @@
 # Security model
 
-The Hub binds to `127.0.0.1` and rejects non-loopback peers before routing. Loopback HTTP/MCP calls need no Hub API token; the Hub has no bearer-token authentication system. Host and Origin validation reject cross-origin requests. Command authorization, capabilities, root confinement, approvals, leases, rate limits, and audit records remain enforced across client surfaces.
+## One local owner
 
-HTTP requests reject non-local `Host` names and malformed authorities. A supplied `Origin` must be a valid local HTTP(S) origin without credentials, path, query, or fragment; explicit ports must match the request Host port. Configured browser-extension origins apply only to browser bridge routes. DNS names supplied by callers do not change the socket peer trust decision.
+The service binds to `127.0.0.1` and rejects non-loopback peers before normal
+routing. There is no Hub bearer token, user-account database or tenant namespace.
+All processes able to reach the service are inside the trusted local-machine
+boundary. Loopback TCP does not identify the calling OS user or isolate mutually
+untrusted agents. Do not describe task owner labels or leases as authenticated
+user identities.
 
-Debug traces can contain complete prompts, model output, tool arguments, and results. The desktop warns before detailed capture is enabled. Local trace retention is bounded by configured TTL, byte, session, event, and text limits. Admin purge requires exact confirmation; exports are bounded and redact common credentials and local paths, while local trace records remain unredacted.
+The current boundary is implemented in
+[http_api_auth.py](../src/local_ai_hub/http_api_auth.py),
+[http_api_identity.py](../src/local_ai_hub/http_api_identity.py) and
+[repository_scope.py](../src/local_ai_hub/repository_scope.py).
+The internal permission labels used to classify routes are not a configurable
+HTTP role/token system. Retired `security.api_token`, `security.supervisor_token`,
+`security.action_tokens`, `security.api_token_permissions` and tenancy settings
+reject by presence.
 
-Retired `security.api_token`, `security.supervisor_token`, `security.action_tokens`, and `security.api_token_permissions` keys reject by presence. Retired user, tenant, and principal fields also reject by presence. OpenCode's separate nonce-scoped provider-session credential authenticates only that provider bridge; it is not a Hub credential.
+## Browser and transport checks
 
-## Identity, local process trust boundaries, and shared state
+HTTP validates the socket peer, `Host` and any supplied `Origin`. A local origin
+must have valid HTTP(S) syntax without credentials, path, query or fragment;
+explicit ports must match the Host port. Browser metadata cannot impersonate the
+native desktop control channel. Configured extension origins apply only to the
+Browser Bridge, which uses a separate explicit capture capability.
 
-The Hub's single-owner loopback architecture assumes that all processes with access to local network sockets belong to the host operator. The network boundary strictly rejects non-loopback socket peers before request routing. However, within the local operating system, loopback TCP sockets do not provide kernel-level process or user isolation without additional OS controls (such as Unix domain socket permissions or Windows Named Pipe ACLs). 
+`X-LocalAI-Tenant`, `X-Tenant-ID`, and caller-supplied role/permission/privilege
+headers are rejected. DNS names and text labels never change the peer trust
+boundary. OpenCode's provider-session credential is specific to that bridge; it
+is not a Hub authentication token. See [OpenCode](OPENCODE.md) and
+[browser automation](BROWSER_AUTOMATION.md).
 
-To prevent privilege escalation across concurrent agents or local processes:
-- **Server-side ownership and fencing:** Agent tasks, worktrees, and write leases are tracked by durable server-side ownership. An agent cannot complete, mutate, or clean up another agent's task without explicit adoption or ownership transfer.
-- **Denial of text-claimed privilege:** Caller-supplied headers such as `X-LocalAI-Actor`, `X-LocalAI-Role`, `X-LocalAI-Permissions`, or `X-LocalAI-Privilege` are rejected as spoofed headers. Payload fields asserting administrative or reserved identities (`actor: "admin"`, `"system"`, `"root"`, `"*"`) are rejected by server-side state machines and cannot bypass ownership or authorization fences.
-- **Admin and destructive operation boundaries:** Destructive actions (trace purges, configuration changes, model removals, migration resets, worktree purges) require explicit owner confirmation, same-origin validation, and audit recording.
+## Repository scope and concurrent work
 
-Repository/RAG MCP actions reject omitted or `.` roots at the adapter boundary, and preprocessing requires an explicit absolute root. Configured `allowed_roots` confines repository roots; the root is a physical path boundary, separate from logical coordination IDs. Source behavior does not establish installed-runtime acceptance.
+Repository operations use an explicit absolute root resolved by server-side
+path policy. When `security.allowed_roots` is absent, valid roots accessible to the local
+owner are permitted; an explicitly empty list denies all roots, and a nonempty
+list confines operations to its entries. Root containment and action-specific
+file checks apply independently of logical project/worktree identity. Source
+and diagram reads cannot use a path hint to escape the authorized root.
 
-The HTTP server rejects retired `X-LocalAI-Tenant` and `X-Tenant-ID` headers, spoofed authorization headers, and retired tenant fields in bodies and queries reject by presence. Loopback is the network trust boundary; caller-supplied headers do not grant authority.
+Task/session ownership, attempt fences, revision checks and leases prevent
+conflicting workflow mutations. Preserve the exact identities returned by the
+server; do not fabricate a session, fence, lease owner or completion receipt.
+These are coordination and integrity controls inside one trusted installation,
+not proof of distinct humans or security principals.
 
-Workspace memos are shared by canonical workspace and key. A later write replaces the earlier value when no expected version is supplied; writers may provide the per-key generation they read to reject a stale overwrite. Deletion retains and advances that generation to prevent stale delete-and-recreate writes. Agent leases use explicit actual writer owners and preserve conflict and fencing checks.
+Project task, memory, incident and verification records use the Git-backed
+[ownership model](ARCHITECTURE.md). Local projections and artifact access are
+repository/task scoped; there is no tenant-label hash namespace. Workspace memos
+are shared by canonical workspace/key and support per-key expected-version
+checks. Check the action's current contract instead of using retired `memo_*`
+coordination actions.
 
-`allowed_roots` limits repository paths. Loopback access does not remove command authorization, capabilities, approval gates, writer leases, rate limits, or audit requirements.
+Destructive operations enforce their own input and confirmation rules. For
+example, trace purge requires `confirm=true`; file mutations and commit
+publication require their respective scoped previews/receipts. A successful
+loopback request does not waive those operation checks.
 
-`HubClient` and the HTTP server preserve explicit root, task, and session identities; none derives a tenant from credentials or workspace labels. Client-side checks do not replace server authorization. Source integration and offline data conversion are distinct from installed-runtime acceptance.
+## Independent reviewer decisions
 
-Verified execution problem dispositions use configured Ed25519 reviewer keys.
-The signature binds the decision to its task, repository, problem, action,
-reason, reviewer ID and decision ID; caller-supplied actor text alone grants no
-review authority. Public keys are configured under
-`[agent_state.problem_reviewers]`; private keys must remain outside Hub state.
-Historical unsigned decisions are retained only as unverified audit records by
-the one-time state update migration and do not influence execution status.
+Verified-execution problem dispositions and repository inventory exclusions use
+configured Ed25519 reviewer public keys under `[agent_state.problem_reviewers]`.
+Signatures bind the exact repository/task/problem or path decision, rationale
+and reviewer identity. Keep private keys outside Hub state and the repository.
+A caller-provided actor name cannot replace a signature. Historical unsigned
+records are audit history only; updater migrations do not grant them current
+verification authority. See [verified execution](VERIFIED_EXECUTION.md) and
+[project configuration](PROJECT_CONFIGURATION.md).
 
-Repository inventory exclusions use the same configured reviewer keys. Their
-signatures bind the canonical repository identity, exact path, reason and
-reviewer ID; the requester must differ from that reviewer. Unsigned legacy
-exclusion entries are rejected, and policy digest remains bound to the task.
+## Data capture, storage and exports
 
-Repository paths, RAG/index databases and exported bundles may contain sensitive source-derived information. Telemetry intentionally excludes prompts, source and model output, but operational logs can still contain paths and error metadata.
+Ordinary telemetry and detailed trace capture are different surfaces. A detailed
+trace can contain the original request, effective model prompt, streamed output,
+tool arguments/results and final response. Local trace data is not automatically
+redacted. Retention and response paging are bounded, but operators must treat
+traces, RAG/index databases, artifacts, canonical records, logs and migration
+backups as potentially sensitive.
 
-The command broker is allowlist/fail-closed and is not a general shell sandbox. Desktop and CLI use the same policy. Hub-managed Serena processes are constrained by project roots, timeouts, bounded sessions and process-tree termination. CodeGraphContext is standalone external CLI/MCP tooling and follows its own process and security controls.
+Trace export redacts recognized credentials and local paths; that is not a
+proof that all private content has been removed. Diagnostic archives include
+configured local state and logs and are encrypted with a per-export password.
+Review archive contents before sharing. The [HTTP API](HTTP_API.md) describes
+capture, purge and export contracts.
 
-Report vulnerabilities according to `SECURITY.md`.
+The command broker applies an allowlist and scoped operation rules; it is not a
+shell sandbox. Model runtimes and managed Serena processes use local-machine
+access, bounded sessions and timeouts. CodeGraphContext is external standalone
+tooling, not a Hub dependency or backend.
+
+Report vulnerabilities according to [SECURITY.md](../SECURITY.md). Source checks
+and a documentation review do not establish deployed security acceptance.

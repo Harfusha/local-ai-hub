@@ -1,13 +1,13 @@
 <!-- BEGIN LOCAL AI HUB CODEX INSTRUCTIONS -->
 ## Codex Local AI Hub Integration
 
-Prioritize `local-ai` MCP tools for all repository exploration, AST code index, and coordination:
-- Call `local_ai_repo(action="code_index"|"search"|"context")` before reading files.
-- Never dump full files > 80 lines; use `local_ai_artifact(action="slice")` or `local_ai_repo(action="source")` with query coordinates.
+Load the bundled `local-ai-orchestrator` skill and prioritize connected `local-ai` MCP tools for repository exploration, AST code index, and coordination. The live schema determines available actions; a bundle does not prove a connected server:
+- Reuse fresh evidence or call the exposed `local_ai_repo` `code_index`, `search` or `context` action before broad discovery. If no matching Hub action exists, use the authorized native tool directly; after a called action fails, follow the orchestrator's terminal/non-retryable fallback contract.
+- Read bounded source with `local_ai_artifact(action="source", root=ABS_ROOT, path=REL_PATH, line_start=N, line_end=M)`; use `slice` with a returned `artifact_id` for stored output. Avoid full-file dumps over 80 lines.
 - After indexed evidence, call one matching exposed `local_ai_task` semantic action for each independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask. Review material edits after completion; do not call once per mechanical command.
 - Use action-specific fields from the live schema: `reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`. Semantic output is advisory; it cannot replace exact evidence, deterministic validation, permission checks, approval, or quality gates.
 - Use `local_ai_task(action="delegate")` only for bounded advisory suggestions; native subagent management remains Codex-owned and does not replace main-agent Hub calls.
-- Record durable task progress in `local_ai_coord(action="task_create"|"task_checkpoint"|"verify_receipt")`.
+- Record durable task progress through exposed coordinator actions. New tasks require a versioned `slo_profile.verified_execution` graph with explicit evidence types; checkpoints and summaries are not verification receipts.
 - For task start, checkpoints, review, handoff, recovery, and commit preparation, inspect GCI through `local_ai_repo(action="split_changes")`; pass known `task_id`, refresh with delta revisions, and use exact artifact details.
 - Task overlap and ownership declarations are advisory. Commit only through Changes preview, exact per-tree verification, explicit approval, and journal recovery; never auto-push.
 - Use `changed_paths`; reject runtime aliases and old-contract fallback. One-time update migration is sole compatibility path.

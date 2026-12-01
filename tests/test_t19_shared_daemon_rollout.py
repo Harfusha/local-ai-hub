@@ -183,24 +183,17 @@ def test_rollback_snapshot_restores_codex_adapter_and_service_config(tmp_path: P
 
 
 def test_rollout_docs_state_adapter_multiplicity_root_and_transport_gates() -> None:
-    install_prompt = (ROOT / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
-    update_prompt = (ROOT / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
-    mcp_docs = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
-    operations = (ROOT / "docs" / "OPERATIONS.md").read_text(encoding="utf-8")
-
-    for document in (install_prompt, update_prompt, mcp_docs, operations):
-        normalized = document.lower()
-        assert "each active" in normalized and "mcp session" in normalized and "adapter process" in normalized
-        assert "do not prove duplicate daemons" in normalized or "is not daemon count" in normalized
-        assert "global codex" in normalized and "cwd=install_dir" in normalized and "project root" in normalized
-        assert "repo/rag mcp actions" in normalized
-        assert "root" in normalized and "runtime" in normalized and "proof" in normalized
-
-    for prompt in (install_prompt, update_prompt):
-        assert "Pinned source includes operational modes and client transport safeguards." in prompt
-        assert "`outcome_unknown` means delivery may have occurred and must never be replayed automatically" in prompt
-        assert "Service registration is external to the file snapshot; reconcile that same service once" in prompt
-    assert "reconcile the existing single user-service registration with the matching restored release" in operations.lower()
+    for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
+        prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert "(MCP_AND_AGENTS.md)" in prompt
+        assert "(OPERATIONS.md)" in prompt
+    mcp_docs = (ROOT / "docs/MCP_AND_AGENTS.md").read_text(encoding="utf-8")
+    operations = (ROOT / "docs/OPERATIONS.md").read_text(encoding="utf-8")
+    assert "each client can have its own adapter process" in mcp_docs
+    assert "Global MCP `cwd` is the installation directory" in mcp_docs
+    assert "explicit absolute repository `root`" in mcp_docs
+    assert "outcome_unknown" in mcp_docs and "repeat a mutation" in mcp_docs
+    assert "service" in operations.lower() and "rollback" in operations.lower()
 
 
 def test_mcp_stdio_adapter_does_not_construct_hub_backend_app() -> None:

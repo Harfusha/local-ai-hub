@@ -1,6 +1,11 @@
 # Command broker safety
 
-This document describes the T06 command broker contract. A command result is successful only when the requested operation completed and every declared worktree output passed validation.
+This document describes the internal command broker contract implemented in
+[command_broker.py](../src/local_ai_hub/command_broker.py) and its transaction
+helpers. It is not a public `local_ai_command` MCP tool; agent-facing validation
+uses the host-native command and receipt workflow in [MCP and agents](MCP_AND_AGENTS.md).
+
+ A command result is successful only when the requested operation completed and every declared worktree output passed validation.
 
 ## Mutating commands
 
@@ -32,4 +37,4 @@ Daemon commands use structured arguments and pass policy checks before process l
 
 Task mutation locks serialize cooperating Hub commands. They do not force unrelated editors or processes to cooperate. The broker detects source drift and preserves conflicts where possible; it does not claim operating-system-wide isolation from arbitrary native child writes. The private checkout is not itself a security sandbox. Mutating execution must use an enforced supported boundary or fail closed.
 
-The T06 candidate has focused tests for write-set validation, declared-output import, rollback uncertainty, process-tree cleanup, and daemon ownership. These tests do not prove Windows Docker operation or T09/T16 durable fencing integration. Those require separate integration receipts on the supported host and integrated revision.
+The command broker has focused tests for write-set validation, declared-output import, rollback uncertainty, process-tree cleanup, and daemon ownership. These tests do not prove Windows Docker operation or end-to-end durable fencing integration. Those require separate integration receipts on the supported host and integrated revision.

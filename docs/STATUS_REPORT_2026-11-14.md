@@ -1,5 +1,13 @@
 # Local AI Hub — Comprehensive Status & Acceptance Report (2026-11-14)
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 ## 1. Environment & Provenance Identity
 
 - **Repository**: `Harfusha/local-ai-hub` (`c:\Users\Adam\.local-ai-hub`)

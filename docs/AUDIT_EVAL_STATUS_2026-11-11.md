@@ -1,5 +1,13 @@
 # Audit and evaluation status — 2026-11-14
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 Scope: accepted Local AI Hub audits 1–6 and the practical agent-evaluation prompt audit. This is a status snapshot, not a release or runtime acceptance. Current isolated worktree: `<LOCAL_USER_HOME>\.codex\worktrees\eval-case132\.local-ai-hub`, detached HEAD `409bed4a6a73fd66175ad339c399f4277ed0ed99`. Latest `git_status` request `req_56349e8c9df9` reports 36 modified, 0 staged, 0 conflicts; returned untracked list is truncated. Preserve all pre-existing dirty work. Technical plan `plan_technical_audit_v6_20261108` revision `0782f360e814a2fb8aa792521ee6d96997df57e20d930a3fdd5814a639968daa` and eval plan `plan_eval_prompt_gaps_20261108` revision `1081e59b05194a0377835edefbe53b19a74176c59c4f8eec9ad6cb18c0d03132` validate. R157–R168 extracted TOML locks, Gradle catalog/declaration parsing, Yarn/Gemfile.lock, Go sums, project manifests, Gemfile, Make/Just, Composer lock parsing, manifest inventory, and dispatch; combined R143–R168 focused selection passed (**97 in 9.81s**). R169 extracted pure deterministic intent classification; focused suite **19 passed** before and after extraction. R170 extracted deterministic source-slice merging; focused regressions **12 passed, 1 skipped** (symlink creation unavailable). R171 extracted the 362-line structural_search implementation; expanded focused selection **26 passed, 1 skipped**. R172 extracted test-framework detection; **14 passed before and after**, matrix selection **29 passed**. R173 extracted call-graph diff (**5 focused passes**). R174 extracted `find_hotspots` (**27 + 3** passes); R175 extracted `repo_topology` (**3 before and after**); R176 extracted `extract_api_spec` (**6 API passes after dependency fix; 2 regex tests**); R177 extracted `_extract_source_facts` (**12 baseline, 14 post-fix passes**). Results SHA-256 `A3EC98B14F783C0671B0E4AD2C58880A1BC9A68498BDC6A9D7206429E9BC2FA8`. Full gates remain **NOT RUN** pending a stable shared window. See results.md for implementation hashes and remaining blockers.
 
 ## Technical audit

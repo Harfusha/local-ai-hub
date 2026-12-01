@@ -1,5 +1,13 @@
 # Local AI Hub audit rounds — progress
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 Updated 2026-11-10. This records execution evidence for the sequential audit directive and does not replace the Agent OS plan.
 
 ## Scope and ownership

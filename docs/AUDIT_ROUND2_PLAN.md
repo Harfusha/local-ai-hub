@@ -1,5 +1,13 @@
 # Local AI Hub — Realizační plán a regresní matice (Audit Round 2)
 
+<!-- historical-document -->
+
+> Historical record: the findings, task states and measurements below apply to
+> their recorded dates/revisions. They are not current setup instructions or
+> acceptance of a later checkout. Use the [current documentation index](README.md)
+> and the supported planner interface for present work.
+
+
 **Vychází z:** `docs/AUDIT_ROUND2.md`  
 **Datum:** 8. listopadu 2026  
 **Cíl:** Odstranění zjištěných chyb a architektonických rizik v logických etapách s přísnou verifikací.
