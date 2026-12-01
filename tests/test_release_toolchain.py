@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import date
@@ -41,8 +42,6 @@ def test_valid_python_targets_pass_release_checks(release_tree):
 
 @pytest.mark.parametrize("setting", ["python_version", "target-version"])
 def test_application_version_cannot_replace_python_targets(release_tree, setting):
-    import tomllib
-
     path = release_tree / "pyproject.toml"
     text = path.read_text(encoding="utf-8")
     config = tomllib.loads(text)
@@ -86,14 +85,43 @@ def test_major_release_updates_supported_series_and_only_hub_placeholder(release
         '  - type: input\n    id: python\n    attributes:\n      placeholder: "3.13"\n',
         encoding="utf-8",
     )
-    tool_config = (release_tree / "pyproject.toml").read_text(encoding="utf-8").split("[tool.mypy]", 1)[1]
+    package = release_tree / "pyproject.toml"
+    package_text = package.read_text(encoding="utf-8")
+    previous_major = tomllib.loads(package_text)["project"]["version"].split(".")[0]
+    tool_config = package_text.split("[tool.mypy]", 1)[1]
+    security = release_tree / "SECURITY.md"
+    security_text = security.read_text(encoding="utf-8")
 
     tag = prepare_release(release_tree, "major", [], date(2026, 12, 1))
 
     version = tag[1:]
     assert f'placeholder: "{version}"' in report.read_text(encoding="utf-8")
     assert 'placeholder: "3.13"' in report.read_text(encoding="utf-8")
-    assert f"current {version.split('.')[0]}.x release." in (release_tree / "SECURITY.md").read_text(encoding="utf-8")
-    assert (release_tree / "pyproject.toml").read_text(encoding="utf-8").split("[tool.mypy]", 1)[1] == tool_config
+    major = version.split(".")[0]
+    assert security.read_text(encoding="utf-8") == security_text.replace(
+        f"current {previous_major}.x release line", f"current {major}.x release line", 1,
+    )
+    assert package.read_text(encoding="utf-8").split("[tool.mypy]", 1)[1] == tool_config
     result = run_checks(release_tree)
     assert result["success"] is True, result["errors"]
+
+
+@pytest.mark.parametrize("defect", ["wrong-manifest-link", "duplicate-series"])
+def test_major_release_rejects_invalid_supported_series_before_writing(release_tree, defect):
+    security = release_tree / "SECURITY.md"
+    security_text = security.read_text(encoding="utf-8")
+    if defect == "wrong-manifest-link":
+        invalid_security = security_text.replace("(RELEASE.json)", "(README.md)", 1)
+    else:
+        invalid_security = security_text + "\n" + security_text
+    security.write_text(invalid_security, encoding="utf-8")
+    release_paths = [
+        "pyproject.toml", "src/local_ai_hub/__init__.py", "RELEASE.json",
+        "README.md", "CHANGELOG.md", "SECURITY.md",
+    ]
+    before = {path: (release_tree / path).read_bytes() for path in release_paths}
+
+    with pytest.raises(ValueError, match=r"SECURITY\.md .* supported release series"):
+        prepare_release(release_tree, "major", [], date(2026, 12, 1))
+
+    assert {path: (release_tree / path).read_bytes() for path in release_paths} == before

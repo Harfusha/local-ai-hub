@@ -92,12 +92,13 @@ def prepare_release(root: Path, bump: str, tags: list[str], release_date: date) 
     security = root / "SECURITY.md"
     if security.is_file():
         security_text, replaced = re.subn(
-            r"(?m)^Security fixes target the current [0-9]+\.x release\.$",
-            f"Security fixes target the current {parts[0]}.x release.",
+            r"(?m)^(Security fixes target the current )[0-9]+\.x"
+            r"(?= release line identified by\s+\[RELEASE\.json\]\(RELEASE\.json\)\.)",
+            rf"\g<1>{parts[0]}.x",
             security.read_text(encoding="utf-8"),
         )
         if replaced != 1:
-            raise ValueError("SECURITY.md is missing its supported release series")
+            raise ValueError("SECURITY.md must declare exactly one supported release series")
         extra_writes[security] = security_text
 
     release.update(version=version, release_date=release_date.isoformat(), status="production-ready", focus=f"Release {tag}")
