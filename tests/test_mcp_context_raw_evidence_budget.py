@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,7 +34,8 @@ def test_real_context_evidence_shape_keeps_outcome_and_citations(tmp_path, monke
         assert path == "/api/context/pack"
         return copy.deepcopy(source)
 
-    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    # Queued telemetry can still use the original client.
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=post))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
         "action": "context", "root": str(tmp_path), "mode": "adaptive",
@@ -73,7 +75,7 @@ def test_guarded_context_without_task_id_is_rejected_before_http(tmp_path, monke
         requests.append((path, payload))
         return {"success": True, "context": "should not be requested", "evidence": []}
 
-    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=post))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
         "action": "context", "root": str(tmp_path), "mode": "adaptive",

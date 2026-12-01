@@ -76,6 +76,7 @@ def test_pytest_collection_ignores_inherited_operator_gaming(tmp_path: Path) -> 
             from local_ai_hub.config import load_config
             from local_ai_hub.operational_mode import load_operational_mode, set_operational_mode
 
+            _DEFAULT_CONFIG_ENV = os.environ["LOCAL_AI_CONFIG"]
             _DEFAULT = load_config()
             _DEFAULT_STATE = Path(_DEFAULT["server"]["state_dir"]).resolve()
             _OPERATOR_CONFIG = Path(os.environ["LOCAL_AI_OPERATOR_CONFIG"]).resolve()
@@ -113,7 +114,7 @@ def test_pytest_collection_ignores_inherited_operator_gaming(tmp_path: Path) -> 
                 assert os.environ["LOCAL_AI_CONFIG"] == str(explicit_config)
 
             def test_next_test_keeps_the_original_config_after_cli_override():
-                assert os.environ["LOCAL_AI_CONFIG"] == _DEFAULT["_config_path"]
+                assert os.environ["LOCAL_AI_CONFIG"] == _DEFAULT_CONFIG_ENV
                 assert load_config()["_config_path"] == _DEFAULT["_config_path"]
 
             def test_explicit_gaming_config_still_blocks(tmp_path, monkeypatch):

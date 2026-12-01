@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import project_config, trace_context
+from local_ai_hub import agent_task_memory, project_config, trace_context
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_memory import MemoryStatus
@@ -431,7 +431,9 @@ def test_negative_incident_context_preserves_canonical_revision_and_expiry(setup
     assert snapshot["items"][0]["validity"]["expires_at"] == expiry
 
 
-def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_conventions(tmp_path):
+def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_conventions(tmp_path, monkeypatch):
+    # This ranking test reads real Git-backed records. Deadline tests use the production bound.
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 15.0)
     root = tmp_path / "repo"
     root.mkdir()
     control = root / ".local-ai-hub"
@@ -481,15 +483,15 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
             ScopeContext(repository_id=repository_id, task_id="ranked-snapshot"),
             task_id="ranked-snapshot", repo_root=str(root),
         )
-        task = task_after_bounded_deadline(tasks, task)
         assert wanted_id in compiled_ids[-1]
         created_snapshot = task.checkpoint.state_data["memory_context"]
+        assert created_snapshot["items"], created_snapshot["warnings"]
         assert created_snapshot["items"][0]["id"] == wanted_id
         assert json_tokens(created_snapshot) <= 512
         resumed = tasks.resume(task.task_id, actor="user", idempotency_key="ranked-resume")
-        resumed = task_after_bounded_deadline(tasks, resumed)
         assert wanted_id in compiled_ids[-1]
         snapshot = resumed.checkpoint.state_data["memory_context"]
+        assert snapshot["items"], snapshot["warnings"]
         assert snapshot["items"][0]["id"] == wanted_id
         assert json_tokens(snapshot) <= 512
     finally:

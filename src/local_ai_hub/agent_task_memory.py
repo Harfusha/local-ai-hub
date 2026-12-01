@@ -24,6 +24,7 @@ from .token_accounting import json_tokens
 
 
 TaskStore = None
+_MEMORY_LOOKUP_TIMEOUT_SECONDS = 1.0
 
 
 class TaskMemoryMixin:
@@ -208,7 +209,7 @@ class TaskMemoryMixin:
         if self.memory_context_compiler is None or self.memory_store is None:
             return self._memory_warning("memory_context_unavailable") if previous is not None else None
 
-        deadline = time.monotonic() + 1.0
+        deadline = time.monotonic() + _MEMORY_LOOKUP_TIMEOUT_SECONDS
         if not self._memory_lookup_slots.acquire(blocking=False):
             return self._memory_warning("memory_lookup_busy")
         if time.monotonic() >= deadline:
