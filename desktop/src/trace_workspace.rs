@@ -57,6 +57,7 @@ pub(super) struct State {
     follow: bool,
     follow_output: bool,
     last_read: Instant,
+    last_observed: Option<Instant>,
     cursor: i64,
     backward_page: bool,
     events: Vec<Value>,
@@ -75,6 +76,7 @@ impl Default for State {
             follow: true,
             follow_output: true,
             last_read: Instant::now(),
+            last_observed: None,
             cursor: 0,
             backward_page: false,
             events: Vec::new(),
@@ -152,6 +154,7 @@ impl State {
             return;
         }
         self.last_read = Instant::now();
+        self.last_observed = Some(self.last_read);
         self.error = None;
         self.backward_page = read.before > 0;
         if read.after == 0 && read.before == 0 {
@@ -327,40 +330,178 @@ fn token_label(session: &Value) -> String {
     }
 }
 
+/// Keep stream previews at their newest end without cutting a UTF-8 character.
+/// Copy still uses the complete field returned by the service.
+fn content_preview(text: &str, newest: bool) -> &str {
+    if newest {
+        let start = text
+            .char_indices()
+            .rev()
+            .nth(MAX_DISPLAY_CHARS - 1)
+            .map(|(offset, _)| offset)
+            .unwrap_or(0);
+        &text[start..]
+    } else {
+        let end = text
+            .char_indices()
+            .nth(MAX_DISPLAY_CHARS)
+            .map(|(offset, _)| offset)
+            .unwrap_or(text.len());
+        &text[..end]
+    }
+}
+
 fn content_panel(
     ui: &mut egui::Ui,
     title: &str,
     value: Option<&Value>,
     empty: &str,
-    _follow: bool,
-    _rows: usize,
+    follow: bool,
+    rows: usize,
 ) {
+    let text = value.filter(|value| !value.is_null()).map(|value| {
+        if let Some(text) = value.as_str() {
+            std::borrow::Cow::Borrowed(text)
+        } else {
+            std::borrow::Cow::Owned(serde_json::to_string_pretty(value).unwrap_or_default())
+        }
+    });
     theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.strong(title);
             let state = trace::capture_state(value, "");
-            theme::badge(ui, state, if state == "Produced" { theme::accent(ui) } else { theme::muted(ui) });
-            if let Some(text) = field_text(value) {
-                if ui.small_button(format!("Copy {title}")).clicked() { ui.ctx().copy_text(text); }
+            theme::badge(
+                ui,
+                state,
+                if state == "Produced" { theme::accent(ui) } else { theme::muted(ui) },
+            );
+            if let Some(text) = &text {
+                if ui.small_button(format!("Copy {title}")).clicked() {
+                    ui.ctx().copy_text(text.to_string());
+                }
             }
         });
-        let Some(text) = field_text(value).filter(|text| !text.is_empty()) else {
+        let Some(text) = text.filter(|text| !text.is_empty()) else {
             ui.add_space(8.0);
             ui.add(egui::Label::new(egui::RichText::new(empty).weak()).wrap());
             return;
         };
         if value.is_some_and(|value| value["truncated"] == true || value["has_more"] == true) {
             ui.colored_label(ui.visuals().warn_fg_color,
-                "The server supplied a content preview. Open Trace tools to read the remaining stored content pages.");
+                "This is a stored content preview. Trace tools can read the remaining pages.");
         }
-        let cutoff = text.char_indices().nth(MAX_DISPLAY_CHARS).map(|(offset, _)| offset);
-        if let Some(cutoff) = cutoff {
-            ui.small(format!("Showing the first {MAX_DISPLAY_CHARS} characters. Copy {title} includes the complete recorded field ({} bytes).", text.len()));
-            ui.small(format!("{} bytes remain outside this preview.", text.len() - cutoff));
+        let newest = matches!(title, "Output" | "Thinking");
+        let preview = content_preview(&text, newest);
+        if preview.len() != text.len() {
+            ui.small(format!(
+                "Showing the {} {MAX_DISPLAY_CHARS} characters. Copy {title} includes all {} loaded bytes.",
+                if newest { "latest" } else { "first" },
+                text.len(),
+            ));
         }
-        ui.add(egui::Label::new(egui::RichText::new(&text[..cutoff.unwrap_or(text.len())]).monospace()).wrap());
+        content_reader(ui, title, preview, follow, rows);
     });
+}
+
+fn stream_panel(
+    ui: &mut egui::Ui,
+    field: &str,
+    projection: &trace::Trace<'_>,
+    empty: &str,
+    follow: bool,
+    rows: usize,
+) {
+    let (title, value) = if field == "thinking" {
+        ("Thinking", projection.thinking)
+    } else {
+        ("Output", projection.output)
+    };
+    let preview = &projection.session["content_previews"][field];
+    if let (Some(offset), Some(shown), Some(total)) = (
+        preview["offset"].as_u64(),
+        preview["shown_chars"].as_u64(),
+        preview["total_chars"].as_u64(),
+    ) {
+        if offset > 0 {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "Latest {shown} of {total} captured characters · {}",
+                        if field == "thinking" {
+                            "earlier text is in the retained thinking events"
+                        } else {
+                            "read earlier output in Trace tools"
+                        },
+                    ))
+                    .small()
+                    .weak(),
+                )
+                .wrap(),
+            );
+        }
+    }
+    let value = value.map(|value| {
+        if value["preview_position"] == "tail" && value["preview"].is_string() {
+            &value["preview"]
+        } else {
+            value
+        }
+    });
+    content_panel(ui, title, value, empty, follow, rows);
+}
+
+fn content_reader(
+    ui: &mut egui::Ui,
+    title: &str,
+    text: &str,
+    follow: bool,
+    rows: usize,
+) -> egui::scroll_area::ScrollAreaOutput<egui::Response> {
+    let height =
+        (ui.text_style_height(&egui::TextStyle::Monospace) * rows as f32).clamp(80.0, 480.0);
+    let follow_id = ui.make_persistent_id(("trace_content_follow", title));
+    let resumed = ui.ctx().data_mut(|data| {
+        let resumed = follow && data.get_temp::<bool>(follow_id) == Some(false);
+        data.insert_temp(follow_id, follow);
+        resumed
+    });
+    egui::ScrollArea::vertical()
+        .id_salt(("trace_content", title))
+        .max_height(height)
+        .auto_shrink([false, true])
+        .stick_to_bottom(follow)
+        .animated(false)
+        .show(ui, |ui| {
+            let response = ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
+            if resumed {
+                ui.scroll_to_cursor_animation(
+                    Some(egui::Align::BOTTOM),
+                    egui::style::ScrollAnimation::none(),
+                );
+            }
+            response
+        })
+}
+
+fn live_label(follow: bool, focused: bool, idle: bool, reading: bool) -> &'static str {
+    if !follow || !focused {
+        "Paused"
+    } else if reading {
+        "Updating…"
+    } else if !idle {
+        "Waiting for current operation"
+    } else {
+        "Live · 1 s"
+    }
+}
+
+fn observed_age(elapsed: Duration) -> String {
+    match elapsed.as_secs() {
+        0..=2 => "Updated just now".into(),
+        seconds @ 3..=59 => format!("Updated {seconds}s ago"),
+        seconds => format!("Updated {}m ago", seconds / 60),
+    }
 }
 
 fn event_kind(event: &Value) -> &str {
@@ -472,8 +613,7 @@ impl Desktop {
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == "Trace detail")
-            .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()))
-            .cloned();
+            .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()));
         let opening = self.trace_workspace.trace_id == self.entity
             && !self.entity.is_empty()
             && (self
@@ -498,6 +638,7 @@ impl Desktop {
                 self.trace_workspace.observe(&read, snapshot);
             }
         }
+        let active = snapshot.is_some_and(|snapshot| is_active(&snapshot["session"]));
         let idle = self.operations.is_empty() && self.can_edit_context();
         let mut back = false;
         let mut load_after = None;
@@ -522,9 +663,7 @@ impl Desktop {
             {
                 self.shell.expanded_actions = true;
             }
-            if snapshot
-                .as_ref()
-                .is_some_and(|snapshot| is_active(&snapshot["session"]))
+            if active
                 && ui
                     .add(egui::Button::new(if self.trace_workspace.follow {
                         "Pause live updates"
@@ -553,7 +692,14 @@ impl Desktop {
                 ui.small("The last captured content is kept. Refresh the trace to try again.");
             });
         }
-        let Some(snapshot) = snapshot else {
+        // Reborrow after the toolbar: navigation and control changes above
+        // must not require cloning megabytes of captured content each frame.
+        let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Trace detail")
+            .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()))
+        else {
             if opening && self.trace_workspace.error.is_none() {
                 theme::empty_state(
                     ui,
@@ -570,7 +716,7 @@ impl Desktop {
             }
             return true;
         };
-        let Some(projection) = trace::trace(&snapshot) else {
+        let Some(projection) = trace::trace(snapshot) else {
             return true;
         };
         let session = projection.session;
@@ -595,9 +741,17 @@ impl Desktop {
                 theme::badge(ui, state, state_color(ui, state));
                 if is_active(session) {
                     let live = self.trace_workspace.follow && ctx.input(|input| input.focused);
+                    let reading = self.operations.iter().any(|operation| {
+                        operation.label == "Trace detail" && operation.scope_id == self.scope_id
+                    });
                     theme::badge(
                         ui,
-                        if live { "Live · 1 s" } else { "Paused" },
+                        live_label(
+                            self.trace_workspace.follow,
+                            ctx.input(|input| input.focused),
+                            idle,
+                            reading,
+                        ),
                         if live {
                             theme::accent(ui)
                         } else {
@@ -606,6 +760,9 @@ impl Desktop {
                     );
                 }
             });
+            if let Some(observed) = self.trace_workspace.last_observed {
+                ui.small(observed_age(observed.elapsed()));
+            }
             ui.horizontal_wrapped(|ui| {
                 for (label, value) in [
                     (
@@ -662,7 +819,7 @@ impl Desktop {
                 load_after = Some(0);
             }
             let next_page =
-                next_page_request(&self.entity, &snapshot, self.trace_workspace.backward_page);
+                next_page_request(&self.entity, snapshot, self.trace_workspace.backward_page);
             if ui
                 .add_enabled(
                     idle && next_page.is_some(),
@@ -680,7 +837,8 @@ impl Desktop {
                 self.trace_workspace.tab,
                 Tab::Output | Tab::Thinking | Tab::Overview
             ) {
-                ui.checkbox(&mut self.trace_workspace.follow_output, "Follow output");
+                ui.checkbox(&mut self.trace_workspace.follow_output, "Follow output")
+                    .on_hover_text("Keep output and thinking at their newest text. Scroll up inside a panel to read earlier content; scroll to the end to follow again.");
             }
         });
         egui::ScrollArea::vertical().id_salt(("trace_workspace", &self.entity, self.trace_workspace.tab.label()))
@@ -693,7 +851,7 @@ impl Desktop {
                 }
                 for (field, message) in [
                     ("page_truncated", "This event page reached its response limit. Load the next event page to continue."),
-                    ("payload_truncated", "The server reports truncated stored content. The captured text below may be incomplete."),
+                    ("payload_truncated", "Some captured fields are previews or incomplete. Trace tools can read retained content pages."),
                     ("cursor_reset", "The server reset the event cursor to retained history."),
                 ] {
                     if snapshot[field] == true { ui.colored_label(ui.visuals().warn_fg_color, message); }
@@ -709,15 +867,15 @@ impl Desktop {
                         if ui.available_width() >= 900.0 {
                             ui.columns(2, |columns| {
                                 content_panel(&mut columns[0], "Input", input, "Input was not captured for this request.", false, 16);
-                                content_panel(&mut columns[1], "Output", projection.output, output_empty, follow, 16);
+                                stream_panel(&mut columns[1], "output", &projection, output_empty, follow, 16);
                             });
                         } else {
                             content_panel(ui, "Input", input, "Input was not captured for this request.", false, 16);
-                            content_panel(ui, "Output", projection.output, output_empty, follow, 16);
+                            stream_panel(ui, "output", &projection, output_empty, follow, 16);
                         }
                         ui.add_space(6.0);
                         if projection.thinking.is_some() {
-                            content_panel(ui, "Thinking", projection.thinking, thinking_empty, follow, 7);
+                            stream_panel(ui, "thinking", &projection, thinking_empty, follow, 7);
                         }
                         if session["error"].as_str().is_some_and(|value| !value.is_empty()) {
                             content_panel(ui, "Recorded error", session.get("error"), "No error was captured.", false, 4);
@@ -727,8 +885,8 @@ impl Desktop {
                         let tools: Vec<_> = self.trace_workspace.events.iter().filter(|event| matches!(event_kind(event), "tool_call" | "tool_result")).rev().take(4).cloned().collect::<Vec<_>>().into_iter().rev().collect();
                         render_events(ui, &tools, true);
                     }
-                    Tab::Output => content_panel(ui, "Output", projection.output, output_empty, follow, 24),
-                    Tab::Thinking => content_panel(ui, "Thinking", projection.thinking, thinking_empty, follow, 24),
+                    Tab::Output => stream_panel(ui, "output", &projection, output_empty, follow, 24),
+                    Tab::Thinking => stream_panel(ui, "thinking", &projection, thinking_empty, follow, 24),
                     Tab::Tools => render_events(ui, &self.trace_workspace.events, true),
                     Tab::Input => {
                         let effective = session.get("effective_payload").filter(|value| !value.is_null());
@@ -746,7 +904,7 @@ impl Desktop {
                     }
                     Tab::Events => render_events(ui, &self.trace_workspace.events, false),
                     Tab::Raw => {
-                        content_panel(ui, "Recorded response", Some(&snapshot), "No response was recorded.", false, 30);
+                        content_panel(ui, "Recorded response", Some(snapshot), "No response was recorded.", false, 30);
                         ui.small("This is the latest recorded response page. The Events tab also contains earlier pages retained in this window.");
                     }
                 }
@@ -829,6 +987,151 @@ mod tests {
             POLL_INTERVAL
         ));
         assert!(!poll_due(None, "trace_a", true, true, true, POLL_INTERVAL));
+    }
+
+    #[test]
+    fn live_status_distinguishes_paused_waiting_and_in_flight_reads() {
+        assert_eq!(live_label(true, true, true, false), "Live · 1 s");
+        assert_eq!(live_label(true, true, false, true), "Updating…");
+        assert_eq!(
+            live_label(true, true, false, false),
+            "Waiting for current operation"
+        );
+        assert_eq!(live_label(false, true, true, false), "Paused");
+        assert_eq!(live_label(true, false, true, false), "Paused");
+    }
+
+    #[test]
+    fn long_stream_previews_keep_the_latest_unicode_text_and_inputs_keep_the_start() {
+        let text = format!("start{}latest", "ě".repeat(MAX_DISPLAY_CHARS));
+        let latest = content_preview(&text, true);
+        let first = content_preview(&text, false);
+        assert!(latest.ends_with("latest"));
+        assert!(!latest.starts_with("start"));
+        assert!(first.starts_with("start"));
+        assert!(!first.ends_with("latest"));
+        assert_eq!(latest.chars().count(), MAX_DISPLAY_CHARS);
+        assert_eq!(first.chars().count(), MAX_DISPLAY_CHARS);
+        assert_eq!(content_preview("Small output", true), "Small output");
+        assert_eq!(content_preview("", false), "");
+    }
+
+    #[test]
+    fn content_readers_follow_new_output_in_a_bounded_viewport_and_pause_in_place() {
+        let ctx = egui::Context::default();
+        let frame = |title: &str, text: &str, follow| {
+            let mut result = None;
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    result = Some(content_reader(ui, title, text, follow, 6));
+                },
+            );
+            result.unwrap()
+        };
+        let initial = "Captured output line\n".repeat(80);
+        let later = "Captured output line\n".repeat(120);
+        let _ = frame("Output", &initial, true);
+        let following = frame("Output", &initial, true);
+        assert!(following.state.clamped_offset().y > 0.0);
+        assert!(following.inner_rect.height() <= 150.0);
+        let updated = frame("Output", &later, true);
+        assert!(updated.state.clamped_offset().y > following.state.clamped_offset().y);
+        let paused = frame(
+            "Output",
+            &format!("{later}{}", "More output\n".repeat(40)),
+            false,
+        );
+        assert_eq!(
+            paused.state.clamped_offset().y,
+            updated.state.clamped_offset().y
+        );
+        let resumed = frame(
+            "Output",
+            &format!("{later}{}", "More output\n".repeat(40)),
+            true,
+        );
+        assert!(
+            resumed.state.clamped_offset().y > paused.state.clamped_offset().y,
+            "resume={} paused={} content={} viewport={}",
+            resumed.state.clamped_offset().y,
+            paused.state.clamped_offset().y,
+            resumed.content_size.y,
+            resumed.inner_rect.height()
+        );
+        // A different panel starts independently at the top when following is off.
+        let _ = frame("Input", &initial, false);
+        let input = frame("Input", &initial, false);
+        assert_eq!(input.state.clamped_offset().y, 0.0);
+    }
+
+    #[test]
+    fn stream_panels_render_literal_latest_text_and_disclose_earlier_content() {
+        let snapshot = json!({
+            "session": {
+                "output": {"preview":"Newest output · token=literal 😀", "preview_position":"tail",
+                    "offset":200000, "original_chars":208192, "has_more":true},
+                "thinking":"Newest thought · captured exactly 秘密",
+                "content_previews": {
+                    "output":{"offset":200000,"shown_chars":8192,"total_chars":208192},
+                    "thinking":{"offset":100000,"shown_chars":8192,"total_chars":108192}
+                }
+            },
+            "events":[]
+        });
+        let projection = trace::trace(&snapshot).unwrap();
+        for (field, literal, metadata) in [
+            (
+                "output",
+                "Newest output · token=literal 😀",
+                "Latest 8192 of 208192",
+            ),
+            (
+                "thinking",
+                "Newest thought · captured exactly 秘密",
+                "Latest 8192 of 108192",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let frame = || {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| stream_panel(ui, field, &projection, "No captured text", true, 12),
+                )
+            };
+            let _ = frame();
+            let output = frame();
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(
+                labels.contains(&literal),
+                "The literal stream text must be readable"
+            );
+            assert!(labels.iter().any(|label| label.starts_with(metadata)));
+            assert!(!labels
+                .iter()
+                .any(|label| label.contains("preview_position")));
+            assert!(!labels.iter().any(|label| label.contains("original_chars")));
+        }
     }
 
     #[test]

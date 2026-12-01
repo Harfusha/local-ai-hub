@@ -220,7 +220,7 @@ impl Desktop {
             if !self.raw_view && self.render_insight(ui, ctx) {
                 return;
             }
-            let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration"
+            let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration" | "Model inventory" | "Resident inventory" | "Ollama management" | "Search runtimes" | "Optimization"
                 | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode"
                 | "Search workspaces" | "Project and diagnostics archives" | "Approved actions" | "Maintenance" | "Instruction compression" | "Updates" | "Async jobs" | "Work orders" | "Commands");
             let workspace_key = egui::Id::unique(("workspace_panel", self.scope_id, self.current()));
@@ -326,6 +326,13 @@ impl Desktop {
             }
             egui::ScrollArea::vertical().id_salt(("results_content", self.page, self.view))
                 .auto_shrink([false, false]).show(ui, |ui| {
+            if self.render_model_comparison(ui, ctx) {
+                return;
+            }
+            if self.render_model_evaluation(ui) {
+                return;
+            }
+            self.render_laya_capture_summary(ui);
             if self.snapshot_view == "Operator catalog" && !self.raw_view {
                 ui.small("Actions are ready. Choose an action above to view its result.");
                 return;
@@ -771,8 +778,11 @@ impl Desktop {
                 }
                 if matches!(
                     self.current(),
-                    "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
+                    "Requests" | "Active requests" | "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
                 ) {
+                    if self.current() == "Active requests" {
+                        ui.add(egui::Label::new("Active requests are a current-process sample across all projects (up to 24). Age is elapsed time so far; a request trace shows its recorded input and live output.").wrap());
+                    }
                     if let Some(request_id) = records::recovery_request_id(record) {
                         if ui
                             .add_enabled(

@@ -217,6 +217,20 @@ const DESTINATIONS: &[Destination] = &[
         keywords: "downloads disk",
     },
     Destination {
+        view: "Search runtimes",
+        title: "Embeddings & reranker",
+        description: "Active search models, devices, cache reuse and fallback",
+        area: Area::Resources,
+        keywords: "embedding reranking npu cpu batch memory",
+    },
+    Destination {
+        view: "Optimization",
+        title: "Adaptive optimization",
+        description: "Runtime tuning, memory budgets, learning and evidence reuse",
+        area: Area::Resources,
+        keywords: "autotune latency throughput samples semantic lossless",
+    },
+    Destination {
         view: "Resident inventory",
         title: "Loaded models",
         description: "Models currently held in memory",

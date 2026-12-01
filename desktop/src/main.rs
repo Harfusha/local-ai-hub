@@ -2085,9 +2085,22 @@ impl Desktop {
         if !self.navigate(page, view) {
             return false;
         }
+        // An exact record link must not inherit filters from an unrelated
+        // trace search. Keep the request identity as the sole server filter.
         self.trace_request_id = request_id;
+        self.trace_kind.clear();
+        self.trace_state.clear();
+        self.trace_action.clear();
+        self.trace_query.clear();
+        self.trace_min_ms = 0;
         self.trace_offset = 0;
+        self.trace_sort = "newest".into();
+        self.trace_cursor = 0;
+        self.trace_before = 0;
+        self.trace_content_offset = 0;
+        self.entity.clear();
         self.filter.clear();
+        self.clear_response();
         self.refresh(ctx);
         true
     }
@@ -2308,8 +2321,11 @@ impl Desktop {
                 .execution
                 .request(view, &self.repo, &self.plan_execution_id),
             "Project and diagnostics archives" => {
-                self.status = "Select an archive operation below.".into();
-                return;
+                if self.repo.trim().is_empty() {
+                    self.status = "Choose a project to inspect its export contents, or export diagnostics below.".into();
+                    return;
+                }
+                request("read", json!({"view": view, "root": self.repo}))
             }
             "Telemetry history" => request(
                 "timeline_page",

@@ -1,12 +1,253 @@
 use super::super::*;
 
+#[derive(Debug, PartialEq)]
+enum ExportIndexState {
+    NoProject,
+    Unknown,
+    Unregistered,
+    Stale,
+    MissingFolder,
+    Complete,
+    Partial,
+    NeedsAttention,
+}
+
+struct ExportIndex<'a> {
+    state: ExportIndexState,
+    project: Option<&'a Value>,
+}
+
+fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> {
+    let unavailable = |state| ExportIndex {
+        state,
+        project: None,
+    };
+    if root.trim().is_empty() {
+        return unavailable(ExportIndexState::NoProject);
+    }
+    let Some(snapshot) = snapshot.filter(|value| {
+        value["success"] == true && value["outcome_unknown"] != true && value["hub_online"] != false
+    }) else {
+        return unavailable(ExportIndexState::Unknown);
+    };
+    let Some(projects) = snapshot["projects"].as_array() else {
+        return unavailable(ExportIndexState::Unknown);
+    };
+    // The bridge resolves typed relative paths and symlinks before its scoped
+    // read. Accept that spelling only for the exact selected path that issued
+    // the read, without doing filesystem work on the UI thread.
+    let expected_root = match snapshot.get("desktop_project_scope") {
+        Some(scope) if scope["selected_root"].as_str() == Some(root) => {
+            let Some(resolved) = scope["resolved_root"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+            else {
+                return unavailable(ExportIndexState::Unknown);
+            };
+            resolved
+        }
+        Some(_) => return unavailable(ExportIndexState::Unknown),
+        None => root,
+    };
+    let stale = snapshot["snapshot_stale"] == true || snapshot["stale"] == true;
+    if projects.is_empty() {
+        return unavailable(if stale {
+            ExportIndexState::Stale
+        } else {
+            ExportIndexState::Unregistered
+        });
+    }
+    // Do not substitute another checkout's inventory, including a sibling
+    // worktree in the same Git repository. Path equality preserves POSIX
+    // backslashes while accepting ordinary trailing path separators.
+    let mut matching = projects.iter().filter(|project| {
+        project["root"]
+            .as_str()
+            .is_some_and(|value| std::path::Path::new(value) == std::path::Path::new(expected_root))
+    });
+    let Some(project) = matching.next().filter(|_| matching.next().is_none()) else {
+        return unavailable(ExportIndexState::Unknown);
+    };
+    let status = project["status"].as_str().unwrap_or_default();
+    let state = if stale || project["stale"] == true {
+        ExportIndexState::Stale
+    } else if project["root_available"] == false {
+        ExportIndexState::MissingFolder
+    } else if matches!(status, "error" | "failed") {
+        ExportIndexState::NeedsAttention
+    } else if matches!(status, "queued" | "running" | "waiting" | "paused") {
+        ExportIndexState::Partial
+    } else if matches!(status, "complete" | "completed" | "ready")
+        || (status.is_empty() && project["phase"] == "complete")
+    {
+        ExportIndexState::Complete
+    } else {
+        ExportIndexState::Unknown
+    };
+    ExportIndex {
+        state,
+        project: Some(project),
+    }
+}
+
+fn export_count(project: &Value, key: &str) -> String {
+    project[key]
+        .as_u64()
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "Not reported".into())
+}
+
+fn export_progress(project: &Value) -> Option<f32> {
+    (project["phase_progress_measured"] == true)
+        .then(|| project["overall_progress_pct"].as_f64())
+        .flatten()
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        .map(|value| value as f32)
+}
+
+fn render_export_index(ui: &mut egui::Ui, index: &ExportIndex<'_>, snapshot: Option<&Value>) {
+    let (label, detail) = match index.state {
+        ExportIndexState::NoProject => (
+            "Choose a project",
+            "Select the folder whose indexed data you want to export.",
+        ),
+        ExportIndexState::Unknown => (
+            "Index status unavailable",
+            "Refresh the index status to review the selected project's data before exporting.",
+        ),
+        ExportIndexState::Unregistered => (
+            "No registered index",
+            "The Hub did not report a registered index for this folder. Open project indexing to review or register it.",
+        ),
+        ExportIndexState::Stale => (
+            "Index status needs a refresh",
+            "These are previous observations. Refresh before using them to judge index completeness.",
+        ),
+        ExportIndexState::MissingFolder => (
+            "Project folder missing",
+            "The folder was unavailable at the last check. Export will validate the selected folder again.",
+        ),
+        ExportIndexState::Complete => (
+            "Indexing complete",
+            "The last reported indexing pass is complete. Export includes the portable data available when it runs.",
+        ),
+        ExportIndexState::Partial => (
+            "Partial index",
+            "Indexing is incomplete. You can export the currently available data or wait for indexing to finish.",
+        ),
+        ExportIndexState::NeedsAttention => (
+            "Indexing needs attention",
+            "The last indexing attempt reported an error. Existing indexed data can still be exported.",
+        ),
+    };
+    let color = match index.state {
+        ExportIndexState::Complete => theme::status_color(ui, Some(true)),
+        ExportIndexState::NeedsAttention | ExportIndexState::MissingFolder => {
+            ui.visuals().error_fg_color
+        }
+        ExportIndexState::Partial | ExportIndexState::Stale => ui.visuals().warn_fg_color,
+        _ => theme::muted(ui),
+    };
+    ui.horizontal_wrapped(|ui| {
+        theme::badge(ui, label, color);
+        if snapshot.is_some_and(|value| value["enabled"] == false) {
+            theme::badge(ui, "Indexing disabled", theme::muted(ui));
+        } else if snapshot.is_some_and(|value| value["paused"] == true) {
+            theme::badge(ui, "Indexing paused", ui.visuals().warn_fg_color);
+        } else if let Some(project) = index.project {
+            let state = match project["status"].as_str() {
+                Some("paused") => Some("Indexing paused"),
+                Some("waiting") => Some("Waiting to index"),
+                Some("queued") => Some("Queued to index"),
+                Some("running") => Some("Indexing in progress"),
+                _ => None,
+            };
+            if let Some(state) = state {
+                theme::badge(ui, state, theme::muted(ui));
+            }
+        }
+    });
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(detail)
+                .size(12.0)
+                .color(theme::muted(ui)),
+        )
+        .wrap(),
+    );
+    let Some(project) = index.project else { return };
+    ui.add_space(6.0);
+    let metrics = [
+        (
+            "File references",
+            "files",
+            "Files recorded for this project.",
+        ),
+        (
+            "File cards",
+            "file_cards",
+            "Files with a stored content card.",
+        ),
+        (
+            "Processed search files",
+            "rag_files",
+            "Project files recorded as processed for search.",
+        ),
+        (
+            "Search chunks",
+            "rag_chunks",
+            "Stored chunks in this project's search workspace.",
+        ),
+    ];
+    let columns = if ui.available_width() >= 580.0 { 4 } else { 2 };
+    for row in metrics.chunks(columns) {
+        ui.columns(columns, |uis| {
+            for (ui, (label, key, description)) in uis.iter_mut().zip(row) {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(*label)
+                            .size(11.0)
+                            .color(theme::muted(ui)),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(*description);
+                ui.add(egui::Label::new(theme::title(export_count(project, key), 18.0)).wrap());
+            }
+        });
+    }
+    if let Some(progress) = export_progress(project) {
+        ui.add_space(4.0);
+        ui.small(format!("Last observed index progress · {progress:.0}%"));
+        ui.add(
+            egui::ProgressBar::new(progress / 100.0)
+                .desired_width(ui.available_width())
+                .desired_height(8.0)
+                .fill(color),
+        );
+    }
+    let explanation = ["last_error_short", "waiting_reason", "active_detail"]
+        .into_iter()
+        .filter_map(|key| project[key].as_str())
+        .find(|value| !value.trim().is_empty());
+    if let Some(explanation) = explanation {
+        let text: String = explanation.chars().take(320).collect();
+        ui.add(
+            egui::Label::new(egui::RichText::new(text).size(12.0).color(theme::muted(ui))).wrap(),
+        );
+    }
+}
+
 impl Desktop {
-    pub(super) fn transfers(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    pub(super) fn transfers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let project_selected = !self.repo.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             if project_selected {
                 ui.label(format!("Project: {}", shell::repository_name(&self.repo)))
                     .on_hover_text(&self.repo);
+                if theme::quiet_button(ui, "Change project…").clicked() {
+                    self.choose_repository();
+                }
             } else {
                 ui.label("Choose a project to import or export its data.");
                 if theme::quiet_button(ui, "Choose project…").clicked() {
@@ -51,7 +292,7 @@ impl Desktop {
         for (title, description, op) in [
             (
                 "Export project",
-                "Save the selected project's portable data to a new ZIP archive.",
+                "Save the selected project's indexes and cards to a new ZIP archive.",
                 "bundle_export",
             ),
             (
@@ -68,16 +309,40 @@ impl Desktop {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::section_heading(ui, title, description);
+                if op == "bundle_export" {
+                    let snapshot = (self.snapshot_view == "Project and diagnostics archives")
+                        .then_some(self.snapshot.as_ref()).flatten();
+                    let index = export_index(&self.repo, snapshot);
+                    render_export_index(ui, &index, snapshot);
+                    ui.add_space(8.0);
+                }
                 if ui.add_enabled(
                     file_selected && (project_selected || op == "diagnostics_export"),
                     egui::Button::new(title),
                 ).clicked() {
                     self.confirm(title, request(op, json!({"file": self.archive_path, "root": self.repo, "confirmed": true})));
                 }
+                if op == "bundle_export" {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(project_selected && !self.current_read_is_pending(), egui::Button::new("Refresh index status")).clicked() {
+                            self.refresh(ctx);
+                        }
+                        if ui.add_enabled(project_selected && self.can_navigate(), egui::Button::new("View project indexing")).clicked() {
+                            self.open_project_view(ctx, self.repo.clone(), "Projects");
+                        }
+                    });
+                    if !file_selected {
+                        ui.small("Choose a new ZIP destination above to enable export.");
+                    }
+                }
             });
         }
     }
 }
+
+#[cfg(test)]
+#[path = "transfers_readiness_tests.rs"]
+mod readiness_tests;
 
 #[cfg(test)]
 mod tests {

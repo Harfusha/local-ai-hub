@@ -462,10 +462,77 @@ impl Desktop {
                 .home_health_card(ui, ctx, connection, primary, insight_id)
                 .or(target);
         }
+        ui.add_space(14.0);
+        target = self.home_monitoring_shortcuts(ui).or(target);
         if let Some(destination) = target {
             let (page, view) = view_destination(destination).unwrap();
             self.open_destination(ctx, page, view);
         }
+    }
+
+    fn home_monitoring_shortcuts(&self, ui: &mut egui::Ui) -> Option<&'static str> {
+        let mut target = None;
+        theme::card(ui).inner_margin(14).show(ui, |ui| {
+            theme::section_heading(
+                ui,
+                "Monitor & troubleshoot",
+                "Follow current work or go straight to the evidence.",
+            );
+            let columns = if ui.available_width() >= 760.0 {
+                4
+            } else if ui.available_width() >= 420.0 {
+                2
+            } else {
+                1
+            };
+            for row in [
+                ("Live requests", "See what is running", "Active requests"),
+                (
+                    "Request traces",
+                    "Input, output and thinking",
+                    "Trace index",
+                ),
+                (
+                    "Service logs",
+                    "Search errors and live logs",
+                    "Service health",
+                ),
+                (
+                    "Changes & commits",
+                    "Review your repository changes",
+                    "Changes & commits",
+                ),
+            ]
+            .chunks(columns)
+            {
+                ui.columns(row.len(), |uis| {
+                    for (ui, (label, detail, destination)) in uis.iter_mut().zip(row) {
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 32.0],
+                                egui::Button::new("")
+                                    .left_text(theme::title(*label, 13.0).color(theme::accent(ui)))
+                                    .right_text("›")
+                                    .frame_when_inactive(false),
+                            )
+                            .clicked()
+                        {
+                            target = Some(*destination);
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(*detail)
+                                    .size(11.0)
+                                    .color(theme::muted(ui)),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        });
+        target
     }
 
     fn home_project_tools(
@@ -576,6 +643,23 @@ impl Desktop {
                 theme::badge(ui, entry.label(), color);
                 if checking { ui.spinner(); }
             });
+            let snapshot = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Overview");
+            if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
+                ui.small(format!("Hardware profile: {profile}"));
+            }
+            if let Some(snapshot) = snapshot {
+                let (health, notes) = summary::health(snapshot);
+                if health == "Attention" {
+                    ui.horizontal_wrapped(|ui| {
+                        theme::badge(ui, "Needs attention", ui.visuals().warn_fg_color);
+                        if ui.small_button("Inspect health").clicked() { target = Some("Runtime health"); }
+                    });
+                    for note in notes.iter().take(3) {
+                        ui.add(egui::Label::new(egui::RichText::new(note).size(12.0).color(ui.visuals().warn_fg_color)).wrap());
+                    }
+                    if notes.len() > 3 { ui.small(format!("{} more observations in health", notes.len() - 3)); }
+                }
+            }
             self.home_metrics_period(ui, ctx);
             let snapshot = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Overview");
             let values = [

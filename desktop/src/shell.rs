@@ -19,6 +19,9 @@ pub(super) struct State {
     expanded_navigation: bool,
     pub open_plan_editor: bool,
     pub expanded_actions: bool,
+    navigation_query: String,
+    navigation_page: usize,
+    navigation_view: usize,
 }
 
 impl State {
@@ -72,6 +75,14 @@ pub(super) fn repository_name(root: &str) -> &str {
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or("All projects")
+}
+
+fn section_views(page: usize, query: &str) -> Vec<usize> {
+    let matches = search_views(query);
+    ordered_view_indices(page)
+        .into_iter()
+        .filter(|view| query.trim().is_empty() || matches.contains(&(page, *view)))
+        .collect()
 }
 
 impl Desktop {
@@ -322,7 +333,7 @@ impl Desktop {
 
     pub(super) fn shell_navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let compact = self.navigation_is_compact(ctx);
-        let width = if compact { 76.0 } else { 204.0 };
+        let width = if compact { 76.0 } else { 228.0 };
         egui::Panel::left("navigation")
             .resizable(false)
             .exact_size(width)
@@ -336,7 +347,12 @@ impl Desktop {
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .id_salt("primary_navigation")
-                        .auto_shrink([false, false])
+                        .max_height(if compact {
+                            ui.available_height()
+                        } else {
+                            306.0
+                        })
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
                             for (page, (name, _)) in PAGES.iter().enumerate() {
@@ -349,8 +365,92 @@ impl Desktop {
                                 }
                             }
                         });
+                    if !compact && ui.available_height() >= 150.0 {
+                        self.shell_section_directory(ui, ctx);
+                    }
                 });
             });
+    }
+
+    /// Keep the complete section visible beside the workspace. The short tab
+    /// row is a shortcut, not the only discoverable route to advanced tools.
+    fn shell_section_directory(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let reveal_current =
+            self.shell.navigation_page != self.page || self.shell.navigation_view != self.view;
+        if reveal_current
+            && !section_views(self.page, &self.shell.navigation_query).contains(&self.view)
+        {
+            self.shell.navigation_query.clear();
+        }
+        if self.shell.navigation_page != self.page {
+            self.shell.navigation_query.clear();
+            self.shell.navigation_page = self.page;
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(theme::title(PAGES[self.page].0, 13.0));
+            ui.small(format!("{} views", PAGES[self.page].1.len()));
+        });
+        let query_label = ui.small("Find in this section");
+        let query_response = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.shell.navigation_query)
+                    .hint_text("Name or purpose…")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(query_label.id);
+        query_response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::TextInput,
+                ui.is_enabled(),
+                "Find in this section",
+            )
+        });
+        if !self.shell.navigation_query.is_empty()
+            && ui.small_button("Clear section filter").clicked()
+        {
+            self.shell.navigation_query.clear();
+        }
+        let matches = section_views(self.page, &self.shell.navigation_query);
+        if matches.is_empty() {
+            ui.add(egui::Label::new("No matching views. Try another word or use Find a view to search all sections.").wrap());
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("section_directory", self.page))
+            .animated(false)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                let mut group = "";
+                for view in matches {
+                    let name = PAGES[self.page].1[view];
+                    let next_group = view_group(name);
+                    if group != next_group && PAGES[self.page].1.len() > 5 {
+                        ui.add_space(9.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(next_group)
+                                    .size(9.5)
+                                    .color(theme::muted(ui)),
+                            )
+                            .wrap(),
+                        );
+                        group = next_group;
+                    }
+                    let response = theme::view_button(ui, view_label(name), self.view == view)
+                        .on_hover_text(view_description(name));
+                    if self.view == view && reveal_current {
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if response.clicked() {
+                        self.open_destination(ctx, self.page, view);
+                    }
+                }
+            });
+        self.shell.navigation_view = self.view;
     }
 
     pub(super) fn shell_page_heading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -787,6 +887,69 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn section_directory_reaches_advanced_views_and_keeps_search_in_its_section() {
+        let (models, optimization) = view_destination("Optimization").unwrap();
+        assert!(section_views(models, "semantic").contains(&optimization));
+        assert!(section_views(models, "service logs").is_empty());
+        for (page, (_, destinations)) in PAGES.iter().enumerate() {
+            let mut views = section_views(page, "");
+            views.sort_unstable();
+            assert_eq!(views, (0..destinations.len()).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn sidebar_exposes_full_section_and_clears_a_filter_that_hides_external_navigation() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-sidebar-test".into();
+        (app.page, app.view) = view_destination("Model inventory").unwrap();
+        app.shell.navigation_page = app.page;
+        app.shell.navigation_view = app.view;
+        app.shell.navigation_query = "installed".into();
+        (app.page, app.view) = view_destination("Optimization").unwrap();
+        let render = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = render(&mut app);
+        let output = render(&mut app);
+        assert!(app.shell.navigation_query.is_empty());
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Find in this section")));
+        let selected = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::Role::Button && node.label() == Some("Adaptive optimization"))
+                    .then(|| node.bounds())
+                    .flatten()
+                    .filter(|bounds| bounds.x1 <= 228.0)
+            })
+            .expect("Current advanced view has a discoverable sidebar destination");
+        assert!(
+            selected.x1 <= 228.0 && selected.y0 >= 0.0 && selected.y1 <= 900.0,
+            "Selected destination: {selected:?}"
+        );
+        assert!(app.operations.is_empty() && app.pending.is_none());
+    }
+
     #[test]
     fn search_reaches_every_protocol_view_and_uses_multiple_terms() {
         for (page, (_, views)) in PAGES.iter().enumerate() {

@@ -2,7 +2,7 @@
 
 [Documentation index](README.md) · [Installation](INSTALLATION.md) · [Parity and acceptance](DESKTOP_PARITY.md)
 
-This guide describes the native application's checked-in UI and operation contracts. The consolidated development checkout has runtime/build defects tracked in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13); these descriptions are not a passing end-to-end receipt for that checkout. Use the exact revision's build, bridge and installed-runtime results before deploying it.
+This guide describes the native application's checked-in UI and operation contracts. Use the exact revision's build, bridge and installed-runtime results before deploying it. Historical repairs and their evidence are recorded in the [December 1 audit](audits/2026-12-01-public-master-audit.md); the guide itself is not a passing end-to-end receipt.
 
 The Rust/egui desktop is a separate local operator application. The Hub continues to provide the existing Python service, HTTP and MCP APIs. Closing the desktop does not stop the Hub; use explicit Start, Stop or Restart controls. Reads never start the Hub implicitly.
 
@@ -23,7 +23,7 @@ For a local verified binary, `tools/install_desktop.py` requires the binary path
 
 ## Find your work
 
-The desktop has seven sections in one sidebar, which switches to icons in narrow windows. Use the toolbar toggle to show the section names. Frequently used views appear as tabs at the top of each section. **More views** opens the section's complete list, grouped by purpose. When an additional view is active, the menu shows its name.
+The desktop has seven sections in one sidebar, which switches to icons in narrow windows. Use the toolbar toggle to show the section names. In an expanded sidebar with enough height, the section's complete list stays visible below the main navigation, grouped by purpose. **Find in this section** narrows that list; selecting a destination elsewhere reveals it and clears a conflicting section filter. Frequently used views also appear as tabs at the top. **More views** retains the complete grouped list in compact windows. When an additional view is active, the menu shows its name.
 
 | Section | Main workflows |
 | --- | --- |
@@ -31,7 +31,7 @@ The desktop has seven sections in one sidebar, which switches to icons in narrow
 | Projects | Choose a repository, inspect project/worktree status and edit project configuration |
 | Work | Tasks, plans and the plan board; runs, verification, incidents, requests and coordination |
 | Knowledge | Search sources, edit supported declarations, review records and transfer task context |
-| Models | Configured routes, installed/loaded models, hardware, accelerators and benchmarks |
+| Models | Configured routes, installed/loaded models, embeddings and reranking, adaptive optimization, hardware and evaluation |
 | Diagnostics | Health, logs, recovery, storage, maintenance and exports |
 | Settings | Appearance, runtime preferences, activity mode, updates and client integrations |
 
@@ -45,6 +45,8 @@ The unified sidebar uses native vector icons and shows section names when expand
 
 Home offers one primary action suited to the current state: continue a draft, choose a project, start the Hub, check the connection or open tasks. Project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. Entire tool cards and workload metrics are clickable, with keyboard focus outlines. At a glance shows the connection state, loaded workload counts and available latency observations. An empty latency history uses a compact explanation until actual samples arrive. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
 
+Home also shows the reported hardware profile and any observed health warnings. **Monitor & troubleshoot** opens live requests, request traces, service logs and Changes & commits directly. Missing measurements stay separate from a reported zero.
+
 Comparison bars show recorded counts; capacity gauges require a valid reported percentage. Live curves retain missing samples as gaps, and a missing latest observation is labeled separately from the last reported value. Latency summaries describe only the loaded valid samples. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
 
 The plan board uses flat status columns with a distribution of the loaded tasks. Record details lead with the title, next steps and acceptance criteria; contextual facts and full-width repository paths follow, while identifiers and technical data remain secondary. Project cards show repository state and measured preprocessing progress; settings use distinct editing groups. The command palette, navigation history, drafts and technical record access remain available.
@@ -53,7 +55,30 @@ Projects place **Open workspace**, **Settings**, and the project's other destina
 
 **Models overview** groups inventories, routing, retrieval, benchmarks, machine capacity, agent runtime and efficiency into navigable cards. Its **Results** tab retains the recorded analytics. **Settings → Activity mode** shows the observed mode separately from a proposed choice; applying a choice uses the Hub's existing operation review.
 
+**Installed models** and **Loaded models** have searchable cards and bounded pages, with copy, detail and exact-model benchmark actions. Loaded models show reported memory, GPU share and context size. Installed availability, loaded residency and configured routes are separate observations. **Ollama** lets you select an installed model or enter a model identifier before reviewing a download or removal. Removal explains its blocker until the exact installed model has a fresh, successful, nonresident observation.
+
+**Embeddings & reranker** shows each runtime's configured and active backend/device, loading state, errors, cache reuse and batching, plus reported memory pressure and background-work policy. **Adaptive optimization** shows runtime tuning, retained learning, evidence reuse and lossless token-routing measurements. Its per-model timings describe observed speed, not task quality. Disabled, unavailable, stale, warming and unreported sources keep their own labels; opening these views never starts inference.
+
+In **Benchmark**, **Compare model routes** runs the same reviewed prompt through the automatic and high-complexity routes in sequence. **Results** displays both recorded responses, model names, elapsed times, token counts, cache state and any measured generation rate. A failed or uncertain route preserves the other route's response. Unknown outcomes are labeled explicitly and are never automatically retried; a cached response is not a fresh generation benchmark.
+
+**Evaluation report** in Benchmark displays matched Hub-on/Hub-off task cohorts, the actual server time window, measured quality/test denominators, mean durations and the server's gate verdict. Unevaluated tasks do not become failed or successful measurements. **Laya capture** shows the independent training collector's process totals, pending queue, decision samples, preference pairs and retrieval triplets before the existing capture reasons and stages. Collection does not imply a trained model or measured quality improvement.
+
 In **Settings → Updates**, confirm **Check for updates** and use **Refresh** to read an in-progress check. When a release is available, **Review installation** shows the exact release and asks for confirmation before scheduling the restart. In **Diagnostics → Export & restore**, choose a ZIP path. Select a project for import or project export. Encrypted diagnostics use the selected ZIP path and show the password in the result.
+
+The project export card reads the selected project's indexing status, available file/card/RAG counts and measured progress. An incomplete index remains exportable after review, with a clear partial-index label. Missing, stale, unregistered or unavailable data does not become a readiness claim. **Refresh index status** reads only the selected project; **Project indexing** opens its indexing controls. Diagnostic export remains available without choosing a project.
+
+### Interface previews
+
+These examples render the native egui interface with simulated observations. They illustrate light/dark appearance and compact layouts; they are not live-model measurements or installed-platform acceptance evidence.
+
+| Workspace | Preview |
+| --- | --- |
+| Home and section navigation | [Light appearance](images/desktop-completeness/overview-light.png) |
+| Embeddings, reranker and memory policy | [Dark appearance](images/desktop-completeness/search-runtimes-dark.png) |
+| Independent route-comparison results | [Side-by-side output](images/desktop-completeness/route-comparison-light.png) |
+| Live request output | [Compact dark layout](images/desktop-completeness/trace-output-compact.png) |
+| Matched Hub on/off evaluation | [Measured samples and gate](images/desktop-completeness/evaluation-light.png) |
+| Project export contents | [Partial indexing state](images/desktop-completeness/export-readiness-light.png) |
 
 ### Inspect the Hub from one place
 
@@ -90,9 +115,13 @@ The app exposes the Hub's available data under its existing authorization and re
 
 Open a trace from a request, run or trace inventory. **Overview**, **Output**, **Thinking**, **Tools**, **Input**, **Events** and **Raw** separate the recorded content. Local input, output and thinking are displayed as captured; an empty or uncaptured field is labeled explicitly. Thinking is shown only when the backend actually records it.
 
+**Active requests** shows measured elapsed time and keeps the complete request identifier. **Find recorded trace for this request** from an active or historical request uses that exact ID and clears unrelated saved trace filters. The global active list remains a sample of at most 24 requests; it does not invent a project or completion state for rows that do not report one. In the trace inventory, **All**, **Running** and **Failed** provide direct state filters, and **Open trace** opens the selected trace.
+
 **Input** keeps the original captured request separate from the effective model payload. New tool events do not replace the request with their arguments. If both payloads are identical, the content is shown once with an explicit explanation.
 
 Active traces update about once a second while the window is focused and no competing operation is running. **Pause live updates** freezes polling without losing the result. **Refresh trace** reads the selected trace again. A failed update preserves the last captured content and pauses automatic reads; it never retries a write. Late responses from a different trace, project or view do not replace the selected result.
+
+**Follow output** controls the output reader separately from polling. Following stays at the latest received text; scrolling up lets you inspect earlier content, and re-enabling Follow returns to the end. The live reader shows the bounded latest output and thinking with explicit offsets when earlier captured content exists. **Trace tools** provides exact content paging for the full retained output. The update indicator reports whether data is live, waiting, updating or paused, and when the last successful observation arrived.
 
 The event list deduplicates sequence numbers and keeps at most 500 events within a 2 MiB display buffer. Gaps, server truncation and omitted desktop events are visible. **Next event page** follows the returned forward cursor; a backward page opened through **Trace tools** instead offers **Older event page** and pauses live updates. **First event page** reloads the start of retained history. **Trace tools** retains explicit cursor controls, content paging, metrics and redacted export. Raw/local inspection and sanitized export remain distinct operations.
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep every view in the current desktop section discoverable in a searchable sidebar, and add direct monitoring shortcuts and reported health warnings to Home.
+- Restore native embedding/reranker and adaptive optimization dashboards, with explicit loading, degraded-source and measurement states.
+- Add searchable installed/loaded model cards with actual residency metrics, direct benchmarks and contextual Ollama management.
+- Preserve both model-route comparison results when one request fails or has an unknown outcome, and display their outputs, timing and cache state together.
+- Keep full active-request identifiers for exact trace navigation, and make live output following work with long captured responses.
+- Display matched Hub on/off evaluation evidence and Laya collection counters, and show observed project indexing state before export.
 - Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
 - Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
 - Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.

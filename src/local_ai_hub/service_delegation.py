@@ -1045,6 +1045,15 @@ class ServiceDelegationMixin:
                 days = max(1, min(int(payload.get("days", 30) or 30), self.telemetry.rollup_retention_days))
             except (TypeError, ValueError):
                 return {"success": False, "error": "days must be an integer", "terminal": True}
-            return {"success": True, "evaluation": self.telemetry.report(days).get("evaluation", {})}
+            report = self.telemetry.report(days)
+            # Keep the producer's actual retention window and availability with
+            # the evidence. A caller's requested days are not measured coverage.
+            context = {
+                key: report[key] for key in (
+                    "window", "window_days", "scope", "generated_at", "enabled",
+                    "status", "reason", "summary_cache_stale", "detail",
+                ) if key in report
+            }
+            return {"success": True, "evaluation": report.get("evaluation", {}), **context}
         return {"success": False, "error": "unknown evaluation action", "terminal": True}
 

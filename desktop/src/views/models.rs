@@ -1,10 +1,16 @@
 use super::super::*;
 
+#[path = "model_library.rs"]
+mod model_library;
+
 const WORKSPACE_REVIEW_LABEL: &str = "Review this page";
 
 fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
     match snapshot {
         None => "Model inventory has not been loaded. Refresh to check installed models.",
+        Some(data) if data["snapshot_stale"] == true => {
+            "Ollama inventory needs a refresh. The last observation is out of date."
+        }
         Some(data) if data["success"] != true => {
             "Model inventory is unavailable. Check the Hub and Ollama connection, then refresh."
         }
@@ -88,7 +94,7 @@ type ModelWorkspace = (
 const MODEL_WORKSPACES: &[ModelWorkspace] = &[
     (
         "Models",
-        "Inspect installed and resident models, then choose how work is routed.",
+        "Inspect installed and loaded models alongside the configured routes.",
         &[
             ("Installed models", "Model inventory"),
             ("Resident models", "Resident inventory"),
@@ -101,6 +107,7 @@ const MODEL_WORKSPACES: &[ModelWorkspace] = &[
         "Inspect repository indexes and the cache layers supporting search.",
         &[
             ("Search workspaces", "Search workspaces"),
+            ("Search runtimes", "Search runtimes"),
             ("Cache layers", "Cache layers"),
         ],
     ),
@@ -112,6 +119,7 @@ const MODEL_WORKSPACES: &[ModelWorkspace] = &[
             ("Model activity", "Model statistics"),
             ("Execution profiles", "Execution profiles"),
             ("Execution routes", "Execution routes"),
+            ("Optimization", "Optimization"),
         ],
     ),
     (
@@ -192,14 +200,7 @@ fn model_workspace_card(
 
 impl Desktop {
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.current() == "Ollama management" {
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.model_workspace(ui, ctx);
-            });
-        } else {
-            self.model_workspace(ui, ctx);
-        }
+        self.model_workspace(ui, ctx);
     }
 
     fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -264,6 +265,10 @@ impl Desktop {
     fn model_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Models & search" {
             self.model_overview(ui, ctx);
+            return;
+        }
+        if matches!(self.current(), "Model inventory" | "Resident inventory") {
+            self.model_library(ui, ctx);
             return;
         }
         if self.current() == "Search workspaces" {
@@ -517,77 +522,7 @@ impl Desktop {
             return;
         }
         if self.current() == "Ollama management" {
-            theme::section_heading(
-                ui,
-                "Ollama model management",
-                "Download a model or remove an installed model you no longer use.",
-            );
-            ui.small("Pull downloads a model through the configured backend and can take several minutes. Delete requires an exact installed model with verified non-resident status.");
-            let inventory = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Ollama management");
-            ui.label(ollama_inventory_status(inventory));
-            if inventory.is_some_and(|data| data["success"] == true) {
-                ui.label(
-                    if inventory.is_some_and(|data| data["running_status_available"] == true) {
-                        "Resident status is available."
-                    } else {
-                        "Resident status is unknown; deletion stays disabled."
-                    },
-                );
-            }
-            let label = ui.label("Exact model name (including tag)");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.entity)
-                    .hint_text("model:tag")
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-            let ready = !self.entity.trim().is_empty();
-            let deletable = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Ollama management")
-                .is_some_and(|data| {
-                    data["running_status_available"] == true
-                        && data["models"].as_array().is_some_and(|rows| {
-                            rows.iter()
-                                .filter(|row| row["name"].as_str() == Some(self.entity.as_str()))
-                                .count()
-                                == 1
-                                && rows.iter().any(|row| {
-                                    row["name"].as_str() == Some(self.entity.as_str())
-                                        && row["running"] == false
-                                })
-                        })
-                });
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(ready, egui::Button::new("Pull model"))
-                    .clicked()
-                {
-                    self.confirm(
-                        "Download Ollama model",
-                        request(
-                            "model_manage",
-                            json!({"action":"pull", "model":self.entity, "confirmed":true}),
-                        ),
-                    );
-                }
-                if ui
-                    .add_enabled(deletable, egui::Button::new("Delete installed model"))
-                    .clicked()
-                {
-                    self.confirm(
-                        "Delete Ollama model",
-                        request(
-                            "model_manage",
-                            json!({"action":"delete", "model":self.entity, "confirmed":true}),
-                        ),
-                    );
-                }
-            });
+            self.ollama_management(ui, ctx);
             return;
         }
         if self.current() != "Benchmark" {

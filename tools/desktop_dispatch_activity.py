@@ -229,7 +229,7 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
             raise ValueError("Invalid trace cursor")
         if before and after:
             raise ValueError("Choose either the before or after cursor")
-        query = {"since_seq": after, "before_seq": before, "limit": 100, "max_bytes": 4_000_000}
+        query = {"since_seq": after, "before_seq": before, "limit": 100, "max_bytes": 4_000_000, "full": 1}
         suffix = ""
         if op == "trace_content":
             if args.get("confirmed") is not True:

@@ -6,6 +6,9 @@ mod coordination;
 pub(super) mod execution;
 mod home;
 mod knowledge;
+mod model_comparison;
+mod model_evaluation;
+mod model_runtimes;
 mod models;
 mod projects;
 mod requests;
@@ -33,6 +36,7 @@ fn labelled_multiline(
 impl Desktop {
     pub(super) fn operations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.current() {
+            "Search runtimes" | "Optimization" => self.model_runtimes(ui, ctx),
             "Changes & commits" => self.changes(ui, ctx),
             "Work Center" | "Plan execution" => self.execution(ui, ctx),
             "Requests" | "Active requests" | "Scheduler queue" | "Scheduler running"

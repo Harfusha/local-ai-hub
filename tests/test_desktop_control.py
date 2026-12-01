@@ -1293,15 +1293,19 @@ def test_model_compare_requires_explicit_confirmation():
 
 def test_model_compare_uses_only_named_auto_and_high_routes_after_confirmation():
     control = MagicMock()
-    with patch.object(desktop, "checked_post", side_effect=[{"success": True}, {"success": True}]) as post:
-        result = desktop.dispatch(control, {"op": "compare", "args": {
-            "prompt": "compare prompt", "confirmed": True}})
+    client = control._client.return_value
+    client._online.return_value = True
+    client.post.side_effect = [{"success": True}, {"success": True}]
+    result = desktop.dispatch(control, {"op": "compare", "args": {
+        "prompt": "compare prompt", "confirmed": True}})
     assert result["auto"]["result"] == {"success": True}
     assert result["high"]["result"] == {"success": True}
-    assert [call.args[1:] for call in post.call_args_list] == [
+    assert [call.args for call in client.post.call_args_list] == [
         ("/api/delegate", {"task": "compare prompt", "complexity": "auto"}),
         ("/api/delegate", {"task": "compare prompt", "complexity": "high"}),
     ]
+    assert result["success"] is True
+    assert client.close.call_count == 2
 
 
 @pytest.mark.parametrize("view", ["Model statistics", "Execution profiles", "Cache layers",

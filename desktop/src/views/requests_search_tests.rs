@@ -26,6 +26,7 @@ fn choosing_trace_output_resets_only_content_offset() {
     app.auto_probe = false;
     let (page, view) = view_destination("Trace index").unwrap();
     assert!(app.navigate(page, view));
+    app.shell.expanded_actions = true;
     app.entity = "trace_selected".into();
     app.trace_content_offset = 100;
     app.trace_cursor = 7;
@@ -81,4 +82,191 @@ fn choosing_trace_output_resets_only_content_offset() {
     assert_eq!(app.trace_content_offset, 0);
     assert_eq!(app.trace_cursor, 7);
     assert_eq!(app.entity, "trace_selected");
+}
+
+#[test]
+fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_workspace() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    (app.page, app.view) = view_destination("Trace index").unwrap();
+    let frame = |app: &mut Desktop| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.requests(ui, &ctx),
+        )
+    };
+    let labels = |output: egui::FullOutput| {
+        output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let _ = frame(&mut app);
+    let inventory = labels(frame(&mut app));
+    for label in [
+        "All traces",
+        "Running",
+        "Failed",
+        "Open trace",
+        "Trace tools",
+    ] {
+        assert!(
+            inventory.iter().any(|value| value == label),
+            "Missing {label}"
+        );
+    }
+    for label in [
+        "After sequence",
+        "Before sequence (0 = unset)",
+        "Read stored content page",
+        "Export redacted trace page",
+    ] {
+        assert!(
+            !inventory.iter().any(|value| value == label),
+            "Technical control leaked into inventory: {label}"
+        );
+    }
+    app.shell.expanded_actions = true;
+    let advanced = labels(frame(&mut app));
+    for label in [
+        "After sequence",
+        "Before sequence (0 = unset)",
+        "Read stored content page",
+        "Export redacted trace page",
+    ] {
+        assert!(
+            advanced.iter().any(|value| value == label),
+            "Missing advanced control: {label}"
+        );
+    }
+}
+
+#[test]
+fn active_request_records_keep_exact_identity_and_report_age_instead_of_latency() {
+    let id = "0123456789ab00000000000000000001";
+    let row = json!({"request_id":id,"agent":"codex","action":"/api/reason","age_ms":4200});
+    let snapshot = json!({"observability":{"active_requests":[row]}});
+    let table = records::records("Active requests", &snapshot).unwrap();
+    assert_eq!(table.columns, &["request_id", "agent", "action", "age_ms"]);
+    assert_eq!(
+        records::selection_id("Active requests", table.values[0]),
+        Some(id)
+    );
+    assert_eq!(records::column_label("age_ms"), "Age (ms)");
+}
+
+#[test]
+fn active_and_historical_request_details_open_exact_traces_despite_previous_filters() {
+    for source in ["Active requests", "Requests"] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = PathBuf::from("/nonexistent-request-link-test-installation");
+        app.repo = "/an-unrelated-selected-project".into();
+        let (page, view) = view_destination("Trace index").unwrap();
+        assert!(app.navigate(page, view));
+        app.trace_kind = "async_job".into();
+        app.trace_state = "failed".into();
+        app.trace_action = "different action".into();
+        app.trace_query = "previous query".into();
+        app.trace_min_ms = 90_000;
+        app.trace_offset = 100;
+        app.trace_sort = "oldest".into();
+        app.trace_cursor = 40;
+        app.trace_before = 70;
+        app.trace_content_offset = 512;
+        app.entity = "previous_trace".into();
+        let (page, view) = view_destination(source).unwrap();
+        assert!(app.navigate(page, view));
+        let request_id = "0123456789ab00000000000000000002";
+        let row = json!({"request_id":request_id,"action":"/api/reason","age_ms":4200});
+        app.snapshot_view = source.into();
+        app.snapshot = Some(if source == "Active requests" {
+            json!({"success":true,"observability":{"active_requests":[row],"active_request_count":1}})
+        } else {
+            json!({"success":true,"timeline":[row]})
+        });
+        app.record_detail = Some(row);
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Search trace events for this request")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing exact request trace action in {source}"));
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.current(), "Trace index");
+        assert_eq!(app.trace_request_id, request_id);
+        assert!(app.trace_kind.is_empty());
+        assert!(app.trace_state.is_empty());
+        assert!(app.trace_action.is_empty());
+        assert!(app.trace_query.is_empty());
+        assert_eq!(app.trace_min_ms, 0);
+        assert_eq!(app.trace_offset, 0);
+        assert_eq!(app.trace_cursor, 0);
+        assert_eq!(app.trace_before, 0);
+        assert_eq!(app.trace_content_offset, 0);
+        assert_eq!(app.trace_sort, "newest");
+        assert!(app.entity.is_empty());
+        assert!(app.record_detail.is_none());
+    }
+}
+
+#[test]
+fn retained_structured_unknown_outcomes_are_never_presented_as_success_or_failure() {
+    for success in [true, false] {
+        let result = Ok(json!({"success":success,"outcome_unknown":true}));
+        assert_eq!(super::retained_result_outcome(&result), "Outcome unknown");
+        assert!(super::retained_result_summary(&result).contains("could not be confirmed"));
+    }
 }

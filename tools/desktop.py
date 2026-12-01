@@ -41,6 +41,8 @@ VIEWS = {
     "Process sessions": "/api/metrics?scope=process",
     "Recent errors": "/api/live/status?light=1&scope=process",
     "Models & search": "/api/live/status?light=1&scope=process",
+    "Search runtimes": "/api/live/status?light=1&scope=process",
+    "Optimization": "/api/live/status?light=1&scope=process",
     "Model statistics": "/api/live/status?light=1&scope=process",
     "Execution profiles": "/api/live/status?light=1&scope=process",
     "Cache layers": "/api/live/status?light=1&scope=process",
@@ -51,6 +53,7 @@ VIEWS = {
     "Settings": "/api/config",
     "Trace index": "/api/debug-traces?limit=100",
     "Projects": "/api/preprocess/projects",
+    "Project and diagnostics archives": "/api/preprocess/status",
     "Tasks": "/api/agent-state/tasks?limit=100&include_stale=true",
     "Memory": "/api/agent-state/memory",
     "Activity": "/api/live",
@@ -72,7 +75,7 @@ VIEWS = {
     "Audit": "/api/audit/tail",
 }
 
-SCOPED = frozenset({"Tasks", "Memory", "Incidents", "File leases"})
+SCOPED = frozenset({"Tasks", "Memory", "Incidents", "File leases", "Project and diagnostics archives"})
 MAINTENANCE = {
     "Optimize databases": ("/api/maintenance/optimize_db", {}),
     "Purge expired cache (7 days)": ("/api/maintenance/purge_cache", {"days": 7}),
@@ -202,7 +205,7 @@ class HubControl:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
             data = client.get(path, timeout=15.0, requires_heavy_work=False)
-            if view == "Projects" and (
+            if view in {"Projects", "Project and diagnostics archives"} and (
                 data.get("success") is not True or not isinstance(data.get("projects"), list)
             ):
                 raise RuntimeError(str(data.get("error") or "Project inventory unavailable"))
@@ -210,13 +213,17 @@ class HubControl:
             # its failure and dependency evidence for the health workspace.
             # Transport failures and unidentifiable responses remain errors.
             degraded_health = (
-                view in {"Overview", "Runtime health"}
+                view in {"Overview", "Runtime health", "Search runtimes", "Optimization"}
                 and data.get("hub_online") is True
                 and data.get("degraded") is True
                 and isinstance(data.get("dependency_status"), dict)
             )
             if (data.get("success") is False and not degraded_health) or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
+            if view == "Project and diagnostics archives":
+                data["desktop_project_scope"] = {
+                    "selected_root": root, "resolved_root": str(root_path),
+                }
             if view == "Search workspaces" and isinstance(data.get("workspaces"), list):
                 data["workspaces"] = [
                     {key: value for key, value in item.items() if key != "workspace"}
