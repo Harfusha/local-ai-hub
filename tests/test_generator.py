@@ -254,7 +254,7 @@ class TestSkillReferences:
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
             assert "qualified semantic assistance is optional" in normalized
-            assert "after deterministic/indexed evidence" in normalized
+            assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
             assert "semantic output is advisory" in normalized
         assert "local_ai_status" in skill
 
@@ -266,8 +266,8 @@ class TestSkillReferences:
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
             assert "qualified semantic assistance is optional" in normalized
-            assert "after deterministic/indexed evidence" in normalized
-            assert "skip only for trivial or purely deterministic/exact work" in normalized
+            assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
+            assert "skip when exact evidence already satisfies the requested output" in normalized
         assert "local_ai_status" in skill
 
 
@@ -371,7 +371,7 @@ class TestGlobalPolicyGeneration:
         normalized = policy.lower()
 
         assert "qualified semantic assistance is optional" in normalized
-        assert "skip only for trivial or purely deterministic/exact work" in normalized
+        assert "skip when exact evidence already satisfies the requested output" in normalized
         assert "local_ai_task" in policy
 
 

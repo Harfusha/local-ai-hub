@@ -17,6 +17,7 @@ class Fake(ServiceBoundedAssistMixin):
 
 ROUTE = {
     "model": "small:1.5b", "model_digest": "a" * 64, "receipt_id": "reviewed",
+    "provider": "ollama", "quantization": "Q4_K_M",
     "purpose": "log_level", "language": "en", "limits": {
         "max_input_tokens": 4000, "max_output_tokens": 256, "max_context_tokens": 4096,
         "max_labels": 4,
@@ -107,3 +108,12 @@ def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
     service2 = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=changed)
     assert service2.assist(request())["success"] is True
     assert service2.calls[0][1]["project_config_digest"] != args["project_config_digest"]
+
+def test_invalid_qualification_fails_closed_before_inference():
+    import copy
+    broken = copy.deepcopy(MANIFEST)
+    del broken["tasks"]["classify"]["routes"][0]["provider"]
+    service = Fake(manifest=broken)
+    result = service.assist(request())
+    assert result["error_code"] == "assist_invalid_qualification"
+    assert service.calls == []

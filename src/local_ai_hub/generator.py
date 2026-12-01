@@ -51,6 +51,7 @@ ANTIGRAVITY_POLICY_END = "<!-- END LOCAL AI HUB ANTIGRAVITY SKILLS -->"
 
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.operation_contracts import (
+    operation_actions,
     operation_contract,
     operation_enabled,
     operation_metadata,
@@ -1413,7 +1414,16 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if operation_contract(tool_name) is not None:
             # Tool properties, selectors, requirements, and shared response fields live in one registry.
             schema["parameters"] = operation_parameters_schema(tool_name, fs)
-            schema["x-operation-contract"] = operation_metadata(tool_name)
+            metadata = operation_metadata(tool_name)
+            # Do not advertise absent semantic routes in installed metadata.
+            # The canonical registry remains complete; each installed view is
+            # projected through the same effective features and qualifications.
+            allowed = set(operation_actions(tool_name, fs))
+            metadata["actions"] = {
+                name: contract for name, contract in metadata["actions"].items()
+                if name in allowed
+            }
+            schema["x-operation-contract"] = metadata
 
     _apply_response_budget_schema(schemas, cfg)
     return schemas

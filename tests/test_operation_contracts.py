@@ -674,8 +674,9 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
     for tool, selector in expected_selectors.items():
         contract = OPERATION_CONTRACTS[tool]
         schema = schemas[tool]
-        assert schema["x-operation-contract"]["actions"] == operation_metadata(tool)["actions"]
-        assert schema["parameters"]["properties"][selector]["enum"] == list(contract["actions"])
+        available = operation_actions(tool, FeatureSet(config))
+        assert set(schema["x-operation-contract"]["actions"]) == set(available)
+        assert schema["parameters"]["properties"][selector]["enum"] == list(available)
 
 
 @pytest.mark.parametrize(
@@ -1382,7 +1383,9 @@ def test_rag_tool_schema_exposes_only_canonical_input_names():
 
     properties = operation_tool_input_schema("local_ai_rag")["properties"]
     assert {"query", "top_k", "workspace", "content", "image_path"} <= set(properties)
-    assert {"limit", "task", "name", "text", "path", "file"}.isdisjoint(properties)
+    # list(limit) is a real canonical RAG operation, not a retired alias.
+    assert "limit" in properties
+    assert {"task", "name", "text", "path", "file"}.isdisjoint(properties)
 
 
 def test_work_tool_schema_exposes_only_canonical_input_names():

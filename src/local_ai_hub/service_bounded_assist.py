@@ -178,6 +178,11 @@ class ServiceBoundedAssistMixin:
                     return _error("assist_context_unavailable", "Input does not fit the active execution context", 422)
             except (TypeError, ValueError):
                 return _error("assist_context_unavailable", "The active execution policy cannot admit this input", 422)
+        if not all(
+            isinstance(route.get(key), str) and route.get(key)
+            for key in ("model_digest", "provider", "quantization", "receipt_id")
+        ):
+            return _error("assist_invalid_qualification", "Qualified execution identity is missing", 422)
         # Semantic similarity is not safe for source-backed classification,
         # extraction or summarization. Exact generation reuse is allowed, but
         # only under the current evaluated model and receipt identity.
