@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
+
 if TYPE_CHECKING:
     from .preprocess import ProjectPreprocessor
 
@@ -278,13 +280,13 @@ class PreprocessSchedulerMixin:
             model = self._configured_preprocessing_model()
             pipeline = self._file_card_pipeline_version()
             max_bytes = int(self.cfg.get("file_card_max_bytes", 180000))
-            legacy = con.execute(
-                """SELECT p.root FROM projects p
+            candidate = con.execute(
+                f"""SELECT p.root FROM projects p
                    WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
                      AND EXISTS (
                        SELECT 1 FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key
                        WHERE f.root=p.root AND f.size<=?
-                         AND c.model IN ('deterministic','deterministic-stub','deterministic-barrel')
+                         AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                          AND NOT EXISTS (
                            SELECT 1 FROM file_card_enrichment e
                            WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
@@ -293,11 +295,11 @@ class PreprocessSchedulerMixin:
                          )
                      )
                    ORDER BY p.next_check_at ASC,p.updated_at ASC LIMIT 1""",
-                (now, max_bytes, model, pipeline, now, now),
+                (now, max_bytes, *ENRICHABLE_DETERMINISTIC_MODELS, model, pipeline, now, now),
             ).fetchone()
-            if legacy is None:
+            if candidate is None:
                 return None
-            root = str(legacy[0])
+            root = str(candidate[0])
             con.execute(
                 """UPDATE projects SET status='queued',phase='file_card_enrichment',
                    next_check_at=0,updated_at=? WHERE root=? AND status='complete' AND phase='complete'""",

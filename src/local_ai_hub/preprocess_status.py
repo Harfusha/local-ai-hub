@@ -8,6 +8,7 @@ import sqlite3
 import time
 from typing import Any, Iterator
 
+from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
 from .process_utils import canonical_root
 
 logger = logging.getLogger(__name__)
@@ -126,13 +127,13 @@ def fetch_file_and_external_counts(
                 f"""SELECT f.root, COUNT(*) FROM file_refs f
                     JOIN content_cards c ON c.card_key=f.card_key
                     WHERE f.root IN ({placeholders})
-                      AND c.model IN ('deterministic','deterministic-stub','deterministic-barrel')
+                      AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                       AND f.size<=? AND NOT EXISTS (
                           SELECT 1 FROM file_card_enrichment e
                           WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
                             AND e.status='failed' AND e.attempts>=3
                       ) GROUP BY f.root""",
-                (*batch, file_card_max_bytes, enrichment_model, enrichment_pipeline),
+                (*batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes, enrichment_model, enrichment_pipeline),
             ).fetchall()
             pending_stub_counts.update({str(item[0]): int(item[1]) for item in stub_rows})
             failed_rows = con.execute(
@@ -141,9 +142,9 @@ def fetch_file_and_external_counts(
                     JOIN file_card_enrichment e ON e.content_hash=f.content_hash
                       AND e.model=? AND e.pipeline_version=? AND e.status='failed'
                     WHERE f.root IN ({placeholders})
-                      AND c.model IN ('deterministic','deterministic-stub','deterministic-barrel')
+                      AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                       AND f.size<=? GROUP BY f.root""",
-                (enrichment_model, enrichment_pipeline, *batch, file_card_max_bytes),
+                (enrichment_model, enrichment_pipeline, *batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes),
             ).fetchall()
             failed_enrichment_counts.update({str(item[0]): int(item[1]) for item in failed_rows})
         external_rows = con.execute(

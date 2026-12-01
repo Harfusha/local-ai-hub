@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
 from .project_config import ProjectPathPolicy
 
 
@@ -126,11 +127,12 @@ class PreprocessControlsMixin:
         with self._db_lock, services_module.closing(self._connect()) as con:
             return int(con.execute(
                 "SELECT COUNT(*) FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key "
-                "WHERE f.root=? AND c.model IN ('deterministic','deterministic-stub','deterministic-barrel') "
+                f"WHERE f.root=? AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS}) "
                 "AND f.size<=? AND NOT EXISTS (SELECT 1 FROM file_card_enrichment e "
                 "WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=? "
                 "AND e.status='failed' AND e.attempts>=3)",
-                (root, int(self.cfg.get("file_card_max_bytes", 180000)), background_model,
+                (root, *ENRICHABLE_DETERMINISTIC_MODELS, int(self.cfg.get("file_card_max_bytes", 180000)),
+                 background_model,
                  self._file_card_pipeline_version()),
             ).fetchone()[0])
 

@@ -108,7 +108,7 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
                 con.execute("INSERT INTO project_cards VALUES(?)", (root,))
             con.execute(
                 "INSERT INTO external_index_state VALUES(?, ?, ?, ?, ?)",
-                (root, "serena", "skipped" if index == 0 else "ready", "", now),
+                (root, "serena", "unavailable" if index == 0 else "ready", "", now),
             )
         con.commit()
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Sequence
 
+from .preprocess_card_store import DETERMINISTIC_FILE_CARD_MODELS
+
 
 class PreprocessIndexesMixin:
     def _requeue_available_external_indexes(self) -> None:
@@ -54,7 +56,7 @@ class PreprocessIndexesMixin:
             params += tuple(paths)
         model = self._configured_preprocessing_model()
         allowed_models = {model, *self._file_card_fallbacks(model)} if model else set()
-        models = sorted(allowed_models | services_module._DETERMINISTIC_FILE_CARD_MODELS)
+        models = sorted(allowed_models | DETERMINISTIC_FILE_CARD_MODELS)
         placeholders = ",".join("?" for _ in models)
         candidates = con.execute(
             f"""SELECT content_hash,card_key,model,card_json FROM content_cards

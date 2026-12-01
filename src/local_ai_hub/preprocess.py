@@ -208,12 +208,6 @@ def _ensure_file_refs_revision_tracking(
     )
 
 
-_DETERMINISTIC_FILE_CARD_MODELS = frozenset({
-    "deterministic", "deterministic-stub", "deterministic-barrel",
-    "deterministic-oversized", "deterministic-unreadable",
-})
-
-
 CARD_SCHEMA = {
     "type": "object",
     "properties": {
@@ -726,7 +720,6 @@ __all__ = [
     'ThreadPoolExecutor',
     'WriteQueueTimeout',
     '_CallablePathPolicy',
-    '_DETERMINISTIC_FILE_CARD_MODELS',
     '_FileCardClaim',
     '_LEXICAL_WRITE_BATCH_SIZE',
     '_MISSING_REF_WRITE_BATCH_SIZE',
