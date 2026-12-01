@@ -311,13 +311,13 @@ def test_inprocess_transport_lazily_creates_app_without_http_or_process(inproces
         raise AssertionError("HubClient attempted server autostart")
 
     original_popen = subprocess.Popen
-    spawned_commands = []
+    attempted_hub_starts = []
 
     def guarded_popen(argv, *args, **kwargs):
         command = " ".join(str(part) for part in argv).lower()
         if "local_ai_hub.http_server" in command or "local_ai_hub.supervisor" in command:
+            attempted_hub_starts.append(command)
             raise AssertionError("in-process app attempted to start a Hub process")
-        spawned_commands.append(command)
         return original_popen(argv, *args, **kwargs)
 
     monkeypatch.setattr(http.client, "HTTPConnection", forbidden_http)
@@ -336,7 +336,7 @@ def test_inprocess_transport_lazily_creates_app_without_http_or_process(inproces
     assert result["success"] is True, result
     assert Path(result["root"]) == _state_dir.parent
     assert result["source"] == "real-app-service"
-    assert spawned_commands
+    assert not attempted_hub_starts
     assert http_server.APP is created[0]
     client.close()
     assert created[0]._closed is True

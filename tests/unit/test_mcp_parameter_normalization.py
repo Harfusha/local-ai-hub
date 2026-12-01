@@ -235,13 +235,13 @@ def test_task_create_direct_dispatch_requires_contract_goal(monkeypatch, tmp_pat
     assert called is False
 
 
-def test_context_focus_without_identity_does_not_force_guard(monkeypatch, tmp_path):
-    captured = {}
+def test_context_hints_without_guard_trigger_are_rejected_before_http(monkeypatch, tmp_path):
+    context_requests = []
 
     class DummyClient:
         def post(self, url, payload, **kwargs):
             if url == "/api/context/pack":
-                captured.update(url=url, payload=payload)
+                context_requests.append(payload)
             return {"success": False, "error": "stub"}
 
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
@@ -250,14 +250,12 @@ def test_context_focus_without_identity_does_not_force_guard(monkeypatch, tmp_pa
         focus=["sample.py"], changed_paths=["sample.py"],
     )
 
-    assert result.get("error") == "stub", result
-    assert captured["url"] == "/api/context/pack"
-    assert captured["payload"].get("guarded", False) is False
-    assert captured["payload"]["focus"] == ["sample.py"]
-    assert captured["payload"]["changed_paths"] == ["sample.py"]
-    assert captured["payload"].get("task_id", "") == ""
-    assert captured["payload"].get("base", "HEAD") == "HEAD"
-    assert captured["payload"]["token_budget"] == captured["payload"]["max_tokens"]
+    assert result["success"] is False, result
+    assert result["status_code"] == 400
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert result["error"] == "guard-related fields require guarded=true, task_id, phase, or session_id"
+    assert context_requests == []
 
 
 

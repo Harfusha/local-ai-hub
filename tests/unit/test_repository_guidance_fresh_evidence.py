@@ -46,9 +46,10 @@ def test_mcp_repository_descriptions_have_no_mandatory_context_gate() -> None:
 
 
 def test_orchestration_skill_reuses_fresh_evidence_before_context() -> None:
-    skills_root = Path(__file__).resolve().parents[2] / "skills"
+    root = Path(__file__).resolve().parents[2]
+    skills_root = root / "skills"
     tool_orchestration = (skills_root / "tool-orchestration" / "SKILL.md").read_text(encoding="utf-8")
-    orchestrator_root = skills_root / "local-ai-orchestrator"
+    orchestrator_root = root / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator"
     orchestrator_agent = (orchestrator_root / "agents" / "openai.yaml").read_text(encoding="utf-8")
     orchestrator = (orchestrator_root / "SKILL.md").read_text(encoding="utf-8")
 
