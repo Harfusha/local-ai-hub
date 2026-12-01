@@ -860,9 +860,36 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 return content, partial
         return services_module._mcp_bounded_error({"success": False, "error": "Plan identity does not fit the requested MCP response budget."}, requested)
 
-    if name == "local_ai_repo" and action == "code_index" and isinstance(value, dict) \
-            and value.get("success") is True and isinstance(value.get("symbols"), list):
-        outer_metadata = {
+    page_key = "symbols" if action == "code_index" else "results"
+    items = value.get(page_key) if (
+        name == "local_ai_repo" and action in {"code_index", "search"} and isinstance(value, dict)
+    ) else None
+    if isinstance(items, list) and value.get("success") is True:
+        request_tokens = services_module.tool_request_tokens(name, arguments)
+
+        def finalize_page_wire(candidate: dict[str, Any]) -> bool:
+            # Select the prefix using the stabilized wire, including its accounting fields.
+            budget = candidate["response_budget"]
+            accounting = candidate.get("token_efficiency")
+            returned = services_module.json_tokens(services_module._mcp_wire_view(candidate, structured=True))
+            for _ in range(16):
+                budget["returned_tokens"] = returned
+                budget["truncated"] = returned < original_tokens
+                if isinstance(accounting, dict):
+                    accounting["protocol_tokens_est"] = request_tokens + returned
+                    baseline = accounting.get("baseline_tokens_est")
+                    if isinstance(baseline, int) and not isinstance(baseline, bool):
+                        signed_delta = baseline - returned
+                        accounting["token_savings_delta_est"] = signed_delta
+                        accounting["avoided_payload_tokens_est"] = max(0, signed_delta)
+                finalized = services_module.json_tokens(services_module._mcp_wire_view(candidate, structured=True))
+                if finalized == returned:
+                    return finalized <= requested
+                returned = finalized
+            return False
+
+        base = dict(value)
+        base["response_budget"] = {
             "requested_tokens": requested,
             "original_tokens": original_tokens,
             "returned_tokens": 0,
@@ -871,45 +898,39 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             if isinstance(value.get("response_budget"), dict) else False,
             "unit": "estimated_tokens",
         }
-        for _ in range(16):
-            base = dict(value)
-            base["response_budget"] = dict(outer_metadata)
+        if action == "code_index":
             fitted = services_module._code_index_prefix_fitting(
-                base, value, value["symbols"], requested, wire_budget=True,
+                base, value, items, requested, wire_budget=True,
                 identity={"root": arguments.get("root"), "query": arguments.get("query")},
+                finalize_wire=finalize_page_wire,
             )
-            if fitted is None or (value["symbols"] and not fitted.get("symbols")):
-                failure = {
-                    "success": False, "status_code": 413, "terminal": True,
-                    "retryable": False,
-                    "error": (
-                        "The first complete code-index symbol exceeds the configured MCP response budget."
-                        if value["symbols"] else
-                        "The code-index response exceeds the configured MCP response budget."
-                    ),
-                }
-                bounded = services_module._mcp_bounded_error(failure, requested)
-                if bounded is not None:
-                    return bounded
-                break
-            returned = services_module.json_tokens(services_module._mcp_wire_view(fitted, structured=True))
-            fitted["response_budget"]["returned_tokens"] = returned
-            fitted["response_budget"]["truncated"] = returned < original_tokens
-            accounting = fitted.get("token_efficiency")
-            if isinstance(accounting, dict):
-                accounting["protocol_tokens_est"] = services_module.tool_request_tokens(name, arguments) + returned
-                baseline = accounting.get("baseline_tokens_est")
-                if isinstance(baseline, int) and not isinstance(baseline, bool):
-                    signed_delta = baseline - returned
-                    accounting["token_savings_delta_est"] = signed_delta
-                    accounting["avoided_payload_tokens_est"] = max(0, signed_delta)
-            finalized = services_module.json_tokens(services_module._mcp_wire_view(fitted, structured=True))
-            if finalized == returned and finalized <= requested:
-                content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(fitted))]
-                return content, fitted
-            outer_metadata["returned_tokens"] = returned
-            if finalized > requested:
-                outer_metadata["returned_tokens"] = 0
+        else:
+            fitted = services_module._search_prefix_fitting(
+                base, value, items, requested, wire_budget=True, finalize_wire=finalize_page_wire,
+            )
+        if fitted is not None and (not items or fitted.get(page_key)):
+            content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(fitted))]
+            return content, fitted
+        failure: dict[str, Any] = {"success": False, "status_code": 413, "terminal": True, "retryable": False}
+        if action == "code_index":
+            failure["error"] = (
+                "The first complete code-index symbol exceeds the configured MCP response budget."
+                if items else
+                "The code-index response exceeds the configured MCP response budget."
+            )
+        else:
+            failure.update({
+                "error": "No complete search result fits the requested response budget; omit max_response_tokens or use a larger cap.",
+                "root": value.get("root"),
+                "offset": value.get("offset", 0),
+                "limit": value.get("limit", 24),
+                "total_matches": value.get("total_matches", 0),
+                "has_more": value.get("has_more", False),
+                "results": [],
+            })
+        bounded = services_module._mcp_bounded_error(failure, requested)
+        if bounded is not None:
+            return bounded
 
     relation_page_key = action if action in {"callers", "callees", "implementations"} else None
     if (name == "local_ai_repo" and relation_page_key and isinstance(value, dict)
@@ -967,59 +988,6 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         else:
             content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(fitted_page))]
             return content, fitted_page
-
-    if (name == "local_ai_repo" and action == "search" and isinstance(value, dict)
-            and value.get("success") is True and isinstance(value.get("results"), list)):
-        items = value["results"]
-        outer_metadata = {
-            "requested_tokens": requested,
-            "original_tokens": original_tokens,
-            "returned_tokens": 0,
-            "truncated": original_tokens > requested,
-            "reused": bool((value.get("response_budget") or {}).get("reused"))
-            if isinstance(value.get("response_budget"), dict) else False,
-            "unit": "estimated_tokens",
-        }
-        for _ in range(16):
-            base = dict(value)
-            base["response_budget"] = dict(outer_metadata)
-            fitted = services_module._search_prefix_fitting(
-                base, value, items, requested, wire_budget=True,
-            )
-            if fitted is None or (items and not fitted.get("results")):
-                failure = {
-                    "success": False, "status_code": 413, "terminal": True,
-                    "retryable": False,
-                    "error": "No complete search result fits the requested response budget; omit max_response_tokens or use a larger cap.",
-                    "root": value.get("root"),
-                    "offset": value.get("offset", 0),
-                    "limit": value.get("limit", 24),
-                    "total_matches": value.get("total_matches", 0),
-                    "has_more": value.get("has_more", False),
-                    "results": [],
-                }
-                bounded = services_module._mcp_bounded_error(failure, requested)
-                if bounded is not None:
-                    return bounded
-                break
-            returned = services_module.json_tokens(services_module._mcp_wire_view(fitted, structured=True))
-            fitted["response_budget"]["returned_tokens"] = returned
-            fitted["response_budget"]["truncated"] = returned < original_tokens
-            accounting = fitted.get("token_efficiency")
-            if isinstance(accounting, dict):
-                accounting["protocol_tokens_est"] = services_module.tool_request_tokens(name, arguments) + returned
-                baseline = accounting.get("baseline_tokens_est")
-                if isinstance(baseline, int) and not isinstance(baseline, bool):
-                    signed_delta = baseline - returned
-                    accounting["token_savings_delta_est"] = signed_delta
-                    accounting["avoided_payload_tokens_est"] = max(0, signed_delta)
-            finalized = services_module.json_tokens(services_module._mcp_wire_view(fitted, structured=True))
-            if finalized == returned and finalized <= requested:
-                content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(fitted))]
-                return content, fitted
-            outer_metadata["returned_tokens"] = returned
-            if finalized > requested:
-                outer_metadata["returned_tokens"] = 0
 
     if name == "local_ai_coord" and action == "context_compile" and requested == 128 and isinstance(value, dict):
         # Context recovery must fit the actual structured MCP envelope. Never

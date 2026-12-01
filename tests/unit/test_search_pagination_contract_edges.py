@@ -265,11 +265,14 @@ def test_code_index_compaction_keeps_largest_whole_symbol_prefix_with_continuati
     assert result["next_offset"] == 40 + len(result["symbols"])
 
 
+@pytest.mark.parametrize("boundary_root", [False, True])
 def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, boundary_root: bool,
 ) -> None:
     from local_ai_hub.token_accounting import json_tokens
 
+    # The synthetic root leaves only one token free before final wire accounting.
+    root = "/" + "a" * 98 if boundary_root else str(tmp_path)
     page = [
         {
             "path": f"src/{index:03}.py", "name": f"symbol_{index:03}",
@@ -280,7 +283,7 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
         for index in range(40)
     ]
     raw = {
-        "success": True, "root": str(tmp_path), "symbols": page, "limit": 40,
+        "success": True, "root": root, "symbols": page, "limit": 40,
         "offset": 40, "total_matches": 100, "returned_count": 40,
         "has_more": True, "terms": ["symbol", "function"],
         "truncated": True, "stale": False,
@@ -326,7 +329,7 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
     )
     requested = 1800
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-        "action": "code_index", "root": str(tmp_path), "query": "symbol",
+        "action": "code_index", "root": root, "query": "symbol",
         "limit": 40, "offset": 40, "max_response_tokens": requested,
     }))
     contents, structured = result if isinstance(result, tuple) else (result, None)
@@ -339,6 +342,7 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
     wire_tokens = json_tokens(wire)
 
     assert structured is not None
+    assert payload.get("success") is True, payload
     assert 0 < len(payload["symbols"]) < len(page)
     assert payload["symbols"] == page[:len(payload["symbols"])]
     assert payload["success"] is True
@@ -590,11 +594,14 @@ def test_search_compaction_omits_large_optional_validation_details() -> None:
     assert set(fitted["omitted_fields"]) >= {"source_validation", "stale_candidate_details"}
 
 
+@pytest.mark.parametrize("boundary_root", [False, True])
 def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, boundary_root: bool,
 ) -> None:
     from local_ai_hub.token_accounting import json_tokens
 
+    # The synthetic root and cap fit seven results before final wire accounting.
+    root = "/" + "a" * 98 if boundary_root else str(tmp_path)
     page = [
         {
             "path": f"src/{index:03}.py",
@@ -607,7 +614,7 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
         for index in range(40)
     ]
     raw = {
-        "success": True, "root": str(tmp_path), "results": page, "limit": 40,
+        "success": True, "root": root, "results": page, "limit": 40,
         "offset": 40, "total_matches": 100, "returned_count": 40,
         "has_more": True, "terms": ["match"],
         "truncated": True,
@@ -634,9 +641,9 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
         mcp_server, "load_operational_mode",
         lambda *args, **kwargs: mcp_server.OperationalModeSnapshot("active", 0, None),
     )
-    requested = 1800
+    requested = 1101 if boundary_root else 1800
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-        "action": "search", "root": str(tmp_path), "query": "match",
+        "action": "search", "root": root, "query": "match",
         "limit": 40, "offset": 40, "max_response_tokens": requested,
     }))
     contents, structured = result if isinstance(result, tuple) else (result, None)
@@ -649,6 +656,7 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
     wire_tokens = json_tokens(wire)
 
     assert structured is not None
+    assert payload.get("success") is True, payload
     assert 0 < len(payload["results"]) < len(page)
     actual_identity = [
         (item["path"], item["start_line"], item["evidence_id"])
@@ -659,8 +667,7 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
         for item in page[:len(payload["results"])]
     ]
     assert actual_identity == expected_identity
-    assert payload["success"] is True
-    assert not (payload.get("success") is True and payload.get("status_code") == 413)
+    assert payload.get("status_code") != 413
     assert payload["returned_count"] == len(payload["results"])
     assert "returned_limit" not in payload  # The wire omits identical count aliases.
     assert "matches_count" not in payload
