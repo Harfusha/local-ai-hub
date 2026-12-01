@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Make source installation and repair restore the previous code, configuration and Python environment when core dependency or migration activation fails. Preserve incomplete transactions and block overlapping retries until recovery is resolved. Allow repair without a registered system service when all managed processes are confirmed stopped.
+- Rebuild the managed Python environment when its Python major/minor changes or its metadata/interpreter is incomplete, retaining the old environment for rollback and preserving Hub state and models.
+- Include shipped browser capture assets and local recovery guides in the managed install/update transaction.
+- Preview configuration migrations without rewriting the running installation, publish base and runtime settings together, validate installation/data paths before changes, and retain Automatic hardware selection and configured download permissions during repair.
+- Expose configuration, component choices, headless/desktop and selected-model options consistently in both bootstrap scripts, preserve quoted paths, and find a Python interpreter with working environment/bootstrap modules.
+- Give the Windows setup wizard durable full logs, clear repair results, version-aware service readiness, an independent Laya choice, and a fresh review before retrying. Distinguish failed selected components from ordinary client activation steps.
 - Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
 - Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
 - Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.

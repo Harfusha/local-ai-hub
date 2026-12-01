@@ -12,14 +12,57 @@ internal sealed class Installer : IDisposable
     private const string Repository = "https://github.com/Harfusha/local-ai-hub.git";
     private readonly string scratch = Directory.CreateTempSubdirectory("LocalAIHubSetup-").FullName;
     private readonly Action<string> writeLog;
+    private readonly object logLock = new();
+    private StreamWriter? logWriter;
     private string? git;
     private string? python;
     private string Source => Path.Combine(scratch, "source");
     private string Work => Path.Combine(scratch, "work");
     internal static string Revision { get; } = Assembly.GetExecutingAssembly()
         .GetCustomAttributes<AssemblyMetadataAttribute>().Single(item => item.Key == "HubRevision").Value!;
+    internal string? LogPath { get; }
+    internal string? LogError { get; private set; }
 
-    internal Installer(Action<string> writeLog) => this.writeLog = writeLog;
+    internal Installer(Action<string> writeLog)
+    {
+        this.writeLog = writeLog;
+        var name = $"setup-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log";
+        foreach (var directory in new[] {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Local AI Hub", "Setup logs"),
+            Path.GetTempPath(),
+        })
+        {
+            if (!Path.IsPathFullyQualified(directory)) continue;
+            try
+            {
+                Directory.CreateDirectory(directory);
+                var path = Path.Combine(directory, name);
+                logWriter = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
+                LogPath = path;
+                LogError = null;
+                break;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LogError = error.Message;
+            }
+        }
+    }
+
+    internal void RecordLog(string message)
+    {
+        lock (logLock)
+        {
+            if (logWriter is null) return;
+            try { logWriter.WriteLine($"{DateTimeOffset.Now:O} {message}"); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LogError = error.Message;
+                try { logWriter.Dispose(); } catch (IOException) { }
+                logWriter = null;
+            }
+        }
+    }
 
     internal async Task<JsonObject> ProbeHardware()
     {
@@ -94,6 +137,12 @@ internal sealed class Installer : IDisposable
             throw new InvalidOperationException(error.GetValue<string>());
         if (result.Code != 0 && action != "install")
             throw new InvalidOperationException($"Setup returned exit code {result.Code}. See the installation log.");
+        if (result.Code != 0)
+        {
+            response["status"] = "failed";
+            response["exit_code"] = result.Code;
+            response["needs_repair"] = true;
+        }
         return response;
     }
 
@@ -149,7 +198,7 @@ internal sealed class Installer : IDisposable
         foreach (var candidate in candidates.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists))
         {
             var result = await Run(candidate, scratch,
-                ["-I", "-c", "import sys, venv; raise SystemExit(sys.version_info < (3, 11))"], false);
+                ["-I", "-c", "import sys, venv, ensurepip; raise SystemExit(sys.version_info < (3, 11))"], false);
             if (result.Code == 0)
                 return candidate;
         }
@@ -157,7 +206,7 @@ internal sealed class Installer : IDisposable
         if (launcher is not null)
         {
             var result = await Run(launcher, scratch, ["-3", "-I", "-c",
-                "import sys, venv; print(sys.executable); raise SystemExit(sys.version_info < (3, 11))"], false);
+                "import sys, venv, ensurepip; print(sys.executable); raise SystemExit(sys.version_info < (3, 11))"], false);
             if (result.Code == 0 && File.Exists(result.Output.Trim()))
                 return result.Output.Trim();
         }
@@ -218,7 +267,7 @@ internal sealed class Installer : IDisposable
         try { await process.WaitForExitAsync(limit.Token); }
         catch (OperationCanceledException) when (limit.IsCancellationRequested)
         {
-            if (!process.HasExited) process.Kill();
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync();
             await streams;
             throw new InvalidOperationException("Hardware detection timed out.");
@@ -229,6 +278,12 @@ internal sealed class Installer : IDisposable
 
     public void Dispose()
     {
+        lock (logLock)
+        {
+            try { logWriter?.Dispose(); }
+            catch (IOException) { }
+            logWriter = null;
+        }
         try { Directory.Delete(scratch, recursive: true); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

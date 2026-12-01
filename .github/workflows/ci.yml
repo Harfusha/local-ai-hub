@@ -339,6 +339,18 @@ jobs:
           tests/unit/test_skill_ownership.py
           tests/acceptance/test_uninstall_ownership_roundtrip.py
           tests/test_antigravity_setup.py
+          tests/test_install_bootstrap.py
+          tests/test_setup.py
+          tests/test_windows_setup.py
+          tests/test_setup_preflight.py
+          tests/test_setup_runtime.py
+          tests/test_setup_lifecycle.py
+          tests/test_setup_state_recovery.py
+          tests/test_setup_stop.py
+          tests/test_config_migrations.py
+          tests/test_update_install.py
+          tests/unit/test_update_transaction.py
+          tests/test_installer_recovery.py
           tests/unit/test_quality_floor_threshold_validation.py
           tests/unit/test_selftest_canonical_temp_root.py
           tests/unit/test_selftest_conditional_annotations.py

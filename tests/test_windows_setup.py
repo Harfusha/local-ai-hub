@@ -280,7 +280,7 @@ def test_custom_install_root_does_not_read_an_unrelated_broken_config(paths):
     assert plan["state_dir"] == str(root / "state")
 
 
-def test_install_uses_reviewed_options_and_reports_partial_setup(paths, monkeypatch):
+def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypatch):
     home, scratch = paths
     root = home / ".local-ai-hub"
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
@@ -315,7 +315,9 @@ def test_install_uses_reviewed_options_and_reports_partial_setup(paths, monkeypa
     monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
     monkeypatch.setattr(windows_setup, "_service_ready", lambda _port: False)
     result = windows_setup.install(request, scratch, "a" * 40)
-    assert result["status"] == "completed_with_manual_steps"
+    assert result["status"] == "failed"
+    assert result["exit_code"] != 0
+    assert result["needs_repair"] is True
     assert result["ready"] is False
     assert result["laya_cpu_verified"] is True
 
@@ -347,3 +349,182 @@ def test_install_lock_can_reject_a_later_config_change(tmp_path):
     (root / "config.runtime.toml").write_text("[server]\nport = 12999\n", encoding="utf-8")
     with pytest.raises(ValueError, match="configuration changed"):
         windows_setup.setup.verify_install_config_revision(root, expected)
+
+
+@pytest.mark.parametrize("selection", [
+    [], None, {"desktop": "false"}, {"config": []}, {"state_dir": 5},
+    {"choices": []}, {"settings": []}, {"ollama_models": "model"},
+    {"unknown_option": True}, {"port": True},
+])
+def test_inspection_rejects_malformed_requests_before_staging_config(paths, selection):
+    _home, scratch = paths
+    with pytest.raises(ValueError):
+        windows_setup.inspect_installation(selection, scratch)
+    assert not (scratch / "config.toml").exists()
+    assert not (scratch / "config.runtime.toml").exists()
+
+
+@pytest.mark.parametrize("directory", ["src/state", ".venv/state", "tools/state", "models"])
+def test_review_rejects_state_overlapping_managed_payload(paths, directory):
+    home, scratch = paths
+    root = home / "Hub"
+    with pytest.raises(ValueError, match="State directory overlaps"):
+        windows_setup.review_installation({"install_dir": str(root), "state_dir": str(root / directory)}, scratch)
+    assert not root.exists()
+    assert not (scratch / "config.toml").exists()
+
+
+def test_review_rejects_a_file_as_the_state_directory(paths):
+    home, scratch = paths
+    state = home / "operator-file"
+    state.write_text("preserve this file", encoding="utf-8")
+    with pytest.raises(ValueError, match="file in its path"):
+        windows_setup.review_installation({"state_dir": str(state)}, scratch)
+    assert state.read_text(encoding="utf-8") == "preserve this file"
+
+
+def test_review_requires_an_absolute_imported_config_path(paths):
+    _home, scratch = paths
+    with pytest.raises(ValueError, match="absolute path"):
+        windows_setup.review_installation({"config": "config.toml"}, scratch)
+
+
+def _existing_installation(home):
+    root = home / ".local-ai-hub"
+    (root / "tools").mkdir(parents=True)
+    (root / "tools/service.py").touch()
+    (root / "config.toml").write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    return root
+
+
+def test_review_binds_saved_component_preferences(paths):
+    home, scratch = paths
+    _existing_installation(home)
+    setup_wizard.save_preferences({"profiling": False})
+    request = {"choices": {"service": False}}
+    request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
+    setup_wizard.save_preferences({"profiling": True})
+    with pytest.raises(ValueError, match="plan changed"):
+        windows_setup.verify_review(request, scratch)
+
+
+def test_existing_config_migration_is_reviewed_without_mutating_live_files(paths):
+    home, scratch = paths
+    root = _existing_installation(home)
+    base = root / "config.toml"
+    runtime = root / "config.runtime.toml"
+    base.write_text('[server]\nport = 12789\n\n[features]\ndashboard = true\n', encoding="utf-8")
+    runtime.write_text('[models]\nmodel_revision = "operator-revision"\n', encoding="utf-8")
+    originals = {path: path.read_bytes() for path in (base, runtime)}
+    request = {"choices": {"service": False}}
+    plan = windows_setup.review_installation(request, scratch)
+    assert plan["existing"]
+    assert plan["port"] == 12789
+    staged = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
+    overrides = tomllib.loads((scratch / "config.runtime.toml").read_text(encoding="utf-8"))
+    assert staged["local_ai_hub"]["config_schema_version"] == 1
+    assert "dashboard" not in staged["features"]
+    assert overrides["models"]["embedding_revision"] == "operator-revision"
+    assert "model_revision" not in overrides["models"]
+    assert all(path.read_bytes() == content for path, content in originals.items())
+    assert not list(root.glob("*.backup-config-*"))
+    request["review_id"] = plan["review_id"]
+    assert windows_setup.verify_review(request, scratch)["review_id"] == plan["review_id"]
+
+
+def test_review_binds_the_effective_desktop_preference(paths):
+    home, scratch = paths
+    root = _existing_installation(home)
+    request = {"choices": {"service": False}}
+    request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
+    (root / ".desktop-disabled").touch()
+    with pytest.raises(ValueError, match="plan changed"):
+        windows_setup.verify_review(request, scratch)
+
+
+def test_repair_keeps_effective_download_permission_over_old_preferences(paths):
+    home, scratch = paths
+    root = _existing_installation(home)
+    runtime = root / "config.runtime.toml"
+    runtime.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n[models]\nallow_hf_downloads = true\n', encoding="utf-8",
+    )
+    setup_wizard.save_preferences({"download_hf_models": False, "profiling": True})
+    preview = windows_setup.inspect_installation({}, scratch)
+    assert preview["choices"]["download_hf_models"] is True
+    assert preview["choices"]["profiling"] is True
+    reviewed = windows_setup.review_installation({"choices": preview["choices"]}, scratch)
+    assert reviewed["choices"]["download_hf_models"] is True
+    assert tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))["models"]["allow_hf_downloads"] is True
+
+
+def test_import_keeps_its_explicit_download_permission(paths):
+    home, scratch = paths
+    config = home / "import.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n[models]\nallow_hf_downloads = true\n', encoding="utf-8",
+    )
+    preview = windows_setup.inspect_installation({"config": str(config)}, scratch)
+    assert preview["choices"]["download_hf_models"] is True
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({"ready": True, "version": windows_setup.__version__}, True),
+    ({"ready": True, "version": "old-version"}, False),
+    ({"ready": True}, False),
+    ({"ready": False, "version": windows_setup.__version__}, False),
+    ([{"ready": True}], False),
+])
+def test_ready_probe_requires_a_hub_at_the_expected_version(monkeypatch, payload, expected):
+    import io
+
+    response = io.BytesIO(json.dumps(payload).encode())
+    response.status = 200
+    opener = argparse.Namespace(open=lambda _url, **_kwargs: response)
+    monkeypatch.setattr(windows_setup.urllib.request, "build_opener", lambda *_args: opener)
+    assert windows_setup._service_ready(11435) is expected
+    assert response.closed
+
+
+@pytest.mark.parametrize("component, needs_repair", [
+    ({"desktop": {"status": "failed", "error": "Download failed"}}, True),
+    ({"installed": {"profiling": "failed"}}, True),
+    ({"installed": {"agent_config": "configured"}}, False),
+])
+def test_result_distinguishes_repairs_from_manual_client_activation(paths, monkeypatch, component, needs_repair):
+    home, scratch = paths
+    root = home / ".local-ai-hub"
+    request = {"choices": {"service": False}}
+    request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
+
+    def run_setup(_command, **_kwargs):
+        root.mkdir()
+        (root / "setup-report.json").write_text(json.dumps({
+            "status": "completed_with_manual_steps", "manual_actions": ["Review selected components."], **component,
+        }), encoding="utf-8")
+        return argparse.Namespace(returncode=0)
+
+    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    result = windows_setup.install(request, scratch, "a" * 40)
+    assert result["exit_code"] == 0
+    assert result["needs_repair"] is needs_repair
+
+
+def test_install_failure_reports_the_failed_stage_and_reason(paths, monkeypatch):
+    home, scratch = paths
+    root = home / ".local-ai-hub"
+    request = {"choices": {"service": False}}
+    request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
+
+    def run_setup(_command, **_kwargs):
+        root.mkdir()
+        (root / "setup-report.json").write_text(json.dumps({
+            "status": "failed", "failure": {"stage": "dependencies", "error": "Insufficient free space"},
+        }), encoding="utf-8")
+        return argparse.Namespace(returncode=1)
+
+    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    result = windows_setup.install(request, scratch, "a" * 40)
+    assert result["exit_code"] != 0
+    assert result["needs_repair"] is True
+    assert any("dependencies" in action and "Insufficient free space" in action for action in result["manual_actions"])
