@@ -54,11 +54,15 @@ def test_concurrent_workspace_initialization_publishes_one_project_identity(tmp_
     assert project_scope_id(root) == manifest["project_id"]
 
 
-def test_independent_processes_initialize_one_project_identity(tmp_path):
+def test_independent_processes_initialize_one_project_identity(tmp_path, monkeypatch):
     import json
     import subprocess
     import sys
     from pathlib import Path
+
+    from local_ai_hub.project_identity import project_scope_id, read_git_project_id
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
@@ -69,34 +73,31 @@ def test_independent_processes_initialize_one_project_identity(tmp_path):
     )
     source = str(Path(__file__).resolve().parents[1] / "src")
     script = (
-        "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[2]); "
+        "import sys; sys.path.insert(0, sys.argv[2]); "
         "from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace; "
         "from local_ai_hub.project_identity import project_scope_id; "
-        "print('ready', flush=True); sys.stdin.readline(); "
         "RepoPlanWorkspace(sys.argv[1]).init_workspace(); print(project_scope_id(sys.argv[1]))"
     )
-    processes = [
-        subprocess.Popen(
+    bootstrap = RepoKnowledgeStore.bootstrap
+
+    def publish_from_other_process_first(store, project_id, **kwargs):
+        # The parent has picked its default ID but hasn't entered bootstrap yet.
+        winner = subprocess.run(
             [sys.executable, "-c", script, str(root), source],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            check=True, capture_output=True, text=True, timeout=30,
         )
-        for _ in range(2)
-    ]
-    try:
-        assert [process.stdout.readline().strip() for process in processes] == ["ready", "ready"]
-        for process in processes:
-            process.stdin.write("go\n")
-            process.stdin.flush()
-        results = [process.communicate(timeout=30) for process in processes]
-    finally:
-        for process in processes:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+        assert winner.stdout.strip() == read_git_project_id(root)
+        assert winner.stdout.strip() != project_id
+        return bootstrap(store, project_id, **kwargs)
+
+    monkeypatch.setattr(RepoKnowledgeStore, "bootstrap", publish_from_other_process_first)
+    result = RepoPlanWorkspace(root).init_workspace()
 
     manifest = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
-    assert all(process.returncode == 0 for process in processes), [stderr for _stdout, stderr in results]
-    assert {stdout.strip().splitlines()[-1] for stdout, _stderr in results} == {manifest["project_id"]}
+    assert result["success"] is True
+    assert project_scope_id(root) == read_git_project_id(root) == manifest["project_id"]
+
+
 @pytest.mark.parametrize("selected_plan", ["", "plan_bad"])
 def test_board_reports_unreadable_plan_instead_of_silent_empty_result(workspace, selected_plan):
     _root, ws = workspace
