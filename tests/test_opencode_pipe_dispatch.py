@@ -301,6 +301,11 @@ def test_managed_listener_forwards_fixed_goal_routes_and_preserves_http_failures
                 result["task"]["status"] = "completed" if action == "complete" else "cancelled"
             elif action == "checkpoint":
                 status, result = 409, {"success": False, "mutation_applied": False, "attempt_fence": GOAL_FENCE}
+            elif action == "resume" and payload["reason"] == "reconcile":
+                status, result = 500, {
+                    "success": False, "mutation_applied": True, "terminal": True,
+                    "retryable": False, "reconciliation_required": True,
+                }
             elif action in {"completion", "project_command"}:
                 result = {"success": True}
             data = json.dumps(result).encode()
@@ -338,6 +343,12 @@ def test_managed_listener_forwards_fixed_goal_routes_and_preserves_http_failures
                 "alias": "pytest-critical", "request_id": "d" * 32, "attempt_fence": GOAL_FENCE,
             })["success"] is True
             assert call("resume", {**GOAL_BINDING, "reason": "resume"})["success"] is True
+            applied = call("resume", {**GOAL_BINDING, "reason": "reconcile"})
+            assert applied == {
+                "success": False, "status_code": 500, "mutation_applied": True,
+                "outcome_unknown": False, "terminal": True, "retryable": False,
+                "reconciliation_required": True,
+            }
             assert call("complete", GOAL_BINDING)["success"] is True
             assert call("transition", {**GOAL_BINDING, "status": "cancelled", "reason": "stop"})["success"] is True
         finally:
@@ -345,7 +356,8 @@ def test_managed_listener_forwards_fixed_goal_routes_and_preserves_http_failures
             worker.join(timeout=3)
 
     assert [payload["action"] for _, _, payload in requests] == [
-        "get", "claim", "checkpoint", "get", "completion", "project_command", "resume", "complete", "transition",
+        "get", "claim", "checkpoint", "get", "completion", "project_command", "resume", "resume", "complete",
+        "transition",
     ]
     for route, headers, payload in requests:
         action = payload["action"]

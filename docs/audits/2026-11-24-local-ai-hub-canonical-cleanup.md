@@ -1,9 +1,21 @@
-# Local AI Hub canonical cleanup: initial inventory
+# Local AI Hub canonical cleanup audit
 
-**Status:** Partial inventory; board retirement and several contract migrations are implemented in the current dirty worktree. Broad runtime, generator, package, dependency, and documentation audit remains open.
-**Root:** `~/.local-ai-hub`
-**Branch / base:** `master` / `1b3b8819d6a36a3e938c642f8b27f4f9fe6ddf7b` (revision returned by active plan service).
-**Plan:** `plan_e2840d6c5f47`, task `task_canonical_cleanup` (authoritative master plan).
+## Integrated scope
+
+The candidate lives on `codex/hub-canonical-cleanup`. It consolidates the
+runtime configuration, stored state, HTTP and MCP contracts, generated
+provider surfaces, and desktop data contracts. The dated entries below
+preserve the evidence for each change and its tested revision.
+
+Old stored formats are handled by versioned update migrations. The separate
+single-owner converter remains documented for one-time offline recovery of
+explicitly supported tenant stores. Unknown persisted layouts still fail
+closed. The remaining POST dispatch branches implement active API operations.
+
+The initial inventory used `~/.local-ai-hub` on `master` at
+`1b3b8819d6a36a3e938c642f8b27f4f9fe6ddf7b`. The original overlap and plan
+snapshot below refer to that checkout. The authoritative plan is
+`plan_e2840d6c5f47`, task `task_canonical_cleanup`.
 
 ## Existing work and overlap
 
@@ -103,7 +115,7 @@ Dynamic MCP action/schema generation already uses the canonical operation model.
 - Artifact slice checks: `python tools/surface_inventory.py --check`, `python -m compileall -q src tools tests`, and `python tools/release_check.py --allow-installed` pass. The artifact-focused pytest selection passes 57 tests with 2 symlink skips.
 - Integrated local checks: `python tools/release_check.py --allow-installed` passed; `python -m compileall -q src tools tests` passed; `git diff --check` passes (Git emits only line-ending normalization warnings on other dirty files).
 
-## Not yet audited
+## Open at initial inventory
 
 - Complete persisted-store inventory and update-migration chain, including configuration, Agent OS state, telemetry, RAG/index caches, and user-managed provider files.
 - Every HTTP/MCP/SDK action and every source alias across current runtime.
@@ -113,7 +125,7 @@ Dynamic MCP action/schema generation already uses the canonical operation model.
 - The action list in `docs/agent-evaluation/mcp-action-coverage.md` and the paired prompt scenario is a captured pre-retirement scope, not a current installed action surface; confirm and label archival fixture boundaries during the docs/evaluation audit.
 - Focused migration and generator acceptance on the integrated revision.
 
-## Next action
+## Next action at initial inventory
 
 Next inventory persisted layouts and runtime parsing aliases/fallbacks across the remaining stores, config, HTTP/MCP/SDK, and provider routes. Reconcile canonical generator output against provider bundles and profile/action parity in `plan_4fc62af31642`; then audit package reachability, dependencies, docs, and historical fixture retention. Preserve other active plans and dirty paths.
 
@@ -599,5 +611,21 @@ isolated Git workspace and requires an explicit patch export to transfer edits.
 The focused broker, dispatcher, AppContainer and launcher suites passed 142
 Python tests with one platform-specific skip. All 66 JavaScript tests passed.
 The real loopback task request persisted a checkpoint. Windows tests passed
-the profile boundary, receipt and cancellation scenarios, two patch export
-scenarios, and the real OpenCode launcher round trip against a fixture backend.
+the profile boundary, receipt and cancellation scenarios, patch export, and
+the real OpenCode launcher round trip against a fixture backend.
+
+## 2026-12-01 one managed MCP dispatcher
+
+The private `/api/opencode/mcp` adapter had no production caller after the
+goal controller switched to the authenticated `/mcp` route. Removed the old
+dispatcher, the unused callback wiring, and the standalone stdio bridge that
+targeted it. The launcher smoke capture now wraps the handler that serves
+the actual managed status request. A Hub response that confirms persistence
+before failed reconciliation retains that evidence through the active route.
+
+The focused broker and launcher suite passed 112 tests with one platform
+skip. JavaScript passed 68 tests. Windows and loopback checks passed eight
+scenarios including the actual OpenCode launcher with one observed status
+call in acceptance-smoke mode against a fixture backend. The migration,
+canonical HTTP and generated contract selection passed 636 tests with two
+Windows symlink privilege skips.

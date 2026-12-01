@@ -1793,20 +1793,30 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
             session.profile.close()
 
 
-def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch):
+@pytest.mark.parametrize("acceptance_smoke", [False, True], ids=["repo-status", "acceptance-smoke"])
+def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch, acceptance_smoke):
     import importlib.util
     from types import SimpleNamespace
 
     observed: dict[str, object] = {"requests": [], "repo_roots": []}
+    tool_name = "local_ai_status" if acceptance_smoke else "local_ai_repo"
+    tool_arguments = {"detail": "brief"} if acceptance_smoke else {"action": "git_status"}
+    tool_result = "smoke-status-request" if acceptance_smoke else "mcp-e2e"
+    prompt = f"call {tool_name} once, then report its result"
 
     def fake_repo_status(root):
         observed["repo_roots"].append(root)
         return {"success": True, "root": root, "branch": "mcp-e2e", "is_git": True}
 
+    def fake_hub_status(arguments):
+        observed.setdefault("status_calls", []).append(arguments)
+        return {"success": True, "gpu_admission_state": "available", "request_id": "smoke-status-request"}
+
     real_listener = broker.WindowsOpenCodePipeListener
 
     def test_listener(**kwargs):
         kwargs["mcp_repo_status_handler"] = fake_repo_status
+        kwargs["mcp_status_handler"] = fake_hub_status
         listener = real_listener(**kwargs)
         serve_once = listener.serve_once
         def track_pipe_instance():
@@ -1855,10 +1865,10 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                     message.get("role") == "system" and "You name conversations" in str(message.get("content", ""))
                     for message in request.get("messages", [])
                 )
-                if "local_ai_repo" in tool_names and not tool_result_seen:
+                if tool_name in tool_names and not tool_result_seen:
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                          "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_repo_status","type":"function","function":{"name":"local_ai_repo","arguments":"{\"action\":\"git_status\"}"}}]},"finish_reason":None}]},
+                          "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_status","type":"function","function":{"name":tool_name,"arguments":json.dumps(tool_arguments)}}]},"finish_reason":None}]},
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                          "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
                     ]
@@ -1920,9 +1930,11 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 timeout_seconds=45,
                 hub_port=hub.server_port,
                 config=None,
+                acceptance_smoke=acceptance_smoke,
+                context_tokens=8192 if acceptance_smoke else 131072,
                 opencode_args=[
                     "--print-logs", "--log-level", "error", "run", "--standalone",
-                    "--format", "json", "call local_ai_repo git_status, then report its branch",
+                    "--format", "json", prompt,
                 ],
             )
             # Exercise the isolated mechanics without opening the public launcher gate.
@@ -1956,18 +1968,21 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
             assert first_request["model"] == "auto"
             assert first_request.get("root") == str(project_root.resolve())
             assert any(
-                tool.get("function", {}).get("name") == "local_ai_repo"
+                tool.get("function", {}).get("name") == tool_name
                 for request in requests for tool in request.get("tools", [])
-            ), f"local_ai_repo tool was not advertised in model requests: {requests}"
-            assert observed["repo_roots"] == [str(project_root.resolve())]
+            ), f"{tool_name} was not advertised in model requests: {requests}"
+            if acceptance_smoke:
+                assert observed["status_calls"] == [{"detail": "brief", "response_profile": "minimal"}]
+                assert observed["repo_roots"] == []
+            else:
+                assert observed["repo_roots"] == [str(project_root.resolve())]
             tool_messages = [
                 message for request in requests for message in request.get("messages", [])
                 if message.get("role") == "tool"
             ]
             assert len(tool_messages) == 1
-            assert "mcp-e2e" in str(tool_messages[0].get("content", ""))
-            assert any("call local_ai_repo git_status" in str(message.get("content"))
-                       for message in first_request["messages"])
+            assert tool_result in str(tool_messages[0].get("content", ""))
+            assert any(prompt in str(message.get("content")) for message in first_request["messages"])
             assert int(observed.get("request_count", 0)) >= 2
             assert observed.get("response_sent_count") == observed.get("request_count")
             assert observed.get("model") == "auto"
