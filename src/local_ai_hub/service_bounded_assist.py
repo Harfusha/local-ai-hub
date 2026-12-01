@@ -1,6 +1,7 @@
 """Constrained, evidence-qualified assistance; no tools, edits or agent loop."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -177,9 +178,19 @@ class ServiceBoundedAssistMixin:
                     return _error("assist_context_unavailable", "Input does not fit the active execution context", 422)
             except (TypeError, ValueError):
                 return _error("assist_context_unavailable", "The active execution policy cannot admit this input", 422)
+        # Semantic similarity is not safe for source-backed classification,
+        # extraction or summarization. Exact generation reuse is allowed, but
+        # only under the current evaluated model and receipt identity.
+        qualification_scope = hashlib.sha256(json.dumps(
+            [route["model_digest"], route["provider"], route["quantization"],
+             route["receipt_id"], kind, purpose, language, route["limits"]],
+            sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
         generation = self._generate(
             route["model"], prompt, system, max_tokens, 0.0,
             source=f"assist:{kind}", priority=5, semantic_query="",
+            semantic_context_fingerprint=qualification_scope,
+            project_config_digest=qualification_scope,
             use_cache=True, internal=True, format="json", allow_model_fallback=False,
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )

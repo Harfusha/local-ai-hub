@@ -92,3 +92,18 @@ def test_execution_policy_rejection_prevents_inference():
     result = service.assist(request())
     assert result["error_code"] == "assist_context_unavailable"
     assert service.calls == []
+
+def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    a = service.assist(request())
+    assert a["success"] is True
+    args = service.calls[0][1]
+    assert len(args["project_config_digest"]) == 64
+    assert args["project_config_digest"] == args["semantic_context_fingerprint"]
+
+    import copy
+    changed = copy.deepcopy(MANIFEST)
+    changed["tasks"]["classify"]["routes"][0]["model_digest"] = "b" * 64
+    service2 = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=changed)
+    assert service2.assist(request())["success"] is True
+    assert service2.calls[0][1]["project_config_digest"] != args["project_config_digest"]
