@@ -414,6 +414,57 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
             is_list: false,
         });
     }
+    let task_event = matches!(
+        view,
+        "Activity" | "Agent event stream" | "Telemetry history"
+    ) && ["/action", "/kind", "/event_type"]
+        .iter()
+        .filter_map(|path| safe.pointer(path).and_then(Value::as_str))
+        .any(|value| value == "local_ai_task");
+    if task_event {
+        for (title, paths) in [
+            (
+                "Task input",
+                &[
+                    "/input",
+                    "/request",
+                    "/request_payload",
+                    "/prompt",
+                    "/payload/input",
+                    "/data/input",
+                ][..],
+            ),
+            (
+                "Task output",
+                &[
+                    "/output",
+                    "/response",
+                    "/response_payload",
+                    "/result",
+                    "/payload/output",
+                    "/data/output",
+                ][..],
+            ),
+        ] {
+            let value = paths
+                .iter()
+                .filter_map(|path| safe.pointer(path))
+                .find(|value| !value.is_null());
+            let text = if let Some(value) = value {
+                value.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+                })
+            } else {
+                "Not captured in this activity record. Detailed telemetry may be disabled.".into()
+            };
+            sections.push(DetailSection {
+                title,
+                items: vec![bounded_text(&text, MAX_DETAIL_TEXT)],
+                total: 1,
+                is_list: false,
+            });
+        }
+    }
     for (section_title, paths) in [
         ("Goal", &["/goal", "/contract/goal"][..]),
         (
@@ -559,6 +610,13 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
     {
         render_section(ui, section);
     }
+    for section in detail
+        .sections
+        .iter()
+        .filter(|section| matches!(section.title, "Task input" | "Task output"))
+    {
+        render_section(ui, section);
+    }
     let mut context: Vec<_> = detail
         .facts
         .iter()
@@ -582,11 +640,11 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
         ui.add_space(4.0);
         render_facts(ui, "record_context", &context);
     }
-    for section in detail
-        .sections
-        .iter()
-        .filter(|section| !is_next_step(section) && section.title != "Acceptance criteria")
-    {
+    for section in detail.sections.iter().filter(|section| {
+        !is_next_step(section)
+            && section.title != "Acceptance criteria"
+            && !matches!(section.title, "Task input" | "Task output")
+    }) {
         render_section(ui, section);
     }
     if !identifiers.is_empty() {
@@ -724,6 +782,40 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn task_activity_shows_redacted_input_and_output_before_technical_details() {
+        let detail = projection(
+            "Activity",
+            &json!({
+                "action":"local_ai_task",
+                "input":{"prompt":"summarize this", "api_key":"secret"},
+                "output":{"text":"summary"}
+            }),
+        );
+        let section = |title| {
+            detail
+                .sections
+                .iter()
+                .find(|section| section.title == title)
+                .unwrap()
+        };
+        assert!(section("Task input").items[0].contains("summarize this"));
+        assert!(!section("Task input").items[0].contains("secret"));
+        assert!(section("Task output").items[0].contains("summary"));
+        assert!(detail
+            .sections
+            .iter()
+            .any(|section| section.title == "Task input"));
+
+        let missing = projection("Activity", &json!({"action":"local_ai_task"}));
+        assert!(missing.sections.iter().any(|section| {
+            section.title == "Task input" && section.items[0].contains("Not captured")
+        }));
+        assert!(missing.sections.iter().any(|section| {
+            section.title == "Task output" && section.items[0].contains("Not captured")
+        }));
+    }
 
     #[test]
     fn inspector_keeps_next_steps_and_criteria_ahead_of_context_paths() {
