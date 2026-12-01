@@ -50,25 +50,27 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
     if not (root / ".git").exists():
         return None
     base = ["git", "-C", str(root)]
+    options = dict(capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs())
+    error = "Cannot verify repository checkout generation"
     try:
-        identity = subprocess.run(
-            [*base, "rev-parse", "--show-toplevel", "--git-common-dir"],
-            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
-        )
         branch = subprocess.run(
-            [*base, "symbolic-ref", "--quiet", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+            [*base, "symbolic-ref", "--quiet", "--short", "HEAD"], **options,
         )
-        head = subprocess.run(
-            [*base, "rev-parse", "--verify", "HEAD"],
-            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+        if branch.returncode not in {0, 1}:
+            raise RepoPlanValidationError(error)
+        identity = subprocess.run(
+            [*base, "rev-parse", "--show-toplevel", "--git-common-dir", "--verify", "HEAD"], **options,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RepoPlanValidationError("Cannot verify repository checkout generation") from exc
-    if identity.returncode != 0 or branch.returncode not in {0, 1}:
-        raise RepoPlanValidationError("Cannot verify repository checkout generation")
-    top, common = identity.stdout.splitlines()[:2]
-    revision = head.stdout.strip() if head.returncode == 0 else "unborn"
+        raise RepoPlanValidationError(error) from exc
+    fields = identity.stdout.splitlines()
+    # Git emits both paths before returning 128 for an unresolved revision.
+    if not all(fields) or (identity.returncode, len(fields)) not in {(0, 3), (128, 2)}:
+        raise RepoPlanValidationError(error)
+    if identity.returncode != 0 and branch.returncode != 0:
+        raise RepoPlanValidationError(error)
+    top, common = fields[:2]
+    revision = fields[2] if identity.returncode == 0 else "unborn"
     return top, common, revision, branch.stdout.strip()
 
 

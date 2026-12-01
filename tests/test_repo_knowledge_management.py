@@ -210,6 +210,62 @@ def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
         store._require_local_journal_ignored()
 
 
+def test_checkout_generation_preserves_git_identity_with_two_probes(tmp_path, monkeypatch):
+    import shutil
+
+    import pytest
+
+    from local_ai_hub.repo_knowledge import _git_checkout_generation
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    if shutil.which("git") is None:
+        pytest.skip("Git unavailable")
+    run = subprocess.run
+
+    def git(root, *args):
+        return run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                   text=True, timeout=15).stdout.strip()
+
+    calls = []
+
+    def counted_run(args, **kwargs):
+        calls.append(args)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counted_run)
+
+    def check(root, revision, branch):
+        top, common = git(root, "rev-parse", "--show-toplevel", "--git-common-dir").splitlines()
+        calls.clear()
+        assert _git_checkout_generation(root) == (top, common, revision, branch)
+        assert len(calls) == 2
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "-b", "main")
+    check(repo, "unborn", "main")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--quiet", "--allow-empty", "-m", "initial")
+    revision = git(repo, "rev-parse", "--verify", "HEAD")
+    check(repo, revision, "main")
+    linked = tmp_path / "linked checkout"
+    git(repo, "worktree", "add", "--quiet", "-b", "feature/example", str(linked))
+    check(linked, revision, "feature/example")
+    git(linked, "switch", "--quiet", "--detach")
+    check(linked, revision, "")
+
+    git(repo, "tag", "main")
+    check(repo, revision, git(repo, "symbolic-ref", "--quiet", "--short", "HEAD"))
+    git(repo, "config", "core.warnAmbiguousRefs", "false")
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    git(repo, "symbolic-ref", "refs/tags/HEAD", "refs/heads/main")
+    check(repo, revision, "unborn")
+
+    git(repo, "config", "core.bare", "true")
+    with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):
+        _git_checkout_generation(repo)
+
+
 def test_repository_knowledge_rejects_retired_legacy_record_publication(tmp_path):
     result = manage_repository_knowledge(
         {"server": {"state_dir": str(tmp_path / "state")}},

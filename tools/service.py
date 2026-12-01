@@ -254,8 +254,7 @@ def stop_managed_ollama() -> bool:
         return False
 
 
-def _service_manager_stop_result(backend: str, result: subprocess.CompletedProcess[bytes]) -> dict[str, object]:
-    returncode = int(result.returncode)
+def _service_manager_stop_result(backend: str, returncode: int) -> dict[str, object]:
     timed_out = returncode == 124
     reason = f"{backend}_stop_timeout" if timed_out else f"{backend}_stop_failed" if returncode else ""
     return {
@@ -266,18 +265,27 @@ def _service_manager_stop_result(backend: str, result: subprocess.CompletedProce
         "reason": reason,
     }
 
-def _windows_user_startup_without_task() -> bool:
-    """Verify the exact registry fallback; scheduler errors stay fail-closed."""
+def _windows_service_manager() -> tuple[str, int]:
+    """Identify the registration that starts this checkout's default config."""
+    default_config = ROOT_CONFIG if ROOT_CONFIG.is_file() else Path.home() / ".local-ai-hub" / "config.toml"
+    if _ACTIVE_CONFIG_ARG and Path(_ACTIVE_CONFIG_ARG).resolve() != default_config.resolve():
+        return "detached", 0
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
-        return False
-    expected = f'"{PYWIN}" "{ROOT / "tools" / "service_entry.py"}"'
+        return "schtasks", 127
+
+    def ps_quote(value: object) -> str:
+        return "'" + str(value).replace("'", "''") + "'"
+
+    entrypoint = ROOT / "tools" / "service_entry.py"
+    startup_command = f'"{PYWIN}" "{entrypoint}"'
     script = "\n".join([
         "$ErrorActionPreference = 'Stop'",
         "try {",
         "  $scheduler = New-Object -ComObject Schedule.Service",
         "  $scheduler.Connect()",
-        "  try { $null = $scheduler.GetFolder('\\').GetTask('LocalAIHubSupervisor'); exit 1 }",
+        "  $task = $null",
+        "  try { $task = $scheduler.GetFolder('\\').GetTask('LocalAIHubSupervisor') }",
         "  catch {",
         "    $errorObject = $_.Exception; $missing = $false",
         "    while ($null -ne $errorObject) {",
@@ -286,12 +294,26 @@ def _windows_user_startup_without_task() -> bool:
         "    }",
         "    if (-not $missing) { exit 1 }",
         "  }",
-        "  $command = Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name LocalAIHubSupervisor",
-        "  if ($command -ceq '" + expected.replace("'", "''") + "') { exit 0 }",
-        "  exit 1",
+        "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
+        "    $action = $task.Definition.Actions.Item(1)",
+        "    if ($action.Type -eq 0) {",
+        "      $executable = ([string]$action.Path).Trim() -replace '^\"(.*)\"$', '$1'",
+        "      $argument = ([string]$action.Arguments).Trim() -replace '^\"(.*)\"$', '$1'",
+        f"      if ($executable -ieq {ps_quote(PYWIN)} -and $argument -ieq {ps_quote(entrypoint)}) {{ exit 0 }}",
+        "    }",
+        "  }",
+        "  $command = Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' "
+        "-Name LocalAIHubSupervisor -ErrorAction SilentlyContinue",
+        f"  if ($command -ieq {ps_quote(startup_command)}) {{ exit 2 }}",
+        "  exit 3",
         "} catch { exit 1 }",
     ])
-    return run([powershell, "-NoProfile", "-NonInteractive", "-Command", script]).returncode == 0
+    returncode = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script]).returncode
+    if returncode == 2:
+        return "windows-user-startup", 0
+    if returncode == 3:
+        return "detached", 0
+    return "schtasks", returncode
 
 
 def native_stop() -> dict[str, object]:
@@ -302,19 +324,18 @@ def native_stop() -> dict[str, object]:
     except OSError:
         errors.append("disable_marker_write_failed")
     if os.name == "nt":
-        result = run(["schtasks", "/Change", "/TN", "LocalAIHubSupervisor", "/DISABLE"])
-        manager.update(_service_manager_stop_result("schtasks", result))
-        if result.returncode not in (0, 124, 127) and _windows_user_startup_without_task():
-            # The durable disabled marker gates this registration at startup.
-            # Do not delete it: resume must preserve next-logon availability.
-            manager.update(backend="windows-user-startup", returncode=0, success=True, reason="")
+        backend, returncode = _windows_service_manager()
+        if backend == "schtasks" and returncode == 0:
+            returncode = run(["schtasks", "/Change", "/TN", "LocalAIHubSupervisor", "/DISABLE"]).returncode
+        manager.update(_service_manager_stop_result(backend, returncode))
+        manager["supported"] = backend != "detached"
     elif sys.platform == "darwin":
         dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
         if not dest.is_file():
             manager.update(backend="launchctl", supported=False, reason="managed_launch_agent_not_installed")
         else:
             result = run(["launchctl", "bootout", f"gui/{os.getuid()}", str(dest)])
-            manager.update(_service_manager_stop_result("launchctl", result))
+            manager.update(_service_manager_stop_result("launchctl", result.returncode))
     else:
         systemctl = shutil.which("systemctl")
         dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
@@ -322,7 +343,7 @@ def native_stop() -> dict[str, object]:
             manager.update(backend="systemctl", supported=False, reason="managed_user_unit_not_installed")
         else:
             result = run([systemctl, "--user", "stop", "local-ai-hub.service"])
-            manager.update(_service_manager_stop_result("systemctl", result))
+            manager.update(_service_manager_stop_result("systemctl", result.returncode))
     if manager.get("success") is not True:
         errors.append(str(manager.get("reason") or f"{manager.get('backend', 'service_manager')}_stop_failed"))
     supervisor_stopped = kill_supervisor()
@@ -363,11 +384,12 @@ def native_start() -> None:
     if supervisor_pid() > 0:
         return
     if os.name == "nt":
-        cp = run(["schtasks", "/Change", "/TN", "LocalAIHubSupervisor", "/ENABLE"])
-        if cp.returncode == 0:
-            run_cp = run(["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"])
-            if run_cp.returncode == 0:
-                return
+        if _windows_service_manager() == ("schtasks", 0):
+            cp = run(["schtasks", "/Change", "/TN", "LocalAIHubSupervisor", "/ENABLE"])
+            if cp.returncode == 0:
+                run_cp = run(["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"])
+                if run_cp.returncode == 0:
+                    return
         # Task Scheduler can start the supervisor even when its control command
         # reports failure. Re-check before the fallback spawn to avoid duplicates.
         if supervisor_pid() > 0:

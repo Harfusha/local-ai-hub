@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -230,10 +231,84 @@ def test_kill_hub_accepts_process_exiting_after_terminate_failure(tmp_path, monk
     assert service.kill_hub() is True
 
 
-def test_native_stop_rechecks_hub_after_listener_closes(tmp_path, monkeypatch):
-    import subprocess
-    from types import SimpleNamespace
+@pytest.mark.parametrize(
+    ("alternate_config", "probe_code", "disable_code", "backend", "reason", "expected_calls"),
+    [
+        pytest.param(True, 1, 1, "detached", "", [], id="alternate-config"),
+        pytest.param(False, 3, 0, "detached", "", ["probe", "probe"], id="foreign-task"),
+        pytest.param(False, 2, 0, "windows-user-startup", "", ["probe", "probe"], id="user-startup"),
+        pytest.param(
+            False, 0, 0, "schtasks", "", ["probe", "disable", "probe", "enable", "run"],
+            id="owned-task",
+        ),
+        pytest.param(
+            False, 0, 1, "schtasks", "schtasks_stop_failed",
+            ["probe", "disable", "probe", "enable", "run"], id="owned-task-stop-failure",
+        ),
+        pytest.param(
+            False, 124, 0, "schtasks", "schtasks_stop_timeout", ["probe", "probe"],
+            id="unknown-ownership",
+        ),
+    ],
+)
+def test_windows_lifecycle_only_controls_owned_scheduler_task(
+    tmp_path, monkeypatch, alternate_config, probe_code, disable_code, backend, reason, expected_calls,
+):
+    module = importlib.util.spec_from_file_location(
+        "test_hub_service_manager_scope", Path(__file__).parents[1] / "tools" / "service.py"
+    )
+    service = importlib.util.module_from_spec(module)
+    module.loader.exec_module(service)
+    config_path = tmp_path / "config.toml"
+    config_path.touch()
+    alternate_path = tmp_path / "isolated.toml"
+    alternate_path.touch()
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(service, "ROOT_CONFIG", config_path)
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", str(alternate_path if alternate_config else config_path))
+    monkeypatch.setattr(service, "DISABLED", tmp_path / "service.disabled")
+    monkeypatch.setattr(service, "MANAGED", tmp_path / "service.managed")
+    monkeypatch.setattr(service, "CFG", {"server": {"port": 29865}})
+    monkeypatch.setattr(service.shutil, "which", lambda _name: "powershell")
+    monkeypatch.setattr(service, "kill_supervisor", lambda: True)
+    monkeypatch.setattr(service, "kill_hub", lambda: True)
+    monkeypatch.setattr(service, "find_listening_pid", lambda _port: None)
+    monkeypatch.setattr(service, "stop_managed_ollama", lambda: True)
+    monkeypatch.setattr(service, "supervisor_pid", lambda: 0)
+    spawn = MagicMock()
+    monkeypatch.setattr(service, "spawn_detached", spawn)
+    calls = []
 
+    def fake_run(command, **_kwargs):
+        if command[0] == "powershell":
+            calls.append("probe")
+            code = probe_code
+        else:
+            assert command[:4] in (
+                ["schtasks", "/Change", "/TN", "LocalAIHubSupervisor"],
+                ["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"],
+            )
+            action = command[-1].lstrip("/").lower() if command[1] == "/Change" else "run"
+            calls.append(action)
+            code = disable_code if action == "disable" else 0
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(service, "run", fake_run)
+    stopped = service.native_stop()
+    assert service.DISABLED.exists()
+    service.native_start()
+    assert not service.DISABLED.exists()
+    assert service.MANAGED.exists()
+
+    assert stopped["stopped"] is True
+    assert stopped["success"] is (not reason)
+    assert stopped["service_manager"]["backend"] == backend
+    assert stopped["service_manager"]["reason"] == reason
+    assert calls == expected_calls
+    assert spawn.call_count == (0 if "run" in expected_calls else 1)
+
+
+def test_native_stop_rechecks_hub_after_listener_closes(tmp_path, monkeypatch):
     module = importlib.util.spec_from_file_location(
         "test_hub_service_stop_final_check", Path(__file__).parents[1] / "tools" / "service.py"
     )
