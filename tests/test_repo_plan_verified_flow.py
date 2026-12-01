@@ -6,6 +6,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
@@ -190,6 +191,94 @@ def test_plan_binding_reports_missing_persisted_session(environment):
         agent_bridge.bind_plan_execution(
             tasks, root=str(root),  task_id=task.task_id, plan_id="plan_work",
             plan_task_id="task_work",
+        )
+
+
+@pytest.mark.parametrize("change", [
+    "unrelated_task", "changed_task", "recreated_task", "changed_source", "relocated_checkout",
+])
+def test_repaired_canonical_task_session_survives_only_unchanged_projection(tmp_path, change):
+    from agent_fixture_support import bootstrap_project
+    from local_ai_hub.command_broker import CommandBroker
+    from local_ai_hub.repo_agent_state import rebuild_agent_state_projection
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_tasks import task_file_path
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    project_id = bootstrap_project(root)
+    criteria = ["session is persisted"]
+    contract = _verified_contract("Bind a plan", criteria)
+    plan = RepoPlanWorkspace(root).create_plan(
+        "plan_work", "Work", lifecycle="active", tasks={"task_work": {
+            "title": "Work",
+            "acceptance_criteria": criteria,
+            "verified_execution": contract.slo_profile["verified_execution"],
+        }},
+    )
+    task_id = "execution_without_session"
+    author = TaskStore(AgentStateStore(tmp_path / "author" / "agent_state.sqlite"))
+    author.create(contract, ScopeContext(repository_id=project_id), repo_root=str(root), task_id=task_id)
+    state_dir = tmp_path / "runtime"
+    assert rebuild_agent_state_projection(root, state_dir)["success"]
+    tasks = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
+    imported = tasks.get(task_id)
+    assert imported.owner == "canonical-git"
+    assert imported.context.session_id == ""
+    broker = CommandBroker({"server": {"state_dir": str(state_dir)}})
+    broker.set_task_store(tasks)
+    repair = broker.repair_task_session(
+        task_id, root=str(root), session_id="repaired-session", reason="operator repair",
+        authorization_actor="local", authorization_permissions=frozenset(),
+    )
+    assert repair.context.session_id == "repaired-session"
+
+    if change == "unrelated_task":
+        author.create(contract, ScopeContext(repository_id=project_id), repo_root=str(root), task_id="other_task")
+    elif change == "changed_task":
+        knowledge = RepoKnowledgeStore(root)
+        task = knowledge.get("task", task_id, verify_sources=False)
+        task["record"]["payload"]["checkpoint"]["next_action"] = "Changed canonical task"
+        assert knowledge.save(
+            task["record"], expected_revision=task["revision"], owner="fixture",
+            idempotency_key="change-repaired-task", authorize_write=lambda: True,
+        )["success"]
+    elif change == "recreated_task":
+        path = task_file_path(root, task_id)
+        original = path.replace(path.with_suffix(".previous"))
+        path.write_bytes(original.read_bytes())
+    elif change == "relocated_checkout":
+        root = Path(shutil.copytree(root, tmp_path / "other-checkout"))
+    else:
+        (root / "source.txt").write_text("changed source", encoding="utf-8")
+
+    assert rebuild_agent_state_projection(root, state_dir)["success"]
+
+    if change != "unrelated_task":
+        assert tasks.get(task_id).context.session_id == ""
+        with pytest.raises(ValueError, match="execution task has no persisted session"):
+            agent_bridge.bind_plan_execution(
+                tasks, root=str(root), task_id=task_id, plan_id="plan_work", plan_task_id="task_work",
+                expected_revision=plan["file_revision"], session_id="repaired-session",
+            )
+        return
+
+    bound = agent_bridge.bind_plan_execution(
+        tasks, root=str(root), task_id=task_id, plan_id="plan_work", plan_task_id="task_work",
+        expected_revision=plan["file_revision"], session_id="repaired-session",
+    )
+    assert bound["binding"]["session_id"] == "repaired-session"
+    events = tasks.state_store.events(f"task:{task_id}")
+    repairs = [event for event in events if event.kind == "task.session_repaired"]
+    assert len(repairs) == 1
+    assert repairs[0].payload["session_id"] == "repaired-session"
+    assert repairs[0].payload["reason"] == "operator repair"
+    assert repairs[0].payload["authorization_actor"] == "local"
+    with pytest.raises(ValueError, match="task already has a session"):
+        broker.repair_task_session(
+            task_id, root=str(root), session_id="other-session", reason="operator repair",
+            authorization_actor="local", authorization_permissions=frozenset(),
         )
 
 

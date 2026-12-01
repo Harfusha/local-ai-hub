@@ -10,13 +10,14 @@ import hashlib
 import json
 import sqlite3
 import time
+from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from .agent_incidents import _incident_scope_key
 from .agent_task_models import GoalContract, TaskCheckpoint
-from .repo_project_tasks import competing_project_task_attempts
+from .repo_project_tasks import competing_project_task_attempts, task_file_path
 from .repo_knowledge import RepoKnowledgeStore, _git_checkout_generation
 from .repo_plan.schema_validation import RepoPlanError, RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -24,7 +25,7 @@ from .json_utils import dumps as json_dumps
 
 AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
 _MAX_PROJECT_RECORD_FILES = 10000
-_PROJECTION_GENERATION_VERSION = 5
+_PROJECTION_GENERATION_VERSION = 6
 
 
 def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str, Any]) -> bool:
@@ -41,7 +42,60 @@ def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str
     )
 
 
-def _read_projection_records(store: RepoKnowledgeStore, project_id: str) -> dict[str, list[dict[str, Any]]]:
+def _projection_file_identity(path: Path) -> tuple[int, int, int, int, int]:
+    stat = path.lstat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _read_task_projection_record(store: RepoKnowledgeStore, path: Path) -> tuple[dict[str, Any], str]:
+    before = _projection_file_identity(path)
+    record, revision = store._read(path.relative_to(store.root).as_posix())
+    if _projection_file_identity(path) != before:
+        raise RepoPlanValidationError("Canonical task changed while reading its projection identity")
+    return record, hashlib.sha256(json_dumps((revision, before)).encode("utf-8")).hexdigest()
+
+
+def _session_projection_pin(
+    scope: Mapping[str, Any], checkout: tuple[str, str, str, str] | None, record_identity: str,
+) -> str:
+    identity = json_dumps((1, scope, checkout, record_identity), sort_keys=True)
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def task_session_repair_projection_pin(root: str, task_id: str, scope: Mapping[str, Any]) -> str:
+    """Bind a server-authorized session repair to the current canonical task file."""
+    store = RepoKnowledgeStore(root)
+    _, record_identity = _read_task_projection_record(store, task_file_path(store.root, task_id))
+    return _session_projection_pin(scope, store._checkout_identity, record_identity)
+
+
+def _repaired_projection_session(
+    con: sqlite3.Connection, current_context: dict[str, str], stored_context: str, expected_pin: str,
+) -> str:
+    try:
+        existing_context = json.loads(stored_context)
+        session_id = existing_context.get("session_id")
+        if (not isinstance(session_id, str) or not session_id or session_id.strip() != session_id
+                or "\x00" in session_id or existing_context != {**current_context, "session_id": session_id}):
+            return ""
+        task_id = current_context["task_id"]
+        event = con.execute(
+            "SELECT payload FROM agent_events WHERE stream_id=? AND idempotency_key=? "
+            "AND kind='task.session_repaired' AND actor='canonical-git'",
+            (f"task:{task_id}", f"session_repair:{task_id}:{session_id}"),
+        ).fetchone()
+        payload = json.loads(event[0]) if event else {}
+        if (payload.get("session_id") == session_id and payload.get("authorization_actor") == "local"
+                and payload.get("projection_pin") == expected_pin):
+            return session_id
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return ""
+
+
+def _read_projection_records(
+    store: RepoKnowledgeStore, project_id: str,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
     """Require a complete canonical inventory before replacing derived rows.
 
     The user-facing listing helpers intentionally return valid records only.
@@ -50,6 +104,7 @@ def _read_projection_records(store: RepoKnowledgeStore, project_id: str) -> dict
     bind every record to the manifest instead of trusting an embedded project ID.
     """
     records: dict[str, list[dict[str, Any]]] = {}
+    task_identities: dict[str, str] = {}
     count = 0
     for directory in ("tasks", "memory", "incidents", "questions"):
         records[directory] = []
@@ -64,13 +119,17 @@ def _read_projection_records(store: RepoKnowledgeStore, project_id: str) -> dict
                 raise RepoPlanValidationError("Agent OS canonical record inventory exceeds the projection limit")
             relative = path.relative_to(store.root).as_posix()
             try:
-                record, _ = store._read(relative)
+                if directory == "tasks":
+                    record, identity = _read_task_projection_record(store, path)
+                    task_identities[record["id"]] = identity
+                else:
+                    record, _ = store._read(relative)
             except (OSError, ValueError, RepoPlanError) as exc:
                 raise RepoPlanValidationError(f"Canonical inventory record is invalid or unavailable: {relative}") from exc
             if record["project_id"] != project_id:
                 raise RepoPlanValidationError(f"Canonical record belongs to another project: {relative}")
             records[directory].append(record)
-    return records
+    return records, task_identities
 
 
 def _projection_generation(root: Path) -> tuple[Any, ...]:
@@ -89,15 +148,10 @@ def _projection_generation(root: Path) -> tuple[Any, ...]:
     for path in sorted(candidates, key=lambda value: value.relative_to(root).as_posix().casefold()):
         if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
             raise ValueError(f"Agent OS canonical record is a link: {path.relative_to(root).as_posix()}")
-        stat = path.stat()
         count += 1
         if count > _MAX_PROJECT_RECORD_FILES:
             raise ValueError("Agent OS canonical record inventory exceeds the projection limit")
-        item = (
-            path.relative_to(root).as_posix(), stat.st_size,
-            getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)),
-            getattr(stat, "st_ctime_ns", int(stat.st_ctime * 1_000_000_000)),
-        )
+        item = (path.relative_to(root).as_posix(), *_projection_file_identity(path))
         digest.update(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         digest.update(b"\n")
     return (
@@ -143,7 +197,7 @@ def rebuild_agent_state_projection(
         worktree_id = worktree_scope_id(root)
         if manifest["project_id"] != project_id:
             raise RepoPlanValidationError("Project identity changed during projection rebuild")
-        records = _read_projection_records(store, project_id)
+        records, task_identities = _read_projection_records(store, project_id)
         store.require_read_epoch(publication_epoch)
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}
@@ -209,14 +263,14 @@ def rebuild_agent_state_projection(
                 if len(checkout_generation) > 4 and isinstance(checkout_generation[4], str)
                 else ""
             )
-            context_json = json.dumps({
+            context = {
                 "repository_id": project_id,
                 "clone_id": "",
                 "worktree_id": worktree_id,
                 "branch": branch,
                 "task_id": task_id,
                 "session_id": "",
-            }, separators=(",", ":"))
+            }
             status = payload.get("status", "planned")
             # Canonical project records accept the plan-facing spelling, while
             # the runtime TaskStore uses TaskStatus.ACTIVE.
@@ -224,7 +278,7 @@ def rebuild_agent_state_projection(
                 status = "active"
 
             existing = con.execute(
-                "SELECT checkpoint, owner, contract, status FROM agent_tasks_projection WHERE task_id=?", (task_id,)
+                "SELECT checkpoint, owner, contract, context FROM agent_tasks_projection WHERE task_id=?", (task_id,)
             ).fetchone()
             owned = None
             if existing:
@@ -271,6 +325,9 @@ def rebuild_agent_state_projection(
                     if isinstance(local_state_data, dict):
                         refreshed_state_data = dict(local_state_data)
                         current_scope = checkpoint_data["state_data"]["_agent_task_scope"]
+                        if existing[1] == "canonical-git" and existing_root == str(root) and existing_scope == current_scope:
+                            pin = _session_projection_pin(current_scope, store._checkout_identity, task_identities[task_id])
+                            context["session_id"] = _repaired_projection_session(con, context, existing[3], pin)
                         # Source IDs belong to this physical checkout's evidence
                         # store. Retain them across a projection refresh of the
                         # same task meaning, never import them into another
@@ -321,7 +378,7 @@ def rebuild_agent_state_projection(
                                  THEN excluded.context ELSE agent_tasks_projection.context END,
                     updated_at=excluded.updated_at
                 """,
-                (task_id, status, contract_json, checkpoint_json, context_json, now, now),
+                (task_id, status, contract_json, checkpoint_json, json_dumps(context), now, now),
             )
             counts["tasks"] += 1
 

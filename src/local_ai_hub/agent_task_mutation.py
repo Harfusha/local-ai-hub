@@ -721,9 +721,16 @@ class TaskMutationMixin:
         checkpoint = replace(current.checkpoint, state_data=state_data)
         updated = replace(current, context=context, checkpoint=checkpoint, updated_at=time.time())
         self._preflight_response_budget(updated, response_budget_tokens)
+        payload = {"session_id": session_id, "reason": reason, "authorization_actor": authorization_actor}
+        if current.owner == "canonical-git" and authorization_actor == "local":
+            from .repo_agent_state import task_session_repair_projection_pin
+
+            payload["projection_pin"] = task_session_repair_projection_pin(
+                _task_scope_root(current), task_id, current.checkpoint.state_data["_agent_task_scope"],
+            )
         event = AgentEvent.create(
             stream_id=f"task:{task_id}", kind="task.session_repaired",
-            payload={"session_id": session_id, "reason": reason, "authorization_actor": authorization_actor},
+            payload=payload,
             idempotency_key=f"session_repair:{task_id}:{session_id}", actor=actor,
         )
         return self._commit_update(current, updated, event, allow_server_memory_refresh=True)
