@@ -1665,8 +1665,6 @@ class HubClient:
                         "retryable": False, "error": validation_error}
             bb_action = act.replace("blackboard_", "")
             payload = {**kwargs, "action": bb_action}
-            if bb_action != "list":
-                payload.setdefault("board_id", kwargs.get("task_id", "default"))
             if bb_action == "update":
                 payload.setdefault("section", "main")
                 payload.setdefault("author", "agent")

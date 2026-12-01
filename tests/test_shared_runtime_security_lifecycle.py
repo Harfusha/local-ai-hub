@@ -2628,6 +2628,13 @@ def test_task_blackboard_access_requires_owned_task_board(tmp_path, monkeypatch)
     ) is False
     assert responses[0][0] == 403
 
+    responses.clear()
+    assert not denied._bind_task_board_payload({"action": "get", "root": str(root), "task_id": "task-a"})
+    assert not denied._bind_task_board_query({"root": [str(root)], "task_id": ["task-a"]})
+    assert [status for status, _ in responses] == [400, 400]
+    assert all("board_id" in response["error"] for _, response in responses)
+
+
 def test_supervisor_restart_gracefully_reaps_owned_hub_before_respawn(tmp_path, monkeypatch):
     headless = (
         "[headless]\nmanage_ollama = false\n"

@@ -680,7 +680,7 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "gaming_read"
     if path == "/api/agent-state/verification" and action in {"get", "list", "status"}:
         return "gaming_read"
-    if path == "/api/agent-state/blackboard" and action in {"get", "list", "read"}:
+    if path == "/api/agent-state/blackboard" and action == "get":
         return "gaming_read"
     return "gaming_read" if path in HTTP_MODE_GAMING_READ_POST_PATHS else "blocked"
 

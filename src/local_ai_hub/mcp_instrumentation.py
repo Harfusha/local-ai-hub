@@ -587,7 +587,7 @@ def _instrumented_tool(services_module: Any = None):
                 elif fn.__name__ == "local_ai_repo" and arguments.get("action") in {"context", "search", "code_index"}:
                     response_profile = "compact"
                 elif fn.__name__ == "local_ai_coord" and arguments.get("action") in {
-                    "task_list", "task_checkpoint", "task_update", "task_get", "plan_board_view", "memory_find", "blackboard_list", "leases"
+                    "task_list", "task_checkpoint", "task_update", "task_get", "plan_board_view", "memory_find", "leases"
                 }:
                     response_profile = "compact"
                 elif fn.__name__ == "local_ai_artifact" and arguments.get("action") in {"list", "slice"}:

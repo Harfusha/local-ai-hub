@@ -555,7 +555,11 @@ class HttpIdentityMixin:
             return False
         if not self._validate_memory_task_identity(query["root"][0], [task_id]):
             return False
-        board_id = (query.get("board_id") or [task_id])[0]
+        board_ids = query.get("board_id", [])
+        if len(board_ids) != 1 or not board_ids[0]:
+            self._send(400, {"success": False, "error": "one board_id is required for blackboard access", "terminal": True, "retryable": False})
+            return False
+        board_id = board_ids[0]
         if not self._task_board_id_allowed(board_id, task_id):
             self._send(403, {"success": False, "error": "blackboard access requires task-owned board id", "terminal": True, "retryable": False})
             return False
@@ -587,7 +591,10 @@ class HttpIdentityMixin:
         task_id = str(payload.get("task_id", "") or "").strip()
         if self._require_scoped_task(task_id) is None:
             return False
-        board_id = str(payload.get("board_id", task_id)).strip()
+        board_id = payload.get("board_id")
+        if not isinstance(board_id, str) or not board_id:
+            self._send(400, {"success": False, "error": "board_id is required for blackboard access", "terminal": True, "retryable": False})
+            return False
         if not self._task_board_id_allowed(board_id, task_id):
             self._send(403, {"success": False, "error": "blackboard access requires task-owned board id", "terminal": True, "retryable": False})
             return False

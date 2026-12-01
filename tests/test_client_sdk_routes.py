@@ -20,7 +20,7 @@ def test_sdk_blackboard_preserves_json_values_and_task_identity(live_client, tmp
         task_contract("retain the complete board payload"),
         ScopeContext(repository_id=project_id), task_id="board-task", repo_root=str(root),
     )
-    identity = {"root": str(root), "task_id": task.task_id, "section": "result"}
+    identity = {"root": str(root), "task_id": task.task_id, "board_id": task.task_id, "section": "result"}
 
     saved = client.coord("blackboard_update", **identity, content=content)
     assert saved["success"] is True, saved

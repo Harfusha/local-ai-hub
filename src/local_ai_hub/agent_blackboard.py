@@ -526,30 +526,15 @@ class BlackboardStore:
 
         return retry_busy(_do_get, retries=5, base_delay_seconds=0.02)
 
-    def list_boards(self) -> list[str]:
-        """List all active blackboard IDs."""
-        self._ensure_schema()
-
-        def _do_list() -> list[str]:
-            with self._lock, closing(self._connect()) as con:
-                rows = con.execute("SELECT DISTINCT board_id FROM agent_blackboard ORDER BY board_id").fetchall()
-                return [str(r[0]) for r in rows]
-
-        return retry_busy(_do_list, retries=5, base_delay_seconds=0.02)
-
-    def merge(self, board_id: str, remote_sections: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any]:
+    def merge(self, board_id: str, remote_sections: dict[str, Any]) -> dict[str, Any]:
         """Merge external/remote sections into this blackboard using CRDT rules."""
         self._ensure_schema()
         clean_board = _validate_blackboard_identifier(board_id, "board_id")
         if clean_board is None:
             return {"success": False, "error": "board_id must be a non-empty string without null bytes"}
 
-        if isinstance(remote_sections, list):
-            items = {str(item.get("section", "")): item for item in remote_sections if isinstance(item, dict)}
-        elif isinstance(remote_sections, dict):
-            items = remote_sections
-        else:
-            return {"success": False, "error": "remote_sections must be a dict or list"}
+        if not isinstance(remote_sections, dict):
+            return {"success": False, "error": "remote_sections must be an object"}
 
         def _do_merge() -> dict[str, Any]:
             merged_results: list[dict[str, Any]] = []
@@ -559,7 +544,7 @@ class BlackboardStore:
                 con, rollback_label="blackboard"
             ):
                 cur = con.cursor()
-                for sec_name, raw_data in items.items():
+                for sec_name, raw_data in remote_sections.items():
                     if not sec_name or not isinstance(raw_data, dict):
                         continue
                     if "section" in raw_data and str(raw_data["section"]).strip() and str(raw_data["section"]).strip() != sec_name:

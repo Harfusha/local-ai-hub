@@ -731,7 +731,9 @@ def handle_agent_state_blackboard(self: Any, payload: dict[str, Any]) -> None:
     if not getattr(services_module.APP, "agent_blackboard", None):
         self._send(503, {"success": False, "error": "blackboard unavailable"}); return
     action = payload.get("action", "get")
-    board_id = str(payload.get("board_id", payload.get("task_id", "default")))
+    if action not in ("update", "get", "merge", "delete"):
+        self._send(400, {"success": False, "error": f"unknown blackboard action '{action}'"}); return
+    board_id = payload["board_id"]
     if action == "update":
         section = str(payload.get("section", "main"))
         content = payload.get("content")
@@ -745,15 +747,10 @@ def handle_agent_state_blackboard(self: Any, payload: dict[str, Any]) -> None:
         section = payload.get("section")
         res = services_module.APP.agent_blackboard.get(board_id, section=str(section) if section else None)
         self._send(200, res); return
-    if action == "list":
-        boards = services_module.APP.agent_blackboard.list_boards()
-        self._send(200, {"success": True, "boards": boards, "count": len(boards)}); return
     if action == "merge":
-        remote = payload.get("remote_sections", {})
-        res = services_module.APP.agent_blackboard.merge(board_id, remote)
-        self._send(200, res); return
-    if action == "delete":
-        section = payload.get("section")
-        res = services_module.APP.agent_blackboard.delete(board_id, section=str(section) if section else None)
-        self._send(200, res); return
-    self._send(400, {"success": False, "error": f"unknown blackboard action '{action}'"}); return
+        res = services_module.APP.agent_blackboard.merge(board_id, payload.get("remote_sections"))
+        self._send(200 if res.get("success") else 400, res)
+        return
+    section = payload.get("section")
+    res = services_module.APP.agent_blackboard.delete(board_id, section=str(section) if section else None)
+    self._send(200, res)

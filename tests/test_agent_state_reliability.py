@@ -219,8 +219,7 @@ def test_blackboard_delete(tmp_path: Path) -> None:
     assert del_board["success"] is True
     assert del_board["deleted_count"] == 1
     assert bb.get("board_1")["sections"] == {}
-    assert "board_1" not in bb.list_boards()
-    assert "board_2" in bb.list_boards()
+    assert bb.get("board_2", section="sec_c")["section"]["content"] == "content_c"
 
 
 def test_event_store_schema_and_publish_overflow(tmp_path: Path) -> None:

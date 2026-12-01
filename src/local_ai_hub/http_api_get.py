@@ -683,7 +683,7 @@ class HttpGetMixin:
             if path == "/api/agent-state/blackboard":
                 if not getattr(services_module.APP, "agent_blackboard", None):
                     self._send(503, {"success": False, "error": "blackboard unavailable"}); return
-                board_id = (query.get("board_id") or [""])[0]
+                board_id = query["board_id"][0]
                 section = (query.get("section") or [None])[0]
                 self._send(200, services_module.APP.agent_blackboard.get(board_id, section=section)); return
             if path == "/api/agent-state/swarm":

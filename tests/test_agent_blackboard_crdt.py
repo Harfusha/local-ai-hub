@@ -245,9 +245,13 @@ def test_blackboard_store_persistence_and_multiagent_merge(tmp_path: Path):
     # Security notes added
     assert final_board["sections"]["security_notes"]["content"] == "use hmac tokens"
 
-    # 6. List boards
-    boards = store.list_boards()
-    assert "board-1" in boards
+def test_merge_requires_section_mapping(tmp_path):
+    store = BlackboardStore(tmp_path / "blackboard.sqlite3")
+
+    result = store.merge("board-a", [{"section": "plan", "content": "old list shape"}])
+
+    assert result["success"] is False
+    assert store.get("board-a")["sections"] == {}
 
 
 def test_merge_sections_idempotency():

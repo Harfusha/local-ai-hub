@@ -137,7 +137,7 @@ Project task creation requires a bootstrapped stable project identity and an exp
 | `context_compile` | `POST /api/agent-state/context`; body: action, task ID, token budget, changed paths, root, and optional context fields. |
 | `verify_receipt`, `verify_completion` | `POST /api/agent-state/verification`; body: action, receipt or task ID, and optional root. |
 | `claim` | `POST /api/leases/claim_batch`; body: `owner`, `root`, `paths`, optional `ttl_seconds`, `purpose`. Owner identifies the actual task or execution. |
-| `blackboard_*` | `POST /api/agent-state/blackboard`; body: action plus action arguments. |
+| `blackboard_*` | `POST /api/agent-state/blackboard`. Board actions require explicit `board_id`, `task_id`, and `root`. Merge takes an object keyed by section name. |
 | `release`, `renew`, `leases` | `POST /api/leases/release` with `owner` and `lease_id`; `/api/leases/renew` also accepts optional `ttl_seconds`; `GET /api/leases?root=…` for `leases`. |
 | `worktree_lease`, `worktree_release` | `POST /api/coord/worktree_lease` or `/api/coord/worktree_release`; body uses root, branch, and worktree fields as applicable. |
 | `pubsub_publish`, `pubsub_poll` | `POST /api/coord/pubsub_publish` or `/api/coord/pubsub_poll`; body uses root, topic, message/sender or cursor/limit fields. |
