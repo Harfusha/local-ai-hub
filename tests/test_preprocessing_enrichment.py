@@ -956,8 +956,15 @@ def test_idle_maintenance_recovers_attached_corrupt_cards(tmp_path, monkeypatch)
     root = tmp_path / "project"
     root.mkdir()
     model = "configured-model"
-    cfg = {"server": {"state_dir": str(tmp_path / "state")},
-           "preprocessing": {"model": model, "reject_temp_projects": False}}
+    cfg = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {
+            "model": model,
+            "reject_temp_projects": False,
+            # Fixture writes must keep the project complete until maintenance runs.
+            "fs_watcher_enabled": False,
+        },
+    }
     calls = []
 
     def generate(tasks, **_kwargs):

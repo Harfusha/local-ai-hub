@@ -355,9 +355,11 @@ def test_internal_digest_reservation_is_not_shared_capacity(tmp_path):
     })
     scheduler = AffinityScheduler(runtime, config)
     try:
-        assert scheduler._claim_internal_gpu()
-        assert scheduler._external_gpu_store.capacity_snapshot() is None
-        assert not scheduler._capacity_sharing_active()
+        # The idle dispatcher can release a fence without an active job.
+        with scheduler._cond:
+            assert scheduler._claim_internal_gpu()
+            assert scheduler._external_gpu_store.capacity_snapshot() is None
+            assert not scheduler._capacity_sharing_active()
     finally:
         scheduler.close()
 
@@ -376,26 +378,25 @@ def test_laya_capacity_lease_coadmits_during_owned_internal_digest(tmp_path):
     scheduler = AffinityScheduler(runtime, config)
     lease = None
     try:
-        assert scheduler._claim_internal_gpu()
-        digest = scheduler._internal_gpu_digest
-        lease = scheduler.acquire_gpu_capacity_lease("laya:resident-model", 4 * 1024**3)
-        assert digest
-        assert lease["state"] == "admitted"
-        snapshot = scheduler._external_gpu_store.capacity_snapshot(expected_internal_digest=digest)
-        assert snapshot is not None
-        assert snapshot["leases"] == [{key: value for key, value in lease.items() if key != "state"}]
-        assert scheduler._internal_gpu_digest == digest
-        assert scheduler._capacity_sharing_active()
         with scheduler._cond:
+            assert scheduler._claim_internal_gpu()
+            digest = scheduler._internal_gpu_digest
+            lease = scheduler.acquire_gpu_capacity_lease("laya:resident-model", 4 * 1024**3)
+            assert digest
+            assert lease["state"] == "admitted"
+            snapshot = scheduler._external_gpu_store.capacity_snapshot(expected_internal_digest=digest)
+            assert snapshot is not None
+            assert snapshot["leases"] == [{key: value for key, value in lease.items() if key != "state"}]
+            assert scheduler._internal_gpu_digest == digest
+            assert scheduler._capacity_sharing_active()
             assert not scheduler._release_internal_gpu()
-        assert scheduler._internal_gpu_digest == digest
-        assert scheduler.release_gpu_capacity_lease(
-            lease["lease_id"], lease["owner"], lease["generation"],
-        )
-        lease = None
-        with scheduler._cond:
+            assert scheduler._internal_gpu_digest == digest
+            assert scheduler.release_gpu_capacity_lease(
+                lease["lease_id"], lease["owner"], lease["generation"],
+            )
+            lease = None
             assert scheduler._release_internal_gpu()
-        assert scheduler._internal_gpu_digest is None
+            assert scheduler._internal_gpu_digest is None
     finally:
         if lease and lease.get("state") == "admitted":
             scheduler.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"])
