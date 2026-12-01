@@ -130,7 +130,7 @@
     "GET /api/agent-state/blackboard": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
+      "reason": "Reads the authorized checkout's task board and preserves the public task ID in the response.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
@@ -140,7 +140,8 @@
           "success"
         ],
         "response_producers": [
-          "APP.agent_blackboard.get"
+          "APP.agent_blackboard.get",
+          "local:result"
         ],
         "action_literals": []
       }

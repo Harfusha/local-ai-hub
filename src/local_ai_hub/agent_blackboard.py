@@ -6,18 +6,26 @@ import hashlib
 import json
 import logging
 import math
+import os
 import sqlite3
 import threading
 import time
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .agent_events import AgentEvent, AgentStateStore
+from .process_utils import canonical_root
 from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, validate_durable_schema, write_transaction
 
 LOGGER = logging.getLogger(__name__)
+
+
+def scoped_board_id(kind: Literal["task", "swarm"], root: str | Path, identifier: str) -> str:
+    """Derive a storage key from the canonical checkout and its board owner."""
+    identity = json_dumps([os.path.normcase(canonical_root(root)), identifier], separators=(",", ":"), ensure_ascii=False)
+    return f"board:{kind}:{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
 
 
 def _blackboard_json(raw: Any, field_name: str) -> Any:

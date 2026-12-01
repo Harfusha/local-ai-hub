@@ -384,7 +384,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 22
+    assert CURRENT_STATE_VERSION == 23
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
@@ -1356,6 +1356,56 @@ def test_update_preserves_telemetry_timing_measurement_coverage(tmp_path: Path):
         assert {row[1] for row in con.execute("PRAGMA table_info(events)")}.isdisjoint({
             "queue_wait_measured", "service_measured",
         })
+
+
+def test_update_restores_only_proven_scoped_blackboard_rows(tmp_path: Path, monkeypatch):
+    from local_ai_hub import swarm
+    from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
+
+    state = tmp_path / "state"
+    database = _state_with_v6_agent_schema(state)
+    run_state_migrations(state, target_version=22)
+    root = tmp_path / "project"
+    root.mkdir()
+    store = BlackboardStore(database)
+    coordinator = swarm.SwarmCoordinator(database, blackboard=store)
+    swarm_id = coordinator.dispatch("fixture", root=str(root))["swarm_id"]
+    with monkeypatch.context() as legacy:
+        legacy.setattr(swarm, "scoped_board_id", lambda kind, _root, owner: f"{kind}:{owner}")
+        assert coordinator.step(swarm_id, "Coder", "submit_patch", {"patch": "verified note"})["success"]
+        assert coordinator.step(swarm_id, "Tester", "report_test_results", {"passed": True})["success"]
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute(
+            "UPDATE agent_blackboard SET content=? WHERE board_id=? AND section='test'",
+            (json.dumps({"passed": False}), f"swarm:{swarm_id}"),
+        )
+    assert store.update("task-a", "plan", {"idea": "first"}, "agent")["success"]
+    assert store.update("task:task-a", "plan", {"idea": "second"}, "agent")["success"]
+    assert store.update("global", "plan", {"idea": "global"}, "agent")["success"]
+
+    result = run_state_migrations(state, target_version=23)
+    assert read_state_version(state) == 23
+    assert run_state_migrations(state, target_version=23)["status"] == "current"
+    scoped = scoped_board_id("swarm", root, swarm_id)
+    assert store.get(scoped, "code")["section"]["content"] == {"patch": "verified note"}
+    assert store.get(scoped, "test")["success"] is False
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT board_id FROM agent_blackboard").fetchall() == [(scoped,)]
+        archived = con.execute(
+            "SELECT board_id, content FROM agent_blackboard_unscoped_archive ORDER BY board_id"
+        ).fetchall()
+        assert {board: json.loads(content) for board, content in archived} == {
+            "global": {"idea": "global"},
+            f"swarm:{swarm_id}": {"passed": False},
+            "task-a": {"idea": "first"},
+            "task:task-a": {"idea": "second"},
+        }
+        assert con.execute(
+            "SELECT 1 FROM agent_events WHERE stream_id=? AND kind='blackboard.updated'",
+            (f"blackboard:swarm:{swarm_id}:code",),
+        ).fetchone()
+    with closing(sqlite3.connect(Path(result["backups"][0]) / database.name)) as con:
+        assert con.execute("SELECT count(*) FROM agent_blackboard").fetchone() == (5,)
 
 
 def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):

@@ -434,3 +434,14 @@ zero as zero. The update migration 21→22 preserves the raw durations, marks
 positive historical samples as measured and keeps ambiguous historical zeros
 unknown. Current HTTP events record phase measurement coverage explicitly,
 including measured zero.
+
+The state 22→23 update replaces the two task-board spellings with storage keys
+bound to the authorized checkout. It restores swarm sections backed by the
+matching durable step snapshot. Sections without that provenance are preserved
+in the offline archive. Context compilation now reads scoped boards only.
+The focused migration, task-board, swarm and context checks passed 152 tests.
+
+The asynchronous job schema check and RAG workspace root check reject
+unrecognized state before changing it. The file-lock implementation still
+coordinates current ordinary path writers with current directory-descriptor
+writers. These are storage guards that remain in use.

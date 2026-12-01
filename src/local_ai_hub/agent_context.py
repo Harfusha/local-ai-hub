@@ -14,8 +14,9 @@ import uuid
 from dataclasses import dataclass, field
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Collection, Mapping
+from typing import Any, Collection, Literal, Mapping
 
+from .agent_blackboard import scoped_board_id
 from .agent_events import AgentStateStore
 from .agent_identity import AgentScope, MemoryKind
 from .agent_memory import MemoryRecord, MemoryStatus, MemoryStore
@@ -1855,17 +1856,14 @@ class ContextCompiler:
                 ))
 
         # 6. Blackboard state (priority: 65)
-        if getattr(self, "blackboard", None) is not None:
-            boards_to_check: list[str] = []
-            if request.task_id:
-                boards_to_check.extend([request.task_id, f"task:{request.task_id}"])
-                if not request.scoped_task_only:
-                    boards_to_check.append(f"swarm:{request.task_id}")
+        if getattr(self, "blackboard", None) is not None and request.root and request.task_id:
+            boards_to_check: list[Literal["task", "swarm"]] = ["task"]
             if not request.scoped_task_only:
-                boards_to_check.append("global")
-            for b_id in boards_to_check:
+                boards_to_check.append("swarm")
+            for kind in boards_to_check:
+                b_id = f"{kind}:{request.task_id}"
                 try:
-                    res = self.blackboard.get(b_id)
+                    res = self.blackboard.get(scoped_board_id(kind, request.root, request.task_id))
                     if isinstance(res, dict) and res.get("success") and "sections" in res:
                         for s_name, s_data in res["sections"].items():
                             s_dict = s_data if isinstance(s_data, dict) else (s_data.to_dict() if hasattr(s_data, "to_dict") else {})

@@ -52,7 +52,7 @@ On Linux/macOS, stop/restart may wait for closed sockets to release the loopback
 
 Runtime startup requires its current configuration/state schema. It does not silently adopt unknown or retired layouts. Setup/update validates the migration chain, preserves verified recovery copies, migrates a staged state directory and publishes the result only after the required checks. Unsupported schemas or conflicting histories must remain visible failures.
 
-The current source declares state version **22** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The [migration registry](../tools/state_migrations.py) defines the registered conversions and validators.
+The current source declares state version **23** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The [migration registry](../tools/state_migrations.py) defines the registered conversions and validators.
 
 | Step | Conversion purpose |
 | --- | --- |
@@ -72,6 +72,7 @@ The current source declares state version **22** in [`state_lifecycle.py`](../sr
 | 19 → 20 | Retired preprocessing `serena` checkpoint becomes `lexical`. |
 | 20 → 21 | External index records with the retired `skipped` status become `unavailable`. |
 | 21 → 22 | Record the measurement status of queue and service timing. Positive historical samples remain measured and historical zero remains unknown. Preserve the stored durations. |
+| 22 → 23 | Scope live board keys to the checkout and task or swarm. Restore a swarm section when its stored snapshot matches the recorded swarm step. Preserve unresolved sections in the offline `agent_blackboard_unscoped_archive` table. Historical events retain their original stream IDs. |
 
 The table summarizes registered intent; inspect the actual error and validator for a concrete source layout. It does not authorize skipping a step or stamping a version manually. Only recognized historical/unversioned signatures can enter the registered chain. Preserve verified migration backup paths from `backups` and `migration.backups` in reports; an empty list is not evidence of a backup.
 

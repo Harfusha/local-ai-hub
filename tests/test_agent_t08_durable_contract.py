@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 import pytest
 from local_ai_hub.cache import SQLiteCache
-from local_ai_hub.agent_blackboard import BlackboardStore
+from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
 from local_ai_hub.agent_events import AppendResult, AgentEvent, AgentStateStore, SwarmPubSub
 from local_ai_hub.agent_memory import AgentScope, MemoryKind, MemoryRecord, MemoryStore
 from local_ai_hub.agent_tasks import (
@@ -1321,7 +1321,7 @@ def test_swarm_verification_failure_rolls_back_step_without_receipt(tmp_path):
     assert status["state"] == SwarmState.REVIEWING.value
     assert status["receipt_id"] is None
     assert len(status["history"]) == 3
-    assert blackboard.get(f"swarm:{swarm_id}", "review")["success"] is False
+    assert blackboard.get(scoped_board_id("swarm", tmp_path, swarm_id), "review")["success"] is False
     assert state_store.events(f"verification:{swarm_id}") == []
     assert [event.kind for event in state_store.events(f"swarm:{swarm_id}")].count("swarm.step") == 2
 

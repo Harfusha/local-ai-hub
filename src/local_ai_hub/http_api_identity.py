@@ -552,15 +552,11 @@ class HttpIdentityMixin:
         payload.update(action="export", task_id=task_id)
         return True
 
-    @staticmethod
-    def _task_board_id_allowed(board_id: str, task_id: str) -> bool:
-        return board_id in {task_id, f"task:{task_id}"}
-
     def _bind_task_board_query(self, query: dict[str, list[str]]) -> bool:
         if not self._bind_repository_root_query(query):
             return False
         task_id = (query.get("task_id") or [""])[0]
-        if not isinstance(task_id, str) or not task_id:
+        if not isinstance(task_id, str) or not task_id or task_id != task_id.strip():
             self._send(400, {"success": False, "error": "task_id is required for blackboard access", "terminal": True, "retryable": False})
             return False
         if not self._validate_memory_task_identity(query["root"][0], [task_id]):
@@ -570,8 +566,8 @@ class HttpIdentityMixin:
             self._send(400, {"success": False, "error": "one board_id is required for blackboard access", "terminal": True, "retryable": False})
             return False
         board_id = board_ids[0]
-        if not self._task_board_id_allowed(board_id, task_id):
-            self._send(403, {"success": False, "error": "blackboard access requires task-owned board id", "terminal": True, "retryable": False})
+        if board_id != task_id:
+            self._send(403, {"success": False, "error": "blackboard board_id must equal task_id", "terminal": True, "retryable": False})
             return False
         query.update(task_id=[task_id], board_id=[board_id])
         return True
@@ -598,15 +594,18 @@ class HttpIdentityMixin:
             return False
         if not self._bind_task_payload(payload):
             return False
-        task_id = str(payload.get("task_id", "") or "").strip()
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id or task_id != task_id.strip():
+            self._send(400, {"success": False, "error": "task_id is required for blackboard access", "terminal": True, "retryable": False})
+            return False
         if self._require_scoped_task(task_id) is None:
             return False
         board_id = payload.get("board_id")
         if not isinstance(board_id, str) or not board_id:
             self._send(400, {"success": False, "error": "board_id is required for blackboard access", "terminal": True, "retryable": False})
             return False
-        if not self._task_board_id_allowed(board_id, task_id):
-            self._send(403, {"success": False, "error": "blackboard access requires task-owned board id", "terminal": True, "retryable": False})
+        if board_id != task_id:
+            self._send(403, {"success": False, "error": "blackboard board_id must equal task_id", "terminal": True, "retryable": False})
             return False
         payload["board_id"] = board_id
         payload["action"] = action

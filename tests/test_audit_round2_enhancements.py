@@ -200,17 +200,19 @@ def test_lease_release_scoped_wait_cleanup(tmp_path: Path):
 
 
 def test_blackboard_in_compiled_context(tmp_path: Path):
-    """B4: ContextCompiler must include shared blackboard state in candidates."""
+    """ContextCompiler includes the blackboard for the requested checkout."""
+    from local_ai_hub.agent_blackboard import scoped_board_id
+
     db_path = tmp_path / "state.sqlite3"
     state_store = AgentStateStore(db_path=db_path)
     state_store._ensure_schema()
     blackboard = BlackboardStore(db_path=db_path)
     compiler = ContextCompiler(state_store=state_store, blackboard=blackboard)
 
-    # Update global blackboard
-    blackboard.update("global", "system_status", {"load": "normal", "healthy": True}, author="monitor")
+    board_id = scoped_board_id("task", tmp_path, "test_task")
+    blackboard.update(board_id, "system_status", {"load": "normal", "healthy": True}, author="monitor")
 
-    res = compiler.compile(ContextRequest(task_id="test_task"))
+    res = compiler.compile(ContextRequest(task_id="test_task", root=str(tmp_path)))
     element_sources = [el.source_kind for el in res.elements]
     assert "blackboard" in element_sources
     assert any("system_status" in el.content for el in res.elements)
