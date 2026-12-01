@@ -395,7 +395,8 @@ def complete_code(
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled", "validated": False}
     result = copy.deepcopy(raw)
-    result["cache_hit"] = hit or coalesced
+    result["cache_hit"] = hit
+    result["coalesced"] = coalesced
     return result
 
 

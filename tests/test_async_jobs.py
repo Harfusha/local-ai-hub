@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 import threading
 import time
+from concurrent.futures import Future
 from contextlib import closing, nullcontext
 
 import local_ai_hub.async_jobs as async_jobs_module
@@ -286,6 +287,37 @@ def _manager(tmp_path):
         lambda action, payload: {"success": True, "action": action, "task": payload.get("task")},
     )
     return manager, scheduler
+
+
+def test_close_handles_running_pooled_dispatcher_without_losing_cleanup_state(tmp_path):
+    class BusyPool:
+        category_limits = {"io": 1}
+
+        def __init__(self):
+            self.future = Future()
+            self.future.set_running_or_notify_cancel()
+
+        def submit(self, category, operation):
+            assert category == "io"
+            return self.future
+
+    pool = BusyPool()
+    manager = AsyncJobManager(
+        {"server": {"state_dir": str(tmp_path / "state")}},
+        _Scheduler(), _Artifacts(), lambda *_args: {"success": True},
+        execution_pool=pool,
+    )
+    try:
+        submitted = manager.submit("reason", {"task": "pending pool dispatch"})
+        assert submitted["success"] is True
+        assert manager.close() == {"success": False, "cleanup_unconfirmed": True}
+        assert manager.status(submitted["job_id"])["state"] == "cancelled"
+        pool.future.set_result(None)
+        assert manager.close() is None
+    finally:
+        if not pool.future.done():
+            pool.future.set_result(None)
+        manager.close()
 
 
 def test_async_job_inventory_is_root_scoped_paginated_and_metadata_only(tmp_path):

@@ -705,8 +705,8 @@ class SQLiteCache:
                     extra = int(count) - self.max_entries
                     if extra > 0:
                         con.execute(
-                            "DELETE FROM cache_entries WHERE rowid IN (SELECT rowid FROM cache_entries WHERE namespace=? ORDER BY accessed_at ASC LIMIT ?)",
-                            (self.namespace, extra + 32),
+                            "DELETE FROM cache_entries WHERE rowid IN (SELECT rowid FROM cache_entries WHERE namespace=? ORDER BY accessed_at ASC, rowid ASC LIMIT ?)",
+                            (self.namespace, extra),
                         )
                     self._writes_since_prune = 0
                 con.commit()
@@ -1059,7 +1059,8 @@ class TieredCache:
 class _CacheFlight(threading.Event):
     def __init__(self) -> None:
         super().__init__()
-        self.uncached_result: dict[str, Any] | None = None
+        self.result: dict[str, Any] | None = None
+        self.cache_hit = False
 
 
 class SingleFlightCache:
@@ -1073,7 +1074,6 @@ class SingleFlightCache:
         self._locks = [threading.Lock() for _ in range(self.num_shards)]
         self._inflight_shards: list[dict[str, _CacheFlight]] = [{} for _ in range(self.num_shards)]
         self._inflight_started_shards: list[dict[str, float]] = [{} for _ in range(self.num_shards)]
-        self._errors_shards: list[dict[str, tuple[float, str]]] = [{} for _ in range(self.num_shards)]
         self._hits = [0] * self.num_shards
         self._misses = [0] * self.num_shards
         self._coalesced_waiters = [0] * self.num_shards
@@ -1151,7 +1151,6 @@ class SingleFlightCache:
         lock = self._locks[idx]
         inflight = self._inflight_shards[idx]
         inflight_started = self._inflight_started_shards[idx]
-        errors = self._errors_shards[idx]
 
         with lock:
             event = inflight.get(key)
@@ -1200,52 +1199,47 @@ class SingleFlightCache:
                     "owner_age_seconds": round(max(0.0, time.monotonic() - started), 3),
                     "error": "identical work is still running; do not start a duplicate",
                 }, False, True
-            if event.uncached_result is not None:
-                return dict(event.uncached_result), False, True
+            # The outcome belongs to this flight. A later request may already
+            # have replaced/evicted its cache entry before this waiter resumes.
+            if event.cache_hit:
+                self._hits[idx] += 1
+            if event.result is not None:
+                return dict(event.result), event.cache_hit, True
+            return {"success": False, "error": "coalesced request failed"}, False, True
+
+        try:
+            # A prior owner can publish between the first lookup and admission.
+            # Recheck after claiming this key, without holding a shard lock
+            # across persistent cache I/O for unrelated keys.
             cached = self.cache.get(key)
             if isinstance(cached, dict):
+                event.result = dict(cached)
+                event.cache_hit = True
                 self._hits[idx] += 1
-                return cached, True, True
-            with lock:
-                err_entry = errors.get(key)
-                err = err_entry[1] if err_entry else None
-            return {"success": False, "error": err or "coalesced request failed"}, False, True
-
-        self._misses[idx] += 1
-        try:
+                return dict(cached), True, False
+            self._misses[idx] += 1
             result = compute()
-            if isinstance(result, dict) and (
-                result.get("success", "error" not in result) or result.get("_cacheable") is False
-            ):
-                cacheable = bool(result.get("_cacheable", True))
-                clean_result = dict(result)
-                clean_result.pop("_cacheable", None)
-                if cacheable:
-                    self.cache.set(key, clean_result)
-                else:
-                    # Only waiters attached to this flight receive an uncached outcome.
-                    event.uncached_result = dict(clean_result)
-                result = clean_result
-                with lock:
-                    errors.pop(key, None)
-                    now = time.monotonic()
-                    for k in [k for k, v in errors.items() if isinstance(v, tuple) and now - v[0] > 60.0]:
-                        errors.pop(k, None)
-            else:
-                with lock:
-                    now = time.monotonic()
-                    err_msg = str(result.get("error", "request failed")) if isinstance(result, dict) else "request failed"
-                    errors[key] = (now, err_msg)
-                    for k in [k for k, v in errors.items() if isinstance(v, tuple) and now - v[0] > 60.0]:
-                        errors.pop(k, None)
+            if isinstance(result, dict):
+                result = dict(result)
+                cacheable = bool(result.pop("_cacheable", True))
+                # Preserve the full failure contract (including cancellation
+                # and unknown outcomes) for attached waiters, without caching
+                # failures for subsequent independent requests.
+                event.result = dict(result)
+                if cacheable and result.get("success", "error" not in result):
+                    try:
+                        self.cache.set(key, result)
+                    except Exception:
+                        # Derived storage cannot undo completed work. The flight
+                        # still delivers the actual result to every subscriber.
+                        pass
+                    # Publishing fresh work does not establish a cache hit.
+                    # Subscribers reuse the flight result, not a cache read.
             return result, False, False
         except Exception as exc:
-            with lock:
-                now = time.monotonic()
-                errors[key] = (now, str(exc))
-                for k in [k for k, v in errors.items() if isinstance(v, tuple) and now - v[0] > 60.0]:
-                    errors.pop(k, None)
-            return {"success": False, "error": str(exc), "error_type": type(exc).__name__}, False, False
+            result = {"success": False, "error": str(exc), "error_type": type(exc).__name__}
+            event.result = dict(result)
+            return result, False, False
         finally:
             with lock:
                 inflight.pop(key, None)

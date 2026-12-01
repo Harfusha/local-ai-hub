@@ -2425,7 +2425,10 @@ class AsyncJobManager:
                 except Exception:
                     pass
         with self._lock:
-            self._dispatchers = {thread for thread in self._dispatchers if thread.is_alive()}
+            self._dispatchers = {
+                worker for worker in self._dispatchers
+                if (worker.is_alive() if isinstance(worker, threading.Thread) else not worker.done())
+            }
             self._workers = {
                 worker for worker in self._workers
                 if isinstance(worker, threading.Thread) and worker.is_alive()

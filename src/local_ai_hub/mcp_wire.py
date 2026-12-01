@@ -6,6 +6,8 @@ import time
 from typing import Any
 import uuid
 
+from .operation_contracts import operation_parameters_schema
+
 
 _OPENCODE_MCP_PROCESS_INSTANCE_ID = uuid.uuid4().hex
 
@@ -2057,7 +2059,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             selector_field = contract.get("selector_field", "action")
             selected = arguments.get(selector_field)
             if selector_field not in arguments:
-                selected = services_module.operation_parameters_schema(
+                selected = operation_parameters_schema(
                     name, services_module.FEATURES,
                 ).get("properties", {}).get(selector_field, {}).get("default")
             action_contract = contract.get("actions", {}).get(selected, {})

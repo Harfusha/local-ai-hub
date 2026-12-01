@@ -8,6 +8,7 @@ import pytest
 from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
 from local_ai_hub.repo_plan.storage import RepoPlanStorage, get_git_context
 from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace
+from local_ai_hub.process_utils import GIT_METADATA_TIMEOUT_SECONDS
 
 
 def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -55,19 +56,19 @@ def test_git_context_uses_fewer_probes(tmp_path: Path, monkeypatch: pytest.Monke
         return run(*args, **kwargs)
 
     def check(
-        checkout: Path, expected: tuple[str | None, str | None], timeouts: tuple[float, ...] = (4.0,),
+        checkout: Path, expected: tuple[str | None, str | None], probes: int = 2,
     ) -> None:
         deadlines.clear()
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "run", counted_run)
             assert get_git_context(checkout) == expected
-        assert tuple(deadlines) == timeouts
+        assert deadlines == [GIT_METADATA_TIMEOUT_SECONDS] * probes
 
     root = tmp_path / "primary"
     root.mkdir()
-    check(root, (None, None), ())
+    check(root, (None, None), 0)
     _git(root, "init", "-b", "main")
-    check(root, ("main", "unborn"), (4.0, 2.0, 2.0))
+    check(root, ("main", "unborn"), 4)
     _git(root, "config", "core.warnAmbiguousRefs", "true")
     _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
          "commit", "--allow-empty", "-m", "Initial commit")
@@ -78,12 +79,29 @@ def test_git_context_uses_fewer_probes(tmp_path: Path, monkeypatch: pytest.Monke
     _git(root, "worktree", "add", "-b", "feature/example", str(linked))
     check(linked, ("feature/example", revision))
     _git(linked, "switch", "--detach")
-    check(linked, ("HEAD", revision))
+    check(linked, ("", revision))
     _git(root, "tag", "main")
-    check(root, ("heads/main", revision))
+    check(root, ("main", revision))
 
     _git(root, "update-ref", "refs/heads/HEAD", revision)
     _git(root, "symbolic-ref", "HEAD", "refs/heads/HEAD")
-    check(root, (None, None))
-    with pytest.raises(RepoPlanConflictError, match="Git context unavailable"):
-        RepoPlanStorage(root)._context()
+    check(root, ("HEAD", revision))
+    assert RepoPlanStorage(root)._context()["git_branch"] == "HEAD"
+
+
+def test_detaching_branch_named_head_invalidates_write_fence(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-b", "main")
+    _git(tmp_path, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "commit", "--allow-empty", "-m", "Initial commit")
+    revision = _git(tmp_path, "rev-parse", "--verify", "HEAD").stdout.strip()
+    _git(tmp_path, "update-ref", "refs/heads/HEAD", revision)
+    _git(tmp_path, "symbolic-ref", "HEAD", "refs/heads/HEAD")
+    storage = RepoPlanStorage(tmp_path)
+    before = storage._context()
+    assert get_git_context(tmp_path) == ("HEAD", revision)
+
+    _git(tmp_path, "switch", "--detach", revision)
+
+    assert get_git_context(tmp_path) == ("", revision)
+    with pytest.raises(RepoPlanConflictError, match="Git context changed"):
+        storage._check_fence(before, None)

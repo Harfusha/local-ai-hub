@@ -757,7 +757,9 @@ class ServiceGenerationMixin:
         retry_count = int(result.get("_lah_retry_count", 0) or 0) if cache_layer == "ollama" else 0
         for internal_key in ["_lah_cache_origin", "_lah_semantic_similarity", "_lah_scheduler_queue_wait_ms", "_lah_scheduler_service_ms", "_lah_scheduler_background", "_lah_retry_count"]:
             result.pop(internal_key, None)
-        effective_cache_hit = cache_hit or cache_layer in {"semantic", "single-flight", "stale-on-error"}
+        # Coalescing fresh work saves compute, but only cache reads are hits.
+        # Preserve semantic/stale provenance even when another caller shared it.
+        effective_cache_hit = cache_hit or origin in {"semantic", "stale"}
         decision_reason = "cache_disabled" if not use_cache else cache_decision_reason(
             cache_layer, semantic_query=semantic_query, semantic_miss_reason=semantic_miss_reason,
         )
