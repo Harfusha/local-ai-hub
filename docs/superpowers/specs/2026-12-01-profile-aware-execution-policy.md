@@ -6,7 +6,7 @@
 
 **Source baseline:** `master` at `c62f3a24b0e476924481360ac7f8d4834113783e`
 
-**Scope:** task strategy, model suitability, preprocessing, resource budgets and their existing operator surfaces.
+**Scope:** task strategy, model capability qualification, capability-driven agent generation, preprocessing, resource budgets and existing operator surfaces.
 
 ## 1. Decision and intended outcome
 
@@ -71,6 +71,7 @@ provider readiness and measured quality.
 | [services.py](../../../src/local_ai_hub/services.py), `_resident_optimize`; [service_generation.py](../../../src/local_ai_hub/service_generation.py), `_generate` | Residency and fallback can replace a selected model; fallback filtering uses role ranks. | Every replacement must satisfy the original task's qualification and remaining budget. |
 | [model_quality.py](../../../src/local_ai_hub/model_quality.py), [work_contracts.py](../../../src/local_ai_hub/work_contracts.py) | Candidate scoring and reproducible evaluation records exist. Bounded tool work has a stronger, specific qualification contract. | Reuse the evidence infrastructure; do not interpret a tool-inspection qualification as qualification for every semantic task. |
 | [prompt_contracts.py](../../../src/local_ai_hub/prompt_contracts.py), [semantic_quality.py](../../../src/local_ai_hub/semantic_quality.py) | Intended capabilities can be inferred from model names; output screening checks shape and evidence overlap. | Prompt guidance and output screening remain useful, but neither proves semantic competence. |
+| [generator.py](../../../src/local_ai_hub/generator.py), [features.py](../../../src/local_ai_hub/features.py), [host_hooks.py](../../../src/local_ai_hub/repo_plan/host_hooks.py) | Generated guidance uses configuration-level availability and named-model scopes. Configuration status reports `provider_readiness="not_checked"`; some hooks inject fixed Laya advice. Installed schema metadata can contain the full registered action catalog. | Resolve actual model/task/host capabilities before generating any installed schema, description, skill, instruction, hook recommendation or plugin payload. |
 | [preprocess_cards.py](../../../src/local_ai_hub/preprocess_cards.py), [preprocess_controls.py](../../../src/local_ai_hub/preprocess_controls.py) | Cached/deterministic cards precede optional enrichment. The role graph can include foreground fallback models. | Reuse existing phases; prevent small enrichment jobs from escalating into unsuitable heavy inference. |
 | [scheduler.py](../../../src/local_ai_hub/scheduler.py), `AffinityScheduler` | Owns admission, queues, reservations, model residency and resource state. | Extend inputs and accounting; do not add a competing scheduler. |
 
@@ -101,6 +102,9 @@ more restrictive feature flags would not meet the request.
 9. **One implementation per decision.** Reuse the existing planner, execution
    policy, scheduler, evaluation artifacts and desktop. Remove superseded
    role-rank and unconditional-stage decisions when their replacement lands.
+10. **Resolve capability before promoting it.** Agent-facing installed surfaces
+    must derive from one verified installation capability snapshot. Configuration,
+    model size and a generic plugin template cannot promote unavailable work.
 
 ## 4. Describe the task before selecting a model
 
@@ -224,10 +228,12 @@ The initial contract has exactly three task kinds:
 Use deterministic parsing first where a known structured format already answers
 the request. Do not call a model to extract JSON fields or count matches.
 
-The action is discoverable on all seven profiles when bounded assistance is
-enabled. Discovery states that actual execution requires a qualified, ready
-route. Missing qualification returns useful status, not a misleading disabled
-tool inventory or an invented installed model.
+The action can be discovered on any of the seven profiles, but only when the
+effective installation manifest contains at least one eligible task kind.
+Expose only those kinds and their enforceable scope: a qualified classifier
+does not also expose extraction or summarization. Missing qualification or an
+unusable host route keeps the affected inference selector out of installed
+schemas and recommendations; status, evaluation and recovery remain available.
 
 Use the existing task/context convention for this new MCP action and define its
 HTTP fields explicitly in the canonical registry. Do not add aliases to old
@@ -280,6 +286,7 @@ independently choosing the execution.
 | --- | --- |
 | `ModelRouter` | Describe the request and provide candidate role/model preferences; no claim that a role rank proves quality |
 | `AdaptivePlanner` / shared decision | Select exact work, retrieval, semantic assistance, qualified analysis, or evidence handoff; admit candidate stages against task and budget |
+| Existing capability registry plus qualification/strategy resolution | Produce one effective installation capability manifest before generation; `FeatureSet` and generators consume its action/task projections without inventing another model-capability authority |
 | `ModelExecutionPolicy` | Produce the concrete context, output, thinking and concurrency payload within the admitted envelope |
 | `AffinityScheduler` | Atomically admit live resources and preserve queues, ownership, leases and cancellation |
 | `LocalAgentPipeline` and service entrypoints | Execute the selected stages, charge the shared budget, validate results and keep coverage truthful |
@@ -500,6 +507,195 @@ needed. Changing the requested model/quality identity can invalidate reuse;
 temporary provider downtime alone does not invalidate an otherwise eligible
 cached result.
 
+### Model capability semaphore
+
+Maintain a task-capability matrix for **exact model variants**, resolved before
+generating installed agent surfaces. A cell represents model identity plus task
+kind/purpose, modality, language/domain, evidence scope, output contract and
+execution envelope. Store its evidence references and reasons, not just a colour.
+The desktop may display a traffic light; machine decisions use typed states.
+
+| State | Meaning | What the agent receives |
+| --- | --- | --- |
+| Green: eligible | Current qualification supports this bounded task, and an enabled compatible route is usable on this installation | The matching action/subtype, with its actual limits and suitable guidance |
+| Amber: conditional or restricted | Only a narrower evaluated scope is supported, or an explicit prerequisite remains unresolved | Promote only a narrower variant whose conditions are satisfied and enforced; that resolved variant is green. Do not promote the broad action or an unmet prerequisite |
+| Red: unavailable | Known unsupported task, failed relevant qualification, disabled operation, or incompatible/missing required installation component | No executable selector or recommendation for that capability; diagnostics explain the reason |
+| Grey: unknown | Evidence is missing, stale, mismatched or insufficient | No automatic promotion; retain explicit evaluation, setup and diagnostics |
+
+Keep model competence and installation feasibility separately visible so the
+user can distinguish a model that cannot do the task from a model that could do
+it on a different host. The **effective** green decision requires both, plus
+the existing operation/profile restrictions. Model loading/residency and
+momentary scheduler admission are treated separately below.
+
+All green work has an envelope. An amber unrestricted review with a qualified
+single-function variant must become an explicitly scoped review capability;
+it must not rely on prose asking the agent to keep an unrestricted API small.
+Missing evidence is grey, not an optimistic amber. A model's confidence in its
+own answer is not evidence for changing a cell to green.
+
+### Parameter tiers are evaluation priorities, not capabilities
+
+Use the following **proposed conservative starting policy** to select useful
+evaluations. These rows are not benchmark results or universal claims about all
+models with the same parameter count. No row directly grants a green state.
+
+| Approximate model size | Initial tasks worth qualifying | Do not promote from size alone |
+| --- | --- | --- |
+| 0.5B | Very short fixed-label classification, simple field extraction and tightly trained preprocessing | General explanations, broad summaries, review, root-cause analysis, architecture or agent loops |
+| 1–1.5B | Specialist preprocessing/file cards, short extraction or transformations matching its training | General chat/reasoning, cross-file analysis or tool use; a preprocessing specialist remains preprocessing-only unless separately qualified |
+| 3–4B | Grounded summaries, function-level explanation, bounded comparison and selected small review/test suggestions | Broad architectural review, long connected reasoning or autonomous tool work |
+| 7–9B | Scoped review, component explanation, connected analysis and selected reasoning/tool-assisted tasks | Unbounded review, arbitrary long-context reasoning, unrestricted autonomy or automatic final verification |
+| 12–14B | The full advanced task families within a measured connected scope; stronger local reasoning where evaluation supports it | Unlimited scope, guaranteed correctness, automatic tool/mutation permission or a requirement for the `max` profile |
+| 30B and above | The same advanced task families, testing whether a larger variant improves quality or usable scope enough to justify its cost | A new exclusive feature tier, assumed superiority over a smaller specialist or inferred hardware fit |
+
+Architecture, training, quantization, backend, prompt/template and task domain
+can change the outcome. A general 1.5B model and a 1.5B file-card specialist do
+not inherit each other's cells. A separately qualified small-model capability
+is not permanently forbidden by this evaluation-priority table. Conversely,
+calling an unknown model `14b` or assigning it to `reasoning` grants nothing.
+
+The existing name-based `capability_for()` table can inform conservative prompt
+defaults or evaluation selection, but must stop being evidence for installed
+capability claims. Reuse the existing evaluation artifacts as the authority for
+cells. Ship reviewed small-task records and perform bounded host calibration as
+part of the supported setup/evaluation flow so useful low-tier AI remains
+available without per-request approvals or an all-model benchmark at startup.
+
+### Resolve one installation manifest before generation
+
+The order is mandatory:
+
+1. Read the effective configuration, actual hardware/backend support and
+   verified installed model identities.
+2. Resolve their current task qualifications and host performance envelopes.
+3. Intersect these with canonical operation requirements and operator/profile
+   restrictions to build one effective installation capability manifest.
+4. Project that manifest for the connected provider's supported integration
+   surfaces and any applicable workspace restrictions.
+5. Generate and validate schemas, skills, instructions, hooks and installed
+   plugin payloads from that single projection before activating them.
+
+Generation checks installation prerequisites and publishes a bounded contract
+that the host can serve for a valid future request. Supplied labels/input,
+current source evidence, required task/session bindings, explicit delegation,
+file/command scope and operation-specific authorization remain request-time
+preconditions. Their absence before a request exists neither hides an otherwise
+supported capability nor grants permission in advance. Encode these requirements
+in the published contract and enforce them when the operation is called.
+
+Generators must not trigger model downloads, broad benchmarks or speculative
+inference to fill missing cells. Use existing cached evidence and bounded
+readiness checks. On first setup without sufficient evidence, publish useful
+deterministic/diagnostic/recovery functions; activate semantic functions after
+their setup and qualification complete. Installing a named model alone does
+not complete qualification.
+
+The manifest is a derived local snapshot using existing state/artifact ownership,
+not a second hand-maintained registry or a host inventory committed to Git.
+Record a schema/generation identifier, relevant config/policy/contract identity,
+actual model/provider/device identities, per-action/task envelopes, qualification
+references, eligibility/reason and provenance/freshness. Keep transient queue
+state out of this stable identity. The existing agent-host capability records
+describe supported events/hooks/permissions; intersect them when needed, but do
+not reinterpret those records as model qualification.
+
+For a model-backed capability, at least one complete supported route must
+satisfy its requirements. For a multistage route, every required stage must
+qualify and fit a feasible combined execution budget; a collection of unrelated
+green cells does not establish a viable workflow. Do not generate independent
+model and task-kind lists that imply every model can execute every kind.
+
+Apply projection to every **positive agent-facing claim**, including:
+
+- MCP tool/action enums, task-kind enums, optional model-backed modes, live
+  descriptions, examples and installed `x-operation-contract` metadata.
+- `SKILL.md`, reference files, companion skills, agent profiles, workflow
+  recipes and managed AGENTS/CLAUDE/GEMINI instructions.
+- Session, prompt and subagent hooks that suggest actions or trigger optional
+  model work, including Laya recommendations.
+- Installed provider-plugin manifests, skill payloads, commands, descriptions
+  and cached copies that the host actually loads.
+
+Filtering only an enum is insufficient when a description, hook or copied
+companion skill still says to call the removed action. Remove unconditional
+semantic-second-pass instructions: each recommendation must match an eligible
+task variant and the request strategy. A hook's ability to call the Hub does
+not establish that Laya or a reasoning model is available.
+
+Preserve useful deterministic functionality at the smallest boundary: search
+without model summaries, retrieval without reranking, and task status/result/
+wait/cancel without new inference submission. Remove an empty family only when
+none of its actual operations remains usable. Do not disable deterministic
+planner or verification hooks merely because an optional model is unavailable.
+Cached semantic outputs may remain accessible through the existing artifact or
+known-result paths without promoting unavailable new generation.
+
+For example, on a hypothetical CPU installation with a qualified 0.5B
+classifier, expose exact tools and the qualified `assist:classify` variant.
+Do not include `assist:summarize`, `reason`, `solve` or model-review recipes
+unless separate routes qualify. Adding a 1.5B preprocessing specialist can make
+its file-card operation eligible without changing the reasoning surface.
+`high` and `max` retain the same advanced task families when their routes qualify.
+
+### Stable capability, live admission and publication
+
+A green installed capability means the host can serve its stated envelope; it
+does not promise a free GPU at every instant. A non-resident model with a
+verified, authorized and budgeted cold-load path can remain green. Queue pressure,
+temporary GPU reservations and brief provider outages belong to live status
+and request admission, not repeated regeneration of all skills/plugins.
+Sustained loss of a required backend or a confirmed removal/incompatibility
+revokes the affected capability and requires a new installed generation.
+
+Refresh on relevant model installation/removal/replacement, quantization,
+qualification or task-envelope change, backend/device compatibility change,
+operator/profile/policy restriction, or contract/generator/provider-adapter
+change. Invalidate only affected decisions and outputs. Unrelated source edits
+and one slow request must not trigger broad regeneration.
+
+Stage all outputs from one manifest generation and validate cross-references,
+schema variants, descriptions, hook recipes and provider size/format limits
+before publication. Publish a complete managed generation within the Hub, then
+activate each provider through existing installation ownership, locking and
+recovery machinery. Preserve user-owned settings and custom instruction blocks.
+Do not claim a filesystem transaction across unrelated external provider files;
+report each provider's observed active generation or failed/pending activation.
+
+Provider caches must include the effective generation/content identity, not
+only the plugin release version. A model removal at the same Hub version must
+not leave an old plugin recommending that model. Verify the payload the provider
+actually loaded; an installer exit status or equal version string is insufficient.
+Use a supported schema/instruction refresh where the client offers one. Otherwise
+report a pending reconnect/restart accurately; already loaded instructions
+cannot be assumed to have changed when a file was rewritten.
+
+Capability withdrawal takes effect in service admission immediately, including
+direct HTTP/internal paths. Stale sessions cannot authorize a revoked route,
+and an error should identify the capability change and usable next action
+without encouraging repeated retries. If generation fails, retain the last
+complete published files but mark stale activation accurately; revoked actions
+remain blocked. Existing job recovery remains available.
+
+Keep portable repository/provider bundles reproducible and host-independent.
+`tools/sync_provider_docs.py` continues to use explicit repository defaults and
+the source catalog without probing the developer's PC. These are templates and
+source documentation, not active claims about a user's installation. Every
+installed route, including packaged plugins and companion skills, must receive
+the host-filtered payload. A portable bootstrap may advertise only the verified
+deterministic/discovery path until that payload exists; installing a generic
+bundle must not bypass host resolution.
+
+Reuse [generator.py](../../../src/local_ai_hub/generator.py), the canonical
+capability registry and [live descriptions](../../../src/local_ai_hub/mcp_tool_descriptions.py),
+[host adapters](../../../src/local_ai_hub/repo_plan/host_adapters.py),
+[host hooks](../../../src/local_ai_hub/repo_plan/host_hooks.py) and
+[setup](../../../tools/setup.py). Use existing
+[installation ownership](../../../tools/install_ownership.py) and
+[update transactions](../../../tools/update_transaction.py) for managed writes.
+The generator consumes the common decision; it must not introduce another
+model router or its own green/amber/red table.
+
 ## 10. Preprocessing that helps weaker machines
 
 Increase reliance on useful prepared data, not unconditional CPU activity. Reuse
@@ -624,12 +820,17 @@ request events for planning, evidence, queueing, model execution, completion and
 handoff. Emit concise reasons rather than copying the entire policy into every
 event. Use the existing trace/artifact stores and retention rules.
 
-Generate profile-aware instructions from the canonical capability/action
-registry. CPU instructions should recommend exact/context tools and available
-bounded assistance. They must not require a hidden `solve` action or repeatedly
-ask an unavailable small model to finish a complex task. Update the canonical
-generator and regenerate provider snapshots when implementation changes that
-contract.
+Show the model/task semaphore and the effective installation decision in the
+existing Models view. Give each unavailable/unknown cell its actual reason and
+the appropriate setup/evaluation path. Also show which capability generation
+each provider has activated and whether a refresh is pending.
+
+Generate installed instructions from the canonical registry projected through
+the effective installation manifest. CPU instructions should recommend exact/
+context tools and only eligible bounded assistance. They must not require a
+hidden `solve` action or repeatedly ask an unavailable small model to finish a
+complex task. Update the canonical generators and preserve the distinction
+between portable provider snapshots and host-filtered installed outputs.
 
 ## 13. Implementation sequence after approval to implement
 
@@ -639,12 +840,13 @@ project planner owns progress, dependencies and completion state.
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
 | 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, preserved scope, result kind and a shared budget | Pure decision tests distinguish short difficult vs long easy requests; no profile lowers the task's quality floor |
-| 2. Qualification and performance evidence | Extend `model_quality.py`, existing evaluation artifacts, runtime identity and performance records | Unknown, stale or mismatched evidence cannot admit a task; valid small-task qualifications can be reused |
-| 3. Narrow semantic assistance | Add `assist` capability/action, HTTP/service path and adapter projection in `operation_contracts.py`, `features.py`, task adapters and existing API inventory | CPU can complete qualified small tasks; unrestricted reasoning and work remain separately gated |
-| 4. Unified runtime enforcement | Wire service delegation/review/generation, `model_policy.py`, pipeline, tool/work/critic stages, retrieval, vision/transcription, automation model steps, Laya, resident selection, async and fallback | All inference candidates obey the same task/quality/budget decision and their modality contracts; cancellation and deadlines survive nesting |
-| 5. Preprocessing and resource integration | Constrain `preprocess_controls.py` role graphs; reuse card/index phases and scheduler admission | Weak enrichment cannot escalate silently; exact products remain useful; foreground work is protected |
-| 6. Operator surfaces and instructions | Extend existing Models/request/preprocessing views, telemetry and canonical generated guidance | UI/CLI/MCP/HTTP describe the same decision and expose useful low-tier actions without inflated capability claims |
-| 7. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | Useful small CPU inference and full advanced work on `high` are demonstrated; `high`/`max` share task families and quality requirements, with measured capacity differences |
+| 2. Qualification, semaphore and installation manifest | Extend `model_quality.py`, existing evaluation artifacts, runtime identity and performance records; resolve canonical action/task eligibility | Exact model/task evidence and actual host support produce one manifest before any installed agent surface is generated; names or flags cannot grant green |
+| 3. Manifest-driven generation and discovery | Wire `features.py`, `operation_contracts.py`, `generator.py`, live descriptions, host adapters/hooks and setup/plugin payload/cache publication | Every installed schema, metadata field, skill, instruction, hook and plugin recipe exposes only eligible variants; portable catalog generation stays host-independent |
+| 4. Narrow semantic assistance | Add `assist` capability/action, HTTP/service path and adapter projection using the common manifest | CPU can complete qualified small tasks; only eligible task kinds are advertised; unrestricted reasoning and work remain separately gated |
+| 5. Unified runtime enforcement | Wire service delegation/review/generation, `model_policy.py`, pipeline, tool/work/critic stages, retrieval, vision/transcription, automation model steps, Laya, resident selection, async and fallback | Runtime obeys current manifest eligibility and request qualification/budgets across all paths; cancellation and deadlines survive nesting; stale generated instructions cannot authorize revoked work |
+| 6. Preprocessing and resource integration | Constrain `preprocess_controls.py` role graphs; reuse card/index phases and scheduler admission | Weak enrichment cannot escalate silently; exact products remain useful; foreground work is protected |
+| 7. Operator surfaces | Extend existing Models/request/preprocessing views and telemetry with semaphore reasons and provider-generation activation | UI/CLI/MCP/HTTP describe the same decision, qualification limits and actual activation state |
+| 8. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | Useful small CPU inference and full advanced work on `high` are demonstrated; `high`/`max` share task families and quality requirements, with measured capacity differences |
 
 Rollout must include at least one supported, recommended CPU assistance route
 that passes real task-quality and host-latency acceptance. Shipping only
@@ -653,11 +855,12 @@ design. Reuse reviewed task evidence and perform bounded host calibration once
 per relevant identity through existing setup/evaluation surfaces; do not add
 per-request approval or a new mandatory setup wizard.
 
-Stages 1 and 2 establish the shared boundary before new routes are exposed.
-Stages 3 and 4 ship together for a usable bounded-assistance path. Preprocessing
-integration precedes changing its automatic enrichment defaults. Operator
-surfaces and generated guidance ship with the behavior they describe, not in a
-later cleanup that leaves users with inconsistent instructions.
+Stages 1 and 2 establish the capability snapshot before stage 3 generates any
+installed semantic surface. Stages 3, 4 and 5 ship together for a usable,
+consistently advertised bounded-assistance path. Preprocessing integration
+precedes changing its automatic enrichment defaults. Operator surfaces and
+generated guidance ship with the behavior they describe, not in a later cleanup
+that leaves users with inconsistent instructions.
 
 Preserve existing configuration precedence and explicit operator restrictions.
 Keep physical profile defaults in `hardware.py`, inference payload limits in
@@ -707,6 +910,19 @@ These are future tests/measurements, not claims that they ran for this PR.
 | A28 | A timed-out mutation has unknown outcome | Existing reconciliation contract is preserved; no performance fallback replays the operation |
 | A29 | Vision, transcription or retrieval route is offered a text-task qualification | Qualification is rejected for the wrong modality/task; genuine modality-specific routes retain their permissions and shared resource budgets |
 | A30 | An advanced task fits qualified routes on both `high` and `max` | Both admit the same operation family and required quality; `max` may admit larger instances or useful concurrency, but `high` is not rejected solely to reserve advanced features for `max` |
+| A31 | CPU with only a qualified 0.5B classification route | Exact tools and only the eligible `assist:classify` variant are promoted; summary/reasoning/review recipes are absent from every installed surface |
+| A32 | A 1.5B preprocessing specialist or an unknown model named `14b` | Only exact qualified tasks become eligible; parameter count, assigned role and another model's records cannot grant green |
+| A33 | Configured heavy model is missing or incompatible with this PC | No matching inference selector, description, installed metadata, skill, example, hook recommendation or plugin recipe promotes it |
+| A34 | Amber broad capability with a qualified constrained variant | Only the enforceable green variant is advertised; unsupported model/task combinations and out-of-envelope requests remain rejected |
+| A35 | Laya unavailable or unqualified while Hub MCP is available | Hooks and companion skills do not mandate Laya/model work; deterministic planning and useful recovery hooks remain available |
+| A36 | Compare all installed outputs for one manifest generation | Schemas, live descriptions, `x-operation-contract`, skills, managed instructions, hooks and actual plugin payloads agree on eligible action/subtype envelopes |
+| A37 | Model/profile/qualification changes without a package-version change | Effective manifest and provider caches refresh by generation identity; stale loaded instructions are detected and cannot authorize revoked inference |
+| A38 | Generation or one provider activation fails midway | Last complete managed files and user-owned settings survive; actual per-provider activation is reported; revoked work stays blocked |
+| A39 | GPU busy or a qualified model cold but startable | Live status/admission reflects the constraint without regenerating skills/plugins on each queue/residency transition |
+| A40 | Portable provider snapshots generated on different development hosts | Outputs remain reproducible without host probes; installed plugins still receive their own host-filtered payload |
+| A41 | No qualification snapshot at first setup, then a supported small route is qualified | Initial exact/diagnostic/recovery surface works; the next coherent generation adds only the newly eligible assistance; no all-model startup benchmark or fabricated green |
+| A42 | Direct HTTP, internal call or stale MCP client requests a revoked/hidden capability | Service enforces current eligibility and reports a meaningful capability-change result; existing-job recovery remains usable |
+| A43 | Installed route qualifies, but a future request's labels, task binding or operation scope do not exist yet | The supported constrained capability remains discoverable with required fields/preconditions; each call validates them and receives no advance operation permission |
 
 ### Tests and live measurements
 
@@ -721,8 +937,11 @@ Extend existing focused tests rather than create another test framework:
 - Preprocessing and scheduling: deterministic-card/draft-cascade, demand,
   active-priority, fairness, cache-identity, operational-mode and mixed-scheduler
   tests, plus current cancellation/reservation cases.
-- Operator contracts: existing desktop observability/operational tests,
-  profile-prompt parity and provider-documentation synchronization.
+- Operator and generation contracts: existing desktop observability/operational
+  tests, profile-prompt parity, `test_generator.py`,
+  `test_generator_action_descriptions.py`, `test_provider_plugin_bundles.py`,
+  `test_provider_setup_integrity.py`, `test_managed_host_hooks.py`, relevant
+  installed-plugin cache tests and provider-documentation synchronization.
 
 Use `tools/benchmark_preprocess_demand.py` and
 `tools/benchmark_preprocess_pending.py` for their actual deterministic scheduling
