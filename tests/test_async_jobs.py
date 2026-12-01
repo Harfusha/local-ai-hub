@@ -855,15 +855,28 @@ def test_startup_rejects_retired_fields_in_persisted_job_data_without_writes(
 
 def test_submit_coalesces_active_job_without_outer_scheduler_enqueue(tmp_path):
     manager, scheduler = _manager(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
 
-    first = manager.submit("reason", {"task": "same"})
-    second = manager.submit("reason", {"task": "same"})
-    assert first["job_id"] == second["job_id"]
-    assert second["coalesced"] is True
-    assert second["admission"]["state"] == "coalesced"
-    assert second["admission"]["reason"] == "duplicate_active_job"
-    assert scheduler.calls == []
-    manager.close()
+    def execute(_action, _payload):
+        started.set()
+        assert release.wait(10)
+        return {"success": True}
+
+    manager.executor = execute
+    try:
+        first = manager.submit("reason", {"task": "same"})
+        assert started.wait(10)
+        second = manager.submit("reason", {"task": "same"})
+        assert first["job_id"] == second["job_id"]
+        assert second["state"] == "running"
+        assert second["coalesced"] is True
+        assert second["admission"]["state"] == "coalesced"
+        assert second["admission"]["reason"] == "duplicate_active_job"
+        assert scheduler.calls == []
+    finally:
+        release.set()
+        manager.close()
 
 
 def test_request_id_replay_uses_existing_partial_lookup_index(tmp_path):
@@ -970,14 +983,16 @@ def test_review_diff_is_supported_as_async_job(tmp_path):
 
 def test_wait_clamps_to_ninety_seconds_without_polling(tmp_path):
     manager, _scheduler = _manager(tmp_path)
-    submitted = manager.submit("reason", {"task": "same"})
-    manager.cancel(submitted["job_id"])
+    try:
+        submitted = manager.submit("reason", {"task": "same"}, dispatch_delay_seconds=30.0)
+        assert manager.cancel(submitted["job_id"])["state"] == "cancelled"
 
-    result = manager.wait(submitted["job_id"], 999)
+        result = manager.wait(submitted["job_id"], 999)
 
-    assert result["wait_timeout_seconds"] == 90
-    assert result["state"] == "cancelled"
-    manager.close()
+        assert result["wait_timeout_seconds"] == 90
+        assert result["state"] == "cancelled"
+    finally:
+        manager.close()
 
 
 def test_wait_rechecks_terminal_status_after_tick_evicts_old_event(tmp_path, monkeypatch):
@@ -1205,15 +1220,26 @@ def test_malformed_executor_result_fails_job_without_retry(tmp_path):
         manager.close()
 
 
-def test_async_job_trace_links_metadata_scheduler_and_terminal_state(tmp_path):
+def test_async_job_trace_links_metadata_scheduler_and_terminal_state(tmp_path, monkeypatch):
     config = {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}, "telemetry": {"mode": "full"}}
     store = DebugTraceStore(config)
     scheduler = _Scheduler()
     manager = AsyncJobManager(config, scheduler, _Artifacts(), lambda action, payload: {"success": True, "action": action, "task": payload.get("task")}, debug_traces=store)
+    trace_finished = threading.Event()
+    original_finish = store.finish
+
+    def finish(trace_id, **kwargs):
+        finished = original_finish(trace_id, **kwargs)
+        trace_finished.set()
+        return finished
+
+    monkeypatch.setattr(store, "finish", finish)
 
     try:
         submitted = manager.submit("reason", {"task": "trace me", "context": "full context"})
         _wait_for_terminal(manager, submitted["job_id"])
+        # The job row commits before its separate trace write.
+        assert trace_finished.wait(10)
         detail = store.detail(submitted["trace_id"])
         assert detail["session"]["request"]["task"] == "trace me"
         assert detail["session"]["request"]["context"] == "full context"
