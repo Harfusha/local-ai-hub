@@ -6,7 +6,12 @@
 
 **Source baseline:** `master` at `c62f3a24b0e476924481360ac7f8d4834113783e`
 
-**Scope:** task strategy, model capability qualification, capability-driven agent generation, preprocessing, resource budgets and existing operator surfaces.
+**Follow-up source check:** planning, generation, tuning, cache and scheduling
+owners were checked against `master` at
+`ba1551efee09f75ac27b64eded36f643c9ba9c6b` for the execution improvements below.
+This is a scoped source review, not runtime validation of that revision.
+
+**Scope:** useful task recipes, model capability qualification, capability-driven agent generation, evidence preparation, inference reuse, resource budgets and existing operator surfaces.
 
 ## 1. Decision and intended outcome
 
@@ -23,9 +28,11 @@ and throughput. Exact work should remain exact on every host.
 
 The controlling rule is:
 
-> Select the least expensive execution that satisfies the requested task's
-> quality, scope and resource requirements. When no local execution qualifies,
-> return useful evidence and identify the remaining work accurately.
+> Select a qualified execution recipe that satisfies the requested task's
+> quality, scope and resource requirements. Use the caller's execution preference
+> to choose among suitable recipes and spend additional work only for a concrete
+> benefit. When no local execution qualifies, return useful evidence and identify
+> the remaining work accurately.
 
 Increasing available compute expands the set of useful local strategies. It does
 not establish a target percentage of model calls, make a weak model competent,
@@ -78,6 +85,14 @@ provider readiness and measured quality.
 The gap is a common decision about **which strategy is suitable for this task
 now**, enforced across the existing pieces. A change limited to model names or
 more restrictive feature flags would not meet the request.
+
+The follow-up review also found useful existing machinery to extend:
+
+| Existing owner | Observed mechanism | Required extension |
+| --- | --- | --- |
+| [autotune.py](../../../src/local_ai_hub/autotune.py), `RuntimeTuner` | Model-name EMA of elapsed/load time and throughput, persisted for residency advice | Use the exact execution identity and workload buckets; distinguish queue/load/inference and uncertainty; supply estimates to the shared planner |
+| [cache.py](../../../src/local_ai_hub/cache.py), generation and pipeline caches | Exact caching and single-flight sharing already exist; cancellable generation/stages bypass sharing so one caller cannot cancel another's work | Give pure shared computation its own bounded lifetime and independently cancellable subscribers |
+| Existing scheduler, [preprocess_rag.py](../../../src/local_ai_hub/preprocess_rag.py), [resilience.py](../../../src/local_ai_hub/resilience.py) and [vram_balancer.py](../../../src/local_ai_hub/vram_balancer.py) | Affinity/cooldown, resource admission, adaptive RAG batches, pressure signals and circuit-breaker recovery already exist | Coordinate useful batch size, deadlines, device contention and recovery through these owners; do not add another scheduler or global tuning loop |
 
 ## 3. Requirements that hold on every profile
 
@@ -152,6 +167,41 @@ conclusion. A final cross-file synthesis does not become easy because every file
 has a short summary. Return the completed leaves and missing reasoning when the
 aggregation is outside local capability. Do not manufacture independence by
 splitting a global invariant into disconnected prompts.
+
+### Evidence needs and reusable task products
+
+Make the decomposition concrete in the existing typed task/strategy contract.
+For each supported purpose, define the required output, relevant evidence needs,
+bounded candidate operations and completion conditions. A scoped explanation
+might need an implementation, its relevant caller and the test/configuration
+that controls an exceptional case. Source availability and support for a claim
+are separate facts; a filled checklist is not proof of completeness.
+
+Use current indexes, graph relations and exact slices to fill those needs before
+inference. A missing item triggers a targeted lookup within the allowed scope.
+A qualified small model may rank supplied candidates or extract a bounded fact;
+its relevance score cannot silently exclude required source coverage, conflicting
+evidence or a global dependency. Keep original evidence IDs and decisive source
+text available to synthesis rather than relying only on summaries of summaries.
+
+Each reusable leaf records its purpose/contract version, source identities,
+qualified execution identity when applicable, typed output, dependencies,
+validation outcome and unresolved questions. Store it in the existing evidence,
+artifact and content caches. Changes invalidate the affected products and their
+dependents; the whole task need not rerun when one independent source changes.
+Publish valid partial products through existing progress/results with their
+coverage while preserving the original task's incomplete status.
+
+Assess each leaf by its own contract. A difficult parent task does not make a
+bounded extraction inherently difficult or remove that independently useful
+capability from discovery. Conversely, useful leaves do not authorize their
+parent's unavailable `solve`, review or tool loop. Lower profiles reach the
+permitted leaves through existing context/exact paths and bounded `assist`.
+
+Use a small, versioned set of supported compositions in the existing planner and
+canonical contracts. Qualify the complete recipe, including stopping/assembly,
+when it claims a semantic final result; green leaves alone do not qualify that
+claim. This is not a public workflow DSL, new DAG engine or parallel registry.
 
 ## 5. Behavior of the existing profiles
 
@@ -282,10 +332,18 @@ usable without constructing a repository-solving pipeline. Keep a small typed
 decision next to it. Do not leave an old stage planner and a new policy both
 independently choosing the execution.
 
+Keep the decision path bounded and inexpensive: consult the precomputed
+installation projection and cached observations, then compare only the few
+recipes applicable to the request. Do not scan every model/capability cell or
+run a model just to choose another one on routine paths. Include planning and
+validation overhead in end-to-end measurements, especially for exact and small
+tasks where that overhead could erase the benefit.
+
 | Owner | Target responsibility |
 | --- | --- |
 | `ModelRouter` | Describe the request and provide candidate role/model preferences; no claim that a role rank proves quality |
 | `AdaptivePlanner` / shared decision | Select exact work, retrieval, semantic assistance, qualified analysis, or evidence handoff; admit candidate stages against task and budget |
+| `RuntimeTuner` and existing performance records | Supply identity-scoped cost estimates and uncertainty from actual observations; never grant semantic qualification or permissions |
 | Existing capability registry plus qualification/strategy resolution | Produce one effective installation capability manifest before generation; `FeatureSet` and generators consume its action/task projections without inventing another model-capability authority |
 | `ModelExecutionPolicy` | Produce the concrete context, output, thinking and concurrency payload within the admitted envelope |
 | `AffinityScheduler` | Atomically admit live resources and preserve queues, ownership, leases and cancellation |
@@ -317,8 +375,9 @@ that the entire task is correct.
 4. Establish the remaining semantic requirement and eligible task envelope.
 5. Remove candidates that lack the necessary qualification, backend support,
    authorized action, context fit or feasible resource/time allowance.
-6. Among eligible candidates, compare expected total cost and benefit. A
-   suitable resident model can avoid a needless load/switch.
+6. Compare the few applicable complete recipes using qualified task outcomes,
+   expected end-to-end cost, current residency and the caller's preference.
+   Preserve useful completed leaves; do not choose each next model in isolation.
 7. Ask the existing scheduler for final resource admission. Its status snapshot
    was advisory; recheck if state changed before execution.
 8. Execute bounded stages, validate the output and retain exact evidence.
@@ -335,6 +394,46 @@ verification. Genuine verification still uses the required evidence/commands.
 force three stages, bypass qualification or disable an exact complete answer.
 Optional Laya advice must earn its cost within the same budget and fall back to
 the deterministic decision if unavailable.
+
+### Choose a complete execution recipe
+
+Use the following internal recipe shapes for already permitted actions. Their
+purpose, evidence needs, validators, stop/repair conditions and qualification
+references belong to the shared contract; installed guidance derives from it.
+
+| Recipe | Appropriate use | Completion boundary |
+| --- | --- | --- |
+| Exact/cache answer | Fresh facts or a valid reusable answer satisfy the output | Current source/scope and the complete requested output |
+| One bounded specialist pass | A qualified small model can finish classification, extraction or another permitted narrow semantic task | Task-specific validation and qualification; no generic tool loop |
+| Direct stronger pass | Connected reasoning is required or a small scout would predictably add work | Qualified grounded analysis within the connected evidence envelope |
+| Useful leaves plus synthesis | Independent preparation reduces the final task's evidence/cost without losing dependencies | Valid leaves plus separately qualified connected synthesis where required |
+| Targeted repair | A named missing source, unsupported claim or invalid output can be corrected | Revalidate affected claims and the original completion requirement |
+
+`fast` minimizes expected time to a valid result, including queue, cold load and
+validation. `adaptive` avoids unnecessary expected computation/switching while
+meeting the same quality and acceptable latency. `quality` chooses a demonstrated
+task-quality improvement within budget; absent such evidence it does not invent
+an advantage for extra stages, longer answers or a bigger model. Break comparable
+choices in favour of less work and a suitable resident route.
+
+Compare a conditional cascade with a direct stronger pass. Its expected cost is
+approximately `small step + P(escalation) * remaining strong-path cost`, including
+retrieval, validation and any actual load/switch once. Estimate escalation from
+the relevant evaluated recipe/task cases and valid observations, not a model's
+self-reported confidence. When evidence is insufficient, prefer a simpler
+qualified path rather than experiment on the request or claim a numerical win.
+
+Expected cost only ranks candidates. Every reachable branch remains bounded,
+and a recipe that requires stronger synthesis reserves its budget before spending
+on optional small-model preparation. Tail latency and false early acceptance
+must pass the full recipe's evaluation. CPU's single-call allowance cannot grow
+because a cascade or repair would be convenient. Repeated unresolved evidence
+or unchanged failure conditions terminate that path instead of starting a loop.
+
+The manifest advertises usable recipe variants and positive examples of their
+bounded purposes. An unavailable optional heavyweight variant must not hide a
+standalone qualified light variant. The complete advanced recipe still requires
+all mandatory stages, end-to-end qualification and the existing action authority.
 
 ### Enforce the decision at every inference boundary
 
@@ -360,7 +459,7 @@ expand it or erase cancellation/status/recovery access.
 
 Use the estimate:
 
-`queue + evidence preparation + optional retrieval models + load/switch + prefill + generation + validation`
+`decision + queue + evidence preparation + optional retrieval models + load/switch + prefill + generation + validation`
 
 Include attempts that fail, same-model refinement, optional routing advice,
 critic passes and delegated substeps. Tokens hidden by a provider's thinking
@@ -444,6 +543,35 @@ cannot raise hard bounds or remove task-quality requirements. A user can request
 a longer job through the documented budget path; an `async` delivery choice by
 itself is not permission for heavier reasoning.
 
+### Share identical pure computation with independent cancellation
+
+Extend existing single-flight/cache ownership for pure inference and reusable
+evidence products. Share only exact input/source, purpose/output contract,
+model/execution identity and compatible access scope. Every caller independently
+passes eligibility and budget admission. Similar prompts, mutable tool sessions,
+side effects and requested independent second opinions are not identical work.
+
+The shared computation has its own finite admitted execution budget and lifecycle.
+Each subscriber keeps its deadline, cancellation and result projection; cancelling
+the original caller detaches it without cancelling other valid subscribers.
+A late join cannot extend the admitted computation or reset any request budget.
+When the last subscriber leaves, request cancellation through the existing
+scheduler/backend path. Retain the capacity lease until completion or drain is
+acknowledged; a cancellation signal does not itself free memory.
+
+Reserve each subscriber's applicable logical call/input/output allowances and
+charge its waiting/validation time. Count actual physical inference and consumed
+resources once, with explicit shared-work links in telemetry. Do not turn sharing
+into unlimited model calls inside one request or count a reused result as another
+performance observation. Request IDs, streaming completion and task status stay
+subscriber-specific. Only valid cacheable completed products enter the cache.
+
+Use the same mechanism from generation and pure pipeline stages instead of their
+current cancellable-request cache bypass. Tool dispatch, edits, operation receipts
+and conversation state retain their existing execution ownership. An explicit
+request for an independent assessment bypasses result reuse/coalescing for that
+assessment, while still allowing reuse of its exact source evidence.
+
 ## 9. Qualify task capability and measure execution separately
 
 Reuse [model_quality.py](../../../src/local_ai_hub/model_quality.py), existing
@@ -454,7 +582,7 @@ Keep two related kinds of evidence:
 
 | Evidence | Identity and scope | What it establishes |
 | --- | --- | --- |
-| Task qualification | Model digest, quantization, tokenizer/template/prompt contract, materially relevant provider execution settings, task kind, language/domain, context/output envelope and versioned case set | The observed quality of this exact semantic route for the stated task envelope |
+| Task qualification | Model digest, quantization, tokenizer/template/prompt and recipe/stop contract, materially relevant provider execution settings, task kind, language/domain, context/output envelope and versioned case set | The observed quality of this exact semantic route for the stated task envelope, including a composed recipe when it claims completion |
 | Host performance | Actual device/provider/runtime, available memory limits, execution settings, context/output bucket, concurrency and cold/warm state | Expected latency/resource cost on the host, including uncertainty |
 
 Portable reviewed task qualification may be reused for the same verified
@@ -506,6 +634,35 @@ installed weights, residency or free inference memory when no inference is
 needed. Changing the requested model/quality identity can invalidate reuse;
 temporary provider downtime alone does not invalidate an otherwise eligible
 cached result.
+
+### Use runtime feedback through the existing tuner
+
+Extend `RuntimeTuner` with the host-performance identity above, bounded histories
+and relevant input/output, concurrency and cold/warm buckets. Persist compatible
+observations by execution identity rather than treating a model-name average or
+package version as sufficient. Read final packed execution settings from
+`ModelExecutionPolicy`. Unsupported, stale or sparse buckets carry uncertainty;
+an unmeasured large envelope does not erase a qualified measured small one.
+
+Record queue, load/switch, prefill, generation and validation separately. A final
+successful fallback's elapsed time may include earlier failed attempts; do not
+attribute all of it to that model or add its load time a second time. Cached and
+shared results do not create new inference samples. A timeout is a lower bound
+on unfinished work, not a fast success. EMA is not a p95 estimate; keep enough
+bounded observations for the tail statistic actually used by admission.
+
+Ordinary observations update performance estimates and ordering among qualified
+recipes. They cannot prove semantic correctness, promote a grey capability or
+grant a new model/context/quantization qualification. Recipe stopping decisions
+must come from evaluated task evidence and applicable validators, never merely
+from explorer confidence or an empty model-generated `missing_evidence` list.
+
+Use minimum evidence and hysteresis for performance adjustments within qualified,
+operator-approved bounds. Restore the last accepted tuning settings on a material
+regression, using the same policy implementation; this cannot restore revoked
+qualification or permissions. Normal timing changes affect request-time choice,
+not the installed capability generation. Regenerate only when the advertised
+contract/envelope or stable compatibility actually changes.
 
 ### Model capability semaphore
 
@@ -756,6 +913,48 @@ qualifies that placement.
 For NPU routes, verify the actual supported provider/model operation; detection
 alone cannot authorize heavier generative workloads.
 
+### Useful throughput without repeated model switching
+
+Feed the existing scheduler the same qualified candidates, workload estimates
+and remaining deadlines used by the planner. Extend its affinity, cooldown and
+fairness rules with expected completion time: keeping a suitable model resident
+can save loading, but must not starve a request that needs another model or miss
+its feasible deadline. Preprocessing must not repeatedly evict a useful
+foreground model. Respect the configured resident-model limit and actual weights,
+KV cache and working-memory cost; do not assume several models fit together.
+
+Prewarm only within an already permitted operating mode when current demand or
+observed reuse justifies the load. Prioritize reusable products needed by active
+tasks and retain completed leaves through preemption. Track later reuse and
+unused enrichment so persistent low-value warmup loses priority without hiding
+unindexed coverage. Background predictions never become a reason to run an
+otherwise unavailable operation or download a speculative model.
+
+Within existing embedding/reranker and preprocessing queues, group compatible
+work by execution identity and input size. Bound batches by total tokens/length,
+estimated memory and maximum hold time as well as item count. Dispatch a short
+deadline request without waiting for a full batch. Preserve item identity/order,
+individual errors and valid completed products. Use only supported, qualified
+backend shapes; static OpenVINO/NPU batches keep their required shape/padding.
+Do not concatenate unrelated generative requests into one prompt. Generative
+concurrency uses independent admitted requests and supported backend execution.
+
+Treat CPU threads, RAM, I/O and actual accelerator memory/device pools as shared
+resources. Distinct CPU/GPU/NPU paths may overlap when measured contention and
+the current operating mode permit it. Different device names do not prove
+independent memory, driver or host-CPU capacity. Preserve explicit foreground and
+exclusive-owner restrictions rather than globally enabling background work.
+
+Use existing pressure signals, capacity leases and circuit breakers to reduce
+new concurrency/batch size and defer lower-priority work before repeated failures.
+A memory/resource failure constrains the affected execution shape/pool, not the
+model's semantic competence or every unrelated device. An actual backend outage
+is shared by callers of that backend so queued requests cannot each start their
+own retry/fallback wave. Recover through existing bounded probes and sustained
+successful observations before raising concurrency within approved limits.
+Do not free an active lease early, silently truncate evidence or run a new tuning
+loop that competes with the scheduler.
+
 ## 11. Degradation and results
 
 Preserve the requested task when a route cannot run. Return exact evidence,
@@ -792,6 +991,29 @@ Bound attempts and use the current circuit-breaker/cooldown mechanisms. Track
 latency degradation with a small moving history and hysteresis; do not switch
 profiles after one slow request or rebuild all indexes when a profile changes.
 
+### Repair only the unresolved part
+
+Map validation findings into the shared planner's next step, preserving the
+existing public result/error vocabulary. A missing-evidence hint from a model is
+only a candidate lookup within scope, not authority to widen the request.
+
+| Observed finding | Suitable next step |
+| --- | --- |
+| Identified missing source or relationship | Fetch that exact evidence; retain already valid products |
+| Safely normalizable format error | Normalize deterministically, then revalidate without changing meaning |
+| Unsupported claim, wrong field or conflicting condition | Recheck original source; repair that item with a qualified route, or retain the unresolved result |
+| Insufficient connected reasoning | Use a suitable stronger recipe if the remaining budget permits; do not repeat an incapable small model |
+| Backend/resource failure | Use existing scoped recovery/admission; semantic critique cannot repair an OOM |
+
+After repair, revalidate affected dependents and the original output/coverage
+requirement. Preserve correct fields while checking whether the correction changes
+another conclusion. The existence of a citation proves neither entailment nor
+semantic truth; use qualified task evaluation and genuinely applicable checks.
+Commands/tests remain actual separately authorized verification, not model claims.
+No new evidence, repairable defect or suitable alternative means stop that path.
+The same request budget covers all work; do not restart explorer/worker/critic
+or create a second generative allowance for a CPU request.
+
 ## 12. Operator and agent experience
 
 Use the existing native desktop Models, request-detail and preprocessing views.
@@ -813,6 +1035,10 @@ The useful request explanation answers:
 - What was completed, what remains unresolved, and what does the caller need next?
 - How did estimated and observed queue/load/prefill/generation time and budget
   consumption compare?
+- Which recipe and reusable leaves were selected; what named gap justified a
+  lookup, repair or escalation; and what made the final output complete?
+- Which physical computations were shared, which model loads were avoided, and
+  did background preparation subsequently help a real request?
 
 Show `configured`, `installed`, `qualified`, `ready` and `admitted` as distinct
 states. Unknown is not zero, fast, idle or qualified. Continue existing live
@@ -839,12 +1065,12 @@ project planner owns progress, dependencies and completion state.
 
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
-| 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, preserved scope, result kind and a shared budget | Pure decision tests distinguish short difficult vs long easy requests; no profile lowers the task's quality floor |
+| 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, evidence needs, typed leaves, a small set of recipes and a shared budget | Decisions preserve scope and quality, reuse valid leaves and choose between direct and composed work rather than mandatory stage chains |
 | 2. Qualification, semaphore and installation manifest | Extend `model_quality.py`, existing evaluation artifacts, runtime identity and performance records; resolve canonical action/task eligibility | Exact model/task evidence and actual host support produce one manifest before any installed agent surface is generated; names or flags cannot grant green |
 | 3. Manifest-driven generation and discovery | Wire `features.py`, `operation_contracts.py`, `generator.py`, live descriptions, host adapters/hooks and setup/plugin payload/cache publication | Every installed schema, metadata field, skill, instruction, hook and plugin recipe exposes only eligible variants; portable catalog generation stays host-independent |
 | 4. Narrow semantic assistance | Add `assist` capability/action, HTTP/service path and adapter projection using the common manifest | CPU can complete qualified small tasks; only eligible task kinds are advertised; unrestricted reasoning and work remain separately gated |
-| 5. Unified runtime enforcement | Wire service delegation/review/generation, `model_policy.py`, pipeline, tool/work/critic stages, retrieval, vision/transcription, automation model steps, Laya, resident selection, async and fallback | Runtime obeys current manifest eligibility and request qualification/budgets across all paths; cancellation and deadlines survive nesting; stale generated instructions cannot authorize revoked work |
-| 6. Preprocessing and resource integration | Constrain `preprocess_controls.py` role graphs; reuse card/index phases and scheduler admission | Weak enrichment cannot escalate silently; exact products remain useful; foreground work is protected |
+| 5. Unified runtime enforcement and reuse | Wire all model-bearing service/pipeline/work/retrieval/modality/Laya paths, `model_policy.py`, async/fallback and existing pure computation caches | Current eligibility and shared budgets govern every stage; named-gap repair, safe subscriber cancellation and truthful completion replace local bypasses and unconditional repeats |
+| 6. Preprocessing and resource integration | Constrain role graphs; extend existing `RuntimeTuner`, scheduler, cache/batch and recovery owners | Identity-scoped estimates, useful residency, deadline-aware batches and measured device contention improve throughput while protecting foreground work and bounded recovery |
 | 7. Operator surfaces | Extend existing Models/request/preprocessing views and telemetry with semaphore reasons and provider-generation activation | UI/CLI/MCP/HTTP describe the same decision, qualification limits and actual activation state |
 | 8. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | All seven profiles have explicit evidence status; useful CPU assistance, advanced `high` work, effective host calibration and avoidance of unnecessary handoffs are measured; `high`/`max` share task families and quality requirements |
 
@@ -926,6 +1152,16 @@ These are future tests/measurements, not claims that they ran for this PR.
 | A44 | Release evaluation across `cpu`, `integrated`, `low`, `balanced`, `medium`, `high` and `max` | Each profile has an explicit reference configuration and evidence status for its supported work; contract simulation is distinguished from actual host measurements; untested rows remain unverified |
 | A45 | Two materially different hosts share a profile, with workloads crossing their measured feasibility boundary | Host-specific calibration changes the feasible envelope or route where required; performance is not borrowed from the other host and explicit operator limits remain respected |
 | A46 | A qualified alternative can complete the original task within the same scope and budget | Paired measurements expose avoidable hiding, rejection, handoff or inferior selection; the policy selects according to `fast`, `adaptive` or `quality`, accounting for cold/warm costs and uncertainty |
+| A47 | A scoped explanation lacks the test/configuration showing an exceptional condition | A targeted exact lookup supplies the missing source; a qualified explanation preserves the exception without a broad scan or unnecessary model escalation |
+| A48 | Several independent semantic leaves are reused, then one source changes | Only the affected leaf and dependent synthesis are invalidated; original evidence and global dependencies survive; completed leaves alone cannot complete an unqualified global diagnosis |
+| A49 | A useful small specialist task and a connected task with frequent cascade escalation run on the same host | The first can use the specialist; the second can go directly to the stronger route; recipe choice respects preference, full quality evidence, remaining budget and high/max parity |
+| A50 | An otherwise useful result contains one unsupported claim or reversed condition | Applicable validation identifies the issue; bounded repair targets it and rechecks dependents; repeated unresolved defects stop without replaying the whole pipeline or inventing a verification receipt |
+| A51 | Ten identical pure inference requests include cancellation of the original caller and expiry of other subscribers | One physical computation serves the remaining eligible subscribers with independent limits/status; a separate all-subscribers-cancel case drains through the backend without early lease release or budget extension |
+| A52 | Requests differ in source/execution identity, include mutable tool state, or explicitly require separate assessments | Incompatible or effectful work is not coalesced; an assessment requiring a new run does not reuse a previous answer; same-model repetition remains refinement rather than independent verification |
+| A53 | Runtime observations mix cold/warm runs, input sizes, queue delays, failures, shared results and a changed backend | Correct identity/bucket attribution avoids double-counted load and fictitious throughput; uncertainty stays visible; timing samples cannot promote semantic qualification or trigger per-request manifest regeneration |
+| A54 | Mixed short/long retrieval and preprocessing inputs compete with interactive requests, including a static-shape backend | Size/deadline-aware supported batches preserve item identity, output coverage and errors; useful throughput improves without violating memory, foreground p95 or the original deadline |
+| A55 | Alternating workloads need two qualified models while background enrichment is pending | Measured affinity reduces unnecessary load/switch work; required models and feasible deadlines are not starved; prewarm and residency remain inside permitted capacity and operating mode |
+| A56 | Memory pressure or backend outage affects many queued jobs while another independent eligible path remains usable | Shared scoped admission/recovery prevents duplicate fallback waves, reduces new concurrency and preserves unrelated work; bounded probes restore progress after stability without granting new quality claims or permissions |
 
 ### Tests and live measurements
 
@@ -936,10 +1172,13 @@ Extend existing focused tests rather than create another test framework:
   `test_feature_surface_parity.py`, `test_async_feature_gate.py`.
 - Planning, routing and output: `test_planner.py`, `test_model_routing.py`,
   `test_pipeline.py`, `test_model_quality.py`, `test_semantic_quality.py`,
-  `test_bounded_tool_qualification.py`, existing model-policy and Laya gate tests.
+  `test_bounded_tool_qualification.py`, existing model-policy and Laya gate tests;
+  include named-gap completion/repair and recipe qualification cases.
 - Preprocessing and scheduling: deterministic-card/draft-cascade, demand,
   active-priority, fairness, cache-identity, operational-mode and mixed-scheduler
-  tests, plus current cancellation/reservation cases.
+  tests, plus current cancellation/reservation cases. Extend `test_autotune.py`
+  and existing single-flight/cache tests for execution identity, subscribers,
+  physical/logical accounting and bounded recovery.
 - Operator and generation contracts: existing desktop observability/operational
   tests, profile-prompt parity, `test_generator.py`,
   `test_generator_action_descriptions.py`, `test_provider_plugin_bundles.py`,
@@ -967,6 +1206,16 @@ rejections, completed useful work per budget and the gap to the best measured
 eligible alternative. Count a route hidden by the generated surface even though
 it meets the canonical qualification and installation requirements as a missed
 capability; do not exclude it from the comparison merely because it was hidden.
+
+Add ablations of the proposed recipes and execution improvements: direct versus
+conditional cascade, targeted versus full repair, pure-work sharing, measured
+residency and size-aware batching. Report useful local completion/coverage at the
+same quality, duplicate computations, false early acceptance, extra repairs,
+switch/load time and the later reuse of prepared products. Do not infer saved
+main-agent work or improved correctness merely from local token generation.
+Non-executing replay of recorded descriptors may check policy choices first;
+counterfactual timing and quality still need actual relevant measurements. This
+does not authorize a second live inference or hidden experiments on user tasks.
 
 For `fast`, compare end-to-end latency among routes meeting the required quality;
 for `quality`, compare the task rubric within the agreed budget. For `adaptive`,
