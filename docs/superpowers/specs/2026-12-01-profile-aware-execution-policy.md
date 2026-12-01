@@ -543,6 +543,33 @@ cannot raise hard bounds or remove task-quality requirements. A user can request
 a longer job through the documented budget path; an `async` delivery choice by
 itself is not permission for heavier reasoning.
 
+### Advertise and use the actual execution envelope
+
+The promised context is the intersection of the model's real limit, verified
+backend/provider support, current §ModelExecutionPolicy§ and prompt packing,
+task-quality qualification at that length, available RAM/VRAM including weights
+and KV cache, output reserve, and the request's time/resource budget. Configured
+profile targets are **not** capability certificates. In the reviewed code,
+§ModelExecutionPolicy.profile()§ caps context above 65,536 tokens and identifies
+Qwen2.5 Coder as a 32,768-token route even when §high§ has a 131,072-token
+configuration target for its smart tier. The installation manifest and agent
+guidance must report effective supported ranges, never the unreachable target.
+
+Use measured input/output buckets, not one static advertised maximum for every
+call. A short classification should not pay the memory and prefill cost of a
+long-context allocation; a connected analysis can use the largest *qualified,
+currently feasible* envelope, or selected exact evidence when the larger
+allocation is not worthwhile. Count the system prompt, schemas, retrieval and
+output reserve in that envelope. Do not silently drop decisive evidence or
+assume that numerical context support proves long-context answer quality.
+
+If a future policy/backend explicitly supports a larger context, qualify its
+actual runtime/quantization and memory/latency before exposing it; do not
+preserve an old 65K clamp as an unexplained permanent capability tier, and do
+not remove the clamp without replacement measurements. An OOM or unexpected
+offload should trigger scoped resource recovery and admission changes, not a
+false semantic downgrade. Operator limits always remain effective.
+
 ### Share identical pure computation with independent cancellation
 
 Extend existing single-flight/cache ownership for pure inference and reusable
@@ -718,6 +745,63 @@ capability claims. Reuse the existing evaluation artifacts as the authority for
 cells. Ship reviewed small-task records and perform bounded host calibration as
 part of the supported setup/evaluation flow so useful low-tier AI remains
 available without per-request approvals or an all-model benchmark at startup.
+
+### Choose an effective model portfolio before provisioning
+
+A hardware profile is a default preference, not an instruction to install or
+keep every named role model. The current §configured_ollama_models()§ in
+§tools/setup.py§ collects foreground roles, subagent models, vision and primary
+preprocessing into the candidate pull list; setup can narrow it through
+§_setup_ollama_models§. Treat the full list as potential routes, **not** a
+qualified installation plan or mandatory downloads.
+
+Resolve one small **portfolio of useful routes** for this installation, using
+the same task qualifications and actual host measurements as the semaphore:
+
+1. Inventory verified locally installed weights, backend compatibility,
+   explicitly configured routes, and only the catalog candidates the operator
+   has authorized for evaluation or provisioning. A tag or model-name match
+   without verified artifact identity is not interchangeable evidence.
+2. Map each supported task envelope to complete qualified routes, including
+   model digest, quantization, provider, device, usable context, cold/warm cost,
+   RAM/VRAM/KV requirements and any mandatory preprocessing stages. Reuse a
+   qualified model for multiple roles when it meets each role's actual contract;
+   do not download duplicate weights just because roles have different labels.
+3. Compare a bounded candidate set by **useful task coverage and measured
+   correctness first**, then total elapsed time, memory pressure, cold-load
+   and switching costs, disk/download size and interference with foreground
+   work. Use representative task weights or observed task mix with sample
+   counts; lack of history must not make rare necessary capabilities disappear.
+   Prefer non-dominated alternatives; no invented single universal quality
+   score or optimization over an unbounded model catalog.
+4. Produce a minimal usable default plus optional alternatives with an explicit
+   reason for each: installed and qualified, installed but unqualified, eligible
+   to download with consent, or unsupported. The installer and desktop use the
+   same manifest; the operator can keep preferred models within their enforced
+   competence and resource bounds.
+5. Only after explicit download/setup approval, provision the chosen models,
+   verify their identities, run bounded host calibration and regenerate
+   installation-specific agent outputs. No silent download, model replacement,
+   deletion, full benchmark suite or expensive inference at ordinary startup
+   or request time. Preserve third-party installations and user overrides.
+
+The portfolio is about **which models are worth having available**, not forcing
+all of them resident. The existing scheduler still admits each run, respects
+§max_loaded_models§, reservations and real KV-cache/scratch memory, and may use
+one qualified model in several roles. On a constrained GPU, fewer well-selected
+routes may provide more completed work than repeatedly swapping 3B/7B/9B/14B.
+On CPU, a certified small specialist can be useful while a configured 7B/9B
+heavy role stays unpromoted and unprovisioned. On §high§ and §max§, keep the same
+advanced task families and let measured capacity and task qualification decide
+which concrete variant fits.
+
+Do not mistake availability of a larger quantized variant, Blackwell FP4
+support, more RAM or a model advertised as long-context for improved quality.
+Quantization/backend/context changes need their own applicable qualification.
+A new potential model is an optional recommendation, not an immediate runtime
+switch. Portfolio reconsideration runs on meaningful installation/configuration
+changes or explicit offline evaluation, with hysteresis against small measured
+differences; routine workload fluctuations change request-time selection only.
 
 ### Resolve one installation manifest before generation
 
@@ -1066,13 +1150,13 @@ project planner owns progress, dependencies and completion state.
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
 | 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, evidence needs, typed leaves, a small set of recipes and a shared budget | Decisions preserve scope and quality, reuse valid leaves and choose between direct and composed work rather than mandatory stage chains |
-| 2. Qualification, semaphore and installation manifest | Extend `model_quality.py`, existing evaluation artifacts, runtime identity and performance records; resolve canonical action/task eligibility | Exact model/task evidence and actual host support produce one manifest before any installed agent surface is generated; names or flags cannot grant green |
+| 2. Qualification, portfolio and installation manifest | Extend `model_quality.py`, existing evaluation artifacts, runtime identity and performance records; select a bounded useful installed/download-consented model portfolio and resolve canonical action/task eligibility | Exact model/task evidence and host support produce one manifest before generated surfaces; no unqualified route, role alias, config-only context or speculative model pull grants green |
 | 3. Manifest-driven generation and discovery | Wire `features.py`, `operation_contracts.py`, `generator.py`, live descriptions, host adapters/hooks and setup/plugin payload/cache publication | Every installed schema, metadata field, skill, instruction, hook and plugin recipe exposes only eligible variants; portable catalog generation stays host-independent |
 | 4. Narrow semantic assistance | Add `assist` capability/action, HTTP/service path and adapter projection using the common manifest | CPU can complete qualified small tasks; only eligible task kinds are advertised; unrestricted reasoning and work remain separately gated |
 | 5. Unified runtime enforcement and reuse | Wire all model-bearing service/pipeline/work/retrieval/modality/Laya paths, `model_policy.py`, async/fallback and existing pure computation caches | Current eligibility and shared budgets govern every stage; named-gap repair, safe subscriber cancellation and truthful completion replace local bypasses and unconditional repeats |
 | 6. Preprocessing and resource integration | Constrain role graphs; extend existing `RuntimeTuner`, scheduler, cache/batch and recovery owners | Identity-scoped estimates, useful residency, deadline-aware batches and measured device contention improve throughput while protecting foreground work and bounded recovery |
 | 7. Operator surfaces | Extend existing Models/request/preprocessing views and telemetry with semaphore reasons and provider-generation activation | UI/CLI/MCP/HTTP describe the same decision, qualification limits and actual activation state |
-| 8. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits; migrate superseded settings once | All seven profiles have explicit evidence status; useful CPU assistance, advanced `high` work, effective host calibration and avoidance of unnecessary handoffs are measured; `high`/`max` share task families and quality requirements |
+| 8. Qualification-driven default rollout | Run the scoped matrix below on actual target hosts; tune provisional limits and portfolio choices; migrate superseded settings once | All seven profiles have evidence status; useful CPU assistance, advanced `high` work, real context bounds, host calibration, effective provisioning and unnecessary handoffs are measured; `high`/`max` retain capability parity |
 
 Rollout must include at least one supported, recommended CPU assistance route
 that passes real task-quality and host-latency acceptance. Shipping only
@@ -1163,6 +1247,11 @@ These are future tests/measurements, not claims that they ran for this PR.
 | A55 | Alternating workloads need two qualified models while background enrichment is pending | Measured affinity reduces unnecessary load/switch work; required models and feasible deadlines are not starved; prewarm and residency remain inside permitted capacity and operating mode |
 | A56 | Memory pressure or backend outage affects many queued jobs while another independent eligible path remains usable | Shared scoped admission/recovery prevents duplicate fallback waves, reduces new concurrency and preserves unrelated work; bounded probes restore progress after stability without granting new quality claims or permissions |
 
+| A57 | CPU or constrained-GPU setup with many configured role/subagent models but only a few useful qualified routes | A bounded portfolio provides useful certified local tasks and deterministic coverage without downloading all named heavy models; downloads require operator consent and user-owned models are preserved |
+| A58 | Several roles share one eligible digest while an alternate quantization/provider has different measured quality or cost | The portfolio deduplicates identical weights, retains only actually qualified variants for each task, and chooses a suitable route within disk/memory/load budgets; model-name or FP4 support alone never upgrades qualification |
+| A59 | A §high§ 16-GB GPU has a smart-tier 131,072-token target but the selected Qwen2.5 route has a lower effective limit | Generated instructions and runtime both use the same validated context bound including KV and output reserve; no unreachable 131K claim, hidden truncation, or unmeasured offload |
+| A60 | Representative coding-agent tasks are compared with and without eligible Hub assistance under an explicit offline evaluation budget | Final correctness, coverage, wall time, external token use, local resource cost and corrections are reported; higher local token count alone cannot qualify a supposed improvement |
+
 ### Tests and live measurements
 
 Extend existing focused tests rather than create another test framework:
@@ -1216,6 +1305,18 @@ main-agent work or improved correctness merely from local token generation.
 Non-executing replay of recorded descriptors may check policy choices first;
 counterfactual timing and quality still need actual relevant measurements. This
 does not authorize a second live inference or hidden experiments on user tasks.
+
+Measure the **calling agent's final useful outcome**, not merely the number of
+local-model tokens. On a reproducible, opt-in held-out task set, compare
+agent-only versus the same agent using the Hub under comparable goals and
+permissions. Report final correctness/coverage, interventions, total wall time,
+actual cloud input/output/cache tokens where measurable, local resource cost,
+failed requests and how much additional agent work was needed to repair a
+misleading local result. Model-generated text is not automatically saved cloud
+context; a fast local subtask that causes more downstream correction is not a
+win. Do not trigger paid cloud comparisons from ordinary installations or user
+requests; run them only under an explicitly approved evaluation budget and
+record which provider measurements are unavailable.
 
 For `fast`, compare end-to-end latency among routes meeting the required quality;
 for `quality`, compare the task rubric within the agreed budget. For `adaptive`,
