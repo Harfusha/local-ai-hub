@@ -445,3 +445,12 @@ The asynchronous job schema check and RAG workspace root check reject
 unrecognized state before changing it. The file-lock implementation still
 coordinates current ordinary path writers with current directory-descriptor
 writers. These are storage guards that remain in use.
+
+Derived index initialization used to run a full SQLite vacuum when opening an
+existing database in a different storage mode. Startup and deleted-project
+cleanup now preserve existing modes. New code, RAG, deterministic and
+preprocessing indexes enable incremental vacuum before opening WAL. Offline
+compaction can convert an existing code index. The incremental vacuum call now
+consumes its full bounded batch instead of stopping after the first page.
+Storage and cleanup checks passed 114 tests. Write-actor and wheel startup
+checks passed another 43.

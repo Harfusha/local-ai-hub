@@ -24,7 +24,7 @@ from .sqlite_counts import initialize_row_counts
 from .sqlite_support import (
     SQLiteChangeObserver,
     connect_sqlite,
-    initialize_wal,
+    initialize_index_database,
     is_busy_error,
     quick_sanity_check,
     sqlite_batches,
@@ -96,8 +96,8 @@ class DeterministicIndexMixin:
             self._observed_data_version = version
             return version is not None
 
-    def _connect(self) -> sqlite3.Connection:
-        con = connect_sqlite(self.db_path, timeout_seconds=5.0, row_factory=sqlite3.Row)
+    def _connect(self, *, wal: bool = True) -> sqlite3.Connection:
+        con = connect_sqlite(self.db_path, timeout_seconds=5.0, row_factory=sqlite3.Row, wal=wal)
         try:
             con.execute("PRAGMA recursive_triggers=ON")
         except Exception:
@@ -268,8 +268,8 @@ class DeterministicIndexMixin:
 
     def _init_db(self) -> None:
         try:
-            with self._lock, closing(self._connect()) as con:
-                initialize_wal(con)
+            with self._lock, closing(self._connect(wal=False)) as con:
+                initialize_index_database(con)
                 if not quick_sanity_check(con):
                     raise sqlite3.DatabaseError("deterministic sanity check failed")
                 self._schema(con)
@@ -287,8 +287,8 @@ class DeterministicIndexMixin:
                         side.unlink(missing_ok=True)
             except OSError:
                 pass
-            with self._lock, closing(self._connect()) as con:
-                initialize_wal(con)
+            with self._lock, closing(self._connect(wal=False)) as con:
+                initialize_index_database(con)
                 self._schema(con)
                 con.commit()
 

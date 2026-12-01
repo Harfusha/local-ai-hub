@@ -56,9 +56,10 @@ fields rather than treating successful deletion as proof of a restored budget.
 Existing reusable pages contribute to the estimate before additional live files
 are selected for eviction.
 
-Small databases can use bounded full vacuum work; larger incremental-vacuum
-stores use bounded incremental passes. An oversized legacy database may need an
-offline maintenance window before space can be returned to the filesystem.
+New indexes use incremental auto-vacuum. Hub startup preserves the storage
+mode of existing indexes. Small databases can use bounded vacuum work. Larger
+databases with incremental auto-vacuum use bounded incremental passes. Offline
+compaction can enable incremental auto-vacuum on an existing code index.
 See [cleanup](CODE_INDEX_STORAGE.md) for stale/orphan rows and
 [compaction](CODE_INDEX_MAINTENANCE.md) for physical reclamation.
 

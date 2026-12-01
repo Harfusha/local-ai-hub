@@ -1100,8 +1100,7 @@ class PreprocessRegistryMixin:
             if path is not None:
                 vacuum_paths.append(services_module.Path(path))
         for path in dict.fromkeys(vacuum_paths):
-            setup = services_module.ensure_incremental_vacuum(path)
-            result = services_module.incremental_vacuum(path) if setup.get("success") else setup
+            result = services_module.incremental_vacuum(path)
             if not result.get("success"):
                 services_module.logger.warning(
                     "deleted-project database vacuum incomplete path=%s error_type=%s error=%s",
