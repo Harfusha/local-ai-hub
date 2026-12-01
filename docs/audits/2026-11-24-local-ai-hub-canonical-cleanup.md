@@ -411,7 +411,7 @@ ew_code, while atch_replace uses dits. ind_files uses pattern, structural sea
 
 - The runtime serves `ui_static/dashboard.html`; `dashboard_agent_os.ts` is the editable dashboard source, but its current build emits a JS bundle and does not regenerate the served HTML. Removed the stale `scoped_page=true` request from the shipped HTML copy to match the canonical root-scoped pagination contract.
 - Verification: `python tools/check_dashboard.py` passed (358 unique IDs; Node syntax check available). The dashboard/task selection passed 8 tests; one unrelated existing Laya telemetry fixture failed because its metadata fields no longer match the strict runtime contract. Do not count this selection as green. `tests/test_laya_candidates.py` passed (102). `git diff --check` returned 0; Git reported an existing extra blank line at EOF in `docs/audits/2026-11-24-project-wide-audit.md`.
-- Generator audit remains open. `tools/build_dashboard.mjs` combines TypeScript chunks into `ui_static/dist/dashboard.js`, while the live `dashboard.html` embeds a separate copy. Do not infer that one can be deleted until packaging/runtime callers are mapped. Provider static bundle generation has a documented tracked-config mismatch and unresolved profile policy; `plan_4fc62af31642/task_endpoint_routing` owns overlapping provider/skill generation work.
+- **Resolved after the initial inventory:** the native desktop cutover removed the dashboard, editable browser sources, TypeScript build files, and their runtime routes. `tools/check_desktop_cutover.py` rejects a reintroduced dashboard, retired imports, or browser build steps in CI. The earlier bundled-HTML duplication is no longer a current source-generation candidate. Provider/skill output reproducibility remains open.
 
 ## 2026-11-24 config validator fragment contract
 
@@ -670,6 +670,11 @@ dead code from their names alone.
 
 This source review did not prove the status of every static dead-code
 candidate. Reachability analysis is still incomplete, and generated provider
-bundles, dashboard source duplication, full persisted-store origins, and
+bundles, full persisted-store origins, and
 provider/profile parity remain open in the original inventory. No broad
 cleanup claim follows from the targeted removals.
+
+Current-source confirmation: `python -B tools/check_desktop_cutover.py`
+passes on this candidate. `git show v5.1.4:src/local_ai_hub/async_jobs.py`
+has the same `async_jobs` and progress columns as current startup checks; the
+column-order guard is for unknown layouts and does not provide a legacy read.
