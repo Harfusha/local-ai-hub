@@ -1,0 +1,41 @@
+{
+  "evidence": [],
+  "id": "task_pr9_snapshot_20261130",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
+        "src/local_ai_hub/agent_memory.py",
+        "tests/unit/test_single_owner_memory_api.py"
+      ],
+      "blockers": [],
+      "next_action": "Continue V4 gaps: complete durable-store/consumer inventory and canonical task/attempt migration; then live provider/Laya parity and remaining E01-E18/UPS. Targeted groups: memory/clone/lifecycle 176 passed; HTTP/business/sync/migration 23 passed; dashboard/provider bundles 28 passed; pyflakes and diff-check pass. Full suite remains deferred until implementation completes.",
+      "phase": "v4_legacy_fallback_closure"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Verify canonical Git task memory round-trip preserves task scope and privacy.",
+        "Verify no recurring legacy batch or compatibility behavior remains outside one-time migration.",
+        "Run focused Git-first and business acceptance tests after fixes.",
+        "Commit and push the reviewed candidate without binaries; report merge blockers."
+      ],
+      "constraints": [
+        "Keep full test suite until implementation is complete.",
+        "Preserve dirty main master checkout."
+      ],
+      "description": "",
+      "goal": "Complete PR #9 V4 acceptance and publish the clean snapshot candidate",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "active",
+    "task_id": "task_pr9_snapshot_20261130"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}
