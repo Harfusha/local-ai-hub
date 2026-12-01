@@ -1,0 +1,24 @@
+name: Profile execution focused contract tests (temporary)
+
+on:
+  push:
+    branches: [feat/profile-aware-execution]
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e ".[dev]"
+      - name: Check focused profile-aware execution tests
+        run: |
+          python -m pytest -q tests/test_model_capability_matrix.py tests/test_bounded_assist.py tests/test_planner.py tests/test_model_routing.py tests/test_generator.py tests/test_generator_action_descriptions.py tests/test_features.py tests/test_operation_contracts.py
+      - name: Compile edited Python modules
+        run: |
+          python -m compileall -q src/local_ai_hub/model_capability_matrix.py src/local_ai_hub/service_bounded_assist.py src/local_ai_hub/planner.py src/local_ai_hub/router.py src/local_ai_hub/operation_contracts.py src/local_ai_hub/generator.py
