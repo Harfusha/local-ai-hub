@@ -10,13 +10,15 @@ import re
 import shutil
 import tempfile
 import tomllib
+from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 CURRENT_CONFIG_VERSION = 1
 _TABLE_HEADER = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?(?:\r?\n)?$")
 _KEY_LINE = re.compile(r"^(\s*)([A-Za-z0-9_-]+)\s*=.*(?:\r?\n)?$")
 _LEGACY_TABLES = {"debug_traces", "observability.debug_traces"}
+_COORDINATION_TABLES = ("coord", "coordination")
 _TRACE_SETTINGS = {
     "enabled", "retention_days", "terminal_ttl_seconds", "max_bytes", "max_sessions",
     "max_events_per_session", "max_event_bytes", "max_session_text_bytes",
@@ -222,12 +224,18 @@ def _backup(path: Path, source_version: int) -> Path:
     return backup
 
 
-def _migrate_config_file(config_path: Path | str) -> dict[str, Any]:
-    """Migrate one config document before the new runtime opens it."""
-    path = Path(config_path)
+class _ConfigRewrite(NamedTuple):
+    version: int
+    original: str
+    migrated: str
+
+
+def _prepare_config_file(path: Path) -> _ConfigRewrite | None:
+    if path.is_symlink():
+        raise ConfigMigrationError(f"config migration requires a regular file: {path}")
     if not path.exists():
-        return {"status": "absent", "version": CURRENT_CONFIG_VERSION, "backups": []}
-    if path.is_symlink() or not path.is_file():
+        return None
+    if not path.is_file():
         raise ConfigMigrationError(f"config migration requires a regular file: {path}")
     text = path.read_text(encoding="utf-8")
     data = _parse(text, path)
@@ -258,40 +266,125 @@ def _migrate_config_file(config_path: Path | str) -> dict[str, Any]:
     migrated = _migrate_embedding_provenance(
         migrated, data if migrated == text else _parse(migrated, path), path,
     )
-    if migrated == text:
-        return {"status": "current", "version": CURRENT_CONFIG_VERSION, "backups": []}
-    backup: Path | None = None
+    return _ConfigRewrite(raw_version, text, migrated)
+
+
+def _legacy_coord_gate(base: dict[str, Any], runtime: dict[str, Any]) -> bool:
+    for table in _COORDINATION_TABLES:
+        if table in base or table in runtime:
+            return runtime.get(table, {}).get("enabled", base.get(table, {}).get("enabled", True))
+    return True
+
+
+def _rewrite_coord_gate(
+    path: Path, text: str, data: dict[str, Any], enabled: bool | None, *, remove_tables: bool = True,
+) -> str:
+    lines = text.splitlines(keepends=True)
+    expected = dict(data)
+    if remove_tables:
+        for table in _COORDINATION_TABLES:
+            expected.pop(table, None)
+        _remove_tables(lines, set(_COORDINATION_TABLES))
+    if enabled is not None and data.get("features", {}).get("coord") is not enabled:
+        _set_table_value(lines, "features", "coord", enabled)
+        expected["features"] = {**data.get("features", {}), "coord": enabled}
+    migrated = "".join(lines)
+    if _parse(migrated, path) != expected:
+        raise ConfigMigrationError(f"could not safely rewrite retired coordination settings at {path}")
+    return migrated
+
+
+def _coordination_rewrites(
+    base_path: Path, prepared: dict[Path, _ConfigRewrite],
+) -> list[tuple[Path, _ConfigRewrite]]:
+    configs = {path: _parse(rewrite.migrated, path) for path, rewrite in prepared.items()}
+    if not any(table in data for data in configs.values() for table in _COORDINATION_TABLES):
+        return list(prepared.items())
+    for path, data in configs.items():
+        for table in _COORDINATION_TABLES:
+            settings = data.get(table, {})
+            if (not isinstance(settings, dict) or set(settings) - {"enabled"}
+                    or type(settings.get("enabled", True)) is not bool):
+                raise ConfigMigrationError(f"retired [{table}] at {path} can only migrate a boolean enabled setting")
+        features = data.get("features", {})
+        if not isinstance(features, dict) or type(features.get("coord", True)) is not bool:
+            raise ConfigMigrationError(f"features.coord at {path} must be a boolean before coordination migration")
+
+    companion = base_path.with_name("config.runtime.toml")
+    runtime_path = companion if companion != base_path else None
+    base = configs.get(base_path, {})
+    runtime = configs.get(runtime_path, {})
+    base_feature = base.get("features", {}).get("coord", True)
+    runtime_feature = runtime.get("features", {}).get("coord")
+    base_gate = _legacy_coord_gate(base, {})
+    base_enabled = base_feature and base_gate
+    effective_feature = base_feature if runtime_feature is None else runtime_feature
+    enabled = effective_feature and _legacy_coord_gate(base, runtime)
+    desired = {
+        base_path: base_enabled if base_enabled != base_feature else None,
+        runtime_path: enabled if enabled != base_enabled or runtime_feature is not None else None,
+    }
+    final = {
+        path: rewrite._replace(migrated=_rewrite_coord_gate(path, rewrite.migrated, configs[path], desired[path]))
+        for path, rewrite in prepared.items()
+    }
+    if base_gate or not enabled:
+        return list(reversed(final.items()))
+
+    # Keep an override that lifts a base legacy veto effective after either file is replaced.
+    writes = []
+    if runtime_feature is None:
+        assert runtime_path is not None
+        rewrite = prepared[runtime_path]
+        intermediate = _rewrite_coord_gate(runtime_path, rewrite.migrated, runtime, True, remove_tables=False)
+        writes.append((runtime_path, rewrite._replace(migrated=intermediate)))
+        migrated = _rewrite_coord_gate(runtime_path, intermediate, _parse(intermediate, runtime_path), True)
+        final[runtime_path] = _ConfigRewrite(rewrite.version, intermediate, migrated)
+    return [*writes, *final.items()]
+
+
+def _write_config_migration(path: Path, rewrite: _ConfigRewrite, backup: Path | None) -> Path:
+    temporary: Path | None = None
     try:
-        backup = _backup(path, raw_version)
+        if path.is_symlink() or path.read_text(encoding="utf-8") != rewrite.original:
+            raise ConfigMigrationError(f"config changed during migration preflight: {path}")
+        if backup is None:
+            backup = _backup(path, rewrite.version)
         mode = path.stat().st_mode
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent,
                                          prefix=f".{path.name}.migrate-", delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write(migrated)
+            stream.write(rewrite.migrated)
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
-        return {"status": "migrated", "version": CURRENT_CONFIG_VERSION, "backups": [str(backup)]}
+        return backup
     except Exception as exc:
         if backup is not None:
             raise ConfigMigrationError(f"config migration failed: {exc}", backup, [backup]) from exc
         raise ConfigMigrationError(f"config migration failed: {exc}") from exc
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
 
 
 def run_config_migrations(config_path: Path | str) -> dict[str, Any]:
     """Migrate base and runtime override TOML before the new runtime opens either."""
     base = Path(config_path)
-    paths = (base, base.with_name("config.runtime.toml"))
-    backups: list[str] = []
-    statuses: list[str] = []
-    for path in dict.fromkeys(paths):
+    prepared = {
+        path: candidate
+        for path in dict.fromkeys((base, base.with_name("config.runtime.toml")))
+        if (candidate := _prepare_config_file(path)) is not None
+    }
+    backups: dict[Path, Path] = {}
+    for path, candidate in _coordination_rewrites(base, prepared):
+        if candidate.original == candidate.migrated:
+            continue
         try:
-            result = _migrate_config_file(path)
+            backups[path] = _write_config_migration(path, candidate, backups.get(path))
         except ConfigMigrationError as exc:
-            retained = [str(item) for item in exc.backups]
-            raise ConfigMigrationError(str(exc), backups=[Path(item) for item in (*backups, *retained)]) from exc
-        statuses.append(result["status"])
-        backups.extend(result.get("backups", []))
-    status = "migrated" if "migrated" in statuses else "current" if "current" in statuses else "absent"
-    return {"status": status, "version": CURRENT_CONFIG_VERSION, "backups": backups}
+            raise ConfigMigrationError(str(exc), backups=list(dict.fromkeys((*backups.values(), *exc.backups)))) from exc
+    status = "migrated" if backups else "current" if prepared else "absent"
+    return {"status": status, "version": CURRENT_CONFIG_VERSION, "backups": [str(backups[path]) for path in prepared if path in backups]}

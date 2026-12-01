@@ -190,6 +190,10 @@ subagents = true          # Named advisory subagent profiles
 agent_os = true           # Durable execution: task contracts, receipts, memory
 ```
 
+`features.coord` controls the coordination tool. During an update, the updater
+converts retired `[coord]` and `[coordination]` settings into that switch,
+preserving coordination behavior with and without `config.runtime.toml`.
+
 When a feature is disabled:
 - The MCP server unregisters the tool so connected agents do not receive its schema.
 - Action lists and documentation for composite tools (`local_ai_repo`, `local_ai_task`, `local_ai_coord`) automatically omit unsupported actions.

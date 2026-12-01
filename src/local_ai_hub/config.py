@@ -130,6 +130,11 @@ def validate_config(data: dict[str, Any]) -> None:
     features = data.get("features", {})
     if isinstance(features, dict) and "dashboard" in features:
         raise ConfigError("features.dashboard is retired; run the Local AI Hub updater to remove it")
+    for old in ("coord", "coordination"):
+        if old in data:
+            raise ConfigError(f"[{old}] is retired; run the Local AI Hub updater to migrate it to features.coord")
+    if isinstance(features, dict) and type(features.get("coord", True)) is not bool:
+        raise ConfigError("features.coord must be a boolean")
     monitoring = data.get("monitoring", {})
     if isinstance(monitoring, dict) and "dashboard_enabled" in monitoring:
         raise ConfigError("monitoring.dashboard_enabled is retired; run the Local AI Hub updater to remove it")

@@ -130,6 +130,108 @@ def test_update_refuses_conflicting_embedding_provenance(tmp_path):
     assert path.read_text(encoding="utf-8") == source
 
 
+def test_update_preflights_runtime_override_before_rewriting_base(tmp_path):
+    base = tmp_path / "config.toml"
+    runtime = tmp_path / "config.runtime.toml"
+    marker = "[local_ai_hub]\nconfig_schema_version = 1\n"
+    base_source = marker + '[models]\nmodel_revision = "old"\n'
+    runtime_source = marker + '[models]\nmodel_digest = "old"\nembedding_digest = "current"\n'
+    base.write_text(base_source, encoding="utf-8")
+    runtime.write_text(runtime_source, encoding="utf-8")
+
+    with pytest.raises(ConfigMigrationError, match="conflicting embedding provenance") as failure:
+        run_config_migrations(base)
+
+    assert base.read_text(encoding="utf-8") == base_source
+    assert runtime.read_text(encoding="utf-8") == runtime_source
+    assert failure.value.backups == []
+
+
+@pytest.mark.parametrize(("base_settings", "runtime_settings", "base_enabled", "effective"), [
+    ("[coordination]\nenabled = false\n", "[coord]\nenabled = true\n", False, True),
+    ("[coord]\nenabled = false\n", "[coordination]\nenabled = true\n", False, False),
+    ("[coord]\nenabled = true\n", "[coordination]\nenabled = false\n", True, True),
+    ("[features]\ncoord = false\n", "[coordination]\nenabled = true\n", False, False),
+    ("[features]\ncoord = false\n[coord]\nenabled = true\n",
+     "[features]\ncoord = true\n[coordination]\nenabled = false\n", False, True),
+])
+def test_update_preserves_coordination_in_base_and_effective_config(
+    tmp_path, base_settings, runtime_settings, base_enabled, effective,
+):
+    base = tmp_path / "config.toml"
+    runtime = tmp_path / "config.runtime.toml"
+    marker = "[local_ai_hub]\nconfig_schema_version = 1\n"
+    base_source, runtime_source = marker + base_settings, marker + runtime_settings
+    base.write_text(base_source, encoding="utf-8")
+    runtime.write_text(runtime_source, encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="coord.*retired"):
+        load_config(base, probe_hardware=False)
+
+    update = run_config_migrations(base)
+
+    assert update["status"] == "migrated"
+    changed_originals = [
+        source for path, source in ((base, base_source), (runtime, runtime_source))
+        if path.read_text(encoding="utf-8") != source
+    ]
+    assert [Path(path).read_text(encoding="utf-8") for path in update["backups"]] == changed_originals
+    merged = load_config(base, probe_hardware=False)
+    assert merged["features"]["coord"] is effective
+    assert "coord" not in merged and "coordination" not in merged
+    assert run_config_migrations(base)["status"] == "current"
+    runtime.unlink()
+    assert load_config(base, probe_hardware=False)["features"]["coord"] is base_enabled
+
+
+def test_update_resumes_after_writing_coordination_override(tmp_path, monkeypatch):
+    from tools import config_migrations
+
+    base = tmp_path / "config.toml"
+    runtime = tmp_path / "config.runtime.toml"
+    marker = "[local_ai_hub]\nconfig_schema_version = 1\n"
+    base.write_text(marker + "[coord]\nenabled = false\n", encoding="utf-8")
+    runtime_source = marker + "[coord]\nenabled = true\n"
+    runtime.write_text(runtime_source, encoding="utf-8")
+    write = config_migrations._write_config_migration
+
+    def interrupt_before_base(path, rewrite, backup):
+        if path == base:
+            raise ConfigMigrationError("update interrupted before replacing base")
+        return write(path, rewrite, backup)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_migrations, "_write_config_migration", interrupt_before_base)
+        with pytest.raises(ConfigMigrationError, match="update interrupted") as failure:
+            run_config_migrations(base)
+
+    assert [path.read_text(encoding="utf-8") for path in failure.value.backups] == [runtime_source]
+    assert run_config_migrations(base)["status"] == "migrated"
+    assert load_config(base, probe_hardware=False)["features"]["coord"] is True
+    runtime.unlink()
+    assert load_config(base, probe_hardware=False)["features"]["coord"] is False
+
+
+def test_update_retains_only_the_original_backup_when_replace_is_denied(tmp_path, monkeypatch):
+    from tools import config_migrations
+
+    config = tmp_path / "config.toml"
+    source = "[local_ai_hub]\nconfig_schema_version = 1\n[coord]\nenabled = false\n"
+    config.write_text(source, encoding="utf-8")
+
+    def deny_replace(_source, _destination):
+        raise PermissionError("replacement denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_migrations.os, "replace", deny_replace)
+        with pytest.raises(ConfigMigrationError, match="replacement denied") as failure:
+            run_config_migrations(config)
+
+    backup, = failure.value.backups
+    assert backup.read_text(encoding="utf-8") == config.read_text(encoding="utf-8") == source
+    assert set(tmp_path.iterdir()) == {config, backup}
+
+
 def test_default_configs_do_not_reintroduce_retired_dashboard_feature():
     root = Path(__file__).resolve().parents[1]
     for path in (

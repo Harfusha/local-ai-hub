@@ -481,3 +481,20 @@ and the isolated loopback Hub cold start. A previous cold-start run failed
 before the isolated rerun and final focused run passed. Provider snapshots
 matched all 59 checked files. The stdio matrix exercises server adapters. Real
 provider applications and model-backed calls are separate acceptance checks.
+
+## 2026-12-01 coordination configuration and update recovery
+
+Historical `[coord]` and `[coordination]` tables provided a second switch beside
+the documented `features.coord`. Config loading now requires the single
+boolean switch. The updater preserves the effective base and override values,
+the priority of the old tables, and verified originals of changed documents.
+An override that enables coordination despite a base veto is anchored in the
+canonical switch before either legacy gate is removed. Each replacement keeps
+the effective setting stable, and the next update can finish interrupted work.
+
+Migration now prepares and validates both config files before replacing either.
+A conflicting embedding setting in the override previously left the base
+partially migrated. A denied replacement keeps the verified original backup
+and removes the unused temporary file. The coordination transition was checked
+against 2,304 setting pairs and 2,354 interruption boundaries. The selected
+configuration, migration, generator and documentation checks passed 55 tests.
