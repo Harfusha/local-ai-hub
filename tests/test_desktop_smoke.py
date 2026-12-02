@@ -113,21 +113,33 @@ def test_macos_smoke_targets_f5_at_the_desktop_process(monkeypatch):
 
 
 def test_active_refresh_requires_observed_hub_request(monkeypatch):
+    calls = []
     observed = threading.Event()
-    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: observed.set())
+    monkeypatch.setattr(
+        desktop_smoke, "focus_window",
+        lambda _process, window_id: calls.append(("focus", window_id)),
+    )
 
-    desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+    def send_key(_process):
+        calls.append(("key", None))
+        observed.set()
+
+    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", send_key)
+
+    desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=0.01)
 
     assert observed.is_set()
+    assert calls == [("focus", "0x200003"), ("key", None)]
 
 
 def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
     observed = threading.Event()
     observed.set()  # A previous read must never satisfy the next F5 check.
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
     monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
 
     with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
-        desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+        desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=0.01)
 
 
 def _run_isolated_adapter(config, request):
@@ -142,6 +154,7 @@ def _run_isolated_adapter(config, request):
 
 def test_isolated_hub_observes_actual_projects_adapter_refresh(tmp_path, monkeypatch):
     request = {"op": "read", "args": {"view": "Projects", "root": "", "period": "process"}}
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
     with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
         initial = _run_isolated_adapter(config, request)
         assert initial["ok"] is True
@@ -156,7 +169,7 @@ def test_isolated_hub_observes_actual_projects_adapter_refresh(tmp_path, monkeyp
             refreshes.append(_run_isolated_adapter(config, request))
 
         monkeypatch.setattr(desktop_smoke, "_send_refresh_key", send_refresh)
-        desktop_smoke._verified_refresh(object(), observed, timeout=5)
+        desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=5)
 
         assert len(refreshes) == 1
         assert refreshes[0]["ok"] is True
@@ -210,10 +223,11 @@ def test_failed_project_http_receipt_cannot_verify_native_refresh(tmp_path, monk
 def test_active_refresh_cannot_reuse_startup_request(monkeypatch):
     observed = threading.Event()
     observed.set()
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
     monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
 
     with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
-        desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+        desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=0.01)
 
 
 def test_isolated_hub_observes_projects_refresh(tmp_path):
@@ -352,3 +366,13 @@ def test_windows_focus_failure_reports_missing_foreground(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"foreground=0x0"):
         desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), 123)
+
+
+def test_linux_focus_activates_window_through_window_manager(monkeypatch):
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "linux")
+    monkeypatch.setattr(desktop_smoke.subprocess, "run", run)
+
+    desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), "0x200003")
+
+    assert run.call_args.args[0] == ["xdotool", "windowactivate", "--sync", "0x200003"]
