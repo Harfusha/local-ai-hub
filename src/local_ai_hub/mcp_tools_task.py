@@ -76,6 +76,10 @@ def local_ai_task(
     problem: str = "",
     question: str = "",
     text: str = "",
+    task_kind: str = "",
+    purpose: str = "",
+    labels: list[str] | None = None,
+    fields: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Run a bounded semantic task or an explicitly authorized UI automation session.
 
@@ -266,6 +270,20 @@ def local_ai_task(
         }, timeout=services_module._timeout("quick")), "status")
     if not services_module.FEATURES.tasks or not services_module.FEATURES.has_any_model():
         return {"success": False, "unsupported": True, "error": "Local model execution is disabled (features.tasks=false or no Ollama runtime configured)"}
+    if action == "assist":
+        if delivery.strip().lower() != "sync" or conversation or profile or task_id or root or context:
+            return {"success": False, "terminal": True, "retryable": False,
+                    "error_code": "assist_scope_mismatch",
+                    "error": "assist is synchronous supplied-text work, not an agent or repository workflow"}
+        payload = {
+            "task_kind": task_kind, "purpose": purpose, "text": text,
+            "labels": labels or [], "fields": fields or {}, "language": language if language != "auto" else "en",
+            "max_tokens": max_tokens or 256, "model": model,
+        }
+        return services_module._compact(
+            services_module.CLIENT.post("/api/assist", payload, timeout=services_module._timeout("model")),
+            "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "receipt_id", "model_digest", "qualification_scope"],
+        )
     context, task_context_meta = services_module._load_task_context(
         task_id=task_id,
         root=root,

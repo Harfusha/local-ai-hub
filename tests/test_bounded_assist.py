@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import json
+from local_ai_hub.service_bounded_assist import ServiceBoundedAssistMixin
+
+
+class Fake(ServiceBoundedAssistMixin):
+    def __init__(self, *, output=None, manifest=None):
+        self.config = {"_assist_manifest": manifest or {}}
+        self.calls = []
+        self.output = output
+
+    def _generate(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return {"success": True, "text": json.dumps(self.output), "model": "small:1.5b"}
+
+
+ROUTE = {
+    "model": "small:1.5b", "model_digest": "a" * 64, "receipt_id": "reviewed",
+    "provider": "ollama", "quantization": "Q4_K_M",
+    "purpose": "log_level", "language": "en", "limits": {
+        "max_input_tokens": 4000, "max_output_tokens": 256, "max_context_tokens": 4096,
+        "max_labels": 4,
+    }
+}
+MANIFEST = {"tasks": {"classify": {"state": "green", "routes": [ROUTE]}}}
+
+
+def request():
+    return {"task_kind": "classify", "purpose": "log_level", "language": "en",
+            "text": "ERROR disk full", "labels": ["ERROR", "INFO"], "max_tokens": 128}
+
+
+def test_qualified_assist_executes_only_one_bounded_inference():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["success"] is True
+    assert result["complete"] is True
+    assert result["model_digest"] == "a" * 64
+    assert len(service.calls) == 1
+    assert service.calls[0][1]["format"] == "json"
+    assert service.calls[0][1]["internal"] is True
+
+
+def test_unqualified_assist_never_calls_model():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+    result = service.assist(request())
+    assert result["error_code"] == "assist_not_qualified"
+    assert service.calls == []
+
+
+def test_unsupported_purpose_cannot_relabel_architecture_review():
+    service = Fake(manifest=MANIFEST)
+    result = service.assist({**request(), "purpose": "architecture_review"})
+    assert result["error_code"] == "assist_not_qualified"
+    assert service.calls == []
+
+
+def test_invalid_labels_and_extra_fields_fail_before_generation():
+    service = Fake(manifest=MANIFEST)
+    assert service.assist({**request(), "labels": ["ERROR", "ERROR"]})["error_code"] == "invalid_assist_labels"
+    assert service.assist({**request(), "commands": "rm -rf /"})["error_code"] == "invalid_assist_fields"
+    assert service.calls == []
+
+
+def test_model_cannot_claim_evidence_span_not_in_input():
+    service = Fake(output={"label": "ERROR", "spans": ["UNSUPPORTED"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["error_code"] == "assist_unverified_output"
+    assert not result["success"]
+
+
+def test_abstention_is_not_a_completed_task():
+    service = Fake(output={"abstain": True, "reason": "Not enough evidence"}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["success"] is True
+    assert result["complete"] is False
+    assert result["result"]["abstained"] is True
+
+def test_qualified_assist_cannot_fallback_to_unrelated_model():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["success"] is True
+    assert service.calls[0][1]["allow_model_fallback"] is False
+
+
+def test_execution_policy_rejection_prevents_inference():
+    from types import SimpleNamespace
+    service = Fake(manifest=MANIFEST)
+    service.model_policy = SimpleNamespace(
+        profile=lambda *_args, **_kwargs: SimpleNamespace(prompt_budget=0)
+    )
+    result = service.assist(request())
+    assert result["error_code"] == "assist_context_unavailable"
+    assert service.calls == []
+
+def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    a = service.assist(request())
+    assert a["success"] is True
+    args = service.calls[0][1]
+    assert len(args["project_config_digest"]) == 64
+    assert args["project_config_digest"] == args["semantic_context_fingerprint"]
+
+    import copy
+    changed = copy.deepcopy(MANIFEST)
+    changed["tasks"]["classify"]["routes"][0]["model_digest"] = "b" * 64
+    service2 = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=changed)
+    assert service2.assist(request())["success"] is True
+    assert service2.calls[0][1]["project_config_digest"] != args["project_config_digest"]
+
+def test_invalid_qualification_fails_closed_before_inference():
+    import copy
+    broken = copy.deepcopy(MANIFEST)
+    del broken["tasks"]["classify"]["routes"][0]["provider"]
+    service = Fake(manifest=broken)
+    result = service.assist(request())
+    assert result["error_code"] == "assist_invalid_qualification"
+    assert service.calls == []

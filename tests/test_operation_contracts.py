@@ -674,8 +674,9 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
     for tool, selector in expected_selectors.items():
         contract = OPERATION_CONTRACTS[tool]
         schema = schemas[tool]
-        assert schema["x-operation-contract"]["actions"] == operation_metadata(tool)["actions"]
-        assert schema["parameters"]["properties"][selector]["enum"] == list(contract["actions"])
+        available = operation_actions(tool, FeatureSet(config))
+        assert set(schema["x-operation-contract"]["actions"]) == set(available)
+        assert schema["parameters"]["properties"][selector]["enum"] == list(available)
 
 
 @pytest.mark.parametrize(
@@ -1254,7 +1255,10 @@ def test_action_metadata_exposes_consistent_input_and_output_schemas():
         actions = operation_actions(tool)
 
         assert list(metadata["actions"]) == list(OPERATION_CONTRACTS[tool]["action_order"])
-        assert list(generated["x-operation-contract"]["actions"]) == list(metadata["actions"])
+        # A generated profile schema contains only actions currently admitted
+        # by that configuration; static metadata retains the full contract.
+        generated_actions = generated["x-operation-contract"]["actions"]
+        assert set(generated_actions) <= set(metadata["actions"])
         for action in actions:
             action_metadata = metadata["actions"][action]
             input_schema = operation_input_schema(tool, action)
@@ -1270,7 +1274,8 @@ def test_action_metadata_exposes_consistent_input_and_output_schemas():
             assert output_schema["type"] == "object"
             assert output_schema["additionalProperties"] is True
             assert output_schema["title"] == f"{tool}.{action} result"
-            assert generated["x-operation-contract"]["actions"][action] == action_metadata
+            if action in generated_actions:
+                assert generated_actions[action] == action_metadata
 
 
 def test_artifact_list_schema_rejects_fields_used_only_by_get_and_slice():

@@ -107,6 +107,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | HTTP POST | /api/agent-state/verification | confirmed | src/local_ai_hub/http_route_registry.py | op-c1d17599d3d9 |
 | HTTP POST | /api/artifact/get | confirmed | src/local_ai_hub/http_route_registry.py | op-4208c4f95ada |
 | HTTP POST | /api/artifact/list | confirmed | src/local_ai_hub/http_route_registry.py | op-5f24013f1564 |
+| HTTP POST | /api/assist | confirmed | src/local_ai_hub/http_route_registry.py | op-fe1bfd50027f |
 | HTTP POST | /api/async-jobs | confirmed | src/local_ai_hub/http_route_registry.py | op-9c908d8a47ec |
 | HTTP POST | /api/audit_dependencies | confirmed | src/local_ai_hub/http_route_registry.py | op-b52980d206d4 |
 | HTTP POST | /api/benchmark | confirmed | src/local_ai_hub/http_route_registry.py | op-d2c3b35b0f60 |
@@ -495,6 +496,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action schema gap local_ai_repo | serena | confirmed | src/local_ai_hub/mcp_server.py | op-dcd134194c84 |
 | MCP action schema gap local_ai_repo | solve | confirmed | src/local_ai_hub/mcp_server.py | op-ebcea62af0a0 |
 | MCP action schema gap local_ai_repo | stat | confirmed | src/local_ai_hub/mcp_server.py | op-2f0cdf4ee461 |
+| MCP action schema gap local_ai_task | assist | confirmed | src/local_ai_hub/mcp_server.py | op-458b7a85a2ba |
 | MCP action schema gap local_ai_task | automation | confirmed | src/local_ai_hub/mcp_server.py | op-854485be6312 |
 | MCP action schema gap local_ai_task | batch | confirmed | src/local_ai_hub/mcp_server.py | op-27b3cb5c8155 |
 | MCP action schema gap local_ai_task | complete_code | confirmed | src/local_ai_hub/mcp_server.py | op-d0639a668760 |

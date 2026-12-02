@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..file_locks import exclusive_file_update, replace_with_windows_retry
-from ..process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
+from ..process_utils import clean_git_env, hidden_run_kwargs
 
 from .schema_validation import (
     MAX_PLAN_FILE_BYTES,
