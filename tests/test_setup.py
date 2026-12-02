@@ -1802,7 +1802,12 @@ def test_codex_plugin_packages_skills_and_all_configured_hook_surfaces():
     }
 
 
-def test_setup_skip_service_does_not_restart_global_hub_without_registering_service(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_state", [
+    None, "agent_state.sqlite", "agent_state.sqlite3", "agent_project_projection.sqlite", "created_during_stop",
+])
+def test_setup_skip_service_does_not_restart_global_hub_without_registering_service(
+    tmp_path, monkeypatch, existing_state,
+):
     config_source = tmp_path / "config.toml"
     config_source.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
     install_dir = tmp_path / "install"
@@ -1830,12 +1835,60 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     }
     commands = []
     restart_timeouts = []
+    project_migrations = []
+    migration_dependency_versions = []
+
+    if existing_state:
+        state_dir = install_dir / "state"
+        venv = install_dir / ".venv"
+        (venv / "Scripts").mkdir(parents=True)
+        (venv / "Scripts" / "python.exe").touch()
+        jsonschema = venv / "Lib" / "site-packages" / "jsonschema"
+        jsonschema.mkdir(parents=True)
+        (jsonschema / "__init__.py").write_text('__version__ = "installed-venv"\n', encoding="utf-8")
+        for name in tuple(sys.modules):
+            if name == "jsonschema" or name.startswith("jsonschema."):
+                monkeypatch.delitem(sys.modules, name)
+        if existing_state != "created_during_stop":
+            state_dir.mkdir(parents=True)
+            (state_dir / existing_state).touch()
+
+    def stop_runtime(*_args, **_kwargs):
+        if existing_state == "created_during_stop":
+            state_dir = install_dir / "state"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / "agent_project_projection.sqlite").touch()
+        return True, "stopped"
+
+    monkeypatch.setattr(setup, "stop_existing_runtime", stop_runtime)
 
     monkeypatch.setattr(setup, "select_config_source", lambda _path: (config_source, config, install_dir))
+
+    def migrate_release_state(_state, **kwargs):
+        migrate_project = kwargs["migrate_project_state"]
+        project_migrations.append(migrate_project)
+        if migrate_project:
+            from importlib import import_module
+
+            try:
+                migration_dependency_versions.append(import_module("jsonschema").__version__)
+            finally:
+                for name in tuple(sys.modules):
+                    if name == "jsonschema" or name.startswith("jsonschema."):
+                        sys.modules.pop(name, None)
+        return {"status": "completed"}
+
+    monkeypatch.setattr(setup, "migrate_release_state", migrate_release_state)
+    monkeypatch.setattr(
+        setup, "inspect_state_migration_path",
+        lambda _state: {"status": "current", "version": 23},
+    )
 
     def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None):
         destination.mkdir(parents=True, exist_ok=True)
         (destination / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
+        if before_commit is not None:
+            assert before_commit()[0] is True
         if after_swap is not None:
             assert after_swap()[0] is True
         return True
@@ -1861,6 +1914,8 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     ])
 
     assert setup.main() == 0
+    assert project_migrations == [bool(existing_state)]
+    assert migration_dependency_versions == (["installed-venv"] if existing_state else [])
     assert restart_timeouts == []
     assert sum(
         command[-1:] == ["restart"] and any(part.endswith("tools/hubctl.py") or part.endswith("tools\\hubctl.py") for part in command)
@@ -2689,6 +2744,30 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
     assert verify_embedding_reset(state)
 
 
+def test_fresh_setup_skips_project_migration_without_existing_state_db(tmp_path: Path, monkeypatch):
+    from tools import setup
+
+    source = tmp_path / "source"
+    state = tmp_path / "state"
+    source.mkdir()
+    (source / ".git").mkdir()
+    (source / "pyproject.toml").write_text('[project]\nversion = "7.9.0"\n', encoding="utf-8")
+    state.mkdir()
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+
+    def run_migrations(_state, *, before_migrate=None, **_kwargs):
+        assert before_migrate is None
+        return {"status": "initialized"}
+
+    monkeypatch.setattr(setup, "run_state_migrations", run_migrations)
+    monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
+    monkeypatch.setitem(sys.modules, "tools.agent_state_migration", None)
+
+    result = setup.migrate_release_state(state, config={}, migrate_project_state=False)
+
+    assert result == {"status": "initialized"}
+
+
 def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Path, monkeypatch):
     from tools import agent_state_migration
     from tools import setup
@@ -2709,7 +2788,10 @@ def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Pa
     monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", lambda _root: {})
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
 
-    result = setup.migrate_release_state(state, config={})
+    assert setup._has_existing_project_migration_state(state)
+    result = setup.migrate_release_state(
+        state, config={}, migrate_project_state=setup._has_existing_project_migration_state(state),
+    )
 
     assert result["database_filename_migration"] == "legacy_filename_copied_to_canonical"
     assert result["project_state_migration"]["status"] == "canonical_exists"
