@@ -1459,6 +1459,27 @@ def test_semantic_task_actions_use_canonical_inputs():
     ) is None
 
 
+def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
+    config = _config()
+    config["features"]["tasks"] = True
+    config["_assist_manifest"] = {"tasks": {
+        "classify": {"state": "green", "routes": [{"model": "model-a"}]},
+        "extract": {"state": "grey", "routes": []},
+        "summarize": {"state": "red", "routes": []},
+    }}
+    features = FeatureSet.from_config(config)
+
+    schema = operation_tool_input_schema("local_ai_task", features, compact=True)
+
+    assert "assist" in schema["properties"]["action"]["enum"]
+    assert schema["properties"]["task_kind"]["enum"] == ["classify"]
+
+    config["_assist_manifest"]["tasks"]["classify"] = {"state": "grey", "routes": []}
+    no_qualified_kinds = FeatureSet.from_config(config)
+    unavailable = operation_tool_input_schema("local_ai_task", no_qualified_kinds, compact=True)
+    assert "assist" not in unavailable["properties"]["action"]["enum"]
+
+
 def test_repo_schema_rejects_file_and_symbol_aliases():
     from local_ai_hub.operation_contracts import operation_tool_input_schema
 

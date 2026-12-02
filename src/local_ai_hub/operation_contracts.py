@@ -1707,6 +1707,12 @@ def operation_tool_input_schema(
     schema = operation_parameters_schema(tool, features)
     schema["additionalProperties"] = False
     if compact:
+        # Compact clients omit conditional schemas; keep assist's qualified
+        # task-kind fence on its only field consumer.
+        if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
+            kinds = list(getattr(features, "assist_kinds", ()))
+            if kinds and "task_kind" in schema.get("properties", {}):
+                schema["properties"]["task_kind"]["enum"] = kinds
         # Dispatch still validates action-specific arguments against the full contract.
         schema.pop("allOf", None)
         return schema

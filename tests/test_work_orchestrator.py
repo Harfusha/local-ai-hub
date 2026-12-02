@@ -944,6 +944,36 @@ def test_execute_mode_shares_deadline_cancellation_with_nested_model_call(tmp_pa
         wo.close()
 
 
+def test_cancel_during_edit_context_prevents_nested_retry_call(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    submitted = {}
+    work_id_ready = threading.Event()
+
+    def cancel_during_context(request):
+        assert work_id_ready.wait(timeout=10)
+        wo.cancel(submitted["work_id"])
+        return {"success": True, "evidence": []}
+
+    monkeypatch.setattr(services, "fast_context", cancel_during_context)
+    try:
+        submitted.update(wo.submit({
+            "root": str(root.resolve()),
+            "task": "change old to new",
+            "acceptance_criteria": ["a.txt contains new"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        }))
+        work_id_ready.set()
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "cancelled"
+        assert services.delegate_calls == 1  # planning only; cancelled edit was never retried
+    finally:
+        wo.close()
+
+
 def test_patch_failure_retry_includes_exact_current_file_contents(tmp_path):
     root = init_repo(tmp_path)
     bad_patch = "--- a/a.txt\n+++ b/a.txt\n@@ -4 +4 @@\n-nope\n+new\n"

@@ -592,6 +592,7 @@ class WorkExecutorMixin:
                     fast=self.services.fast_context(ContextRequest(
                         task_id=step["task"], root=root_s, token_budget=2200, phase="fast",
                     ))
+                    assert_active()
                     last_error = ""
                     patch = ""
                     paths: list[str] = []
@@ -606,6 +607,7 @@ class WorkExecutorMixin:
                         if mode == "bounded":
                             req += f"\nALLOWED FILES (do not edit any others):\n{json_dumps(allowed_paths)}"
                         patch_complexity = "auto" if retry_index == 0 else "heavy"
+                        assert_active()
                         res=self._ask(root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code"); llm_calls+=1
                         if mode == "bounded":
                             outcome.setdefault("model_observations", []).append(_work_model_observation(res))

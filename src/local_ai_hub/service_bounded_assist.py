@@ -183,6 +183,16 @@ class ServiceBoundedAssistMixin:
             for key in ("model_digest", "provider", "quantization", "receipt_id")
         ):
             return _error("assist_invalid_qualification", "Qualified execution identity is missing", 422)
+        digest_reader = getattr(getattr(self, "runtime", None), "model_digest", None)
+        try:
+            installed_digest = digest_reader(route["model"]) if callable(digest_reader) else None
+        except Exception:
+            installed_digest = None
+        if not isinstance(installed_digest, str) or not installed_digest:
+            return {**_error("assist_model_identity_unavailable", "Installed model identity is unavailable", 503),
+                    "terminal": False, "retryable": True}
+        if installed_digest.removeprefix("sha256:").casefold() != route["model_digest"].removeprefix("sha256:").casefold():
+            return _error("assist_model_identity_unavailable", "Installed model identity does not match the qualification", 403)
         # Semantic similarity is not safe for source-backed classification,
         # extraction or summarization. Exact generation reuse is allowed, but
         # only under the current evaluated model and receipt identity.
