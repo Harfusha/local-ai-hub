@@ -1849,9 +1849,16 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     if existing_state:
         state_dir = install_dir / "state"
         venv = install_dir / ".venv"
-        (venv / "Scripts").mkdir(parents=True)
-        (venv / "Scripts" / "python.exe").touch()
-        jsonschema = venv / "Lib" / "site-packages" / "jsonschema"
+        venv_python = setup.venv_python(venv)
+        venv_python.parent.mkdir(parents=True)
+        venv_python.touch()
+        if os.name == "nt":
+            site_packages = venv / "Lib" / "site-packages"
+        else:
+            site_packages = (
+                venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+            )
+        jsonschema = site_packages / "jsonschema"
         jsonschema.mkdir(parents=True)
         (jsonschema / "__init__.py").write_text('__version__ = "installed-venv"\n', encoding="utf-8")
         for name in tuple(sys.modules):
