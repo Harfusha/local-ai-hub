@@ -38,6 +38,13 @@ RAGStore = None
 
 
 class RAGIndexMixin:
+    def _embedding_retrieval_route(self, operation: str) -> dict[str, Any] | None:
+        from .model_capability_matrix import current_embedding_retrieval_route
+
+        return current_embedding_retrieval_route(
+            self.config, operation=operation,
+        )
+
     @staticmethod
     def _get_ts_language(language: str) -> Any:
         """Load a tree-sitter Language object for the given language identifier."""
@@ -738,17 +745,34 @@ class RAGIndexMixin:
                 "error": f"root directory is unavailable: {root_path}",
             }
         project_context = self.project_context(root_path)
+        workspace = workspace or self.workspace_id(str(root_path))
         if not self._project_phase_allowed(project_context, "rag"):
-            target_ws = workspace or self.workspace_id(str(root_path))
-            removed = self.prune_missing(root_path, target_ws, [])
+            removed = self.prune_missing(root_path, workspace, [])
             return {
-                "success": True, "workspace": target_ws,
+                "success": True, "workspace": workspace,
                 "skipped": True, "reason": "project phase disabled",
                 "removed_paths": removed, "processed_paths": [],
             }
-        workspace = workspace or self.workspace_id(str(root_path))
         self._sync_workspace_project_policy_identity(root_path, workspace, project_context)
-        embedding_space = _space_override or self._embedding_space_id()
+        embedding_route = self._embedding_retrieval_route("document")
+        lexical_only = embedding_route is None
+        if lexical_only:
+            with closing(self._connect()) as con:
+                existing_vectors = con.execute(
+                    """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
+                       AND length(trim(CAST(embedding AS TEXT)))>0
+                       AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                    (workspace,),
+                ).fetchone()
+            if existing_vectors is not None:
+                return {
+                    "success": False, "workspace": workspace, "degraded": True,
+                    "error_code": "embedding_retrieval_unavailable_index_preserved",
+                    "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
+                    "index_preserved": True, "request_not_sent": True,
+                    "retryable": False, "fallback": "embedding_qualification_unavailable",
+                }
+        embedding_space = "" if lexical_only else (_space_override or self._embedding_space_id())
 
         with closing(self._connect()) as con:
             uncertain_retry_paths = self._workspace_read_uncertain_paths(con, workspace)
@@ -1073,6 +1097,12 @@ class RAGIndexMixin:
             else:
                 changed_indices = [indices[0] for indices in pending_by_hash.values()]
 
+        if lexical_only:
+            changed_indices = []
+            for record in changed_records:
+                record["embedding"] = ""
+                record["embedding_space"] = ""
+
         if changed_indices:
             observed_embedding_space: str | None = None
             total_embedding_chunks = len(changed_indices)
@@ -1092,7 +1122,10 @@ class RAGIndexMixin:
                     }
                 batch_texts = [str(changed_records[idx]["text"]) for idx in batch_indices]
                 try:
-                    vectors_result = self.services.embed(batch_texts, priority=2, query=False)
+                    vectors_result = self.services.embed(
+                        batch_texts, priority=2, query=False,
+                        _embedding_operation="document",
+                    )
                 except (TimeoutError, QueueFullError) as exc:
                     return {"success": False, "retryable": True, "error": f"embedder busy or timed out: {exc}"}
                 except Exception as exc:
@@ -1269,7 +1302,8 @@ class RAGIndexMixin:
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="insert_root_owners", budget_seconds=publish_budget_seconds,
                 )
-                self._store_workspace_embedding_space(con, workspace, embedding_space)
+                if embedding_space:
+                    self._store_workspace_embedding_space(con, workspace, embedding_space)
                 if chunker_version_changed and chunker_version_publishable:
                     self._store_workspace_chunker_version(con, workspace)
                 uncertainty_changed = self._update_workspace_read_uncertainty(
@@ -1325,6 +1359,9 @@ class RAGIndexMixin:
             "read_uncertain_paths": sorted(read_uncertain_paths),
             "near_duplicates_skipped": near_duplicates_skipped,
             "embedding_space_id": embedding_space,
+            "degraded": lexical_only,
+            "retrieval_mode": "lexical_only" if lexical_only else "semantic",
+            "fallback": "embedding_qualification_unavailable" if lexical_only else None,
             "reindex_required": bool(chunker_version_changed and not chunker_version_publishable),
         }
 

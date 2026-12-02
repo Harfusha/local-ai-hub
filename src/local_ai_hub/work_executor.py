@@ -622,7 +622,11 @@ class WorkExecutorMixin:
                             if not callable(getattr(agent, "run", None)) or agent_steps < 2:
                                 outcome["local_exploration"] = {"status": "skipped", "reason": "agent_or_budget_unavailable"}
                             elif not qualification.get("qualified"):
-                                outcome["local_exploration"] = {"status": "skipped", "reason": "not_qualified"}
+                                reason = qualification.get("reason")
+                                outcome["local_exploration"] = {
+                                    "status": "skipped",
+                                    "reason": reason if isinstance(reason, str) else "not_qualified",
+                                }
                             else:
                                 capability = getattr(agent, "_tool_capability", None)
                                 try:

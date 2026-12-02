@@ -906,6 +906,8 @@ This profile exposes `local_ai_task` actions: {task_action_list}. Use only expos
 
 Only when the user explicitly requests closed delegation, profile `high` or `max` is active, `features.bounded_local_work=true`, and task/model quality has been evaluated, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Select work by measured quality and task risk; keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
 
+The optional model-backed `local_exploration` stage remains unavailable while the serving backend cannot pin the evaluated model digest through inference; its receipt and current tag digest do not authorize a queued model call. Deterministic work operations remain available under their existing explicit scope and receipt requirements.
+
 On Windows, bounded patch parent directories must already exist; a missing or unpinnable parent fails visibly. A patch targeting mixed LF and CRLF within a single file fails visibly. The Windows pin does not prove non-Windows race safety.
 For an order owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative and another process may not observe the deadline.
 Treat output_truncated=true as an incomplete failure, not a usable patch.
@@ -929,9 +931,9 @@ If rollback fails and receipt freshness cannot be established, `receipt_status="
 
 `task_barrier_error=finalization_event_lookup_timeout` with `task_barrier_status=pending_finalization` means recovery awaits its scheduled retry; it is not completion and must not be duplicated or forced.
 
-For an opted-in validation failure with `local_handoff`, inspect the referenced artifact, select a narrow non-sensitive preview, check local backend availability, and only then optionally request `local_ai_task(action="reason")`. The hint is not an inference or a successful validation.
-
 """
+        if "reason" in task_actions:
+            whole_task += '\nFor an opted-in validation failure with `local_handoff`, inspect the referenced artifact, select a narrow non-sensitive preview, check local backend availability, and only then optionally request `local_ai_task(action="reason")`. The hint is not an inference or a successful validation.\n'
     refs["workflows.md"] = f"""# Routing workflows
 {whole_task}
 ## Bounded repository change

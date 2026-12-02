@@ -823,6 +823,7 @@ class AppRuntimeMixin:
         feature_status = fs.capability_status()
         vision = feature_status.get("vision", {})
         transcription = feature_status.get("transcription", {})
+        embedding_retrieval = feature_status.get("embedding_retrieval", {})
         reranking = fs.capability_status().get("reranking", {})
         qualification = fs.reranker_qualification
         reranker = getattr(getattr(self, "rag", None), "reranker", None)
@@ -879,6 +880,15 @@ class AppRuntimeMixin:
                             "model", "model_digest", "language", "purpose", "receipt_id",
                             "host_fingerprint", "device", "word_error_rate",
                         )} for route in ((manifest.get("capabilities", {}).get("transcription", {})
+                                         .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
+                                      if isinstance(route, dict)],
+                    },
+                    "embedding_retrieval": {
+                        **embedding_retrieval,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "backend", "device", "language",
+                            "purpose", "receipt_id", "host_fingerprint", "runtime_fingerprint",
+                        )} for route in ((manifest.get("capabilities", {}).get("embedding_retrieval", {})
                                          .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
                                       if isinstance(route, dict)],
                     },

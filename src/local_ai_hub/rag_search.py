@@ -241,10 +241,27 @@ class RAGSearchMixin:
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
+        embedding_route = None if lexical_only else self._embedding_retrieval_route("query")
+        embedding_unqualified = not lexical_only and embedding_route is None
+        effective_lexical_only = lexical_only or embedding_unqualified
+        embedding_route_identity = (
+            {key: embedding_route.get(key) for key in (
+                "purpose", "model", "model_digest", "backend", "device", "language",
+                "receipt_id", "host_fingerprint", "runtime_fingerprint",
+            )}
+            if isinstance(embedding_route, dict) else None
+        )
+        if embedding_unqualified and semantic_only:
+            return {
+                "success": True, "workspace": workspace, "results": [], "degraded": True,
+                "fallback": "embedding_qualification_unavailable",
+                "reason": "query embedding lacks task, language, model, backend, and host qualification",
+                "embedding_retrieval_available": False,
+            }
         embedding_query = _semantic_embedding_query(clean_query) if semantic_only else clean_query
         retrieval_options = (
             {"lexical_only": True}
-            if lexical_only else
+            if lexical_only or embedding_unqualified else
             {"semantic_only": True, "embedding_query": embedding_query}
             if semantic_only else {}
         )
@@ -270,7 +287,8 @@ class RAGSearchMixin:
                                       if isinstance(reranker_qualification, dict) else None),
                 "reranker_digest": ((reranker_qualification or {}).get("model_digest")
                                      if isinstance(reranker_qualification, dict) else None),
-                "semantic_only": semantic_only, "lexical_only": lexical_only,
+                "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
+                "embedding_retrieval_route": embedding_route_identity,
                 "semantic_query": embedding_query,
                 "scope_path": scope_path,
                 "chunker_version": RAG_CHUNKER_VERSION,
@@ -357,6 +375,13 @@ class RAGSearchMixin:
                       "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision}}
             result.pop("_cacheable", None)
             return result
+        if embedding_unqualified and isinstance(raw, dict):
+            raw = {
+                **raw, "degraded": True,
+                "fallback": "embedding_qualification_unavailable",
+                "reason": "query embedding lacks task, language, model, backend, and host qualification",
+                "embedding_retrieval_available": False,
+            }
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             latest_generation = self._workspace_index_generation(con, workspace)

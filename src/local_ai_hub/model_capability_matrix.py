@@ -92,6 +92,10 @@ _TRANSCRIPTION_ARTIFACT_PIN_SUPPORTED = False
 TRANSCRIPTION_PURPOSE = "transcription.transcribe.v1"
 TRANSCRIPTION_OUTPUT_SCHEMA = "transcription.transcript.v1"
 TRANSCRIPTION_PROMPT_CONTRACT = "transcription.asr.v1"
+EMBEDDING_RETRIEVAL_PURPOSES = {
+    "query": "embedding_retrieval.query.v1",
+    "document": "embedding_retrieval.document.v1",
+}
 
 
 def _positive_int(value: Any) -> int:
@@ -664,6 +668,22 @@ def _transcription_cell(config: Mapping[str, Any], installed: Sequence[Mapping[s
     return {"state": "grey", "reason": "insufficient_or_stale_transcription_evidence" if incomplete else "no_transcription_task_evidence", "routes": []}
 
 
+def _embedding_retrieval_cell(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep vector retrieval unavailable until its own task/backend evidence exists.
+
+    Semantic LLM receipts do not qualify query/document embeddings, and current
+    serving backends cannot attest that a mutable model tag still names the
+    evaluated weights. Lexical FTS remains a separate capability.
+    """
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    if features.get("rag", True) is not True:
+        return {"state": "red", "reason": "rag_disabled", "routes": []}
+    if features.get("local_models", True) is not True:
+        return {"state": "grey", "reason": "local_models_disabled", "routes": []}
+    return {"state": "grey", "reason": "embedding_retrieval_evidence_unavailable", "routes": []}
+
+
 def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
                           qualifications: Sequence[Mapping[str, Any]],
                           host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
@@ -882,6 +902,7 @@ def resolve_assist_manifest(
     transcription = _transcription_cell(
         cfg, installed, transcription_qualifications, transcription_host_results, current_host,
     )
+    embedding_retrieval = _embedding_retrieval_cell(cfg)
     basis = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping) else
@@ -889,7 +910,8 @@ def resolve_assist_manifest(
         "tasks": cells,
         "capabilities": {"reranking": reranking, "code_generation": code_generation,
                          "semantic_analysis": semantic, "vision": vision,
-                         "transcription": transcription},
+                         "transcription": transcription,
+                         "embedding_retrieval": embedding_retrieval},
     }
     encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {
@@ -1088,6 +1110,62 @@ def current_transcription_route(
     config: Mapping[str, Any], *, model: str, language: str | None,
 ) -> dict[str, Any] | None:
     return select_transcription_route(load_assist_manifest(config), model=model, language=language)
+
+
+def select_embedding_retrieval_route(
+    manifest: Mapping[str, Any], *, operation: str, model: str, backend: str,
+    device: str, language: str = "*",
+) -> dict[str, Any] | None:
+    """Select an exact query/document embedding route from its own evidence cell."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("embedding_retrieval") if isinstance(capabilities, Mapping) else None
+    purpose = EMBEDDING_RETRIEVAL_PURPOSES.get(operation)
+    if not isinstance(cell, Mapping) or cell.get("state") != "green" or purpose is None:
+        return None
+    if not all(type(value) is str and value.strip() for value in (model, backend, device, language)):
+        return None
+    unresolved = {"auto", "default", "unknown", "unspecified", "none"}
+    if any(value.strip().casefold() in unresolved for value in (backend, device)):
+        return None
+    if backend.strip().casefold() == "ollama":
+        # Current Ollama embeddings accept mutable model tags and return no
+        # digest/device attestation, so configured identity cannot pin inference.
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if (route.get("purpose") != purpose or route.get("model") != model
+                or route.get("backend") != backend or route.get("device") != device
+                or route.get("language") != language):
+            continue
+        artifact = route.get("artifact_attestation")
+        if not isinstance(artifact, Mapping):
+            continue
+        if (artifact.get("artifact_digest") != route.get("model_digest")
+                or artifact.get("pin_mode") != "immutable_digest"
+                or not isinstance(artifact.get("attestation_id"), str)
+                or not artifact.get("attestation_id")):
+            continue
+        if (not _sha256_digest(route.get("model_digest"))
+                or not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]
+                or not isinstance(route.get("host_fingerprint"), str) or not route["host_fingerprint"]
+                or not isinstance(route.get("runtime_fingerprint"), str) or not route["runtime_fingerprint"]):
+            continue
+        return dict(route)
+    return None
+
+
+def current_embedding_retrieval_route(
+    config: Mapping[str, Any], *, operation: str, language: str = "*",
+) -> dict[str, Any] | None:
+    models = config.get("models", {})
+    models = models if isinstance(models, Mapping) else {}
+    return select_embedding_retrieval_route(
+        load_assist_manifest(config), operation=operation,
+        model=str(models.get("embedding", "")),
+        backend=str(models.get("embedding_backend", "")),
+        device=str(models.get("embedding_device", "")), language=language,
+    )
 
 
 def current_code_generation_route(

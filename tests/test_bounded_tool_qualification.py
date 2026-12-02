@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.work_orchestrator import _bounded_tool_qualification
+from local_ai_hub.work_contracts import _validate_bounded_tool_qualification_evidence
 from tools.prepare_local_model_eval_fixture import _CASES
 
 
@@ -52,29 +53,29 @@ def _fixture():
     return config, record, artifacts, SimpleNamespace(get=get), SimpleNamespace(model_digest=lambda model: digest)
 
 
-def test_qualification_requires_reviewed_case_evidence_and_matching_installed_digest():
+def test_evidence_validation_requires_reviewed_cases_and_matching_digest():
     config, _, _, store, runtime = _fixture()
-    result = _bounded_tool_qualification(config, store, runtime)
-    assert result == {"qualified": True, "model": "local:model", "qualification_artifact_id": "qualification"}
+    result = _validate_bounded_tool_qualification_evidence(config, store, runtime)
+    assert result == {"evidence_valid": True, "model": "local:model", "qualification_artifact_id": "qualification"}
 
 
-def test_max_profile_admits_same_qualified_exploration_as_high():
+def test_evidence_validation_accepts_high_and_max_profiles():
     config, _, _, store, runtime = _fixture()
     config["_hardware"]["profile"] = "max"
-    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is True
+    assert _validate_bounded_tool_qualification_evidence(config, store, runtime)["evidence_valid"] is True
 
 
 @pytest.mark.parametrize("name", ["C1", "C2", "C3"])
-def test_qualification_rejects_evidence_from_a_different_fixture(name):
+def test_evidence_validation_rejects_evidence_from_a_different_fixture(name):
     config, _, artifacts, store, runtime = _fixture()
     case = json.loads(artifacts[name]["text"])
     case["fixture_sha256"] = "b" * 64
     artifacts[name]["text"] = json.dumps(case)
-    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is False
+    assert _validate_bounded_tool_qualification_evidence(config, store, runtime)["evidence_valid"] is False
 
 
 @pytest.mark.parametrize("change", ["no_injection", "no_delivery", "fallback", "unsupported"])
-def test_qualification_requires_real_tool_trace_and_native_capability(change):
+def test_evidence_validation_requires_real_tool_trace_and_native_capability(change):
     config, _, artifacts, store, runtime = _fixture()
     case = json.loads(artifacts["C3"]["text"])
     if change == "no_injection":
@@ -86,10 +87,10 @@ def test_qualification_requires_real_tool_trace_and_native_capability(change):
     else:
         case["result"]["tool_agent"]["tool_capability"] = False
     artifacts["C3"]["text"] = json.dumps(case)
-    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is False
+    assert _validate_bounded_tool_qualification_evidence(config, store, runtime)["evidence_valid"] is False
 
 
-def test_qualification_reads_existing_artifact_store_contract(tmp_path):
+def test_evidence_validation_reads_existing_artifact_store_contract(tmp_path):
     from local_ai_hub.artifacts import ArtifactStore
     config, record, evidence, _, runtime = _fixture()
     store = ArtifactStore(tmp_path / "state")
@@ -99,15 +100,15 @@ def test_qualification_reads_existing_artifact_store_contract(tmp_path):
         )
     qualification_id = store.put_json(record, kind="local-tool-qualification")
     config["work_orchestrator"]["tool_exploration"]["qualification_artifact_id"] = qualification_id
-    assert _bounded_tool_qualification(config, store, runtime) == {
-        "qualified": True, "model": "local:model", "qualification_artifact_id": qualification_id,
+    assert _validate_bounded_tool_qualification_evidence(config, store, runtime) == {
+        "evidence_valid": True, "model": "local:model", "qualification_artifact_id": qualification_id,
     }
 
 
 @pytest.mark.parametrize("change", ["disabled", "profile", "digest", "unreviewed", "critical", "missing_case",
                                     "case_failed", "case_missing_artifact", "case_wrong_model", "case_wrong_id",
                                     "case_unknown", "unsafe_execution", "external_route", "truncated"])
-def test_qualification_fails_closed(change):
+def test_evidence_validation_fails_closed(change):
     config, record, artifacts, store, runtime = _fixture()
     if change == "disabled": config["work_orchestrator"]["tool_exploration"]["enabled"] = False
     elif change == "profile": config["_hardware"]["profile"] = "balanced"
@@ -130,14 +131,17 @@ def test_qualification_fails_closed(change):
         original = store.get
         store.get = lambda artifact_id, **kwargs: {**original(artifact_id, **kwargs), "next_offset": 1}
     artifacts["qualification"]["text"] = json.dumps(record)
-    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is False
+    assert _validate_bounded_tool_qualification_evidence(config, store, runtime)["evidence_valid"] is False
 
 
-def test_disabled_qualification_does_not_probe_runtime_or_artifacts():
+def test_unavailable_pin_gate_does_not_probe_runtime_or_artifacts():
     def forbidden(*args, **kwargs):
-        raise AssertionError("disabled mode must not probe")
-    result = _bounded_tool_qualification({}, SimpleNamespace(get=forbidden), SimpleNamespace(model_digest=forbidden))
-    assert result["qualified"] is False
+        raise AssertionError("unavailable pin gate must not probe")
+    config, _, _, _, _ = _fixture()
+    result = _bounded_tool_qualification(
+        config, SimpleNamespace(get=forbidden), SimpleNamespace(model_digest=forbidden)
+    )
+    assert result == {"qualified": False, "reason": "backend_digest_pin_unavailable"}
 
 
 @pytest.mark.parametrize("scenario", ["qualified", "wrong_digest", "profile", "budget", "unsupported", "unknown", "bad_metadata", "uncertain_success"])
@@ -199,28 +203,20 @@ def test_bounded_work_exploration_obeys_qualification_scope_and_budget(tmp_path,
                                "permissions": {"edit": True, "tests": True, "build": True}})
         result = wait_terminal(wo, submitted["work_id"], timeout=30)
         assert result["status"] == "needs_agent", result
-        assert len(calls) == (0 if scenario in {"wrong_digest", "profile", "budget", "unsupported"} else 1)
+        assert calls == []
         context = services.delegate_requests[1]["context"]
-        assert ("verified local FINDING" in context) is (scenario == "qualified")
+        assert "verified local FINDING" not in context
         report = json.loads(artifacts.data[result["artifact_id"]]["text"])
         assert report["llm_calls"] <= budget["max_llm_calls"]
         inspection = next(step for step in report["steps"] if step["kind"] == "inspect")
         assert result["local_exploration_status"] == inspection["local_exploration"]["status"]
-        if scenario == "unknown":
-            assert inspection["local_exploration"]["status"] == "unknown"
-        if scenario == "uncertain_success":
-            assert inspection["local_exploration"] == {"status": "unavailable", "reason": "timed_out"}
-        if calls:
-            args, kwargs = calls[0]
-            assert args[0] == "local:model" and args[1] == "worker" and args[3] == str(root)
-            assert kwargs["max_model_steps"] == 3
-            assert kwargs["allowed_tool_names"] == ["repo_search", "code_index", "file_slice", "evidence_get"]
-            assert kwargs["cancel_event"] is not None
+        expected_reason = "agent_or_budget_unavailable" if scenario == "budget" else "backend_digest_pin_unavailable"
+        assert inspection["local_exploration"] == {"status": "skipped", "reason": expected_reason}
     finally:
         wo.close()
 
 
-def test_bounded_work_calls_existing_tool_loop_with_qualified_model(tmp_path):
+def test_bounded_work_skips_tool_agent_before_any_model_dispatch(tmp_path):
     from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config as base_config, init_repo, wait_terminal
     from local_ai_hub.repo_tools import RepositoryTools
     from local_ai_hub.tool_agent import ToolAwareLocalAgent
@@ -266,7 +262,10 @@ def test_bounded_work_calls_existing_tool_loop_with_qualified_model(tmp_path):
     services.runtime = Runtime()
     services.model_policy = SimpleNamespace(profile=lambda *a, **k: execution,
                                             apply_payload=lambda model, payload, **kwargs: (payload, execution))
-    services.scheduler = SimpleNamespace(submit=lambda model, execute, **kwargs: execute())
+    scheduler_submissions = []
+    services.scheduler = SimpleNamespace(
+        submit=lambda model, execute, **kwargs: (scheduler_submissions.append(model), execute())[1]
+    )
     services.repo_tools = RepositoryTools(cfg)
     services.repo_search = lambda root, query, limit, **kwargs: services.repo_tools.search(root, query, limit=limit)
     services._repo_cache_state = lambda value: {"fingerprint": "test"}
@@ -279,7 +278,8 @@ def test_bounded_work_calls_existing_tool_loop_with_qualified_model(tmp_path):
         return result
     agent._execute_tool = observe_tool
     services.tool_agent = agent
-    wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), Artifacts())
+    artifacts = Artifacts()
+    wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), artifacts)
     try:
         submitted = wo.submit({"root": str(root), "task": "replace old with new", "mode": "bounded",
                                "acceptance_criteria": ["a.txt contains new"], "allowed_paths": ["a.txt"],
@@ -288,10 +288,15 @@ def test_bounded_work_calls_existing_tool_loop_with_qualified_model(tmp_path):
                                "permissions": {"edit": True, "tests": True, "build": True}})
         result = wait_terminal(wo, submitted["work_id"], timeout=30)
         assert result["status"] == "needs_agent", result
-        assert tool_calls == [("repo_search", str(root))]
-        assert len(model_requests) == 2
-        advertised = {tool["function"]["name"] for tool in model_requests[0]["tools"]}
-        assert advertised == {"repo_search", "code_index", "file_slice", "evidence_get"}
-        assert "inspection FACT-FROM-TOOL" in services.delegate_requests[1]["context"]
+        assert tool_calls == []
+        assert model_requests == []
+        assert scheduler_submissions == []
+        assert "inspection FACT-FROM-TOOL" not in services.delegate_requests[1]["context"]
+        assert result["local_exploration_status"] == "skipped"
+        report = json.loads(artifacts.data[result["artifact_id"]]["text"])
+        inspection = next(step for step in report["steps"] if step["kind"] == "inspect")
+        assert inspection["local_exploration"] == {
+            "status": "skipped", "reason": "backend_digest_pin_unavailable",
+        }
     finally:
         wo.close()

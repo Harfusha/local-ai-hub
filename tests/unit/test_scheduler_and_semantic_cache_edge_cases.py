@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
 
-from local_ai_hub.scheduler import AffinityScheduler, Job
+from local_ai_hub.scheduler import AffinityScheduler
 from local_ai_hub.semantic_cache import SemanticGenerationCache
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
@@ -84,11 +83,15 @@ def test_semantic_cache_init_and_math_edge_cases(tmp_path: Path):
     assert cache.is_enabled() is True
     assert cache.entry_count() == 0
 
-    # Invalid provider vectors reject before cache writes; no legacy cosine API.
+    # Semantic cache has no independent embedding qualification; never call provider.
     for vector in ([1.0, float("nan")], [1.0, float("inf")], [], [True, 1.0]):
-        cache.embeddings = SimpleNamespace(encode=lambda *args, vector=vector, **kwargs: {"success": True, "embeddings": [vector]})
+        cache.embeddings = SimpleNamespace(encode=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError(f"must not encode {vector!r}"),
+        ))
         cache.set("bad-vector", "query with invalid vector", {"res": "bad"})
-        assert cache.entry_count() == 0
+        assert cache.entry_count() == 1
+        assert cache.get("bad-vector", "query with invalid vector") == ({"res": "bad"}, 1.0)
+    cache.clear()
     cache.embeddings = embeddings
 
     # Normal get/set

@@ -69,24 +69,11 @@ class ServiceGenerationMixin:
         )
 
         admission_action = source.split(":", 1)[0].strip().replace("-", "_")
-        # Semantic generation is gated before cache lookup, scheduler
-        # admission, or backend preparation. Current local serving APIs use
-        # mutable model tags, so a reviewed digest cannot be pinned end to end.
         semantic_sources = {
             "delegate", "reason", "review", "review_diff", "second_opinion",
             "compress", "solve", "context_relevance", "semantic_critic",
             "profile", "pipeline",
         }
-        if admission_action in semantic_sources:
-            from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
-            if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
-                return {
-                    "success": False,
-                    "error_code": "backend_digest_pin_unavailable",
-                    "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
-                    "status_code": 503, "terminal": True, "retryable": False,
-                    "request_sent": False,
-                }
         known_actions = {
             "delegate", "preprocess", "reason", "review", "review_diff", "second_opinion",
             "compress", "route", "batch", "embed", "rerank", "transcribe",
@@ -104,6 +91,19 @@ class ServiceGenerationMixin:
             rejection = operational_mode_gate_error(mode, admission_action)
             if rejection is not None:
                 return rejection
+        # Keep operational-mode authorization ahead of semantic qualification;
+        # both gates run before cache lookup, scheduler admission, or inference.
+        # Serving cannot pin mutable backend model tags to an evaluated digest.
+        if admission_action in semantic_sources:
+            from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
+            if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+                return {
+                    "success": False,
+                    "error_code": "backend_digest_pin_unavailable",
+                    "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
+                    "status_code": 503, "terminal": True, "retryable": False,
+                    "request_sent": False,
+                }
         trace_system = system if trace_system_override is None else str(trace_system_override)
         mode_pause_result: dict[str, Any] | None = None
         effective_route = dict(route) if isinstance(route, Mapping) else {}

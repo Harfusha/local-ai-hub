@@ -60,6 +60,13 @@ def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    # This test exercises the later operational-mode recheck; allow semantic
+    # admission to continue to that boundary after default-deny coverage in
+    # the generation-cache tests.
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED",
+        True,
+    )
     config = {
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "models": {"general": "local-model", "fast_code": "local-model", "heavy_code": "local-model"},

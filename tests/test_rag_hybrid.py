@@ -16,6 +16,14 @@ from local_ai_hub import rag as rag_module
 from local_ai_hub.rag import RAGStore, _fragment_hash
 
 
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_algorithm_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
+
+
 class _Services:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []

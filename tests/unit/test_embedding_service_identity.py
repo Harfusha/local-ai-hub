@@ -4,6 +4,14 @@ import threading
 from local_ai_hub.services import LocalAIServices
 
 
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_service_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
+
+
 class Cache:
     def __init__(self): self.values = {}
     def get_many(self, keys): return {key: self.values[key] for key in keys if key in self.values}
@@ -34,11 +42,16 @@ def _service():
     return service
 
 
+def _qualified_embed(service, texts, *args, **kwargs):
+    operation = "query" if kwargs.get("query") is True else "document"
+    return service.embed(texts, *args, _embedding_operation=operation, **kwargs)
+
+
 def test_embedding_service_does_not_reuse_vectors_across_embedding_spaces():
     service = _service()
-    first = service.embed(['same input'])
+    first = _qualified_embed(service, ['same input'])
     service.embeddings.space = 'space-b'
-    second = service.embed(['same input'])
+    second = _qualified_embed(service, ['same input'])
     assert first['embedding_space_id'] == 'space-a'
     assert second['embedding_space_id'] == 'space-b', second
     assert second['embeddings'] == [[2.0, 1.0]] and service.embeddings.calls == 2
@@ -62,14 +75,14 @@ def test_openvino_cold_load_timeout_does_not_block_request_thread():
 
     service.embeddings.encode = slow_encode
     try:
-        result = service.embed(['cold query'], query=True, wait_timeout=0.05)
+        result = _qualified_embed(service, ['cold query'], query=True, wait_timeout=0.05)
         assert result['success'] is False
         assert result['timed_out'] is True
         assert result['retryable'] is True
         assert started.wait(1.0)
     finally:
         finish.set()
-    warmed = service.embed(['cold query'], query=True, wait_timeout=2.0)
+    warmed = _qualified_embed(service, ['cold query'], query=True, wait_timeout=2.0)
     assert warmed['success'] is True
     assert warmed['embeddings'] == [[1.0, 0.0]]
 
@@ -90,8 +103,15 @@ def test_service_uses_model_cache_without_reserving_gpu(tmp_path, monkeypatch):
     model.cache.set(key, {'identity': model._active_cache_identity, 'dimension': 2, 'vector': [1.0, 2.0]})
     monkeypatch.setattr(model, '_claim_embedding_gpu', lambda: pytest.fail('cached input requested GPU'))
     service.embeddings = model
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {
+            "operation": operation, "model": "same-name", "backend": "sentence-transformers",
+            "device": "cuda", "model_digest": None,
+        },
+    )
 
-    result = service.embed(['cached'])
+    result = _qualified_embed(service, ['cached'])
     assert result['success'] is True and result['embeddings'] == [[1.0, 2.0]]
     assert result['cache_hits'] == 1 and result['embedding_space_id'] == model.embedding_space_id()
 
@@ -109,7 +129,7 @@ def test_embedding_service_never_caches_unknown_outcome(backend, flag):
     def uncertain_encode(*args, **kwargs):
         return {**original_encode(*args, **kwargs), flag: True}
     service.embeddings.encode = uncertain_encode
-    result = service.embed(['input'])
+    result = _qualified_embed(service, ['input'])
     assert result.get(flag) is True and result['success'] is False, result
     assert 'embeddings' not in result
     assert service.embedding_cache.values == {}
@@ -126,7 +146,7 @@ def test_ollama_scheduler_unknown_outcome_is_not_cached(cache_enabled):
             return {'success': True, 'outcome_unknown': True, 'embeddings': [[1.0, 1.0]]}
 
     service.scheduler = Scheduler()
-    result = service.embed(['input'])
+    result = _qualified_embed(service, ['input'])
     assert result['outcome_unknown'] is True and result['success'] is False
     assert 'embeddings' not in result
     assert service.embedding_cache.values == {}
@@ -146,6 +166,6 @@ def test_ollama_partial_backend_response_is_not_cached():
 
     service.runtime = Runtime()
     service.scheduler = Scheduler()
-    result = service.embed(['input'])
+    result = _qualified_embed(service, ['input'])
     assert result['partial'] is True and result['success'] is False
     assert 'embeddings' not in result and service.embedding_cache.values == {}

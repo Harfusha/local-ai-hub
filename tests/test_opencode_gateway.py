@@ -182,20 +182,29 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
         "messages": [{"role": "user", "content": "Explain this repository module"}],
     })
 
-    assert handler.response[0] == 200
-    assert service.scheduled_models == [expected_model]
-    assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
-def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch, tmp_path):
+    assert handler.response[0] == 503
+    assert handler.response[1]["error_code"] == "backend_digest_pin_unavailable"
+    assert handler.response[1]["request_not_sent"] is True
+    assert service.scheduled_models == []
+    assert routed_baselines == []
+@pytest.mark.parametrize("stream", [False, True])
+def test_opencode_generation_gate_precedes_model_inventory(monkeypatch, tmp_path, stream):
     from types import SimpleNamespace
 
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
     from local_ai_hub.http_server_proxy import services_module
 
     dispatched = []
+    inventory_calls = []
     model = "gemma4:12b-128k"
+
+    def installed_models():
+        inventory_calls.append(True)
+        raise AssertionError("raw generation gate must run before /api/tags inventory")
+
     app = SimpleNamespace(
         config={"models": {"opencode": model}},
-        runtime=SimpleNamespace(installed_models=lambda: ["other-local-model"]),
+        runtime=SimpleNamespace(installed_models=installed_models),
         services=SimpleNamespace(proxy_request=lambda *args, **kwargs: dispatched.append(args)),
     )
     monkeypatch.setattr(services_module, "APP", app)
@@ -213,13 +222,14 @@ def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monke
     handler._handle_post_opencode_gateway({
         "root": str(tmp_path),
         "model": "auto",
+        "stream": stream,
         "messages": [{"role": "user", "content": "Use only installed local models."}],
     })
 
-    assert handler.response == (
-        400,
-        {"success": False, "error": "model is not installed locally", "terminal": True, "retryable": False},
-    )
+    assert handler.response[0] == 503
+    assert handler.response[1]["error_code"] == "backend_digest_pin_unavailable"
+    assert handler.response[1]["request_not_sent"] is True
+    assert inventory_calls == []
     assert dispatched == []
 
 
@@ -229,7 +239,10 @@ def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
     from local_ai_hub.http_server_proxy import services_module
 
+    inventory_calls = []
+
     def unavailable_inventory():
+        inventory_calls.append(True)
         raise RuntimeError("inventory unavailable")
 
     dispatched = []
@@ -257,10 +270,10 @@ def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable
         "messages": [{"role": "user", "content": "Inventory must be known."}],
     })
 
-    assert handler.response == (
-        503,
-        {"success": False, "error": "local model inventory unavailable", "terminal": True, "retryable": False},
-    )
+    assert handler.response[0] == 503
+    assert handler.response[1]["error_code"] == "backend_digest_pin_unavailable"
+    assert handler.response[1]["request_not_sent"] is True
+    assert inventory_calls == []
     assert dispatched == []
 
 
@@ -319,7 +332,7 @@ def test_opencode_gateway_cancels_request_after_client_disconnect(monkeypatch):
         thread.join(timeout=2)
 
 
-def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runtime():
+def test_proxy_request_cancellation_cannot_bypass_generation_capability_gate():
     from types import SimpleNamespace
 
     from local_ai_hub.services import LocalAIServices
@@ -333,9 +346,9 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
         def get_or_compute(self, *_args):
             raise AssertionError("cancelled requests must not enter shared generation cache")
 
-    def interruptible(endpoint, payload, should_stop, *, timeout):
-        observed["runtime_cancelled"] = should_stop()
-        return {"error": "cancelled", "preempted": True}
+    def interruptible(*_args, **_kwargs):
+        observed["runtime"] = True
+        return {"error": "unexpected dispatch"}
 
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {"models": {"general": model}, "ollama": {"request_timeout_seconds": 60}}
@@ -344,10 +357,9 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
     service.generation_cache = Cache()
     service.runtime = SimpleNamespace(request_interruptible=interruptible)
 
-    def submit(_model, *, source, execute, cancel_event, **_kwargs):
-        observed["scheduler_cancel_event"] = cancel_event
-        observed["source"] = source
-        return execute()
+    def submit(*_args, **_kwargs):
+        observed["scheduler"] = True
+        raise AssertionError("unqualified raw generation must stop before scheduler")
 
     service.scheduler = SimpleNamespace(submit=submit)
     result = service.proxy_request(
@@ -357,15 +369,12 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
         cancel_event=cancel_event,
     )
 
-    assert observed == {
-        "scheduler_cancel_event": cancel_event,
-        "source": "proxy:opencode",
-        "runtime_cancelled": True,
-    }
-    assert result["preempted"] is True
+    assert observed == {}
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert result["request_not_sent"] is True
 
 
-def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_requests():
+def test_opencode_proxy_live_tool_request_fails_before_semantic_or_generation_cache():
     from types import SimpleNamespace
 
     from local_ai_hub.services import LocalAIServices
@@ -388,11 +397,9 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
             observed["generation"] += 1
             return {"message": {"content": "stale exact result"}}, True, False
 
-    def request(endpoint, payload, *, timeout):
+    def request(*_args, **_kwargs):
         observed["runtime"] += 1
-        assert endpoint == "/api/chat"
-        assert payload["model"] == model
-        return {"model": model, "message": {"content": "fresh model response"}}
+        return {"model": model, "message": {"content": "unexpected response"}}
 
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {"models": {"general": model}, "ollama": {"request_timeout_seconds": 60}}
@@ -412,8 +419,9 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
         source="proxy:opencode",
     )
 
-    assert result["message"]["content"] == "fresh model response"
-    assert observed == {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 1}
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert result["request_not_sent"] is True
+    assert observed == {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 0}
 
 
 def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):

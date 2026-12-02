@@ -76,6 +76,13 @@ class HTTPPostRoutesMixin:
         except (TypeError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
             return
+        from .service_commands import generation_proxy_unavailable
+
+        unavailable = generation_proxy_unavailable("/api/chat")
+        if unavailable is not None:
+            status, unavailable = services_module._api_result_http_response(unavailable)
+            self._send(status, unavailable)
+            return
         try:
             installed_models = set(str(value) for value in app.runtime.installed_models())
             if request["model"] not in installed_models:
@@ -113,6 +120,8 @@ class HTTPPostRoutesMixin:
                     "terminal": True,
                     "retryable": bool(result.get("retryable", False)),
                 }
+                if result.get("request_not_sent") is True:
+                    response["request_not_sent"] = True
                 admission = result.get("admission")
                 if isinstance(admission, dict):
                     safe_fields = {"state", "reason", "retryable", "vram_available_bytes",
@@ -965,6 +974,7 @@ class HTTPPostRoutesMixin:
                 reranking_available = reranker_qualification is not None
                 use_reranker = payload.get("use_reranker") is True and reranking_available
                 query = str(payload.get("query", ""))
+                explicit_semantic_only = payload.get("semantic_only") is True
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 laya_strategy = None
                 strategy_router = getattr(services_module.APP.services, "recommend_direct_rag_strategy", None)
@@ -979,11 +989,11 @@ class HTTPPostRoutesMixin:
                 deadline = services_module.time.perf_counter() + services_module.repository_search_timeout(services_module.APP.config)
                 options = {"workspace": workspace, "top_k": int(payload.get("top_k", 8)),
                            "use_reranker": use_reranker,
-                           "semantic_only": laya_strategy != "lexical_bm25",
+                           "semantic_only": explicit_semantic_only or laya_strategy != "lexical_bm25",
                            "deadline": deadline}
                 if use_reranker and isinstance(reranker_qualification, dict):
                     options["reranker_qualification"] = reranker_qualification
-                if laya_strategy == "lexical_bm25":
+                if laya_strategy == "lexical_bm25" and not explicit_semantic_only:
                     options["lexical_only"] = True
 
                 def search_with_lexical_fallback(cancel_event=None):
@@ -991,7 +1001,7 @@ class HTTPPostRoutesMixin:
                     if cancel_event is not None:
                         search_options["cancel_event"] = cancel_event
                     semantic_result = services_module.APP.rag.search(query, **search_options)
-                    if laya_strategy == "lexical_bm25":
+                    if laya_strategy == "lexical_bm25" and not explicit_semantic_only:
                         if (
                             isinstance(semantic_result, dict)
                             and semantic_result.get("success") is True
@@ -1018,10 +1028,14 @@ class HTTPPostRoutesMixin:
                             "laya_retrieval_fallback": "lexical_and_semantic_failed",
                             "semantic_fallback_error": baseline_result.get("error") if isinstance(baseline_result, dict) else None,
                         }
+                    if explicit_semantic_only:
+                        return semantic_result
                     if not (
                         isinstance(semantic_result, dict)
                         and semantic_result.get("success") is True
-                        and semantic_result.get("fallback") == "embedding_backend"
+                        and semantic_result.get("fallback") in {
+                            "embedding_backend", "embedding_qualification_unavailable",
+                        }
                     ):
                         return semantic_result
 
@@ -1043,6 +1057,7 @@ class HTTPPostRoutesMixin:
                         **lexical_result,
                         "degraded": True,
                         "semantic_fallback_used": True,
+                        "semantic_fallback": semantic_result.get("fallback"),
                         "semantic_fallback_reason": semantic_result.get("reason", "embedding_backend_unavailable"),
                         "reason": semantic_result.get("reason", "embedding_backend_unavailable"),
                     }
@@ -1059,7 +1074,9 @@ class HTTPPostRoutesMixin:
                 if laya_strategy is not None and isinstance(result, dict):
                     result["laya_retrieval_strategy"] = laya_strategy
                     if laya_strategy == "dense_rag" and result.get("semantic_fallback_used") is True:
-                        result["laya_retrieval_fallback"] = "embedding_backend"
+                        result["laya_retrieval_fallback"] = result.get(
+                            "semantic_fallback", "embedding_qualification_unavailable",
+                        )
                 self._send(200, result); return
             if 'post_speculative_draft_1' in post_route_ids:
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
@@ -1407,7 +1424,8 @@ class HTTPPostRoutesMixin:
                 result = services_module.APP.services.proxy_request(
                     path, payload, source=f"proxy:{path}", repository_root=repository_root,
                 )
-                self._send(200 if "error" not in result else 500, result); return
+                status, result = services_module._api_result_http_response(result)
+                self._send(status, result); return
 
             self._send(404, {"error": "not found"})
         except services_module.QueueFullError as exc:

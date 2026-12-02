@@ -500,6 +500,47 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
     assert result["results"][0]["path"] == "src/auth.py"
 
 
+def test_http_rag_search_unqualified_default_uses_real_fts_but_semantic_only_does_not(
+    running_http_hub, monkeypatch, tmp_path
+):
+    base_url, app = running_http_hub
+    source = tmp_path / "fts-only.md"
+    source.write_text("Distinctive retrievalneedle phrase survives without embeddings.", encoding="utf-8")
+    workspace = app.rag.workspace_id(str(tmp_path))
+    indexed = app.rag.index(str(tmp_path), workspace=workspace)
+    assert indexed["success"] is True
+    assert indexed["retrieval_mode"] == "lexical_only"
+    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: None)
+
+    def request(*, semantic_only=False):
+        payload = {
+            "root": str(tmp_path.resolve()), "workspace": workspace,
+            "query": "retrievalneedle", "top_k": 3,
+        }
+        if semantic_only:
+            payload["semantic_only"] = True
+        http_request = urllib_request.Request(
+            f"{base_url}/api/rag/search",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with _urlopen_with_error_body(http_request) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    default = request()
+    explicit_semantic = request(semantic_only=True)
+
+    assert default["success"] is True
+    assert default["degraded"] is True
+    assert default["semantic_fallback_used"] is True
+    assert default["semantic_fallback"] == "embedding_qualification_unavailable"
+    assert default["retrieval_mode"] == "lexical_fallback"
+    assert any("retrievalneedle" in item["text"] for item in default["results"])
+    assert explicit_semantic["success"] is True
+    assert explicit_semantic["results"] == []
+    assert explicit_semantic["fallback"] == "embedding_qualification_unavailable"
+
+
 def test_http_rag_search_applies_laya_lexical_strategy_and_semantic_fallback(
     running_http_hub, monkeypatch, tmp_path
 ):

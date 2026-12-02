@@ -65,6 +65,8 @@ def _api_result_http_response(result: Any) -> tuple[int, Any]:
         status = 502
     elif body.get("error_code") == "gpu_reserved":
         status = 503
+    elif body.get("error_code") == "backend_digest_pin_unavailable":
+        status = 503
     elif body.get("error_code") == "gpu_outcome_unknown":
         status = 409
     elif body.get("error_code") in {

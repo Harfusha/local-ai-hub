@@ -1,4 +1,5 @@
 from local_ai_hub.artifacts import ArtifactStore
+from local_ai_hub.work_contracts import _validate_bounded_tool_qualification_evidence
 from local_ai_hub.work_orchestrator import _bounded_tool_qualification
 from tools.local_model_eval_tool_harness import run_tool_case
 from tools.prepare_local_model_eval_fixture import prepare_fixture
@@ -54,4 +55,7 @@ def test_reviewed_raw_harness_cases_round_trip(tmp_path):
     artifact_id = persist_qualification(store, runtime, cases, reviewed=True)
     config = {"_hardware": {"profile": "high"}, "work_orchestrator": {"tool_exploration": {
         "enabled": True, "model": "synthetic:1", "qualification_artifact_id": artifact_id}}}
-    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is True
+    assert _validate_bounded_tool_qualification_evidence(config, store, runtime)["evidence_valid"] is True
+    assert _bounded_tool_qualification(config, store, runtime) == {
+        "qualified": False, "reason": "backend_digest_pin_unavailable",
+    }

@@ -1447,6 +1447,13 @@ coalesced background refresh runs. Machine identity changes invalidate it on
 the next refresh. Hardware hotplug without an identity signal may remain
 undetected until expiry; a failed or stuck probe leaves capabilities grey.
 
+Embedding retrieval and similarity cache use remain unavailable until their
+own evaluated model and immutable serving identity can be established. Exact
+cache and lexical search remain available. Existing vector indexes are kept
+when they cannot be safely updated; project scope and deletion policy still
+apply. Raw generation proxy and model-backed bounded-work exploration are
+also unavailable until the serving backend can pin the qualified digest.
+
 Run the maintained documentation checker, direct link/anchor validation,
 focused tests and `git diff --check` on the resulting revision. Report each
 actual result and keep hardware, model-quality, desktop and end-to-end

@@ -686,5 +686,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | CLI operation | stop | confirmed | tools/hubctl.py | op-ff488b06f3df |
 | CLI operation | tasks | confirmed | tools/hubctl.py | op-f4ed611a09db |
 | CLI operation | watch | confirmed | tools/hubctl.py | op-d099c05ad03c |
+| Feature gate | available | conditional | src/local_ai_hub/features.py | op-f8906d0856a4 |
 
 Orphan client targets, unhandled generated MCP actions, source-only MCP tools, dynamic route registry entries, and generated schemas without source registrations fail `--check`.

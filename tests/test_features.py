@@ -153,6 +153,13 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
     assert high["bounded_local_work"]["available"] is True
     assert high["bounded_local_work"]["reason"] == "task_quality_and_explicit_permissions_required"
+    assert high["bounded_local_work"]["local_exploration"] == {
+        "available": False,
+        "state": "grey",
+        "reason": "backend_digest_pin_unavailable",
+        "backend": "local_model",
+        "quality_gate": "immutable_model_artifact_pin_through_inference",
+    }
 
 
 def test_repository_semantic_actions_use_shared_tier_registry():

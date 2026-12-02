@@ -3,10 +3,19 @@ from __future__ import annotations
 from contextlib import closing
 import re
 import sqlite3
+import pytest
 
 from local_ai_hub import async_jobs as async_jobs_module
 from local_ai_hub import rag as rag_module
 from local_ai_hub.rag import RAGStore
+
+
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_index_io_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
 
 
 class _EmbeddingStub:

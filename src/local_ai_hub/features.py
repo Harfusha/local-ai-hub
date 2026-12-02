@@ -136,6 +136,10 @@ class FeatureSet:
         self.local_reranking_opt_in: bool = rollout_feature_enabled(clean_cfg, "local_reranking")
         self.local_reranking_qualified: bool = False
         self.reranking_capability: dict[str, Any] = {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
+        self.local_embedding_retrieval_qualified: bool = False
+        self.embedding_retrieval_capability: dict[str, Any] = {
+            "state": "grey", "reason": "embedding_retrieval_evidence_unavailable", "routes": [],
+        }
         self.reranker_qualification: dict[str, Any] | None = None
         self.bounded_work_qualified: bool = (
             self.bounded_work_tier
@@ -176,6 +180,14 @@ class FeatureSet:
         )
         capability_cells = self.assist_manifest.get("capabilities", {})
         capability_cells = capability_cells if isinstance(capability_cells, dict) else {}
+        embedding_cell = capability_cells.get("embedding_retrieval", {})
+        embedding_cell = embedding_cell if isinstance(embedding_cell, dict) and embedding_cell else self.embedding_retrieval_capability
+        embedding_routes = embedding_cell.get("routes", [])
+        self.embedding_retrieval_capability = embedding_cell
+        self.local_embedding_retrieval_qualified = bool(
+            self.rag and embedding_cell.get("state") == "green"
+            and isinstance(embedding_routes, list) and embedding_routes
+        )
         vision_cell = capability_cells.get("vision", {})
         vision_cell = vision_cell if isinstance(vision_cell, dict) and vision_cell else self.vision_capability
         vision_routes = vision_cell.get("routes", [])
@@ -364,6 +376,18 @@ class FeatureSet:
             receipt_id=(self.reranker_qualification or {}).get("receipt_id"),
             host_fingerprint=(self.reranker_qualification or {}).get("host_fingerprint"),
         )
+        result["embedding_retrieval"] = {
+            "available": self.local_embedding_retrieval_qualified,
+            "state": self.embedding_retrieval_capability.get("state", "grey"),
+            "reason": self.embedding_retrieval_capability.get(
+                "reason", "embedding_retrieval_evidence_unavailable",
+            ),
+            "backend": "embedding_model",
+            "feature_gate": "features.rag",
+            "provider_readiness": "not_checked",
+            "authority": "advisory",
+            "quality_gate": "task_specific_retrieval_evaluation_and_backend_pin",
+        }
         if (self.tasks and self.search_summaries_opt_in and capability_profile_available(
                 self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries"))
                 and not self.repository_search_summary_qualified):
@@ -392,6 +416,13 @@ class FeatureSet:
         # executor still enforces explicit permissions and task-quality gates.
         if result["bounded_local_work"]["available"]:
             result["bounded_local_work"]["reason"] = "task_quality_and_explicit_permissions_required"
+        result["bounded_local_work"]["local_exploration"] = {
+            "available": False,
+            "state": "grey",
+            "reason": "backend_digest_pin_unavailable",
+            "backend": "local_model",
+            "quality_gate": "immutable_model_artifact_pin_through_inference",
+        }
         return result
 
     @property
