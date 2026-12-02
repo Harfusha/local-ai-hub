@@ -586,6 +586,22 @@ class SQLiteCache:
                 pass
             return fallback
 
+    @staticmethod
+    def _finite_timestamp(value: Any) -> float | None:
+        # SQLite's REAL affinity does not prevent malformed text or infinities.
+        try:
+            timestamp = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return timestamp if math.isfinite(timestamp) else None
+
+    def _expired_or_invalid_timestamp(self, created_at: Any, now: float) -> bool:
+        # Unusable timestamps cannot establish freshness, even without a TTL.
+        timestamp = self._finite_timestamp(created_at)
+        return timestamp is None or bool(
+            self.ttl_seconds and now - timestamp > self.ttl_seconds
+        )
+
     def get(self, key: str) -> Any | None:
         if not isinstance(key, str) or not key or "\x00" in key:
             return None
@@ -599,7 +615,7 @@ class SQLiteCache:
                 ).fetchone()
                 if not row:
                     return None
-                if self.ttl_seconds and now - float(row[1]) > self.ttl_seconds:
+                if self._expired_or_invalid_timestamp(row[1], now):
                     con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
                     con.commit()
                     return None
@@ -647,8 +663,7 @@ class SQLiteCache:
                     ).fetchall()
                     for r in rows:
                         k = str(r[0])
-                        created_at = float(r[2])
-                        if self.ttl_seconds and now - created_at > self.ttl_seconds:
+                        if self._expired_or_invalid_timestamp(r[2], now):
                             keys_to_delete.append(k)
                             continue
                         try:
@@ -812,31 +827,47 @@ class SQLiteCache:
         now = time.monotonic()
         cached = getattr(self, "_cached_stats", None)
         if cached is not None and now - cached[0] < 3.0:
-            return dict(cached[1])
+            return {**cached[1], "busy_fallbacks": self.busy_fallbacks}
 
-        def op() -> dict[str, Any]:
+        def op() -> dict[str, Any] | None:
             with closing(self._connect()) as con:
                 row = con.execute(
                     "SELECT COUNT(*), COALESCE(SUM(hits),0), COALESCE(MIN(created_at),0), COALESCE(MAX(accessed_at),0) FROM cache_entries WHERE namespace=?",
                     (self.namespace,),
                 ).fetchone()
+            oldest_created_at = self._finite_timestamp(row[2])
+            latest_accessed_at = self._finite_timestamp(row[3])
+            if oldest_created_at is None or latest_accessed_at is None:
+                # Bad row metadata is not database corruption. Return unavailable
+                # statistics without caching invalid aggregates or recovering DB.
+                return None
             res = {
                 "namespace": self.namespace,
                 "entries": int(row[0]),
                 "hits": int(row[1]),
-                "oldest_created_at": float(row[2]),
-                "latest_accessed_at": float(row[3]),
+                "oldest_created_at": oldest_created_at,
+                "latest_accessed_at": latest_accessed_at,
                 "busy_fallbacks": self.busy_fallbacks,
             }
             self._cached_stats = (now, res)
             return res
 
+        result = self._safe(op, None)
+        if result is not None:
+            return result
+        # Build fallback metadata after _safe records the current failure. Never
+        # refresh the last successful snapshot's age with unavailable DB data.
         fallback = (
             dict(cached[1])
             if cached is not None
-            else {"namespace": self.namespace, "entries": 0, "hits": 0, "busy_fallbacks": self.busy_fallbacks, "degraded": False}
+            else {"namespace": self.namespace, "entries": 0, "hits": 0}
         )
-        return self._safe(op, fallback)
+        fallback.update({
+            "busy_fallbacks": self.busy_fallbacks,
+            "degraded": True,
+            "stale": cached is not None,
+        })
+        return fallback
 
 
 class TieredCache:
