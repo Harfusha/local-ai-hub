@@ -294,20 +294,6 @@ class ToolAwareLocalAgent:
                 raise ValueError("invalid tool arguments")
         return name, args
 
-    @staticmethod
-    def _arguments(call: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(call, dict):
-            return {}
-        fn = call.get("function", {}) if isinstance(call, dict) else {}
-        args = fn.get("arguments", {}) if isinstance(fn, dict) else {}
-        if isinstance(args, str):
-            try:
-                parsed = json.loads(args.replace("\x00", ""))
-                return parsed if isinstance(parsed, dict) else {}
-            except Exception:
-                return {}
-        return args if isinstance(args, dict) else {}
-
     def _trim(self, value: Any) -> str:
         text = json_dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
         if len(text) > self.max_tool_chars:

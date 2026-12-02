@@ -102,7 +102,7 @@ impl Desktop {
         if self.can_edit_context()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
         {
-            self.choose_repository();
+            self.browse_projects(ctx);
         }
         if (self.shell.command_open || self.shell.project_open || self.shell.drafts_open)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -117,6 +117,11 @@ impl Desktop {
         self.shell.project_draft = self.repo.clone();
         self.shell.project_focus = true;
         self.shell.project_open = true;
+    }
+
+    pub(super) fn browse_projects(&mut self, ctx: &egui::Context) {
+        let (page, view) = view_destination("Projects").expect("Projects view");
+        self.open_destination(ctx, page, view);
     }
 
     fn select_repository(&mut self, ctx: &egui::Context, root: String) {
@@ -209,18 +214,13 @@ impl Desktop {
                                 .truncate(),
                             )
                             .on_hover_text(if self.repo.is_empty() {
-                                "Choose a repository · Ctrl/Cmd+L"
+                                "Browse registered projects · Ctrl/Cmd+L"
                             } else {
-                                &self.repo
+                                "Browse registered projects"
                             })
                             .clicked()
                         {
-                            if self.repo.is_empty() {
-                                let (page, view) = view_destination("Projects").unwrap();
-                                self.open_destination(ctx, page, view);
-                            } else {
-                                self.choose_repository();
-                            }
+                            self.browse_projects(ctx);
                         }
                     });
                     for (label, glyph, direction, shortcut) in [
@@ -820,6 +820,64 @@ mod tests {
         app.repo.clear();
         app.choose_repository();
         app.select_repository(&ctx, String::new());
+        assert_eq!(app.current(), "Projects");
+        assert!(!app.shell.project_open);
+    }
+
+    #[test]
+    fn project_switcher_opens_registered_projects_instead_of_recent_paths() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/work/registered-project".into();
+        (app.page, app.view) = view_destination("Tasks").unwrap();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 100.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(&ctx, input(events), |ui| app.shell_toolbar(ui, &ctx))
+        };
+        let output = frame(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("registered-project")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("project switcher is accessible");
+        let position = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         assert_eq!(app.current(), "Projects");
         assert!(!app.shell.project_open);
     }

@@ -7,7 +7,6 @@ from .repository_scope import (
 )
 
 import hashlib
-import hmac
 import ipaddress
 import inspect as inspect
 import io  # noqa: F401
@@ -404,16 +403,6 @@ def _query_int(query: Mapping[str, list[str]], name: str, default: int) -> int:
 
 
 
-def _in_process_cuda_unload_blockers(app: Any) -> list[str]:
-    blockers: list[str] = []
-    for name in ("embeddings", "reranker"):
-        component = getattr(app, name, None)
-        model = getattr(component, "_model", None)
-        backend = str(getattr(component, "active_backend", "") or getattr(component, "backend", "")).strip().lower()
-        device = str(getattr(component, "active_device", "") or "").strip().lower()
-        if model is not None and backend != "ollama" and device.startswith("cuda"):
-            blockers.append(name)
-    return blockers
 
 
 def _public_gaming_unload_status(value: dict[str, Any]) -> dict[str, Any]:
@@ -590,13 +579,6 @@ def _config_update_failure_payload(exc: Exception) -> dict[str, Any]:
     }
 
 
-def _token_matches(supplied: str, expected: str) -> bool:
-    if not expected:
-        return False
-    try:
-        return hmac.compare_digest(str(supplied), expected)
-    except (TypeError, ValueError):
-        return False
 
 
 def _redact_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
@@ -1723,7 +1705,6 @@ __all__ = [
     '_http_mode_action',
     '_http_mode_gate_error',
     '_http_mode_policy',
-    '_in_process_cuda_unload_blockers',
     '_incident_scope_key',
     '_invoke_cancellable_request',
     '_is_client_disconnect',
@@ -1761,7 +1742,6 @@ __all__ = [
     '_strict_root_path',
     '_task_create_contract',
     '_telemetry_http_outcome',
-    '_token_matches',
     '_trusted_project_context',
     'abandon_staged_capture',
     'annotations',
@@ -1789,7 +1769,6 @@ __all__ = [
     'handle_post_plan',
     'handle_post_repository_analysis',
     'hashlib',
-    'hmac',
     'inspect',
     'io',
     'ipaddress',

@@ -82,35 +82,6 @@ class HttpAuthorizationMixin:
     def _agent(self) -> str:
         return services_module._safe_agent(self)
 
-    def _authorization_permission(self) -> str:
-        path = services_module.urlparse(str(getattr(self, "path", ""))).path
-        method = str(getattr(self, "command", "GET")).upper()
-        if (
-            path.startswith("/api/admin/")
-            or path.startswith("/api/maintenance/")
-            or (path == "/api/mode" and method not in {"GET", "HEAD"})
-        ):
-            return "admin"
-        if method in {"GET", "HEAD"}:
-            return "monitor" if path in services_module.MONITOR_PATHS else "read"
-        return "write"
-
-    def _required_permission(self) -> str:
-        path = services_module.urlparse(str(getattr(self, "path", ""))).path.rstrip("/") or "/"
-        method = str(getattr(self, "command", "GET")).upper()
-        read_only = method in {"GET", "HEAD"}
-        if path.startswith("/api/agent-state/"):
-            return "agent_tasks:read" if read_only else "agent_tasks:write"
-        if (
-            path.startswith("/api/admin/")
-            or path.startswith("/api/maintenance/")
-            or (path == "/api/mode" and not read_only)
-        ):
-            return "admin:read" if read_only else "admin:write"
-        if path in {"/", "/api/metrics", "/api/status"}:
-            return "operator:read"
-        return "api:read" if read_only else "api:write"
-
     def _loopback_client(self) -> bool:
         try:
             address = str(self.client_address[0]).split("%", 1)[0]

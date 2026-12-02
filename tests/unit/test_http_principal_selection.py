@@ -47,7 +47,6 @@ def test_provider_identity_header_cannot_authorize_remote_admin_request(monkeypa
     handler.client_address = ("192.0.2.10", 12345)
 
     assert handler._agent() == provider
-    assert handler._required_permission() == "admin:write"
     assert handler._authorized() is False
     assert handler._authorization_actor == "unrecognized"
     assert handler._authorization_permissions == frozenset()

@@ -363,7 +363,6 @@ def test_public_run_failed_repair_keeps_execution_and_receipt_binding(
         classification={"class": "validation", "allowed": True, "cacheable": False},
     )
     monkeypatch.setattr(broker, "_distill_error", lambda _result: "validation failed")
-    monkeypatch.setattr(broker, "_needs_model_error_distillation", lambda _result: False)
     monkeypatch.setattr(
         broker,
         "_run_private_transaction",

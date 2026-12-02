@@ -354,9 +354,6 @@ class PreprocessCardStoreMixin:
             selected.extend(row for row in regular if str(row["path"]) not in seen)
             return selected[:limit]
 
-    def _find_next_file(self, root: str) -> sqlite3.Row | None:
-        rows = self._find_next_files(root, 1)
-        return rows[0] if rows else None
 
     @staticmethod
     def _generated_card_data(result: dict[str, Any]) -> Any:

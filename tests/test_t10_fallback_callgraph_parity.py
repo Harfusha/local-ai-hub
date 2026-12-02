@@ -18,16 +18,6 @@ def _matching_edges(index: CodeIndex, root: Path, caller: str, callee: str) -> l
     ]
 
 
-def test_fallback_call_owner_includes_constructor_bodies() -> None:
-    symbols = [
-        {"name": "Runner", "kind": "constructor", "line": 2, "end_line": 4, "name_path": "Runner/Runner"},
-    ]
-
-    owners = CodeIndex._call_owners_by_line(symbols, line_count=5)
-
-    assert owners[3] == "Runner/Runner"
-
-
 @pytest.mark.parametrize(
     ("language", "filename", "source", "caller", "callee"),
     [

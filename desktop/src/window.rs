@@ -167,12 +167,128 @@ impl Desktop {
                     }
                 }
             });
-        let record_detail_bounds = ui.available_rect_before_wrap();
         self.shell_navigation(ui, ctx);
         let mut open_filtered_requests = false;
+        let mut open_trace = None;
+        let mut open_request_trace = None;
+        let mut open_project = None;
+        let mut open_telemetry_settings = false;
+        let mut edit_plan_details = false;
+        let mut close_record_detail = false;
+        let mut open_task_payload = None;
+        let current_view = self.current().to_owned();
+        let can_navigate = self.can_edit_context();
+        let has_plan_draft = self.plan_draft.is_some();
+        let record_detail = self.record_detail.clone();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(if ctx.input(|i| i.content_rect().width() < 1000.0) { 14 } else { 24 }))
             .show(ui, |ui| {
+            if let Some(record) = record_detail.as_ref() {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::quiet_button(ui, &format!("Back to {current_view}")).clicked() {
+                        close_record_detail = true;
+                    }
+                    ui.heading(if record["_desktop_modal"] == "rag_workspace_review" {
+                        "RAG workspace review"
+                    } else {
+                        "Record detail"
+                    });
+                });
+                ui.separator();
+                if matches!(current_view.as_str(), "Plans" | "Plan board")
+                    && has_plan_draft
+                    && ui.button("Edit details in workspace").clicked()
+                {
+                    edit_plan_details = true;
+                }
+                let task_payload_missing = inspector::task_payload_missing(&current_view, record);
+                if task_payload_missing {
+                    if let Some(id) = linked_trace(record) {
+                        ui.strong("Task input/output");
+                        ui.small("Read either retained value directly. Each read asks for confirmation.");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(can_navigate, egui::Button::new("Read task input"))
+                                .clicked()
+                            {
+                                open_task_payload = Some((id.to_owned(), "request"));
+                            }
+                            if ui
+                                .add_enabled(can_navigate, egui::Button::new("Read task output"))
+                                .clicked()
+                            {
+                                open_task_payload = Some((id.to_owned(), "output"));
+                            }
+                        });
+                    }
+                }
+                if current_view == "Projects" || current_view == "Search workspaces" {
+                    if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty()) {
+                        if ui
+                            .add_enabled(
+                                can_navigate && record["root_available"] != false,
+                                egui::Button::new("Select repository and inspect configuration"),
+                            )
+                            .clicked()
+                        {
+                            open_project = Some(root.to_owned());
+                        }
+                    }
+                }
+                if let Some(id) = linked_trace(record) {
+                    if ui
+                        .add_enabled(
+                            can_navigate,
+                            egui::Button::new(if task_payload_missing {
+                                "Open trace for input/output"
+                            } else {
+                                "Open linked trace"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        open_trace = Some(id.to_owned());
+                    }
+                }
+                if task_payload_missing {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Task input/output is missing from this Activity record.");
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Open telemetry settings"),
+                            )
+                            .clicked()
+                        {
+                            open_telemetry_settings = true;
+                        }
+                    });
+                    ui.small("In the linked trace, choose Stored content and confirm the read. Detailed telemetry affects future captures only.");
+                }
+                if matches!(
+                    current_view.as_str(),
+                    "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
+                ) {
+                    if let Some(request_id) = records::recovery_request_id(record) {
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Search trace events for this request"),
+                            )
+                            .clicked()
+                        {
+                            open_request_trace = Some(request_id.to_owned());
+                        }
+                    }
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("record_detail_page")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        inspector::render_record(ui, &current_view, record);
+                    });
+                return;
+            }
             self.shell_page_heading(ui, ctx);
             if self.current() == "Overview" && !self.raw_view {
                 egui::ScrollArea::vertical().id_salt("home_content").show(ui, |ui| {
@@ -190,12 +306,11 @@ impl Desktop {
                     ui.heading("Choose a project to continue");
                     ui.label(format!("{} is scoped to a Git repository.", view_label(self.current())));
                     ui.horizontal_wrapped(|ui| {
-                        if theme::primary_button(ui, "Choose project…").clicked() {
-                            self.choose_repository();
+                        if theme::primary_button(ui, "Browse registered projects").clicked() {
+                            self.browse_projects(ctx);
                         }
-                        if theme::quiet_button(ui, "Browse projects").clicked() {
-                            let (page, view) = view_destination("Projects").unwrap();
-                            self.open_destination(ctx, page, view);
+                        if theme::quiet_button(ui, "Open a folder…").clicked() {
+                            self.choose_repository();
                         }
                     });
                 });
@@ -393,14 +508,9 @@ impl Desktop {
                     if page["has_more"] == true && ui.button("Use next content offset").clicked() {
                         if let Some(offset) = page["next_offset"].as_i64() { self.trace_content_offset = offset; }
                     }
-                    ui.checkbox(&mut self.reveal_trace, "Reveal raw stored content (sensitive)");
-                    if self.reveal_trace {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            let text = page["text"].as_str().unwrap_or("Stored content unavailable");
-                            if ui.button("Copy sensitive content").clicked() { ui.ctx().copy_text(text.to_owned()); }
-                            ui.label(text);
-                        });
-                    }
+                    let text = page["text"].as_str().unwrap_or("Stored content unavailable");
+                    if ui.button("Copy sensitive content").clicked() { ui.ctx().copy_text(text.to_owned()); }
+                    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
                     return;
                 }
             }
@@ -725,84 +835,27 @@ impl Desktop {
                 }
             }
         }
-        let mut open_trace = None;
-        let mut open_request_trace = None;
-        let mut open_project = None;
-        let mut edit_plan_details = false;
-        if let Some(record) = &self.record_detail {
-            let mut open = true;
-            let can_navigate = self.can_edit_context();
-            inspector::record_window(
-                if record["_desktop_modal"] == "rag_workspace_review" {
-                    "RAG workspace review"
-                } else {
-                    "Record detail"
-                },
-                record_detail_bounds,
-            )
-            .open(&mut open)
-            .show(ctx, |ui| {
-                if matches!(self.current(), "Plans" | "Plan board")
-                    && self.plan_draft.is_some()
-                    && ui.button("Edit details in workspace").clicked()
-                {
-                    edit_plan_details = true;
-                }
-                if self.current() == "Projects" || self.current() == "Search workspaces" {
-                    if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty()) {
-                        if ui
-                            .add_enabled(
-                                can_navigate && record["root_available"] != false,
-                                egui::Button::new("Select repository and inspect configuration"),
-                            )
-                            .clicked()
-                        {
-                            open_project = Some(root.to_owned());
-                        }
-                    }
-                }
-                if let Some(id) = linked_trace(record) {
-                    if ui
-                        .add_enabled(can_navigate, egui::Button::new("Open linked trace"))
-                        .clicked()
-                    {
-                        open_trace = Some(id.to_owned());
-                    }
-                }
-                if matches!(
-                    self.current(),
-                    "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
-                ) {
-                    if let Some(request_id) = records::recovery_request_id(record) {
-                        if ui
-                            .add_enabled(
-                                can_navigate,
-                                egui::Button::new("Search trace events for this request"),
-                            )
-                            .clicked()
-                        {
-                            open_request_trace = Some(request_id.to_owned());
-                        }
-                    }
-                }
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        inspector::render_record(ui, self.current(), record);
-                    });
-            });
-            if !open {
-                self.record_detail = None;
-            }
+        if close_record_detail {
+            self.record_detail = None;
         }
         if edit_plan_details {
             self.record_detail = None;
             self.shell.open_plan_editor = true;
         }
+        if open_telemetry_settings {
+            let (page, view) = view_destination("Settings").expect("Settings view");
+            if self.navigate(page, view) {
+                self.record_detail = None;
+            }
+        }
         if let Some(root) = open_project {
             self.open_project(ctx, root);
         } else if let Some(id) = open_trace {
             if self.open_linked_trace(ctx, id) {
+                self.record_detail = None;
+            }
+        } else if let Some((id, field)) = open_task_payload {
+            if self.open_linked_trace_content(id, field) {
                 self.record_detail = None;
             }
         } else if let Some(request_id) = open_request_trace {
@@ -921,6 +974,224 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod event_follow_tests {
     use super::*;
+
+    #[test]
+    fn confirmed_trace_content_is_visible_without_a_second_reveal_step() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Trace index").unwrap();
+        assert!(app.navigate(page, view));
+        app.snapshot_view = "Trace content".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "content_page":{"field":"request","offset":0,"text":"retained task input"}
+        }));
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"retained task input"));
+        assert!(!labels.contains(&"Reveal raw stored content (sensitive)"));
+    }
+
+    #[test]
+    fn selected_record_replaces_workspace_with_readable_details() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Activity").unwrap();
+        assert!(app.navigate(page, view));
+        app.snapshot_view = "Activity".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "events":[{"seq":41,"kind":"event","agent":"codex","action":"local_ai_task","success":true,"duration_ms":12}]
+        }));
+        app.record_detail = Some(json!({
+            "seq":41,
+            "kind":"event",
+            "agent":"codex",
+            "action":"local_ai_task",
+            "input":"retained task input",
+            "output":"retained task output"
+        }));
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let render = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let output = render(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Back to Activity"));
+        assert!(labels.contains(&"retained task input"));
+        assert!(labels.contains(&"retained task output"));
+        assert!(!labels.contains(&"Read task input"));
+        assert!(!labels.contains(&"Read task output"));
+        assert!(!labels.contains(&"Records"));
+
+        let bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Back to Activity"))
+                .then(|| node.bounds().unwrap())
+            })
+            .unwrap();
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = render(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let output = render(&mut app, vec![]);
+        assert!(
+            app.record_detail.is_none(),
+            "Back action should close record detail"
+        );
+        assert_eq!(app.current(), "Activity");
+        assert_eq!(app.snapshot.as_ref().unwrap()["events"][0]["seq"], 41);
+        let _ = output;
+    }
+
+    #[test]
+    fn task_payload_actions_are_directly_available_from_activity_detail() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Activity").unwrap();
+        assert!(app.navigate(page, view));
+        app.record_detail = Some(json!({
+            "seq":42,
+            "kind":"event",
+            "agent":"codex",
+            "action":"local_ai_task",
+            "trace_id":"trace-task-42"
+        }));
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Read task input"));
+        assert!(labels.contains(&"Read task output"));
+        assert!(labels.contains(&"Open trace for input/output"));
+
+        let bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Read task input"))
+                .then(|| node.bounds().unwrap())
+            })
+            .unwrap();
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+        }
+        assert_eq!(app.current(), "Trace index");
+        assert_eq!(app.trace_content_field, "request");
+        let pending = app.pending.as_ref().expect("explicit content confirmation");
+        assert_eq!(pending.label, "Read locally retained task input");
+        assert_eq!(pending.payload["args"]["field"], "request");
+
+        let mut output_app = Desktop::new();
+        output_app.auto_probe = false;
+        let (page, view) = view_destination("Activity").unwrap();
+        assert!(output_app.navigate(page, view));
+        assert!(output_app.open_linked_trace_content("trace-task-42".into(), "output"));
+        assert_eq!(output_app.trace_content_field, "output");
+        assert_eq!(
+            output_app.pending.as_ref().unwrap().payload["args"]["field"],
+            "output"
+        );
+    }
 
     #[test]
     fn a_background_read_does_not_make_another_view_look_like_it_is_loading() {

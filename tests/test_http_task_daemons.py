@@ -256,8 +256,6 @@ def test_unknown_daemon_never_falls_back_to_unscoped_listing(monkeypatch, daemon
 
 def test_task_daemon_route_preserves_task_read_and_mode_policies():
     path = "/api/agent-state/daemons"
-    handler = SimpleNamespace(command="GET", path=path)
-    assert http_server.Handler._required_permission(handler) == "agent_tasks:read"
     assert http_server._http_admin_action("GET", path) is None
     assert http_server._http_mode_policy("GET", path) == "gaming_read"
     assert path in http_server.MONITOR_PATHS

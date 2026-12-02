@@ -125,6 +125,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
     current_audit = None
     tasks = None
     if real_store:
+        from local_ai_hub import agent_task_memory
         from local_ai_hub.agent_context import ContextCompiler
         from local_ai_hub.agent_events import AgentStateStore
         from local_ai_hub.agent_identity import ScopeContext
@@ -134,6 +135,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         from local_ai_hub.repo_project_memory import build_project_memory_record
         from local_ai_hub import trace_context
 
+        # Keep transport checks off the production 1s memory lookup deadline.
+        monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 3.0)
         state_store = AgentStateStore(tmp_path / "real-state" / "agent_state.sqlite")
         tasks = TaskStore(state_store)
         memory_store = MemoryStore(state_store)
@@ -305,7 +308,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         + '[mcp.response_budget.tool_tokens]\nlocal_ai_coord=3200\n', encoding="utf-8")
     bootstrap = (
         "import sys; sys.path.insert(0,sys.argv[1]); "
-        "import local_ai_hub.mcp_server as server; server.CLIENT.auto_start=False; "
+        "import local_ai_hub.mcp_server as server; "
+        "server.CLIENT.auto_start=False; "
         "server._ACCOUNTING_REPORTER.record=lambda event:None; server.main()"
     )
     params = stdio.StdioServerParameters(command=sys.executable,
@@ -328,7 +332,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             with (tmp_path / "stderr.log").open("w", encoding="utf-8") as errlog:
                 async with stdio.stdio_client(params, errlog=errlog) as (read, write):
                     async with ClientSession(read, write) as session:
-                        with anyio.fail_after(20):
+                        # Windows process startup under suite load is not an operation deadline.
+                        with anyio.fail_after(60):
                             await session.initialize()
                             listed = await session.list_tools()
                             for arguments in requests:
@@ -397,7 +402,7 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
         if request["action"] == "task_get":
             assert len(payload["task"]["checkpoint_revision"]) == 64
         context = payload["task"]["checkpoint"]["state_data"]["memory_context"]
-        assert [item["id"] for item in context["items"]] == ["mem_store_wire"]
+        assert [item["id"] for item in context["items"]] == ["mem_store_wire"], json.dumps(context)
         assert "state_data.memory_audit" in context["instruction"]
         assert "used_ids" in context["instruction"]
         assert "not_used_reason" in context["instruction"]

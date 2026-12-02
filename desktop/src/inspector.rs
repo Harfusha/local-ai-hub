@@ -57,19 +57,45 @@ pub(super) fn flatten(value: &Value, path: &str, depth: usize, rows: &mut Vec<Ro
 
 const MAX_DETAIL_TEXT: usize = 8_000;
 const MAX_DETAIL_ITEMS: usize = 32;
+const TASK_INPUT_PATHS: &[&str] = &[
+    "/input",
+    "/request",
+    "/request_payload",
+    "/prompt",
+    "/payload/input",
+    "/data/input",
+];
+const TASK_OUTPUT_PATHS: &[&str] = &[
+    "/output",
+    "/response",
+    "/response_payload",
+    "/result",
+    "/payload/output",
+    "/data/output",
+];
 
-/// Use the space between the application toolbar and footer, while retaining
-/// the user's position and size after the initial opening.
-pub(super) fn record_window(title: &str, available: egui::Rect) -> egui::Window<'_> {
-    let inset = egui::vec2(12.0, 12.0).min(available.size() * 0.05);
-    let bounds = available.shrink2(inset);
-    let size = egui::vec2(760.0, 620.0).min(bounds.size());
-    egui::Window::new(title)
-        .resizable(true)
-        .default_rect(egui::Rect::from_center_size(bounds.center(), size))
-        .min_size(egui::vec2(360.0, 240.0).min(bounds.size()))
-        .max_size(bounds.size())
-        .constrain_to(bounds)
+fn task_activity(view: &str, record: &Value) -> bool {
+    matches!(
+        view,
+        "Home" | "Activity" | "Agent event stream" | "Telemetry history"
+    ) && ["/action", "/kind", "/event_type", "/title", "/name"]
+        .iter()
+        .filter_map(|path| record.pointer(path).and_then(Value::as_str))
+        .any(|value| value == "local_ai_task")
+}
+
+fn has_task_payload(record: &Value, paths: &[&str]) -> bool {
+    paths
+        .iter()
+        .filter_map(|path| record.pointer(path))
+        .any(|value| !value.is_null())
+}
+
+pub(super) fn task_payload_missing(view: &str, record: &Value) -> bool {
+    let safe = sanitized_record(record);
+    task_activity(view, &safe)
+        && (!has_task_payload(&safe, TASK_INPUT_PATHS)
+            || !has_task_payload(&safe, TASK_OUTPUT_PATHS))
 }
 
 #[derive(Debug, PartialEq)]
@@ -311,6 +337,11 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
         })
         .or_else(|| first(&safe, &["/kind", "/event_type"]).map(|kind| humanize(&kind)))
         .unwrap_or_else(|| format!("{kind} details"));
+    let title = if task_activity(view, &safe) && title == "local_ai_task" {
+        "Local AI task".into()
+    } else {
+        title
+    };
     let full_title = title.clone();
     let title = bounded_text(&title, 220);
     let status = if view == "Requests" {
@@ -432,37 +463,11 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
             is_list: false,
         });
     }
-    let task_event = matches!(
-        view,
-        "Activity" | "Agent event stream" | "Telemetry history"
-    ) && ["/action", "/kind", "/event_type"]
-        .iter()
-        .filter_map(|path| safe.pointer(path).and_then(Value::as_str))
-        .any(|value| value == "local_ai_task");
+    let task_event = task_activity(view, &safe);
     if task_event {
         for (title, paths) in [
-            (
-                "Task input",
-                &[
-                    "/input",
-                    "/request",
-                    "/request_payload",
-                    "/prompt",
-                    "/payload/input",
-                    "/data/input",
-                ][..],
-            ),
-            (
-                "Task output",
-                &[
-                    "/output",
-                    "/response",
-                    "/response_payload",
-                    "/result",
-                    "/payload/output",
-                    "/data/output",
-                ][..],
-            ),
+            ("Task input", TASK_INPUT_PATHS),
+            ("Task output", TASK_OUTPUT_PATHS),
         ] {
             let value = paths
                 .iter()
@@ -472,8 +477,12 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
                 value.as_str().map(str::to_owned).unwrap_or_else(|| {
                     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
                 })
+            } else if title == "Task input" {
+                "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved input."
+                    .into()
             } else {
-                "Not captured in this activity record. Detailed telemetry may be disabled.".into()
+                "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved output."
+                    .into()
             };
             sections.push(DetailSection {
                 title,
@@ -620,7 +629,7 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
         render_section(ui, section);
     }
     // The contract is actionable context: keep it ahead of repository paths
-    // and other metadata, especially inside a compact inspector window.
+    // and other metadata on the full-page inspector.
     for section in detail
         .sections
         .iter()
@@ -804,7 +813,7 @@ mod tests {
     #[test]
     fn task_activity_shows_redacted_input_and_output_before_technical_details() {
         let detail = projection(
-            "Activity",
+            "Home",
             &json!({
                 "action":"local_ai_task",
                 "status_code":0,
@@ -837,13 +846,55 @@ mod tests {
             .iter()
             .any(|section| section.title == "Task input"));
 
-        let missing = projection("Activity", &json!({"action":"local_ai_task"}));
+        let missing = projection("Home", &json!({"action":"local_ai_task"}));
         assert!(missing.sections.iter().any(|section| {
-            section.title == "Task input" && section.items[0].contains("Not captured")
+            section.title == "Task input"
+                && section.items[0].contains("Open the linked trace")
+                && section.items[0].contains("saved input")
         }));
         assert!(missing.sections.iter().any(|section| {
-            section.title == "Task output" && section.items[0].contains("Not captured")
+            section.title == "Task output"
+                && section.items[0].contains("Open the linked trace")
+                && section.items[0].contains("saved output")
         }));
+        assert!(task_payload_missing(
+            "Activity",
+            &json!({"action":"local_ai_task"})
+        ));
+        assert!(!task_payload_missing(
+            "Activity",
+            &json!({"action":"local_ai_task","input":"prompt","output":"answer"})
+        ));
+    }
+
+    #[test]
+    fn task_activity_recognizes_the_visible_operation_title_or_name() {
+        for record in [
+            json!({
+                "title":"local_ai_task",
+                "input":{"prompt":"title input"},
+                "output":{"text":"title output"}
+            }),
+            json!({
+                "name":"local_ai_task",
+                "request":{"prompt":"name input"},
+                "response":{"text":"name output"}
+            }),
+        ] {
+            let detail = projection("Home", &record);
+            assert!(detail.sections.iter().any(|section| {
+                section.title == "Task input" && section.items[0].contains("input")
+            }));
+            assert!(detail.sections.iter().any(|section| {
+                section.title == "Task output" && section.items[0].contains("output")
+            }));
+        }
+    }
+
+    #[test]
+    fn task_activity_humanizes_the_local_ai_task_title() {
+        let detail = projection("Activity", &json!({"action":"local_ai_task"}));
+        assert_eq!(detail.title, "Local AI task");
     }
 
     #[test]
@@ -879,56 +930,6 @@ mod tests {
         assert!(top("Next step") < top("Acceptance criteria"));
         assert!(top("Acceptance criteria") < top("At a glance"));
         assert!(top("Owner") < top("Repository"));
-    }
-
-    #[test]
-    fn record_window_is_centered_and_remains_inside_a_smaller_viewport() {
-        let context = egui::Context::default();
-        crate::theme::install(&context);
-        let record = json!({
-            "title":"Review the release",
-            "status":"active",
-            "checkpoint":{"next_action":"Validate the acceptance criteria"},
-            "acceptance_criteria":["The complete inspector stays scrollable"],
-            "description":"Detailed review context. ".repeat(200)
-        });
-        let frame = |viewport: egui::Vec2| {
-            let available = egui::Rect::from_min_max(
-                egui::pos2(0.0, 58.0),
-                egui::pos2(viewport.x, viewport.y - 40.0),
-            );
-            let mut result = None;
-            let _ = crate::run_ui_frame(
-                &context,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
-                    ..Default::default()
-                },
-                |ui| {
-                    result = record_window("Record detail", available)
-                        .show(ui.ctx(), |ui| {
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| render_record(ui, "Tasks", &record));
-                        })
-                        .map(|window| window.response.rect);
-                },
-            );
-            (available, result.unwrap())
-        };
-        let _ = frame(egui::vec2(1200.0, 760.0));
-        let (available, window) = frame(egui::vec2(1200.0, 760.0));
-        assert!((window.size() - egui::vec2(760.0, 620.0)).length() < 2.0);
-        assert!((window.center() - available.center()).length() < 2.0);
-        assert!(available.contains_rect(window));
-
-        let _ = frame(egui::vec2(640.0, 420.0));
-        let (available, window) = frame(egui::vec2(640.0, 420.0));
-        assert!(
-            available.contains_rect(window),
-            "{window:?} exceeded {available:?}"
-        );
-        assert!(window.width() >= 580.0 && window.height() >= 280.0);
     }
 
     #[test]
