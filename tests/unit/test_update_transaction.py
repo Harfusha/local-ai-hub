@@ -30,12 +30,13 @@ class UpdateTransactionTests(unittest.TestCase):
         self.config = self.root / "input-config.toml"
         self.config.write_text("new config\n", encoding="utf-8")
         for name in ("src", "skills", "tools", "plugins"):
+            baseline = f"baseline {name}\n" if name in {"skills", "plugins"} else None
             directory = self.source / name
             directory.mkdir(parents=True)
-            (directory / "payload.txt").write_text(f"new {name}\n", encoding="utf-8")
+            (directory / "payload.txt").write_text(baseline or f"new {name}\n", encoding="utf-8")
             old = self.install / name
             old.mkdir(parents=True)
-            (old / "payload.txt").write_text(f"old {name}\n", encoding="utf-8")
+            (old / "payload.txt").write_text(baseline or f"old {name}\n", encoding="utf-8")
         self.install.mkdir(exist_ok=True)
         (self.install / "config.toml").write_text("old config\n", encoding="utf-8")
         (self.install / ".local-ai-hub-skill-ownership.json").write_text("manifest\n", encoding="utf-8")
@@ -46,6 +47,10 @@ class UpdateTransactionTests(unittest.TestCase):
         (self.install / ".venv").mkdir()
         (self.install / ".venv" / "marker").write_text("runtime\n", encoding="utf-8")
         publish_generation(self.install, {}, capability_generation="transaction-test-baseline")
+
+    @staticmethod
+    def _installed_payload(name: str) -> str:
+        return f"baseline {name}\n" if name in {"skills", "plugins"} else f"old {name}\n"
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -132,7 +137,7 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertIn("rollback completed", detail)
         self.assertFalse(stop_called)
         for name in ("src", "skills", "tools", "plugins"):
-            self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), f"old {name}\n")
+            self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), self._installed_payload(name))
 
     def test_update_preserves_generated_plugin_assets_and_operator_edits(self) -> None:
         relative = "plugins/copilot/local-ai-hub/skills/local-ai-orchestrator/SKILL.md"
@@ -142,6 +147,9 @@ class UpdateTransactionTests(unittest.TestCase):
         installed_skill = self.install / relative
         installed_skill.parent.mkdir(parents=True)
         installed_skill.write_text("generated skill\n", encoding="utf-8")
+        custom_skill = self.install / "skills" / "operator" / "custom.md"
+        custom_skill.parent.mkdir(parents=True)
+        custom_skill.write_text("operator-owned custom skill\n", encoding="utf-8")
         publish_generation(self.install, {relative: b"generated skill\n"}, capability_generation="one")
 
         success, detail = update_transaction.replace_install_payload(
@@ -150,6 +158,7 @@ class UpdateTransactionTests(unittest.TestCase):
 
         self.assertTrue(success, detail)
         self.assertEqual(installed_skill.read_text(encoding="utf-8"), "generated skill\n")
+        self.assertEqual(custom_skill.read_text(encoding="utf-8"), "operator-owned custom skill\n")
         publish_generation(self.install, {relative: b"updated skill\n"}, capability_generation="two")
 
         installed_skill.write_text("operator edit\n", encoding="utf-8")
@@ -159,20 +168,34 @@ class UpdateTransactionTests(unittest.TestCase):
 
         self.assertTrue(success, detail)
         self.assertEqual(installed_skill.read_text(encoding="utf-8"), "operator edit\n")
+        self.assertEqual(custom_skill.read_text(encoding="utf-8"), "operator-owned custom skill\n")
         with self.assertRaisesRegex(ValueError, "managed generation conflict"):
             publish_generation(self.install, {relative: b"next skill\n"}, capability_generation="three")
 
-    def test_missing_manifest_refuses_existing_skills_or_plugins_data(self) -> None:
+    def test_missing_manifest_preserves_unowned_addition(self) -> None:
         (self.install / "generated" / "capability-generation.json").unlink()
+        custom = self.install / "skills" / "operator" / "custom.md"
+        custom.parent.mkdir(parents=True)
+        custom.write_text("operator-owned\n", encoding="utf-8")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertTrue(success, detail)
+        self.assertEqual(custom.read_text(encoding="utf-8"), "operator-owned\n")
+
+    def test_missing_manifest_refuses_overlapping_change_without_old_baseline(self) -> None:
+        (self.install / "generated" / "capability-generation.json").unlink()
+        (self.source / "skills" / "payload.txt").write_text("different package bytes\n", encoding="utf-8")
 
         success, detail = update_transaction.replace_install_payload(
             self.source, self.install, self.config, (),
         )
 
         self.assertFalse(success)
-        self.assertIn("ownership manifest", detail)
-        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "old skills\n")
-        self.assertEqual((self.install / "plugins" / "payload.txt").read_text(encoding="utf-8"), "old plugins\n")
+        self.assertIn("no recorded old-release baseline", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "baseline skills\n")
 
     def test_missing_manifest_allows_fresh_install_without_existing_payload(self) -> None:
         fresh = self.root / "fresh-install"
@@ -182,7 +205,33 @@ class UpdateTransactionTests(unittest.TestCase):
         )
 
         self.assertTrue(success, detail)
-        self.assertEqual((fresh / "skills" / "payload.txt").read_text(encoding="utf-8"), "new skills\n")
+        self.assertEqual((fresh / "skills" / "payload.txt").read_text(encoding="utf-8"), "baseline skills\n")
+
+    def test_manifested_update_preserves_unowned_addition(self) -> None:
+        custom = self.install / "plugins" / "operator" / "custom.md"
+        custom.parent.mkdir(parents=True)
+        custom.write_text("operator-owned\n", encoding="utf-8")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertTrue(success, detail)
+        self.assertEqual(custom.read_text(encoding="utf-8"), "operator-owned\n")
+
+    def test_manifested_update_refuses_unowned_overlap_with_different_bytes(self) -> None:
+        custom = self.install / "skills" / "operator.md"
+        incoming = self.source / "skills" / "operator.md"
+        custom.write_text("operator edit\n", encoding="utf-8")
+        incoming.write_text("different package bytes\n", encoding="utf-8")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertFalse(success)
+        self.assertIn("no recorded old-release baseline", detail)
+        self.assertEqual(custom.read_text(encoding="utf-8"), "operator edit\n")
 
     def test_invalid_manifest_refuses_payload_replacement(self) -> None:
         manifest = self.install / "generated" / "capability-generation.json"
@@ -194,7 +243,7 @@ class UpdateTransactionTests(unittest.TestCase):
 
         self.assertFalse(success)
         self.assertIn("manifest is unreadable", detail)
-        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "old skills\n")
+        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "baseline skills\n")
 
     def test_linked_manifest_refuses_payload_replacement(self) -> None:
         manifest = self.install / "generated" / "capability-generation.json"
@@ -212,7 +261,7 @@ class UpdateTransactionTests(unittest.TestCase):
 
         self.assertFalse(success)
         self.assertIn("manifest contains a link", detail)
-        self.assertEqual((self.install / "plugins" / "payload.txt").read_text(encoding="utf-8"), "old plugins\n")
+        self.assertEqual((self.install / "plugins" / "payload.txt").read_text(encoding="utf-8"), "baseline plugins\n")
 
     def test_manifest_link_detection_fails_closed(self) -> None:
         manifest = self.install / "generated" / "capability-generation.json"
@@ -226,7 +275,7 @@ class UpdateTransactionTests(unittest.TestCase):
 
         self.assertFalse(success)
         self.assertIn("manifest contains a link", detail)
-        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "old skills\n")
+        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "baseline skills\n")
 
     def test_swap_failure_rolls_back_prior_targets_and_preserves_user_state(self) -> None:
         real_replace = update_transaction.os.replace
@@ -244,7 +293,7 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertFalse(success)
         self.assertIn("rollback completed", detail)
         for name in ("src", "skills", "tools", "plugins"):
-            self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), f"old {name}\n")
+            self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), self._installed_payload(name))
         self.assertEqual((self.install / "config.toml").read_text(encoding="utf-8"), "old config\n")
         self.assertEqual((self.install / ".local-ai-hub-skill-ownership.json").read_text(encoding="utf-8"), "manifest\n")
         self.assertEqual((self.install / "state" / "state.db").read_text(encoding="utf-8"), "state\n")
@@ -303,7 +352,7 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertIn("before live install swap or service start", detail)
         self.assertIn("stop outcome unknown", detail)
         for name in ("src", "skills", "tools", "plugins"):
-            self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), f"old {name}\n")
+            self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), self._installed_payload(name))
 
     def test_successful_swap_preserves_user_runtime_data(self) -> None:
         success, detail = update_transaction.replace_install_payload(

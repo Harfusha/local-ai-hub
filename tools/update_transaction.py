@@ -188,67 +188,107 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _preserve_generated_skills(install_dir: Path, payload_root: Path) -> bool:
-    """Carry generated skills through package replacement for the publisher to reconcile."""
+def _preserve_skills_plugins_payload(install_dir: Path, payload_root: Path) -> bool:
+    """Preserve managed and extra files; refuse ambiguous overlapping replacements."""
     manifest_path = install_dir / "generated" / "capability-generation.json"
     if _has_link_component(manifest_path):
         raise ValueError("managed generation manifest contains a link; payload update refused")
-    if not manifest_path.exists():
-        generated = install_dir / "generated"
-        if _has_link_component(generated):
-            raise ValueError("generated data contains a link without an ownership manifest; payload update refused")
-        if generated.exists():
-            if not generated.is_dir():
-                raise ValueError("generated data is not a directory; payload update refused")
-            for path in generated.rglob("*"):
-                if _has_link_component(path):
-                    raise ValueError("generated data contains a link without an ownership manifest; payload update refused")
-                if path.is_file() and path.name != ".gitkeep":
-                    raise ValueError("generated data exists without an ownership manifest; payload update refused")
-        for name in ("skills", "plugins"):
-            current = install_dir / name
-            staged = payload_root / name
-            if _has_link_component(current):
-                raise ValueError(f"existing {name} data contains a link without an ownership manifest; payload update refused")
-            if current.exists() and not current.is_dir():
-                raise ValueError(f"existing {name} data is not a directory; payload update refused")
-            if current.is_dir() and _tree_digest(current) != _tree_digest(staged):
-                raise ValueError(f"existing {name} data has no ownership manifest; payload update refused")
-        return False
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise ValueError("managed generation manifest is unreadable; payload update refused") from exc
-    files = manifest.get("files") if isinstance(manifest, dict) else None
-    identity = {
-        "generator_contract": manifest.get("generator_contract") if isinstance(manifest, dict) else None,
-        "capability_generation": manifest.get("capability_generation") if isinstance(manifest, dict) else None,
-        "files": files,
-    }
-    expected_id = hashlib.sha256(
-        (json.dumps(identity, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    ).hexdigest()
-    if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
-            or not isinstance(files, dict) or manifest.get("generation_id") != expected_id):
-        raise ValueError("managed generation manifest is invalid; payload update refused")
-
+    managed_files: set[str] = set()
     preserved = False
-    for name, digest in files.items():
-        relative = PurePosixPath(name) if isinstance(name, str) else PurePosixPath(".")
-        if (not isinstance(name, str) or not name or "\\" in name
-                or relative.is_absolute() or ".." in relative.parts or not relative.parts
-                or not isinstance(digest, str) or len(digest) != 64
-                or any(char not in "0123456789abcdef" for char in digest)):
+
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("managed generation manifest is unreadable; payload update refused") from exc
+        files = manifest.get("files") if isinstance(manifest, dict) else None
+        identity = {
+            "generator_contract": manifest.get("generator_contract") if isinstance(manifest, dict) else None,
+            "capability_generation": manifest.get("capability_generation") if isinstance(manifest, dict) else None,
+            "files": files,
+        }
+        expected_id = hashlib.sha256(
+            (json.dumps(identity, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        ).hexdigest()
+        if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
+                or not isinstance(files, dict) or manifest.get("generation_id") != expected_id):
             raise ValueError("managed generation manifest is invalid; payload update refused")
-        if relative.parts[0] not in {"skills", "plugins"}:
+
+        for name, digest in files.items():
+            relative = PurePosixPath(name) if isinstance(name, str) else PurePosixPath(".")
+            if (not isinstance(name, str) or not name or "\\" in name
+                    or relative.is_absolute() or ".." in relative.parts or not relative.parts
+                    or not isinstance(digest, str) or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)):
+                raise ValueError("managed generation manifest is invalid; payload update refused")
+            if relative.parts[0] not in {"skills", "plugins"}:
+                continue
+            current = install_dir.joinpath(*relative.parts)
+            if _has_link_component(current) or not current.is_file():
+                raise ValueError(f"managed generated file is missing or linked: {name}; payload update refused")
+            staged = payload_root.joinpath(*relative.parts)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(current, staged)
+            managed_files.add(relative.as_posix())
+            preserved = True
+
+    # These trees are replaced wholesale. Preserve unowned additions, and refuse
+    # same-path differences: without a recorded old release snapshot we cannot
+    # tell a legitimate package update from an operator edit.
+    for root_name in ("skills", "plugins"):
+        installed_root = install_dir / root_name
+        staged_root = payload_root / root_name
+        if _has_link_component(installed_root):
+            raise ValueError(f"existing {root_name} data contains a link; payload update refused")
+        if not installed_root.exists():
             continue
-        current = install_dir.joinpath(*relative.parts)
-        if _has_link_component(current) or not current.is_file():
-            raise ValueError(f"managed generated file is missing or linked: {name}; payload update refused")
-        staged = payload_root.joinpath(*relative.parts)
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(current, staged)
-        preserved = True
+        if not installed_root.is_dir():
+            raise ValueError(f"existing {root_name} data is not a directory; payload update refused")
+        directories: list[Path] = []
+        files_to_check: list[Path] = []
+        pending = [installed_root]
+        while pending:
+            directory = pending.pop()
+            for path in directory.iterdir():
+                if _has_link_component(path):
+                    raise ValueError(f"existing {root_name} data contains a link; payload update refused")
+                if path.is_dir():
+                    directories.append(path)
+                    pending.append(path)
+                elif path.is_file():
+                    files_to_check.append(path)
+                else:
+                    raise ValueError(f"existing {root_name} data contains an unsupported file; payload update refused")
+        for directory in sorted(directories, key=lambda path: len(path.parts)):
+            relative_parts = directory.relative_to(installed_root).parts
+            staged_directory = staged_root.joinpath(*relative_parts)
+            if _has_link_component(staged_directory):
+                raise ValueError(f"incoming {root_name} path contains a link; payload update refused")
+            if staged_directory.exists() and not staged_directory.is_dir():
+                raise ValueError(f"incoming {root_name} path conflicts with existing directory; payload update refused")
+            if not staged_directory.exists():
+                staged_directory.mkdir(parents=True)
+                preserved = True
+        for current in files_to_check:
+            relative_parts = current.relative_to(installed_root).parts
+            relative = PurePosixPath(root_name, *relative_parts).as_posix()
+            if relative in managed_files:
+                continue
+            staged = staged_root.joinpath(*relative_parts)
+            if _has_link_component(staged):
+                raise ValueError(f"incoming {root_name} path contains a link; payload update refused")
+            if staged.exists():
+                if not staged.is_file():
+                    raise ValueError(f"incoming {root_name} path conflicts with existing file; payload update refused")
+                if _file_digest(current) != _file_digest(staged):
+                    raise ValueError(
+                        f"unowned {relative} differs from incoming payload and has no recorded old-release baseline; "
+                        "update refused to protect existing data"
+                    )
+                continue
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(current, staged)
+            preserved = True
     return preserved
 
 
@@ -475,7 +515,7 @@ def replace_install_payload(
                 if source_digests[source] != _file_digest(staged):
                     raise OSError(f"staged file verification failed: {source}")
 
-        if _preserve_generated_skills(install_dir, payload_root):
+        if _preserve_skills_plugins_payload(install_dir, payload_root):
             for source, _target, is_tree in entries:
                 if is_tree and source.name in {"skills", "plugins"}:
                     source_digests[source] = _tree_digest(payload_root / source.name, ignored)

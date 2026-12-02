@@ -21,7 +21,8 @@ def layout(root, version):
     for name in ("src", "tools", "skills", "plugins"):
         directory = root / name
         directory.mkdir(parents=True)
-        (directory / "version.txt").write_text(version, encoding="utf-8")
+        value = "shared package baseline" if name in {"skills", "plugins"} else version
+        (directory / "version.txt").write_text(value, encoding="utf-8")
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
     publish_generation(root, {}, capability_generation=f"test-layout-{version}")
 
