@@ -54,6 +54,24 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
     assert get_git_context(tmp_path) == ("main", expected_revision)
 
 
+def test_checkout_generation_reports_timed_out_probe_without_command_paths(monkeypatch, tmp_path):
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    (tmp_path / ".git").mkdir()
+
+    def timeout_rev_parse(command, *, timeout, **_kwargs):
+        if "symbolic-ref" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="refs/heads/main\n")
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(subprocess, "run", timeout_rev_parse)
+    with pytest.raises(RepoPlanValidationError, match="rev-parse timed out") as error:
+        _git_checkout_generation(tmp_path)
+
+    assert str(tmp_path) not in str(error.value)
+    assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+
+
 @pytest.mark.parametrize("cancel_case", ["staged_edit_then_restore", "staged_delete_then_restore"])
 def test_repository_snapshot_matches_head_diff_when_index_change_is_cancelled_by_worktree(
     tmp_path, cancel_case,

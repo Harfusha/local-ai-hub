@@ -161,6 +161,16 @@ def _projection_generation(root: Path) -> tuple[Any, ...]:
     )
 
 
+def _projection_generation_checkout(generation: tuple[Any, ...]) -> tuple[str, str, str, str] | None:
+    if len(generation) < 2:
+        raise ValueError("Invalid projection generation")
+    if generation[1] is None:
+        return None
+    if len(generation) < 5 or not all(isinstance(value, str) for value in generation[1:5]):
+        raise ValueError("Invalid projection checkout identity")
+    return generation[1], generation[2], generation[3], generation[4]
+
+
 def _projection_cache_key(
     generation: tuple[Any, ...], records: Iterable[tuple[str, str, int]],
 ) -> str:
@@ -191,14 +201,39 @@ def rebuild_agent_state_projection(
     Allows a fresh clone without an existing database to immediately execute
     queries against canonical tasks, memory, and incidents.
     """
+    return _rebuild_agent_state_projection(repo_root, state_dir)
+
+
+def _rebuild_agent_state_projection(
+    repo_root: Path | str,
+    state_dir: Path | str,
+    *,
+    preflight: tuple[tuple[Any, ...], RepoKnowledgeStore, str] | None = None,
+) -> dict[str, Any]:
+    """Rebuild, optionally reusing validated preflight local to one request."""
     root = Path(repo_root).resolve(strict=True)
+    if preflight is None:
+        try:
+            checkout_generation = _projection_generation(root)
+        except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
+            return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
+        try:
+            store = RepoKnowledgeStore(root)
+            publication_epoch = store.read_epoch()
+        except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
+            return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}
+    else:
+        checkout_generation, store, publication_epoch = preflight
+        try:
+            if (
+                store.root != root
+                or store._checkout_identity != _projection_generation_checkout(checkout_generation)
+            ):
+                return {"success": False, "error": "Projection rebuild preflight identity is invalid"}
+            store.require_read_epoch(publication_epoch)
+        except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
+            return {"success": False, "error": f"Canonical records changed before projection rebuild: {exc}"}
     try:
-        checkout_generation = _projection_generation(root)
-    except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
-        return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    try:
-        store = RepoKnowledgeStore(root)
-        publication_epoch = store.read_epoch()
         manifest, _ = store.manifest()
         project_id = project_scope_id(root)
         worktree_id = worktree_scope_id(root)
@@ -694,11 +729,14 @@ def ensure_agent_state_projection_current(
         store = RepoKnowledgeStore(root)
         publication_epoch = store.read_epoch()
         generation = _projection_generation(root)
+        if store._checkout_identity != _projection_generation_checkout(generation):
+            return {"success": False, "error": "Git checkout changed during projection lookup"}
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
+    preflight = (generation, store, publication_epoch)
     projection_db = Path(state_dir).resolve() / "agent_state.sqlite"
     if not projection_db.is_file():
-        return rebuild_agent_state_projection(root, state_dir)
+        return _rebuild_agent_state_projection(root, state_dir, preflight=preflight)
     try:
         with closing(sqlite3.connect(str(projection_db), timeout=2.0)) as con:
             con.execute("BEGIN")
@@ -728,7 +766,7 @@ def ensure_agent_state_projection_current(
                         return {"success": True, "rebuilt": False, "repo_root": str(root)}
     except (sqlite3.Error, OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
-    return rebuild_agent_state_projection(root, state_dir)
+    return _rebuild_agent_state_projection(root, state_dir, preflight=preflight)
 
 
 def _ensure_projection_schema(con: sqlite3.Connection) -> None:
