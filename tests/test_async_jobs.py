@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import pytest
@@ -731,8 +732,12 @@ def test_async_jobs_rejects_non_current_schema_without_deleting_rows(tmp_path):
         con.execute("INSERT INTO async_jobs(job_id, tenant) VALUES('stale', 'tenant-a')")
         original_journal_mode = con.execute("PRAGMA journal_mode").fetchone()[0]
         con.commit()
+    original_bytes = hashlib.sha256(db_path.read_bytes()).digest()
 
-    with pytest.raises(RuntimeError, match="unsupported async_jobs schema"):
+    with pytest.raises(
+        RuntimeError,
+        match="unsupported async_jobs schema; setup/update migrations do not convert async job data; database preserved",
+    ):
         _manager(tmp_path)
 
     with closing(sqlite3.connect(db_path)) as con:
@@ -742,6 +747,7 @@ def test_async_jobs_rejects_non_current_schema_without_deleting_rows(tmp_path):
     assert columns == ["job_id", "tenant"]
     assert rows == [("stale", "tenant-a")]
     assert journal_mode == original_journal_mode
+    assert hashlib.sha256(db_path.read_bytes()).digest() == original_bytes
 
 def test_async_jobs_rejects_legacy_schema_without_mutating_rows(tmp_path):
     state_dir = tmp_path / "state"
@@ -762,8 +768,12 @@ def test_async_jobs_rejects_legacy_schema_without_mutating_rows(tmp_path):
             ("queued-job", "tenant-a", "reason", "request-hash", '{"task":"resume"}', "queued", now, now, now + 600),
         )
         con.commit()
+    original_bytes = hashlib.sha256(db_path.read_bytes()).digest()
 
-    with pytest.raises(RuntimeError, match="unsupported async_jobs schema"):
+    with pytest.raises(
+        RuntimeError,
+        match="unsupported async_jobs schema; setup/update migrations do not convert async job data; database preserved",
+    ):
         _manager(tmp_path)
 
     with closing(sqlite3.connect(db_path)) as con:
@@ -771,6 +781,31 @@ def test_async_jobs_rejects_legacy_schema_without_mutating_rows(tmp_path):
         row = con.execute("SELECT job_id, state, request_hash FROM async_jobs").fetchone()
     assert columns[-1] == "task_id"
     assert row == ("queued-job", "queued", "request-hash")
+    assert hashlib.sha256(db_path.read_bytes()).digest() == original_bytes
+
+
+def test_async_job_progress_rejects_non_current_schema_without_mutating_database(tmp_path):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    db_path = state_dir / "async_jobs.sqlite3"
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("CREATE TABLE async_job_progress (job_id TEXT PRIMARY KEY, tenant TEXT NOT NULL)")
+        con.execute("INSERT INTO async_job_progress VALUES ('stale', 'tenant-a')")
+        con.commit()
+    original_bytes = hashlib.sha256(db_path.read_bytes()).digest()
+
+    with pytest.raises(
+        RuntimeError,
+        match="unsupported async_job_progress schema; setup/update migrations do not convert async job data; database preserved",
+    ):
+        _manager(tmp_path)
+
+    with closing(sqlite3.connect(db_path)) as con:
+        columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_job_progress)")]
+        rows = con.execute("SELECT job_id, tenant FROM async_job_progress").fetchall()
+    assert columns == ["job_id", "tenant"]
+    assert rows == [("stale", "tenant-a")]
+    assert hashlib.sha256(db_path.read_bytes()).digest() == original_bytes
 
 
 @pytest.mark.parametrize("retired_value", [None, False, ""])
@@ -876,8 +911,12 @@ def test_startup_rejects_retired_fields_in_persisted_job_data_without_writes(
         )
         original_journal_mode = con.execute("PRAGMA journal_mode").fetchone()[0]
         con.commit()
+    original_bytes = hashlib.sha256(db_path.read_bytes()).digest()
 
-    with pytest.raises(RuntimeError, match="offline conversion required"):
+    with pytest.raises(
+        RuntimeError,
+        match="retired tenant field in (async job payload|async result envelope); setup/update migrations do not convert async job data; database preserved",
+    ):
         _manager(tmp_path)
 
     with closing(sqlite3.connect(db_path)) as con:
@@ -885,6 +924,7 @@ def test_startup_rejects_retired_fields_in_persisted_job_data_without_writes(
         journal_mode = con.execute("PRAGMA journal_mode").fetchone()[0]
     assert row == (payload_json, result_json)
     assert journal_mode == original_journal_mode
+    assert hashlib.sha256(db_path.read_bytes()).digest() == original_bytes
 
 def test_submit_coalesces_active_job_without_outer_scheduler_enqueue(tmp_path):
     manager, scheduler = _manager(tmp_path)

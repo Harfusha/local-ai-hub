@@ -28,6 +28,7 @@ from .scheduler import QueueFullError
 _JOB_PROGRESS: ContextVar[Callable[[float, str], bool] | None] = ContextVar("async_job_progress", default=None)
 _JOB_CANCELLED: ContextVar[Callable[[], bool] | None] = ContextVar("async_job_cancelled", default=None)
 _JOB_ATTEMPT: ContextVar[tuple[str, int] | None] = ContextVar("async_job_attempt", default=None)
+_ASYNC_JOB_MIGRATION_NOTE = "setup/update migrations do not convert async job data; database preserved"
 
 
 def current_job_should_stop() -> bool:
@@ -178,12 +179,12 @@ class AsyncJobManager:
                     if "async_jobs" in existing:
                         actual_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_jobs)")]
                         if actual_columns != expected_columns:
-                            raise RuntimeError("unsupported async_jobs schema; offline conversion required; database preserved")
+                            raise RuntimeError(f"unsupported async_jobs schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                         self._validate_persisted_contracts(con)
                     if "async_job_progress" in existing:
                         actual_progress_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_job_progress)")]
                         if actual_progress_columns != expected_progress_columns:
-                            raise RuntimeError("unsupported async_job_progress schema; offline conversion required; database preserved")
+                            raise RuntimeError(f"unsupported async_job_progress schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                     initialize_wal(con)
                     with write_transaction(
                         con,
@@ -194,11 +195,11 @@ class AsyncJobManager:
                         if "async_jobs" in existing:
                             actual_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_jobs)")]
                             if actual_columns != expected_columns:
-                                raise RuntimeError("unsupported async_jobs schema; offline conversion required; database preserved")
+                                raise RuntimeError(f"unsupported async_jobs schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                         if "async_job_progress" in existing:
                             actual_progress_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_job_progress)")]
                             if actual_progress_columns != expected_progress_columns:
-                                raise RuntimeError("unsupported async_job_progress schema; offline conversion required; database preserved")
+                                raise RuntimeError(f"unsupported async_job_progress schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                         con.execute("""CREATE TABLE IF NOT EXISTS async_jobs (
                             job_id TEXT PRIMARY KEY, action TEXT NOT NULL, request_hash TEXT NOT NULL,
                             payload_json TEXT NOT NULL, state TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT '',
@@ -299,7 +300,7 @@ class AsyncJobManager:
             return
         present = cls.RETIRED_TENANT_FIELDS.intersection(value)
         if present:
-            raise RuntimeError("retired tenant field in async job payload; offline conversion required; database preserved")
+            raise RuntimeError(f"retired tenant field in async job payload; {_ASYNC_JOB_MIGRATION_NOTE}")
         cls._validate_task_lists(value)
 
     @classmethod
@@ -315,7 +316,7 @@ class AsyncJobManager:
             envelope = pending.pop()
             present = cls.RETIRED_TENANT_FIELDS.intersection(envelope)
             if present:
-                raise RuntimeError("retired tenant field in async result envelope; offline conversion required; database preserved")
+                raise RuntimeError(f"retired tenant field in async result envelope; {_ASYNC_JOB_MIGRATION_NOTE}")
             if any(not isinstance(name, str) or len(name) > 4096 for name in envelope):
                 raise RuntimeError("async result envelope contains unsupported field key")
             inspected += len(envelope)
