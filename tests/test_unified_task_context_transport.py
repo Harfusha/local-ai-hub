@@ -16,13 +16,15 @@ from local_ai_hub.repo_agent_state import ensure_agent_os_layout
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
-def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, monkeypatch):
+def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, tmp_path_factory, monkeypatch):
     from local_ai_hub import http_server
 
+    # Keep mutable Hub runtime state outside the repository source snapshot.
+    state_dir = tmp_path_factory.mktemp("context-hub-state")
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
         '\n[agent_state]\nenabled = true\n',
         encoding="utf-8",
     )
@@ -43,7 +45,6 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
     subprocess.run(["git", "add", ".local-ai-hub"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap shared Agent OS"], cwd=tmp_path, check=True)
     app = LocalAIApp(str(cfg_path))
-    state_dir = tmp_path / "state"
     coordination_id = resolve_project_context(tmp_path, state_dir).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
