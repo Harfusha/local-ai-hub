@@ -2,9 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+
+
+INSTRUCTION_PATHS = (
+    "plugins/antigravity/local-ai-hub/rules/AGENTS.md",
+    "plugins/codex/local-ai-hub/AGENTS.md",
+    "plugins/gemini/local-ai-hub/GEMINI.md",
+)
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -28,14 +37,45 @@ def snapshot(root: Path) -> dict[str, str]:
     return result
 
 
-def cleanup(root: Path, expected: dict[str, str]) -> None:
+def capture(root: Path) -> dict[str, dict[str, object]]:
+    instructions: dict[str, dict[str, object]] = {}
+    for relative in INSTRUCTION_PATHS:
+        path = root / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"provider instruction is missing or linked: {relative}")
+        generated = path.read_bytes()
+        original = subprocess.run(
+            ["git", "show", f"HEAD:{relative}"], cwd=root,
+            check=True, capture_output=True,
+        ).stdout
+        instructions[relative] = {
+            "generated_sha256": hashlib.sha256(generated).hexdigest(),
+            "original_base64": base64.b64encode(original).decode("ascii"),
+        }
+    return {"generated": snapshot(root), "instructions": instructions}
+
+
+def cleanup(root: Path, expected: dict[str, dict[str, object]]) -> None:
     current = snapshot(root)
-    if current != expected:
-        changed = sorted(name for name in set(current) | set(expected)
-                         if current.get(name) != expected.get(name))
+    expected_generated = expected["generated"]
+    if current != expected_generated:
+        changed = sorted(name for name in set(current) | set(expected_generated)
+                         if current.get(name) != expected_generated.get(name))
         raise ValueError(f"generated provider assets changed during tests: {changed}")
+    instructions = expected["instructions"]
+    for relative in INSTRUCTION_PATHS:
+        entry = instructions.get(relative)
+        path = root / relative
+        if (not isinstance(entry, dict) or path.is_symlink() or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest()
+                != entry.get("generated_sha256")):
+            raise ValueError(f"provider instruction changed during tests: {relative}")
+
     for relative in current:
         (root / "generated" / relative).unlink()
+    for relative in INSTRUCTION_PATHS:
+        original = base64.b64decode(instructions[relative]["original_base64"], validate=True)
+        (root / relative).write_bytes(original)
 
 
 def main() -> None:
@@ -45,7 +85,7 @@ def main() -> None:
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     if args.action == "capture":
-        args.manifest.write_text(json.dumps(snapshot(root), sort_keys=True), encoding="utf-8")
+        args.manifest.write_text(json.dumps(capture(root), sort_keys=True), encoding="utf-8")
     else:
         cleanup(root, json.loads(args.manifest.read_text(encoding="utf-8")))
 
