@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from local_ai_hub.generated_assets import publish_generation
+
 _spec = importlib.util.spec_from_file_location(
     "update_transaction_under_test", Path(__file__).resolve().parents[2] / "tools" / "update_transaction.py"
 )
@@ -127,6 +129,34 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertFalse(stop_called)
         for name in ("src", "skills", "tools", "plugins"):
             self.assertEqual((self.install / name / "payload.txt").read_text(encoding="utf-8"), f"old {name}\n")
+
+    def test_update_preserves_generated_plugin_assets_and_operator_edits(self) -> None:
+        relative = "plugins/copilot/local-ai-hub/skills/local-ai-orchestrator/SKILL.md"
+        source_skill = self.source / relative
+        source_skill.parent.mkdir(parents=True)
+        source_skill.write_text("package snapshot\n", encoding="utf-8")
+        installed_skill = self.install / relative
+        installed_skill.parent.mkdir(parents=True)
+        installed_skill.write_text("generated skill\n", encoding="utf-8")
+        publish_generation(self.install, {relative: b"generated skill\n"}, capability_generation="one")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertTrue(success, detail)
+        self.assertEqual(installed_skill.read_text(encoding="utf-8"), "generated skill\n")
+        publish_generation(self.install, {relative: b"updated skill\n"}, capability_generation="two")
+
+        installed_skill.write_text("operator edit\n", encoding="utf-8")
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertTrue(success, detail)
+        self.assertEqual(installed_skill.read_text(encoding="utf-8"), "operator edit\n")
+        with self.assertRaisesRegex(ValueError, "managed generation conflict"):
+            publish_generation(self.install, {relative: b"next skill\n"}, capability_generation="three")
 
     def test_swap_failure_rolls_back_prior_targets_and_preserves_user_state(self) -> None:
         real_replace = update_transaction.os.replace

@@ -143,6 +143,37 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _preserve_generated_skills(install_dir: Path, payload_root: Path) -> bool:
+    """Carry generated skills through package replacement for the publisher to reconcile."""
+    manifest_path = install_dir / "generated" / "capability-generation.json"
+    if _has_link_component(manifest_path):
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    files = manifest.get("files") if isinstance(manifest, dict) and manifest.get("schema_version") == 1 else None
+    if not isinstance(files, dict):
+        return False
+
+    preserved = False
+    for name, digest in files.items():
+        relative = Path(name) if isinstance(name, str) else Path()
+        if (not isinstance(name, str) or relative.is_absolute() or ".." in relative.parts
+                or not relative.parts or relative.parts[0] not in {"skills", "plugins"}
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest)):
+            continue
+        current = install_dir / relative
+        if _has_link_component(current) or not current.is_file():
+            continue
+        staged = payload_root / relative
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(current, staged)
+        preserved = True
+    return preserved
+
+
 def has_unexpected_python_link(install_dir: Path, python: Path) -> bool:
     if os.name == "nt" or not python.is_symlink() or python != install_dir / ".venv/bin/python":
         return _has_link_component(python)
@@ -309,6 +340,11 @@ def replace_install_payload(
                 shutil.copy2(source, staged)
                 if source_digests[source] != _file_digest(staged):
                     raise OSError(f"staged file verification failed: {source}")
+
+        if _preserve_generated_skills(install_dir, payload_root):
+            for source, _target, is_tree in entries:
+                if is_tree and source.name in {"skills", "plugins"}:
+                    source_digests[source] = _tree_digest(payload_root / source.name, ignored)
 
         if before_commit is not None:
             stopped, stop_detail = before_commit()
