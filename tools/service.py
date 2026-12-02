@@ -277,6 +277,52 @@ def _windows_probe_hresult(exit_status: int) -> str | None:
     return None
 
 
+def _ps_quote(value: object) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _windows_service_probe_script(
+    scheduler_factory: str = "New-Object -ComObject Schedule.Service",
+) -> str:
+    entrypoint = ROOT / "tools" / "service_entry.py"
+    startup_command = f'"{PYWIN}" "{entrypoint}"'
+    return "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        "function Get-ProbeFailureHresult($exception) {",
+        "  $current = $exception; $hr = $null",
+        "  while ($null -ne $current) { $hr = [int]$current.HResult; $current = $current.InnerException }",
+        "  return $hr",
+        "}",
+        "try {",
+        f"  $scheduler = {scheduler_factory}",
+        "  $scheduler.Connect()",
+        "  $folder = $scheduler.GetFolder('\\')",
+        "  $tasks = $folder.GetTasks(1)",  # TASK_ENUM_HIDDEN includes hidden registrations.
+        "  if ($null -eq $tasks) { throw [System.InvalidOperationException]::new('Task Scheduler returned no task collection') }",
+        "  $task = $null",
+        "  foreach ($candidate in $tasks) {",
+        "    if ([string]$candidate.Name -ieq 'LocalAIHubSupervisor') { $task = $candidate; break }",
+        "  }",
+        "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
+        "    $action = $task.Definition.Actions.Item(1)",
+        "    if ($action.Type -eq 0) {",
+        "      $executable = ([string]$action.Path).Trim() -replace '^\"(.*)\"$', '$1'",
+        "      $argument = ([string]$action.Arguments).Trim() -replace '^\"(.*)\"$', '$1'",
+        f"      if ($executable -ieq {_ps_quote(PYWIN)} -and $argument -ieq {_ps_quote(entrypoint)}) {{ exit 0 }}",
+        "    }",
+        "  }",
+        "  $command = Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' "
+        "-Name LocalAIHubSupervisor -ErrorAction SilentlyContinue",
+        f"  if ($command -ieq {_ps_quote(startup_command)}) {{ exit 2 }}",
+        "  exit 3",
+        "} catch {",
+        "  $probeHresult = Get-ProbeFailureHresult $_.Exception",
+        "  if ($null -ne $probeHresult -and $probeHresult -lt 0) { exit $probeHresult }",
+        "  exit 1",
+        "}",
+    ])
+
+
 def _windows_service_manager() -> tuple[str, int]:
     """Identify the registration that starts this checkout's default config."""
     default_config = ROOT_CONFIG if ROOT_CONFIG.is_file() else Path.home() / ".local-ai-hub" / "config.toml"
@@ -285,54 +331,7 @@ def _windows_service_manager() -> tuple[str, int]:
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         return "schtasks", 127
-
-    def ps_quote(value: object) -> str:
-        return "'" + str(value).replace("'", "''") + "'"
-
-    entrypoint = ROOT / "tools" / "service_entry.py"
-    startup_command = f'"{PYWIN}" "{entrypoint}"'
-    script = "\n".join([
-        "$ErrorActionPreference = 'Stop'",
-        "function Get-ProbeFailureHresult($exception) {",
-        "  $current = $exception; $hr = $null",
-        "  while ($null -ne $current) { $hr = [int]$current.HResult; $current = $current.InnerException }",
-        "  return $hr",
-        "}",
-        "try {",
-        "  $scheduler = New-Object -ComObject Schedule.Service",
-        "  $scheduler.Connect()",
-        "  $task = $null",
-        "  try { $task = $scheduler.GetFolder('\\').GetTask('LocalAIHubSupervisor') }",
-        "  catch {",
-        "    $errorObject = $_.Exception; $missing = $false",
-        "    while ($null -ne $errorObject) {",
-        "      if ($errorObject.HResult -eq -2147024894) { $missing = $true }",
-        "      $errorObject = $errorObject.InnerException",
-        "    }",
-        "    if (-not $missing) {",
-        "      $probeHresult = Get-ProbeFailureHresult $_.Exception",
-        "      if ($null -ne $probeHresult -and $probeHresult -lt 0) { exit $probeHresult }",
-        "      exit 1",
-        "    }",
-        "  }",
-        "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
-        "    $action = $task.Definition.Actions.Item(1)",
-        "    if ($action.Type -eq 0) {",
-        "      $executable = ([string]$action.Path).Trim() -replace '^\"(.*)\"$', '$1'",
-        "      $argument = ([string]$action.Arguments).Trim() -replace '^\"(.*)\"$', '$1'",
-        f"      if ($executable -ieq {ps_quote(PYWIN)} -and $argument -ieq {ps_quote(entrypoint)}) {{ exit 0 }}",
-        "    }",
-        "  }",
-        "  $command = Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' "
-        "-Name LocalAIHubSupervisor -ErrorAction SilentlyContinue",
-        f"  if ($command -ieq {ps_quote(startup_command)}) {{ exit 2 }}",
-        "  exit 3",
-        "} catch {",
-        "  $probeHresult = Get-ProbeFailureHresult $_.Exception",
-        "  if ($null -ne $probeHresult -and $probeHresult -lt 0) { exit $probeHresult }",
-        "  exit 1",
-        "}",
-    ])
+    script = _windows_service_probe_script()
     returncode = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script]).returncode
     if returncode == 2:
         return "windows-user-startup", 0
