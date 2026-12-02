@@ -1206,6 +1206,33 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
 def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any:
     """Project again after pagination/accounting and measure the exact wire."""
     services_module = _get_services_module()
+    learning_field = ({
+        "candidate_create": "candidate", "candidate_advance": "candidate", "candidate_promote": "decision",
+    }.get(arguments.get("action")) if name == "local_ai_task" else None)
+    if (learning_field and isinstance(value, dict) and value.get("success") is True
+            and isinstance(value.get(learning_field), dict)):
+        # A reviewer must never sign a clipped or sanitized candidate. Keep the
+        # whole document, or acknowledge the completed mutation without it.
+        payload = services_module._agent_output(value, name, arguments)
+        requested, _, _, enabled = services_module._response_budget(str(arguments["action"]), {
+            "max_response_tokens": arguments.get("max_response_tokens", 0),
+            "response_profile": arguments.get("response_profile", ""), "tool": name,
+        })
+        acknowledgement = {
+            "success": True, "mutation_applied": True, "result_omitted": True,
+            "candidate_id": value[learning_field].get("candidate_id"),
+            "next_action": "read_current_candidate",
+            "message": "Learning operation completed; read its current snapshot with HTTP learning action=list.",
+        }
+        for candidate in (
+            payload, acknowledgement,
+            {key: item for key, item in acknowledgement.items() if key not in {"message", "candidate_id"}},
+            {"success": True, "mutation_applied": True, "result_omitted": True},
+        ):
+            if not enabled or services_module.json_tokens(services_module._mcp_wire_view(candidate, structured=True)) <= requested:
+                return [services_module.mcp_types.TextContent(
+                    type="text", text=services_module.json_dumps(candidate),
+                )], candidate
 
     def project_early_result(result: Any) -> Any:
         if not isinstance(result, tuple) or len(result) != 2:

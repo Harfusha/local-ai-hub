@@ -42,7 +42,7 @@ class _FairTestLock:
 
 
 class _OpenCpuGate:
-    def slot(self, priority: int) -> Any:
+    def slot(self, priority: int, timeout: float = 120.0) -> Any:
         return nullcontext()
 
 

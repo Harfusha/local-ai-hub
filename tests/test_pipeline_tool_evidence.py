@@ -114,6 +114,7 @@ def test_mcp_solve_tool_returns_pipeline_evidence(tmp_path, monkeypatch):
     pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "tool_agent": {"tool_evidence": counts}})
     result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol"})
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda path, payload, **kwargs: result)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     response = mcp_server.local_ai_repo(

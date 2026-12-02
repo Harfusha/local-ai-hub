@@ -438,7 +438,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             self.cfg = {}
         self.enabled = bool(self.cfg.get("enabled", True))
         self.cpu_priority = str(self.cfg.get("cpu_priority", "idle"))
-        self.cpu_runs_during_foreground = bool(self.cfg.get("cpu_runs_during_foreground", True))
+        self.cpu_runs_during_foreground = self.cfg.get("cpu_runs_during_foreground", False) is True
         from .state_paths import configured_state_dir
 
         self.state_dir = configured_state_dir(config)

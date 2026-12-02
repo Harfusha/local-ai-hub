@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from capability_evidence_support import config, evidence, model, perf, receipt
+from provider_generation_support import seal_plugin
+from local_ai_hub.model_capability_matrix import resolve_execution_manifest
+from tools import setup, verify_agent_handshake as verify
+
+
+def plugin(root, *, provider="codex", version="8.2.0", generation="new"):
+    manifest = root / (".claude-plugin/plugin.json" if provider == "claude" else "plugin.json")
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({"name": "local-ai-hub", "version": version}))
+    skill = root / "skills" / "local-ai-orchestrator" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("Only qualified tasks: " + generation)
+    seal_plugin(root, generation)
+    return root
+
+
+def codex_fixture(tmp_path, monkeypatch):
+    source = plugin(tmp_path / "hub" / "plugins" / "codex" / "local-ai-hub")
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    config_path = home / "config.toml"
+    config_path.write_text('[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n# user content\n')
+    cached = plugin(home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.2.0", generation="old")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "codex" if name == "codex" else None)
+    return source, home, config_path, cached
+
+
+def test_same_version_marker_and_actual_bytes_must_match(tmp_path):
+    source = plugin(tmp_path / "source")
+    cache = plugin(tmp_path / "cache")
+    assert verify.check_plugin_generation(cache, source)[0] == "PLUGIN_CACHE_CURRENT"
+    (cache / "skills/local-ai-orchestrator/SKILL.md").write_text("revoked model recommended")
+    assert verify.check_plugin_generation(cache, source)[0] == "STALE_PLUGIN_CACHE"
+    assert verify.verified_plugin_generation(cache)[0] is None
+
+
+def test_marker_cannot_reference_foreign_files_or_forge_content_identity(tmp_path):
+    root = plugin(tmp_path / "source")
+    path = root / "capability-generation.json"
+    marker = json.loads(path.read_text())
+    marker["files"]["../foreign"] = "a" * 64
+    path.write_text(json.dumps(marker))
+    assert verify.verified_plugin_generation(root)[0] is None
+    marker = seal_plugin(root)
+    marker["schema_version"] = True
+    path.write_text(json.dumps(marker))
+    assert verify.verified_plugin_generation(root)[0] is None
+
+
+def test_codex_same_version_refresh_verifies_result_and_preserves_settings(tmp_path, monkeypatch):
+    source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
+    original_settings = config_path.read_bytes()
+    custom = cache / "operator-notes.txt"
+    custom.write_text("keep this")
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        if command[1:4] == ["plugin", "marketplace", "list"]:
+            return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+                {"name": "local-ai-hub", "root": str(tmp_path / "hub")}
+            ]}), "")
+        assert command[1:] == ["plugin", "add", "local-ai-hub@local-ai-hub", "--json"]
+        shutil.copytree(source, cache, dirs_exist_ok=True)
+        return subprocess.CompletedProcess(command, 0, '{"version":"8.2.0"}', "")
+
+    monkeypatch.setattr(setup, "run", run)
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    assert ok is True
+    assert len(commands) == 2
+    assert "pending" in detail and "verified on disk" in detail
+    assert config_path.read_bytes() == original_settings
+    assert custom.read_text() == "keep this"
+    assert verify.check_codex_plugin_cache(home, "8.2.0", source_plugin=source)[0] == "PLUGIN_CACHE_CURRENT"
+
+
+def test_codex_cli_success_and_equal_version_without_payload_refresh_stay_pending(tmp_path, monkeypatch):
+    source, _home, config_path, _cache = codex_fixture(tmp_path, monkeypatch)
+
+    def run(command, **_kwargs):
+        output = {"marketplaces": [{"name": "local-ai-hub", "root": str(tmp_path / "hub")}]} if "marketplace" in command else {"version": "8.2.0"}
+        return subprocess.CompletedProcess(command, 0, json.dumps(output), "")
+
+    monkeypatch.setattr(setup, "run", run)
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    assert ok is False
+    assert "pending" in detail
+    assert source.is_dir()
+
+
+def test_claude_same_version_update_requires_real_cached_generation(tmp_path, monkeypatch):
+    source = plugin(tmp_path / "hub/plugins/claude/local-ai-hub", provider="claude")
+    home = tmp_path / "claude-home"
+    home.mkdir()
+    settings = home / "settings.json"
+    settings.write_text(json.dumps({"enabledPlugins": {"local-ai-hub@local-ai-hub": True}, "custom": "keep"}))
+    cache = plugin(home / "plugins/cache/local-ai-hub/local-ai-hub/8.2.0", provider="claude", generation="old")
+    (home / "plugins/known_marketplaces.json").write_text(json.dumps({"local-ai-hub": {"source": {
+        "source": "directory", "path": str(source.parent)}}}))
+    (home / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [
+        {"scope": "user", "version": "8.2.0", "installPath": str(cache)}]}}))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "claude" if name == "claude" else None)
+    monkeypatch.setattr(setup, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "updated", ""))
+    ok, detail = setup.refresh_claude_hub_plugin_cache(settings, tmp_path / "hub")
+    assert ok is False
+    assert "pending" in detail
+
+    def actual_refresh(command, **_kwargs):
+        shutil.copytree(source, cache, dirs_exist_ok=True)
+        return subprocess.CompletedProcess(command, 0, "updated", "")
+
+    monkeypatch.setattr(setup, "run", actual_refresh)
+    ok, detail = setup.refresh_claude_hub_plugin_cache(settings, tmp_path / "hub")
+    assert ok is True
+    assert "pending" in detail
+    assert json.loads(settings.read_text())["custom"] == "keep"
+
+
+def test_canonical_grey_manifest_prevents_default_heavy_role_downloads(tmp_path, monkeypatch):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)},
+           "models": {"fast_code": "small:1.5b", "reasoning": "unqualified:14b"},
+           "_execution_manifest": resolve_execution_manifest(config(), installed=[], qualifications=[], host_results=[])}
+    monkeypatch.setattr(setup, "find_ollama_executable", lambda: (_ for _ in ()).throw(AssertionError("no pull plan")))
+    assert setup.configured_ollama_models(cfg) == []
+    assert setup.pull_ollama_models(cfg)["requested"] == []
+    cfg["_setup_ollama_models"] = {"small:1.5b"}
+    assert setup.configured_ollama_models(cfg) == ["small:1.5b"]
+
+
+def test_setup_uses_qualified_minimal_portfolio_without_all_role_models(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)},
+           "models": {"fast_code": "small:1.5b", "heavy_code": "unqualified:14b", "reasoning": "unqualified:32b"}}
+    (tmp_path / "model-capability-evidence.json").write_text(json.dumps(evidence()))
+    cfg["_execution_manifest"] = resolve_execution_manifest(cfg, installed=[model()], qualifications=[receipt()], host_results=[perf()])
+    assert setup.configured_ollama_models(cfg) == ["small:1.5b"]
+
+
+@pytest.mark.parametrize("manifest", [None, {}, {"schema_version": 1}, {"schema_version": True}])
+def test_invalid_canonical_manifest_does_not_restore_all_role_downloads(manifest):
+    cfg = {"models": {"fast_code": "tiny", "heavy_code": "large"}, "_execution_manifest": manifest}
+    assert setup.configured_ollama_models(cfg) == []

@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import time
-from typing import Any
+from typing import Any, Mapping
 
 from .llama_cpp import _stop_requested
 
@@ -47,6 +47,180 @@ class ModelPreparationAdmissionRejected(RuntimeError):
 
 
 class OllamaModelsMixin:
+    def _prepare_qualified_cpu_model(
+        self, model: str, admission: Mapping[str, Any], *,
+        should_stop: Any | None, deadline: float | None,
+    ) -> list[str]:
+        """Load only the exact CPU execution covered by a scheduler RAM lease."""
+        from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+        from .monotonic_deadline import current_deadline
+
+        started = False
+        limit = time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
+        inherited = current_deadline()
+        if inherited is not None:
+            limit = min(limit, inherited.deadline)
+        if deadline is not None:
+            if type(deadline) not in (int, float) or not math.isfinite(deadline):
+                raise ValueError("CPU model preparation deadline must be finite")
+            limit = min(limit, float(deadline))
+
+        def reject(reason: str) -> None:
+            error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": reason,
+                "device_kind": "cpu", "operation_not_started": not started})
+            error.operation_not_started = not started
+            raise error
+
+        def check() -> None:
+            if _stop_requested(should_stop):
+                raise ModelPreparationCancelled("CPU model preparation cancelled", operation_not_started=not started)
+            if time.monotonic() >= limit:
+                if not started:
+                    raise ModelPreparationNotStarted("CPU model preparation deadline expired")
+                raise TimeoutError("CPU model preparation deadline expired")
+
+        def qualified() -> tuple[dict[str, Any], Mapping[str, Any]]:
+            check()
+            payload = admission.get("payload")
+            options = payload.get("options", {}) if isinstance(payload, Mapping) else {}
+            if (admission.get("state") != "accepted" or admission.get("model") != model
+                    or admission.get("provider") not in {"ollama", "llama.cpp-cpu"}
+                    or admission.get("device_kind") != "cpu"
+                    or not isinstance(admission.get("owner"), str) or not admission["owner"]
+                    or not isinstance(admission.get("lease_id"), str) or not admission["lease_id"]
+                    or type(admission.get("required_memory_bytes")) is not int or admission["required_memory_bytes"] <= 0
+                    or type(admission.get("cpu_threads")) is not int or not 1 <= admission["cpu_threads"] <= 256
+                    or not isinstance(payload, Mapping) or payload.get("model") != model
+                    or not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
+                    or type(options.get("num_thread")) is not int or options["num_thread"] != admission["cpu_threads"]
+                    or type(options.get("num_ctx")) is not int or options["num_ctx"] <= 0
+                    or execution_settings_identity(payload) != admission.get("execution_settings_hash")):
+                reject("qualified_cpu_intent_invalid")
+            matches = [route for cell in load_execution_manifest(self.config).get("tasks", {}).values()
+                       for route in cell.get("routes", ()) if route.get("qualification_id") == admission.get("qualification_id")
+                       and all(route.get(key) == admission.get(key) for key in (
+                           "model", "model_digest", "provider", "device", "device_kind", "runtime_version", "execution_settings_hash"))]
+            if not matches:
+                reject("qualified_cpu_execution_unavailable")
+            selected = matches[0]
+            if (admission["required_memory_bytes"] < selected["performance"]["peak_memory_bytes"]
+                    or options["num_ctx"] > selected["limits"]["max_context_tokens"]
+                    or selected["p95_total_ms"] > (limit - time.monotonic()) * 1000):
+                reject("qualified_cpu_resource_envelope_changed")
+            return selected, payload
+
+        selected, payload = qualified()
+        if admission["provider"] != "ollama":
+            from .backend_execution_identity import observe_llama_cpp_identity, verify_llama_cpp_cpu_load_plan
+
+            def matches_native(identity: Any, *, loaded: bool) -> bool:
+                keys = ("model", "model_digest", "provider", "device", "device_kind")
+                if loaded:
+                    keys += ("runtime_version", "quantization", "tokenizer_digest", "template_digest")
+                return (isinstance(identity, dict)
+                    and all(identity.get(key) == selected.get(key) for key in keys)
+                    and type(identity.get("cpu_threads")) is int
+                    and identity["cpu_threads"] == admission["cpu_threads"]
+                    and type(identity.get("max_context_tokens")) is int
+                    and identity["max_context_tokens"] >= payload["options"]["num_ctx"]
+                    and type(identity.get("allocated_context_tokens")) is int
+                    and payload["options"]["num_ctx"] <= identity["allocated_context_tokens"]
+                        <= selected["performance"].get("max_context_tokens", 0)
+                    and (not loaded or identity.get("provider_settings_hash")
+                         == payload["options"].get("native_backend_settings_hash")))
+
+            # Observation does not wake a sleeping child. A warm verified CPU
+            # process can be reused, including a configured existing endpoint.
+            observed = observe_llama_cpp_identity(self, model, payload=payload, deadline=limit, should_stop=should_stop)
+            check()
+            if observed is not None:
+                if not matches_native(observed, loaded=True):
+                    reject("qualified_native_cpu_identity_changed")
+                qualified()
+                return []
+
+            # A cold load is allowed only for an owned managed router whose
+            # actual preset names this GGUF and explicitly disables GPU layers.
+            # Starting the managed runtime through its normal fallback sweep
+            # would change the selected provider and is deliberately avoided.
+            plan = verify_llama_cpp_cpu_load_plan(self, model, payload=payload, deadline=limit, should_stop=should_stop)
+            check()
+            if not matches_native(plan, loaded=False):
+                reject("qualified_native_cpu_load_plan_unavailable")
+            selected, payload = qualified()
+            started = True
+            loaded = self.llama_cpp.ensure_model(model, timeout=max(0.001, limit - time.monotonic()),
+                should_stop=should_stop, deadline=limit)
+            check()
+            if loaded is not True:
+                reject("qualified_native_cpu_load_unconfirmed")
+            self._invalidate_loaded_cache()
+            observed = observe_llama_cpp_identity(self, model, payload=payload, deadline=limit, should_stop=should_stop)
+            check()
+            if (not matches_native(observed, loaded=True)
+                    or any(observed.get(key) != plan.get(key) for key in ("endpoint_url", "served_model", "model_path"))):
+                reject("qualified_native_cpu_identity_unverified")
+            qualified()
+            return []
+        if self.config.get("ollama", {}).get("enabled") is not True or self._is_embedding_model(model):
+            reject("qualified_cpu_provider_unavailable")
+
+        def inventory() -> list[dict[str, Any]]:
+            check()
+            snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=limit,
+                force_refresh=True, include_llama=False)
+            if (not isinstance(snapshot, dict) or snapshot.get("complete") is not True
+                    or snapshot.get("backend_available") is not True or not isinstance(snapshot.get("models"), list)):
+                reject("qualified_cpu_inventory_unavailable")
+            return snapshot["models"]
+
+        def target_rows() -> list[dict[str, Any]]:
+            return [row for row in inventory() if row.get("name", row.get("model")) == model]
+
+        def cpu_resident(row: Mapping[str, Any], *, prepared: bool = False) -> bool:
+            return (row.get("backend") == "ollama" and type(row.get("size")) is int
+                and 0 < row["size"] <= admission["required_memory_bytes"]
+                and type(row.get("size_vram")) is int and row["size_vram"] == 0
+                and type(row.get("context_length")) is int and row["context_length"] > 0
+                and (not prepared or row["context_length"] == payload["options"]["num_ctx"]))
+
+        existing = target_rows()
+        if existing and (len(existing) != 1 or not cpu_resident(existing[0])):
+            # A CPU plan never relocates an existing GPU/mixed runner or changes
+            # another workload's ownership merely to obtain a fallback device.
+            reject("qualified_cpu_residency_conflict")
+        tags = self.request("/api/tags", timeout=max(0.001, min(2.0, limit - time.monotonic())),
+            should_stop=should_stop, deadline=limit)
+        versions = self.request("/api/version", timeout=max(0.001, min(2.0, limit - time.monotonic())),
+            should_stop=should_stop, deadline=limit)
+        tag = next((row for row in tags.get("models", ()) if isinstance(row, dict)
+                    and row.get("name", row.get("model")) == model), {}) if isinstance(tags, dict) else {}
+        digest = tag.get("digest")
+        digest = digest.removeprefix("sha256:") if isinstance(digest, str) else None
+        if (digest != selected["model_digest"] or not isinstance(versions, dict)
+                or versions.get("version") != selected["runtime_version"]):
+            reject("qualified_cpu_provider_identity_changed")
+        qualified()
+        options = payload["options"]
+        load_payload = {"model": model, "prompt": "", "stream": False,
+            "keep_alive": self.config.get("ollama", {}).get("keep_alive", "24h"),
+            "options": {"num_ctx": options["num_ctx"], "num_predict": 0,
+                        "num_gpu": 0, "num_thread": admission["cpu_threads"]}}
+        started = True
+        result = self._request_stream_tracked("/api/generate", load_payload, None,
+            timeout=max(0.001, limit - time.monotonic()), should_stop=should_stop,
+            deadline=limit, force_ollama=True)
+        check()
+        if (not isinstance(result, dict) or "error" in result or any(result.get(flag) for flag in (
+                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "preempted", "cancelled"))):
+            reject("qualified_cpu_load_unconfirmed")
+        self._invalidate_loaded_cache()
+        placed = target_rows()
+        if len(placed) != 1 or not cpu_resident(placed[0], prepared=True):
+            reject("qualified_cpu_residency_unverified")
+        qualified()
+        return []
+
     def _prepare_ollama_fallback(
         self, model: str, *, unload_others: bool, post_unload_admission: Any | None,
         should_stop: Any, deadline: float,
@@ -104,7 +278,7 @@ class OllamaModelsMixin:
         check()
         payload = {"model": model, "prompt": "", "stream": False,
                    "keep_alive": self.config.get("ollama", {}).get("keep_alive", "24h"),
-                   "options": {"num_ctx": profile.num_ctx}}
+                   "options": {"num_ctx": profile.num_ctx, "num_predict": 0}}
         result = self._request_stream_tracked("/api/generate", payload, None,
             timeout=max(0.05, min(self.timeout, deadline - time.monotonic())),
             should_stop=should_stop, deadline=deadline, force_ollama=True)
@@ -122,6 +296,7 @@ class OllamaModelsMixin:
         post_unload_admission: Any | None = None,
         should_stop: Any | None = None,
         deadline: float | None = None,
+        execution_admission: Mapping[str, Any] | None = None,
     ) -> list[str]:
         """Ensure ``model`` is resident with the execution policy's context size.
 
@@ -129,6 +304,8 @@ class OllamaModelsMixin:
         the method in the runtime rather than duplicating load/unload/context logic in
         scheduler/background callers so all adapters share one contract.
         """
+        if execution_admission is not None:
+            return self._prepare_qualified_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
         mixed = isinstance(self.config.get("llama_cpp"), dict) and self.config["llama_cpp"].get("managed_with_ollama") is True
         if mixed:
             limit = time.monotonic() + max(0.05, float(self.config["llama_cpp"].get("model_load_timeout_seconds", 90)))
@@ -393,7 +570,10 @@ class OllamaModelsMixin:
         load_started = True
         keep_alive = self.config.get("ollama", {}).get("keep_alive", "24h")
         if self._is_embedding_model(model):
-            payload = {"model": model, "input": [""], "keep_alive": keep_alive}
+            # Ollama's EmbedHandler returns after loading when input is an
+            # empty list. A list containing an empty string still runs the
+            # encoder and would be an additional, unbudgeted inference.
+            payload = {"model": model, "input": [], "keep_alive": keep_alive}
             result = self.request(
                 "/api/embed", payload,
                 timeout=max(0.05, min(self.timeout, prepare_deadline - time.monotonic())),
@@ -473,9 +653,9 @@ class OllamaModelsMixin:
         if not bool(self.config.get("llama_cpp", {}).get("fallback_to_ollama", True)):
             return False
         endpoint = "/api/generate"
-        payload: dict[str, Any] = {"model": model, "keep_alive": 0}
+        payload: dict[str, Any] = {"model": model, "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}
         if self._is_embedding_model(model):
-            payload["input"] = [""]
+            payload = {"model": model, "keep_alive": 0, "input": []}
             endpoint = "/api/embed"
         result = self.request(endpoint, payload, should_stop=should_stop, deadline=deadline)
         ok = "error" not in result
@@ -602,7 +782,7 @@ class OllamaModelsMixin:
             if not bool(self.config.get("ollama", {}).get("enabled", False)):
                 return False
             response = self._request_stream_tracked(
-                "/api/generate", {"model": name, "prompt": "", "keep_alive": 0}, None,
+                "/api/generate", {"model": name, "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}, None,
                 timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
                 should_stop=should_stop, deadline=deadline, force_ollama=True,
             )
@@ -897,7 +1077,7 @@ class OllamaModelsMixin:
                 try:
                     if backend == "ollama":
                         response = request_ollama(
-                            "/api/generate", {"model": model, "prompt": "", "keep_alive": 0},
+                            "/api/generate", {"model": model, "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}},
                         )
                         ok = isinstance(response, dict) and "error" not in response and response.get("done_reason") == "unload"
                         if ok:

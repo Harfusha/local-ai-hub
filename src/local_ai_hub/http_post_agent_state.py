@@ -670,61 +670,100 @@ def handle_agent_state_context(self: Any, payload: dict[str, Any]) -> None:
     self._send(400, {"success": False, "error": f"unknown context action '{action}'", "terminal": True, "retryable": False}); return
 
 def handle_agent_state_learning(self: Any, payload: dict[str, Any]) -> None:
+    import math
+
     from . import http_server as services_module
+    from .agent_learning import CandidateStatus, ConcurrentCandidateUpdateError
+
     if not getattr(services_module.APP, "agent_learning", None) or not services_module.APP.agent_learning.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")
-    if action == "create_candidate":
-        cand_data = payload.get("candidate") or {}
-        try:
+
+    def candidate_id() -> str:
+        value = payload.get("candidate_id")
+        if type(value) is not str or not value or value != value.strip() or "\x00" in value:
+            raise ValueError("candidate_id must be a nonempty canonical string")
+        return value
+
+    try:
+        if action == "create_candidate":
+            cand_data = payload.get("candidate")
+            if not isinstance(cand_data, dict):
+                raise ValueError("candidate must be an object")
+            if cand_data.get("status", "candidate") != "candidate" or cand_data.get("approver", "") != "":
+                raise ValueError("new learning candidates must have candidate status and no approver")
+            for field in ("slo_thresholds", "metrics"):
+                values = cand_data.get(field, {})
+                if not isinstance(values, dict):
+                    raise ValueError(f"candidate.{field} must be an object of finite numbers")
+                for key, value in values.items():
+                    if type(key) is not str or not key or key != key.strip() or "\x00" in key:
+                        raise ValueError(f"candidate.{field} keys must be canonical strings")
+                    if type(value) not in (int, float) or not math.isfinite(value):
+                        raise ValueError(f"candidate.{field}.{key} must be a finite number")
             if "candidate_id" in cand_data:
                 cand = services_module.ImprovementCandidate.from_dict(cand_data)
             else:
                 cand = services_module.ImprovementCandidate.create(
-                    name=str(cand_data.get("name", "")),
-                    baseline_version=str(cand_data.get("baseline_version", "baseline")),
-                    candidate_version=str(cand_data.get("candidate_version", "candidate")),
+                    name=cand_data.get("name", ""),
+                    baseline_version=cand_data.get("baseline_version", "baseline"),
+                    candidate_version=cand_data.get("candidate_version", "candidate"),
                     slo_thresholds=cand_data.get("slo_thresholds"),
                     metrics=cand_data.get("metrics"),
                 )
             saved = services_module.APP.agent_learning.create_candidate(cand)
             self._send(200, {"success": True, "candidate": saved.to_dict()}); return
-        except Exception as exc:
-            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-    if action == "promote":
-        candidate_id = str(payload.get("candidate_id", "")).strip()
-        approval_receipt = payload.get("approval_receipt")
-        try:
+        if action == "advance":
+            status = payload.get("status")
+            if type(status) is not str:
+                raise ValueError("status must be a canonical candidate lifecycle state")
+            updated = services_module.APP.agent_learning.advance(candidate_id(), CandidateStatus(status))
+            self._send(200, {"success": True, "candidate": updated.to_dict()}); return
+        if action == "promote":
+            approval_receipt = payload.get("approval_receipt")
             receipt = approval_receipt if isinstance(approval_receipt, services_module.Mapping) else None
+            approver = payload.get("approver")
+            if approver is not None and (type(approver) is not str or not approver or approver != approver.strip()):
+                raise ValueError("approver must be a nonempty canonical string when supplied")
             dec = services_module.APP.agent_learning.promote(
-                candidate_id,
+                candidate_id(),
                 approval_receipt=receipt,
+                approver=approver,
             )
             self._send(200, {"success": True, "decision": dec.to_dict()}); return
-        except services_module.ApprovalRequiredError as exc:
-            self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-        except ValueError as exc:
-            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-        except KeyError as exc:
-            self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-    if action == "observe":
-        candidate_id = str(payload.get("candidate_id", "")).strip()
-        obs_data = payload.get("observation") or {}
-        obs = services_module.SLOObservation(
-            latency_ms=float(obs_data.get("latency_ms", 0.0)),
-            success=bool(obs_data.get("success", True)),
-            cost=float(obs_data.get("cost", 0.0)),
-            error_count=int(obs_data.get("error_count", 0)),
-        )
-        try:
-            trigger = services_module.APP.agent_learning.observe(candidate_id, obs)
+        if action == "observe":
+            obs_data = payload.get("observation", {})
+            if not isinstance(obs_data, dict):
+                raise ValueError("observation must be an object")
+            for field in ("latency_ms", "cost"):
+                value = obs_data.get(field, 0.0)
+                if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                    raise ValueError(f"observation.{field} must be a finite nonnegative number")
+            if type(obs_data.get("success", True)) is not bool:
+                raise ValueError("observation.success must be a boolean")
+            errors = obs_data.get("error_count", 0)
+            if type(errors) is not int or errors < 0:
+                raise ValueError("observation.error_count must be a nonnegative integer")
+            obs = services_module.SLOObservation(
+                latency_ms=obs_data.get("latency_ms", 0.0),
+                success=obs_data.get("success", True),
+                cost=obs_data.get("cost", 0.0),
+                error_count=errors,
+            )
+            trigger = services_module.APP.agent_learning.observe(candidate_id(), obs)
             self._send(200, {"success": True, "rollback_trigger": trigger.to_dict() if trigger else None}); return
-        except KeyError as exc:
-            self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-    if action == "list":
-        limit_val = int(payload.get("limit", 100))
-        candidates = services_module.APP.agent_learning.list_candidates(limit=limit_val)
-        self._send(200, {"success": True, "candidates": [c.to_dict() for c in candidates]}); return
+        if action == "list":
+            limit_val = int(payload.get("limit", 100))
+            candidates = services_module.APP.agent_learning.list_candidates(limit=limit_val)
+            self._send(200, {"success": True, "candidates": [c.to_dict() for c in candidates]}); return
+    except ConcurrentCandidateUpdateError as exc:
+        self._send(409, {"success": False, "error": str(exc), "error_code": "candidate_changed", "terminal": True, "retryable": False}); return
+    except services_module.ApprovalRequiredError as exc:
+        self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+    except (TypeError, ValueError, OverflowError) as exc:
+        self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+    except KeyError as exc:
+        self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     self._send(400, {"success": False, "error": f"unknown learning action '{action}'", "terminal": True, "retryable": False}); return
 
 def handle_agent_state_blackboard(self: Any, payload: dict[str, Any]) -> None:

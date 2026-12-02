@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from collections.abc import Iterator
+import math
 import time
 
 
@@ -12,13 +16,17 @@ class MonotonicDeadline:
 
     def __init__(self, timeout_seconds: float | None = None, *, deadline: float | None = None) -> None:
         if deadline is not None:
-            if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+            if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+                    or not math.isfinite(deadline)):
                 raise ValueError("deadline must be a finite float")
             self._deadline = float(deadline)
         elif timeout_seconds is not None:
-            if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+            if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+                    or not math.isfinite(timeout_seconds)):
                 raise ValueError("timeout_seconds must be a finite float")
             self._deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+            if not math.isfinite(self._deadline):
+                raise ValueError("timeout_seconds must produce a finite deadline")
         else:
             self._deadline = float("inf")
 
@@ -55,3 +63,23 @@ class MonotonicDeadline:
         if rem == float("inf"):
             return default
         return min(rem, default)
+
+
+_REQUEST_DEADLINE: ContextVar[MonotonicDeadline | None] = ContextVar("request_deadline", default=None)
+
+
+def current_deadline() -> MonotonicDeadline | None:
+    """Return this call tree's deadline; scheduler workers must capture it before dispatch."""
+    return _REQUEST_DEADLINE.get()
+
+
+@contextmanager
+def deadline_scope(deadline: MonotonicDeadline) -> Iterator[MonotonicDeadline]:
+    """Share one deadline with nested calls without extending a caller's allowance."""
+    parent = current_deadline()
+    effective = parent if parent is not None and parent.deadline <= deadline.deadline else deadline
+    token = _REQUEST_DEADLINE.set(effective)
+    try:
+        yield effective
+    finally:
+        _REQUEST_DEADLINE.reset(token)

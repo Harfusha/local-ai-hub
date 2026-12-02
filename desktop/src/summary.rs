@@ -384,8 +384,8 @@ fn aggregate_stale(snapshot: &Value) -> bool {
 }
 
 fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
-    type Breakdown<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
-    let groups: [Breakdown<'_>; 3] = [
+    type TelemetryGroup<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let groups: [TelemetryGroup<'_>; 3] = [
         (
             "HTTP tail latency",
             "/observability/http_tail_latency/by_action",

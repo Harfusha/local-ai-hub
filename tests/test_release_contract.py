@@ -236,6 +236,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
         "snapshot_interval_events": 50,
         "cleanup_batch_size": 100,
         "problem_reviewers": {},
+        "learning_reviewers": {},
     }
 
     configuration = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")

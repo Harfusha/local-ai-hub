@@ -12,7 +12,7 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 
 
-def test_preprocess_cards_uses_draft_model_cascade(tmp_path: Path, monkeypatch) -> None:
+def test_preprocess_cards_does_not_run_unqualified_eager_draft(tmp_path: Path, monkeypatch) -> None:
     set_operational_mode(tmp_path / "state", "active")
     root = tmp_path / "project"
     root.mkdir()
@@ -84,10 +84,9 @@ def test_preprocess_cards_uses_draft_model_cascade(tmp_path: Path, monkeypatch) 
         )
     prep._step_file_card({"root": resolved_root, "phase": "files"})
 
-    # Verify that the draft model was invoked
+    # The configured draft is a fallback candidate, not an unconditional pass.
     draft_calls = [t for t in generated_tasks if t["source"] == "preprocess:draft-card"]
-    assert len(draft_calls) >= 1
-    assert "extract facts" in draft_calls[0]["prompt"]
+    assert draft_calls == []
 
     # Verify that content_cards now holds the stored card
     with closing(prep._connect()) as con:

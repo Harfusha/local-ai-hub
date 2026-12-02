@@ -431,8 +431,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
     cfg = {
         "server": {"state_dir": str(tmp_path / "state")},
         "preprocessing": {"enabled": False, "model": "configured-model", "disable_llm_card_synthesis": False,
-                          "prefer_deterministic_cards": False, "exclusive": {"enrich_stub_cards": True}},
-        "models": {"fast_code": "fast-model"},
+                          "prefer_deterministic_cards": False, "refiner_model": "schema-model", "draft_model": "preprocess-alt", "exclusive": {"enrich_stub_cards": True}},
+        "models": {"fast_code": "forbidden-fast", "heavy_code": "forbidden-heavy"},
         "background_gpu": {"enabled": False, "file_batch_size": 1},
     }
     if schema_fallback == "disabled":
@@ -468,7 +468,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
         def fallback(*args, **kwargs):
             fallback_calls.append(args)
             assert args[3] == CARD_SCHEMA
-            assert kwargs.get("allow_model_fallback", True) is (args[0] == "configured-model")
+            assert kwargs.get("allow_model_fallback", False) is False
             if schema_fallback in {"outcome-unknown", "truncated", "bounded"}:
                 return {
                     "success": False, "model": args[0], "error_code": "invalid_preprocess_json",
@@ -480,8 +480,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                 if schema_fallback == "model-fallback":
                     if args[0] == "configured-model":
                         return {"success": False, "model": "schema-model", "error_code": "invalid_preprocess_json"}
-                    assert args[0] == "fast-model"
-                    return successful("fast-model")
+                    assert args[0] == "preprocess-alt"
+                    return successful("preprocess-alt")
                 if schema_fallback == "model-circuit-open":
                     if args[0] == "configured-model":
                         return {"success": False, "model": "configured-model", "error_code": "invalid_preprocess_json"}
@@ -491,8 +491,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                             retry_after_seconds=60,
                             error_code="model_circuit_open",
                         )
-                    assert args[0] == "fast-model"
-                    return successful("fast-model")
+                    assert args[0] == "preprocess-alt"
+                    return successful("preprocess-alt")
                 if schema_fallback == "backend-repeat-limit":
                     if args[0] == "configured-model":
                         return {"success": False, "model": "configured-model", "error_code": "invalid_preprocess_json"}
@@ -503,8 +503,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                             "error": "HTTP 500: prediction aborted, token repeat limit reached",
                             "retryable": True,
                         }
-                    assert args[0] == "fast-model"
-                    return successful("fast-model")
+                    assert args[0] == "preprocess-alt"
+                    return successful("preprocess-alt")
                 if args[0] == "configured-model":
                     card = _enriched_card()
                     card["purpose"] = "x" * (CARD_SCHEMA["properties"]["purpose"]["maxLength"] + 1)
@@ -519,7 +519,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
 
         prep._run_background_generate = fallback
         if schema_fallback:
-            prep.services = SimpleNamespace(_fallback_models=lambda _model: ["schema-model"])
+            prep.services = SimpleNamespace(_fallback_models=lambda _model: ["forbidden-fast", "forbidden-heavy"])
         if schema_fallback in {"disabled", "outcome-unknown", "truncated", "bounded"}:
             prep._step_file_card({"root": str(root), "phase": "files"})
             expected = ["configured-model", "schema-model"] if schema_fallback == "bounded" else ["configured-model"]
@@ -576,8 +576,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
             with closing(prep._connect()) as con:
                 assert con.execute("SELECT card_key FROM file_refs WHERE path='stale.md'").fetchone()[0] is None
 
-            prep.services._fallback_models = lambda _model: []
-            prep._run_background_generate = lambda model, *_args: successful(model)
+            prep.cfg.update(refiner_model="", draft_model="")
+            prep._run_background_generate = lambda model, *_args, **_kwargs: successful(model)
             (second / "copy.md").write_bytes(source)
             _card_ref(prep, second, "copy.md", source)
             assert prep._step_file_card({"root": str(second), "phase": "files"}) is True
@@ -589,9 +589,9 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
         if schema_fallback in {"model-fallback", "model-circuit-open", "backend-repeat-limit"}:
             assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
             expected = (
-                ["configured-model", "schema-model", "fast-model"]
+                ["configured-model", "schema-model", "preprocess-alt"]
                 if schema_fallback in {"model-circuit-open", "backend-repeat-limit"}
-                else ["configured-model", "fast-model"]
+                else ["configured-model", "preprocess-alt"]
             )
             assert [call[0] for call in fallback_calls] == expected
             with closing(prep._connect()) as con:
@@ -599,7 +599,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                     "SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?",
                     (str(root),),
                 ).fetchone()
-            assert row[0] == "fast-model"
+            assert row[0] == "preprocess-alt"
             return
         if schema_fallback:
             before = time.time()
@@ -1450,6 +1450,175 @@ def _provisional_enrichment_fixture(tmp_path, gpu):
         )
         con.commit()
     return prep, root, digest, card_key
+
+
+def test_tiny_card_failure_never_uses_foreground_model_fallbacks(tmp_path):
+    prep, root, digest, provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    calls = []
+    prep.config["models"] = {"fast_code": "foreground-7b", "heavy_code": "foreground-9b"}
+    prep.services = SimpleNamespace(_fallback_models=lambda _: ["foreground-7b", "foreground-9b"])
+
+    def generate(model, *_args, **_kwargs):
+        calls.append(model)
+        return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+
+    prep._run_background_generate = generate
+    try:
+        assert prep._role_graph().fallback_models == ()
+        prep._step_file_card({"root": str(root), "phase": "files"})
+        assert calls == ["configured-model"]
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == provisional_key
+            assert con.execute("SELECT status FROM file_card_enrichment WHERE content_hash=?", (digest,)).fetchone()[0] == "failed"
+    finally:
+        prep.close()
+
+
+def test_preprocessing_fallback_shares_primary_call_budget(tmp_path):
+    from local_ai_hub.request_budget import current_execution_budget
+    prep, root, _digest, provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    prep.cfg["refiner_model"] = "bounded-prep-alternative"
+    prep.config["execution_budget"] = {"limits": {"max_model_calls": 1}}
+    calls = []
+
+    def generate(model, *_args, **_kwargs):
+        ledger = current_execution_budget()
+        assert ledger is not None
+        ledger.reserve(model, 20, 10)
+        calls.append(model)
+        return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+
+    prep._run_background_generate = generate
+    try:
+        prep._step_file_card({"root": str(root), "phase": "files"})
+        assert calls == ["configured-model"]
+        assert current_execution_budget() is None
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == provisional_key
+    finally:
+        prep.close()
+
+
+def test_foreground_arrival_yields_remaining_cards_and_resumes_without_repeating_prefix(tmp_path):
+    prep, root, _digest, _provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    source = b"class Second:\n    pass\n"
+    (root / "second.py").write_bytes(source)
+    _card_ref(prep, root, "second.py", source)
+    busy = [False]
+    prep.scheduler = SimpleNamespace(foreground_busy=lambda: busy[0])
+    calls = []
+
+    def generate(model, prompt, *_args, **_kwargs):
+        calls.append(prompt.splitlines()[0])
+        busy[0] = True
+        return {"success": True, "model": model, "data": _enriched_card()}
+
+    prep._run_background_generate = generate
+    try:
+        assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
+        assert len(calls) == 1
+        with closing(prep._connect()) as con:
+            states = [tuple(row) for row in con.execute("SELECT status,attempts,lease_until FROM file_card_enrichment ORDER BY status")]
+        assert states == [("complete", 1, 0), ("pending", 0, 0)]
+        busy[0] = False
+        assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
+        assert len(calls) == len(set(calls)) == 2
+    finally:
+        prep.close()
+
+
+def test_semantic_card_cache_tracks_exact_qualification_but_not_unrelated_tasks(tmp_path, monkeypatch):
+    import local_ai_hub.model_capability_matrix as capability
+    prep, _root, digest, _provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    prep.config["_execution_manifest"] = {}
+    route = {"model": "configured-model", "model_digest": "a" * 64, "purpose": "file_card",
+             "language": "en", "domain": "code", "modality": "text", "receipt_id": "receipt-1"}
+    manifest = {"schema_version": 1, "tasks": {"preprocess": {"state": "green", "routes": [route]}}}
+    monkeypatch.setattr(capability, "load_execution_manifest", lambda _: manifest)
+    try:
+        before = prep._content_card_key(digest)
+        manifest["tasks"]["classify"] = {"state": "green", "routes": [{"model": "unrelated"}]}
+        assert prep._content_card_key(digest) == before
+        route["model_digest"] = "b" * 64
+        assert prep._content_card_key(digest) != before
+    finally:
+        prep.close()
+
+
+def test_unqualified_background_card_does_not_load_or_reserve_gpu(tmp_path):
+    worker = object.__new__(IdleGPUWorker)
+    worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
+    worker.model = "unknown-small-model"
+    worker.runtime = SimpleNamespace()
+    worker._acquire_session = lambda: (_ for _ in ()).throw(AssertionError("unqualified model loaded"))
+    result = worker.generate_many([{"prompt": "source", "system": "card contract", "max_tokens": 32}], preprocessing=True)
+    assert result[0]["error_code"] == "model_task_not_qualified"
+
+
+def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
+    import local_ai_hub.execution_admission as admission
+    worker = object.__new__(IdleGPUWorker)
+    worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
+    worker.model = "qualified-cpu-model"
+    worker._closed = False
+    worker.cpu_fallback_enabled = True
+    worker.cpu_endpoint = "http://127.0.0.1:11438"
+    worker._setup_lock, worker._lock = threading.RLock(), threading.RLock()
+    worker._cpu_lease, worker._cpu_stop_unconfirmed = False, False
+    worker._cpu_capacity_lease = None
+    worker._cpu_capacity_owner = "cpu-test-owner"
+    worker._cpu_threads = 2
+    worker._cpu_retry_after, worker._cpu_retry_interval = 0.0, 60.0
+    worker._cpu_pending_task = {"prompt": "source", "system": "qualified card contract", "max_tokens": 32}
+    loaded, released, reservations = [], [], []
+    stopped = [False]
+    worker.cpu_runtime = SimpleNamespace(
+        is_online=lambda: False, ensure_running=lambda: loaded.append("start") or True,
+        managed_profile_status=lambda: {"managed": True},
+        prepare_model=lambda *args, **kwargs: loaded.append("load"),
+        loaded_model_details=lambda: [{"name": worker.model, "vram_bytes": 0}],
+        stop_managed_server=lambda: stopped[0],
+    )
+
+    def acquire(owner, required_memory_bytes, **kwargs):
+        reservations.append((owner, required_memory_bytes, kwargs))
+        return {"state": "accepted", "lease_id": "cpu-lease-1"} if admitted else {"state": "rejected", "reason": "memory_pressure"}
+
+    worker.scheduler = SimpleNamespace(
+        acquire_background_cpu=acquire,
+        release_background_cpu=lambda lease, owner: released.append((lease, owner)) or True,
+    )
+
+    def qualified(*args, **kwargs):
+        assert kwargs["route"]["device_kind"] == "cpu"
+        return {"success": True, "qualification": {"performance": {"peak_memory_bytes": 4000}}}
+
+    monkeypatch.setattr(admission, "admit_generation", qualified)
+    return worker, loaded, released, reservations, stopped
+
+
+def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_confirmed_stop(tmp_path, monkeypatch):
+    worker, loaded, released, reservations, stopped = _cpu_capacity_worker(tmp_path, monkeypatch)
+    assert worker._acquire_cpu_session() is True
+    assert loaded == ["start", "load"]
+    assert reservations == [("cpu-test-owner", 4000, {"cpu_threads": 2, "allow_during_foreground": False})]
+    worker._defer_cpu_session("known failure")
+    assert worker._cpu_capacity_lease == "cpu-lease-1"
+    assert worker._cpu_stop_unconfirmed is True
+    assert released == []
+    stopped[0] = True
+    assert worker._stop_and_release_cpu() is True
+    assert released == [("cpu-lease-1", "cpu-test-owner")]
+    assert worker._cpu_capacity_lease is None
+    assert worker._cpu_lease is False
+
+
+def test_cpu_capacity_denial_prevents_backend_start_or_model_load(tmp_path, monkeypatch):
+    worker, loaded, released, reservations, _stopped = _cpu_capacity_worker(tmp_path, monkeypatch, admitted=False)
+    assert worker._acquire_cpu_session() is False
+    assert loaded == released == []
+    assert len(reservations) == 1
+    assert "memory_pressure" in worker._last_error
 
 
 @pytest.mark.parametrize("extra", [{}, {"preempted": True, "outcome_unknown": True}])

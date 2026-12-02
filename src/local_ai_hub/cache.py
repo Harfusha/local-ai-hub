@@ -3,6 +3,8 @@ from __future__ import annotations
 from .json_utils import dumps as json_dumps, loads as json_loads
 
 import hashlib
+import copy
+import contextvars
 import json
 import math
 import os
@@ -358,6 +360,22 @@ class MemoryLRUCache:
         }
 
 
+class _FlightOnlyStorage:
+    """No completed storage: vector/ranking adapters retain their existing caches."""
+
+    @staticmethod
+    def get(_key: str) -> None:
+        return None
+
+    @staticmethod
+    def set(_key: str, _value: Any) -> None:
+        return None
+
+    @staticmethod
+    def stats() -> dict[str, Any]:
+        return {"completed_storage": False}
+
+
 class SingleFlightGroup:
     """Coalesces concurrent identical in-flight function calls into a single execution.
     
@@ -375,21 +393,42 @@ class SingleFlightGroup:
         self._total_calls = [0] * self.num_shards
         self._coalesced_calls = [0] * self.num_shards
         self._timeouts = [0] * self.num_shards
+        self._shared = SingleFlightCache(
+            _FlightOnlyStorage(), shards=self.num_shards, wait_timeout_seconds=self.default_timeout,
+        )
 
     def _shard(self, key: str) -> int:
         return (hash(key) & 0x7FFFFFFF) % self.num_shards
 
     @property
     def total_calls(self) -> int:
-        return sum(self._total_calls)
+        return sum(self._total_calls) + sum(self._shared._shared_logical_calls)
 
     @property
     def coalesced_calls(self) -> int:
-        return sum(self._coalesced_calls)
+        return sum(self._coalesced_calls) + self._shared.coalesced_waiters
 
     @property
     def timeouts(self) -> int:
-        return sum(self._timeouts)
+        return sum(self._timeouts) + sum(self._shared._shared_timed_out_subscribers)
+
+    def get_or_compute_shared(
+        self, key: str, compute: Callable[[SharedComputation], dict[str, Any]], *,
+        work_timeout_seconds: float, subscriber_timeout_seconds: float | None = None,
+        cancel_event: Any | None = None, share: bool = True,
+        on_subscribe: Callable[[SharedComputation], None] | None = None,
+    ) -> tuple[dict[str, Any], bool, bool]:
+        """Use the same owned pure-work lifecycle without another completed cache.
+
+        The embedding/ranking adapter must check its existing exact cache before
+        reserving logical work here, and keep mutation/GPU lease ownership inside
+        the physical callback until completion or registered drain acknowledgement.
+        """
+        return self._shared.get_or_compute_shared(
+            key, compute, work_timeout_seconds=work_timeout_seconds,
+            subscriber_timeout_seconds=subscriber_timeout_seconds, cancel_event=cancel_event,
+            share=share, on_subscribe=on_subscribe,
+        )
 
     def do(self, key: str, fn: Callable[[], Any], timeout_seconds: float | None = None) -> tuple[Any, bool]:
         """Execute fn or wait for active flight with the same key. Returns (result, coalesced: bool).
@@ -440,7 +479,8 @@ class SingleFlightGroup:
                 event.set()
 
     def stats(self) -> dict[str, Any]:
-        inflight_count = sum(len(s) for s in self._inflight)
+        shared = self._shared.stats()
+        inflight_count = sum(len(s) for s in self._inflight) + shared["inflight"]
         return {
             "total_calls": self.total_calls,
             "coalesced_calls": self.coalesced_calls,
@@ -448,6 +488,7 @@ class SingleFlightGroup:
             "timeouts": self.timeouts,
             "inflight": inflight_count,
             "shards": self.num_shards,
+            "shared": shared["shared"],
         }
 
 
@@ -1094,10 +1135,94 @@ class _CacheFlight(threading.Event):
         self.cache_hit = False
 
 
+def _completed_cache_result(result: Mapping[str, Any]) -> bool:
+    """Derived storage contains completed products, never unresolved execution."""
+    return bool(
+        result.get("success", "error" not in result)
+        and not result.get("error")
+        and result.get("terminal") is not False
+        and result.get("final_response_produced") is not False
+        and not any(result.get(key) for key in (
+            "in_progress", "outcome_unknown", "cleanup_unconfirmed", "cancelled",
+            "timed_out", "preempted", "_lah_partial_response", "_lah_repetition_loop_detected",
+        ))
+    )
+
+
+def _unresolved_cache_result(result: Mapping[str, Any]) -> bool:
+    return any(result.get(key) for key in (
+        "in_progress", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response",
+        "_lah_repetition_loop_detected",
+    ))
+
+
+class SharedComputation:
+    """Owned execution lifetime, independent of the subscriber that admitted it.
+
+    ``compute`` must pass this cancellation event and absolute monotonic deadline
+    through its existing scheduler/backend path. If that path returns before a
+    worker has drained, register its completion event with ``retain_until``.
+    Signalling cancellation never acknowledges drain or releases capacity.
+    """
+
+    def __init__(self, deadline: float) -> None:
+        self.work_id = uuid.uuid4().hex
+        self.deadline = deadline
+        self.cancel_event = threading.Event()
+        self._drain_lock = threading.Lock()
+        self._drain_events: list[Any] = []
+
+    @property
+    def remaining_seconds(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
+    def retain_until(self, completion_event: Any) -> None:
+        """Retain the exact key until the existing execution owner confirms drain."""
+        if not callable(getattr(completion_event, "is_set", None)):
+            raise TypeError("completion_event must expose is_set()")
+        with self._drain_lock:
+            if not any(event is completion_event for event in self._drain_events):
+                self._drain_events.append(completion_event)
+
+    def _drain_state(self) -> tuple[bool, bool]:
+        with self._drain_lock:
+            observed = bool(self._drain_events)
+            complete = all(event.is_set() for event in self._drain_events)
+        return observed, complete
+
+
+class _SharedCacheFlight:
+    def __init__(self, deadline: float) -> None:
+        self.work = SharedComputation(deadline)
+        self.done = threading.Event()
+        self.admission_ready = threading.Event()
+        self.admitted = threading.Event()
+        self.result: dict[str, Any] | None = None
+        self.cache_hit = False
+        self.subscribers = 0
+        self.pending_subscribers = 1
+        self.compute_started = False
+        self.worker_done = False
+        self.unresolved = False
+
+    def can_retire(self) -> bool:
+        observed, complete = self.work._drain_state()
+        return self.worker_done and complete and (not self.unresolved or observed)
+
+    def state(self) -> str:
+        observed, complete = self.work._drain_state()
+        if not self.worker_done:
+            return "draining" if self.work.cancel_event.is_set() else "running"
+        if observed and not complete:
+            return "draining"
+        return "outcome_unknown" if self.unresolved and not observed else "completed"
+
+
 class SingleFlightCache:
     """Exact cache plus striped in-process coalescing of identical concurrent requests."""
 
-    def __init__(self, cache: Any, enabled: bool = True, wait_timeout_seconds: float = 45.0, shards: int = 16):
+    def __init__(self, cache: Any, enabled: bool = True, wait_timeout_seconds: float = 45.0, shards: int = 16,
+                 max_shared_flights: int = 256):
         self.cache = cache
         self.enabled = enabled
         self.wait_timeout_seconds = max(0.01, float(wait_timeout_seconds))
@@ -1109,6 +1234,17 @@ class SingleFlightCache:
         self._misses = [0] * self.num_shards
         self._coalesced_waiters = [0] * self.num_shards
         self._coalesced_timeouts = [0] * self.num_shards
+        if isinstance(max_shared_flights, bool) or not isinstance(max_shared_flights, int) or max_shared_flights < 1:
+            raise ValueError("max_shared_flights must be a positive integer")
+        self._shared_inflight_shards: list[dict[str, _SharedCacheFlight]] = [{} for _ in range(self.num_shards)]
+        self._shared_capacity_lock = threading.Lock()
+        self._shared_capacity = max_shared_flights
+        self._shared_count = 0
+        self._shared_recovery_overflow = False
+        self._shared_logical_calls = [0] * self.num_shards
+        self._shared_physical_computations = [0] * self.num_shards
+        self._shared_cancelled_subscribers = [0] * self.num_shards
+        self._shared_timed_out_subscribers = [0] * self.num_shards
 
     def _shard(self, key: str) -> int:
         return (hash(key) & 0x7FFFFFFF) % self.num_shards
@@ -1257,7 +1393,7 @@ class SingleFlightCache:
                 # and unknown outcomes) for attached waiters, without caching
                 # failures for subsequent independent requests.
                 event.result = dict(result)
-                if cacheable and result.get("success", "error" not in result):
+                if cacheable and _completed_cache_result(result):
                     try:
                         self.cache.set(key, result)
                     except Exception:
@@ -1277,8 +1413,463 @@ class SingleFlightCache:
                 inflight_started.pop(key, None)
                 event.set()
 
+    @staticmethod
+    def _shared_timeout(value: Any, name: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be finite and positive")
+        try:
+            timeout = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError(f"{name} must be finite and positive") from exc
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+        return timeout
+
+    @staticmethod
+    def _shared_projection(
+        result: Mapping[str, Any], flight: _SharedCacheFlight | None, *, owner: bool, cache_hit: bool,
+    ) -> dict[str, Any]:
+        # A caller may trim or enrich nested fields. No subscriber owns another
+        # subscriber's result projection, or the value retained in derived storage.
+        projected = copy.deepcopy(dict(result))
+        projected["shared_work"] = {
+            "work_id": flight.work.work_id if flight is not None else "",
+            "role": "cache" if cache_hit else ("owner" if owner else "subscriber"),
+            "state": flight.state() if flight is not None else ("completed" if cache_hit else "not_started"),
+            # This identifies the owner of the compute callback. The inference
+            # adapter still distinguishes a backend execution from an inner cache
+            # read and records physical model observations in that callback once.
+            "physical_execution": bool(owner and flight is not None and flight.compute_started),
+        }
+        return projected
+
+    @staticmethod
+    def _shared_cancelled_result() -> dict[str, Any]:
+        return {
+            "success": False, "cancelled": True, "terminal": True, "retryable": False,
+            "error": "shared computation subscription was cancelled",
+            "error_code": "shared_subscriber_cancelled",
+        }
+
+    @staticmethod
+    def _shared_pending_result(*, timed_out: bool = False, work_deadline: bool = False) -> dict[str, Any]:
+        return {
+            "success": False, "in_progress": True, "terminal": False, "retryable": False,
+            "error": ("shared computation deadline expired; execution is draining" if work_deadline
+                      else "identical computation is still running; do not start a duplicate"),
+            "error_code": ("shared_work_timeout" if work_deadline
+                           else "shared_subscriber_timeout" if timed_out else "shared_work_draining"),
+            **({"timed_out": True} if timed_out or work_deadline else {}),
+        }
+
+    def _retire_shared_locked(self, idx: int, key: str, flight: _SharedCacheFlight) -> None:
+        if self._shared_inflight_shards[idx].get(key) is flight:
+            self._shared_inflight_shards[idx].pop(key)
+            with self._shared_capacity_lock:
+                self._shared_count -= 1
+
+    def _reap_shared_completed(self) -> None:
+        for idx in range(self.num_shards):
+            with self._locks[idx]:
+                for key, flight in list(self._shared_inflight_shards[idx].items()):
+                    if flight.can_retire():
+                        self._retire_shared_locked(idx, key, flight)
+
+    def _quarantine_cached_outcome(
+        self, idx: int, key: str, cached: Mapping[str, Any], work_deadline: float,
+        subscriber_deadline: float, cancel_event: Any | None,
+    ) -> tuple[dict[str, Any], bool, bool]:
+        """An old unresolved cache record is recovery evidence, never a miss.
+
+        Retain it independently of the completed cache's expiry/eviction. Without
+        an execution owner's actual drain acknowledgement, the existing work
+        cannot be safely repeated. No caller budget or backend is consumed here.
+        """
+        result = copy.deepcopy(dict(cached))
+        result.update({"success": False, "incomplete": True, "retryable": False, "_cacheable": False})
+        self._reap_shared_completed()
+        with self._locks[idx]:
+            flight = self._shared_inflight_shards[idx].get(key)
+            coalesced = flight is not None
+            if flight is None:
+                with self._shared_capacity_lock:
+                    available = self._shared_count < self._shared_capacity
+                    if available:
+                        self._shared_count += 1
+                    else:
+                        # A bounded registry cannot remember another unknown key.
+                        # Cache expiry must not erase that knowledge and permit a
+                        # replay after another owner drains. Fail closed for new
+                        # physical work until this process's recovery is reconciled.
+                        self._shared_recovery_overflow = True
+                if available:
+                    flight = _SharedCacheFlight(work_deadline)
+                    flight.result = copy.deepcopy(result)
+                    flight.pending_subscribers = 0
+                    flight.worker_done = flight.unresolved = True
+                    flight.done.set()
+                    flight.admission_ready.set()
+                    self._shared_inflight_shards[idx][key] = flight
+            if coalesced:
+                self._coalesced_waiters[idx] += 1
+            result = self._subscription_recovery_result_locked(
+                idx, result, subscriber_deadline, cancel_event,
+            )
+        projected = self._shared_projection(result, flight, owner=False, cache_hit=False)
+        if flight is None:
+            # Capacity is already occupied by retained owners. Preserve this
+            # record's recovery contract without claiming completed-cache reuse.
+            projected["shared_work"]["state"] = "outcome_unknown"
+        return projected, False, coalesced
+
+    def _subscription_recovery_result_locked(
+        self, idx: int, result: Mapping[str, Any], subscriber_deadline: float, cancel_event: Any | None,
+    ) -> dict[str, Any]:
+        projected = dict(result)
+        if cancel_event is not None and cancel_event.is_set():
+            self._shared_cancelled_subscribers[idx] += 1
+            projected["subscription_cancelled"] = True
+        elif time.monotonic() >= subscriber_deadline:
+            self._shared_timed_out_subscribers[idx] += 1
+            self._coalesced_timeouts[idx] += 1
+            projected.update({"subscription_timed_out": True, "timed_out": True})
+        return projected
+
+    def get_or_compute_shared(
+        self,
+        key: str,
+        compute: Callable[[SharedComputation], dict[str, Any]],
+        *,
+        work_timeout_seconds: float,
+        subscriber_timeout_seconds: float | None = None,
+        cancel_event: Any | None = None,
+        share: bool = True,
+        on_subscribe: Callable[[SharedComputation], None] | None = None,
+    ) -> tuple[dict[str, Any], bool, bool]:
+        """Share exact pure work with independent, bounded subscriptions.
+
+        Every caller must already pass its own permission, task qualification and
+        logical budget admission. The key must include the complete input, source,
+        purpose/output contract, execution identity and compatible access scope.
+        This method does not authorize or coalesce mutable tool sessions or side
+        effects. ``share=False`` also bypasses completed-result reuse, for an
+        explicitly independent assessment.
+
+        ``on_subscribe`` reserves that caller's logical work budget in its own
+        Context, after an actual cache miss and before joining physical work. It
+        must be a bounded local operation. Its exception is propagated unchanged;
+        rejected subscribers cannot start work or consume a cache-hit allowance.
+
+        The callback runs in an empty Context: install its owned cancellation,
+        deadline and physical observation context explicitly. A late subscriber
+        cannot lengthen the admitted deadline. A final subscriber leaving requests
+        cancellation but keeps the key until actual completion/drain. Unknown
+        outcomes without a registered drain acknowledgement stay blocked.
+        """
+        work_timeout = self._shared_timeout(work_timeout_seconds, "work_timeout_seconds")
+        wait_timeout = self._shared_timeout(
+            self.wait_timeout_seconds if subscriber_timeout_seconds is None else subscriber_timeout_seconds,
+            "subscriber_timeout_seconds",
+        )
+        if not isinstance(key, str) or not key or "\x00" in key:
+            raise ValueError("shared computation key must be a non-empty string")
+        if not callable(compute):
+            raise TypeError("compute must be callable")
+        if not isinstance(share, bool):
+            raise TypeError("share must be a boolean")
+        if on_subscribe is not None and not callable(on_subscribe):
+            raise TypeError("on_subscribe must be callable")
+        admitted_at = time.monotonic()
+        subscriber_deadline = admitted_at + wait_timeout
+        work_deadline = admitted_at + work_timeout
+        idx = self._shard(key)
+        lock = self._locks[idx]
+        with lock:
+            self._shared_logical_calls[idx] += 1
+        if cancel_event is not None and cancel_event.is_set():
+            with lock:
+                self._shared_cancelled_subscribers[idx] += 1
+            return self._shared_projection(
+                self._shared_cancelled_result(), None, owner=False, cache_hit=False,
+            ), False, False
+
+        reuse = share and self.enabled
+        if reuse:
+            try:
+                cached = self.cache.get(key)
+            except Exception:
+                cached = None
+            if isinstance(cached, dict) and _unresolved_cache_result(cached):
+                return self._quarantine_cached_outcome(
+                    idx, key, cached, work_deadline, subscriber_deadline, cancel_event,
+                )
+            if isinstance(cached, dict) and _completed_cache_result(cached):
+                if cancel_event is not None and cancel_event.is_set():
+                    with lock:
+                        self._shared_cancelled_subscribers[idx] += 1
+                    return self._shared_projection(
+                        self._shared_cancelled_result(), None, owner=False, cache_hit=False,
+                    ), False, False
+                if time.monotonic() >= subscriber_deadline:
+                    with lock:
+                        self._shared_timed_out_subscribers[idx] += 1
+                    return {
+                        "success": False, "timed_out": True, "terminal": True, "retryable": False,
+                        "error": "shared computation subscription expired during cache lookup",
+                        "error_code": "shared_subscriber_timeout",
+                    }, False, False
+                with lock:
+                    self._hits[idx] += 1
+                return self._shared_projection(cached, None, owner=False, cache_hit=True), True, False
+
+        if cancel_event is not None and cancel_event.is_set():
+            with lock:
+                self._shared_cancelled_subscribers[idx] += 1
+            return self._shared_projection(
+                self._shared_cancelled_result(), None, owner=False, cache_hit=False,
+            ), False, False
+        if time.monotonic() >= min(subscriber_deadline, work_deadline):
+            with lock:
+                self._shared_timed_out_subscribers[idx] += 1
+            return {
+                "success": False, "timed_out": True, "terminal": True, "retryable": False,
+                "error": "shared computation budget expired before admission",
+                "error_code": "shared_subscriber_timeout",
+            }, False, False
+
+        # Independent assessments have a unique execution key and cannot attach
+        # to a prior flight, even when their exact model/input cache keys match.
+        flight_key = key if reuse else f"independent:{uuid.uuid4().hex}"
+        inflight = self._shared_inflight_shards[idx]
+        with self._shared_capacity_lock:
+            capacity_full = self._shared_count >= self._shared_capacity
+        if capacity_full:
+            # A different shard may contain a now-acknowledged drain. Reap it
+            # before denying unrelated work; never hold two shard locks together.
+            self._reap_shared_completed()
+        with lock:
+            for existing_key, existing in list(inflight.items()):
+                if existing.can_retire():
+                    self._retire_shared_locked(idx, existing_key, existing)
+            flight = inflight.get(flight_key)
+            if flight is None:
+                with self._shared_capacity_lock:
+                    recovery_overflow = self._shared_recovery_overflow
+                    capacity_available = self._shared_count < self._shared_capacity and not recovery_overflow
+                    if capacity_available:
+                        self._shared_count += 1
+                if not capacity_available:
+                    if recovery_overflow:
+                        return {
+                            "success": False, "terminal": True, "retryable": False, "operation_not_started": True,
+                            "error": "untracked backend recovery blocks new shared work; reconcile outstanding execution first",
+                            "error_code": "shared_recovery_capacity",
+                        }, False, False
+                    return {
+                        "success": False, "terminal": False, "retryable": True,
+                        "error": "shared computation capacity is occupied; retry after active work drains",
+                        "error_code": "shared_work_capacity",
+                    }, False, False
+                flight = _SharedCacheFlight(work_deadline)
+                inflight[flight_key] = flight
+                owner = True
+            else:
+                self._coalesced_waiters[idx] += 1
+                if flight.work.cancel_event.is_set() or flight.work.remaining_seconds <= 0 or flight.worker_done:
+                    if flight.work.remaining_seconds <= 0:
+                        flight.work.cancel_event.set()
+                    result = flight.result if flight.result is not None else self._shared_pending_result()
+                    return self._shared_projection(result, flight, owner=False, cache_hit=False), False, True
+                flight.pending_subscribers += 1
+                owner = False
+
+        if owner:
+            try:
+                threading.Thread(
+                    target=contextvars.Context().run,
+                    args=(self._run_shared_computation, idx, flight_key, key, flight, compute, reuse),
+                    name=f"local-ai-shared-{flight.work.work_id[:8]}", daemon=True,
+                ).start()
+            except Exception as exc:
+                with lock:
+                    flight.result = {"success": False, "error": str(exc), "error_type": type(exc).__name__}
+                    flight.worker_done = True
+                    flight.done.set()
+                    flight.admission_ready.set()
+                    self._retire_shared_locked(idx, flight_key, flight)
+
+        subscribed = False
+        pending = True
+        try:
+            outcome = self._wait_shared_computation(
+                idx, flight, subscriber_deadline, cancel_event, admission_only=True,
+            )
+            if outcome is None:
+                # This callback deliberately runs outside cache locks, in the
+                # caller's Context. A budget denial must not block other callers.
+                if on_subscribe is not None:
+                    on_subscribe(flight.work)
+                outcome = self._wait_shared_computation(
+                    idx, flight, subscriber_deadline, cancel_event, admission_only=True,
+                )
+                if outcome is None:
+                    with lock:
+                        if flight.work.cancel_event.is_set():
+                            outcome = self._shared_pending_result(), False
+                        else:
+                            flight.pending_subscribers -= 1
+                            pending = False
+                            flight.subscribers += 1
+                            subscribed = True
+                            flight.admitted.set()
+                    if subscribed:
+                        outcome = self._wait_shared_computation(idx, flight, subscriber_deadline, cancel_event)
+            assert outcome is not None
+            result, cache_hit = outcome
+        finally:
+            with lock:
+                if pending:
+                    flight.pending_subscribers -= 1
+                if subscribed:
+                    flight.subscribers -= 1
+                if flight.subscribers == 0 and flight.pending_subscribers == 0 and not flight.worker_done:
+                    flight.work.cancel_event.set()
+                    if not flight.compute_started:
+                        self._retire_shared_locked(idx, flight_key, flight)
+        return self._shared_projection(result, flight, owner=owner, cache_hit=cache_hit), cache_hit, not owner
+
+    def _wait_shared_computation(
+        self, idx: int, flight: _SharedCacheFlight, subscriber_deadline: float, cancel_event: Any | None,
+        *, admission_only: bool = False,
+    ) -> tuple[dict[str, Any], bool] | None:
+        while True:
+            # A subscriber deadline cannot erase an already-published recovery
+            # handle. Preserve the actual unresolved result, marking only this
+            # subscription as expired/cancelled, rather than inviting a replay.
+            if flight.done.is_set() and flight.result is not None and _unresolved_cache_result(flight.result):
+                with self._locks[idx]:
+                    result = self._subscription_recovery_result_locked(
+                        idx, flight.result, subscriber_deadline, cancel_event,
+                    )
+                return result, False
+            if cancel_event is not None and cancel_event.is_set():
+                with self._locks[idx]:
+                    self._shared_cancelled_subscribers[idx] += 1
+                return self._shared_cancelled_result(), False
+            now = time.monotonic()
+            if now >= subscriber_deadline:
+                with self._locks[idx]:
+                    self._shared_timed_out_subscribers[idx] += 1
+                    self._coalesced_timeouts[idx] += 1
+                return self._shared_pending_result(timed_out=True), False
+            if flight.done.is_set():
+                return dict(flight.result or {"success": False, "error": "shared computation failed"}), flight.cache_hit
+            if now >= flight.work.deadline:
+                flight.work.cancel_event.set()
+                with self._locks[idx]:
+                    self._shared_timed_out_subscribers[idx] += 1
+                    self._coalesced_timeouts[idx] += 1
+                return self._shared_pending_result(work_deadline=True), False
+            if admission_only and flight.admission_ready.is_set():
+                return None
+            ready = flight.admission_ready if admission_only else flight.done
+            ready.wait(min(0.05, subscriber_deadline - now, flight.work.deadline - now))
+
+    def _run_shared_computation(
+        self, idx: int, flight_key: str, cache_key: str, flight: _SharedCacheFlight,
+        compute: Callable[[SharedComputation], dict[str, Any]], reuse: bool,
+    ) -> None:
+        result: dict[str, Any] = {"success": False, "error": "shared computation interrupted"}
+        try:
+            cached = None
+            if reuse:
+                try:
+                    cached = self.cache.get(cache_key)
+                except Exception:
+                    pass
+            if isinstance(cached, dict) and _unresolved_cache_result(cached):
+                result = copy.deepcopy(cached)
+                result.update({"success": False, "incomplete": True, "retryable": False, "_cacheable": False})
+                return
+            if isinstance(cached, dict) and _completed_cache_result(cached):
+                result = copy.deepcopy(cached)
+                flight.cache_hit = True
+                with self._locks[idx]:
+                    self._hits[idx] += 1
+                return
+            flight.admission_ready.set()
+            # At least one request must reserve its logical allowance. The
+            # resolving worker does not inherit or mutate a request's Context.
+            while not flight.admitted.is_set() and not flight.work.cancel_event.is_set():
+                remaining = flight.work.remaining_seconds
+                if remaining <= 0:
+                    break
+                flight.admitted.wait(min(0.05, remaining))
+            if flight.work.cancel_event.is_set():
+                result = self._shared_cancelled_result()
+                return
+            if flight.work.remaining_seconds <= 0:
+                flight.work.cancel_event.set()
+                result = {
+                    "success": False, "timed_out": True, "terminal": True, "retryable": False,
+                    "error": "shared computation deadline expired before execution",
+                    "error_code": "shared_work_timeout",
+                }
+                return
+            with self._locks[idx]:
+                if flight.work.cancel_event.is_set():
+                    result = self._shared_cancelled_result()
+                    return
+                self._misses[idx] += 1
+                self._shared_physical_computations[idx] += 1
+                flight.compute_started = True
+            raw = compute(flight.work)
+            result = copy.deepcopy(raw) if isinstance(raw, dict) else {
+                "success": False, "error": "shared computation returned an invalid result",
+            }
+            cacheable = bool(result.pop("_cacheable", True))
+            result.pop("shared_work", None)
+            observed_drain, drained = flight.work._drain_state()
+            if observed_drain and not drained:
+                result.update({
+                    "success": False, "cleanup_unconfirmed": True, "outcome_unknown": True,
+                    "terminal": False, "retryable": False,
+                })
+            elif flight.work.remaining_seconds <= 0 and _completed_cache_result(result):
+                result.update({
+                    "success": False, "timed_out": True, "terminal": True, "retryable": False,
+                    "error": "shared computation exceeded its admitted deadline",
+                    "error_code": "shared_work_timeout",
+                })
+            if reuse and cacheable and _completed_cache_result(result) and not flight.work.cancel_event.is_set():
+                try:
+                    self.cache.set(cache_key, copy.deepcopy(result))
+                except Exception:
+                    # The cache is derived storage; its failure cannot erase a
+                    # completed outcome or cause subscribers to repeat the work.
+                    pass
+        except Exception as exc:
+            result = {"success": False, "error": str(exc), "error_type": type(exc).__name__}
+        finally:
+            with self._locks[idx]:
+                flight.result = result
+                flight.worker_done = True
+                flight.unresolved = _unresolved_cache_result(result)
+                flight.done.set()
+                flight.admission_ready.set()
+                if flight.can_retire():
+                    self._retire_shared_locked(idx, flight_key, flight)
+
     def stats(self) -> dict[str, Any]:
         inflight_total = sum(len(s) for s in self._inflight_shards)
+        shared_flights: list[_SharedCacheFlight] = []
+        for idx in range(self.num_shards):
+            with self._locks[idx]:
+                shard = self._shared_inflight_shards[idx]
+                for key, flight in list(shard.items()):
+                    if flight.can_retire():
+                        self._retire_shared_locked(idx, key, flight)
+                shared_flights.extend(shard.values())
         return {
             "enabled": self.enabled,
             "hits": self.hits,
@@ -1286,6 +1877,15 @@ class SingleFlightCache:
             "coalesced_waiters": self.coalesced_waiters,
             "coalesced_timeouts": self.coalesced_timeouts,
             "shards": self.num_shards,
-            "inflight": inflight_total,
+            "inflight": inflight_total + len(shared_flights),
+            "shared_recovery_overflow": self._shared_recovery_overflow,
+            "shared": {
+                "inflight": len(shared_flights),
+                "draining": sum(flight.state() in {"draining", "outcome_unknown"} for flight in shared_flights),
+                "logical_calls": sum(self._shared_logical_calls),
+                "physical_computations": sum(self._shared_physical_computations),
+                "cancelled_subscribers": sum(self._shared_cancelled_subscribers),
+                "timed_out_subscribers": sum(self._shared_timed_out_subscribers),
+            },
             "persistent": self.cache.stats(),
         }

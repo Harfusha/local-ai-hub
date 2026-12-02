@@ -75,16 +75,10 @@ class PreprocessControlsMixin:
 
         fallback_models: list[str] = []
         if fallback_enabled:
-            configured_fb = getattr(getattr(self, "services", None), "_fallback_models", None)
-            cands = configured_fb(primary) if callable(configured_fb) else ()
-            if isinstance(cands, (list, tuple)):
-                for c in cands:
-                    if isinstance(c, str) and c.strip() and c.strip() not in fallback_models:
-                        fallback_models.append(c.strip())
-            for role in ("fast_code", "heavy_code"):
-                c = str(models.get(role) or "").strip()
-                if c and c != primary and c not in fallback_models:
-                    fallback_models.append(c)
+            # Only explicitly configured preprocessing variants may be
+            # proposed. A tiny card failure must never pull in the foreground
+            # fast/heavy role graph. Shared admission still qualifies every
+            # proposed variant immediately before its actual inference.
             if cascade_enabled:
                 for c in (refiner_model, draft_model):
                     if c and c not in fallback_models:

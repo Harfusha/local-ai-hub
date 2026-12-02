@@ -435,9 +435,20 @@ class LlamaCppManagedRuntime:
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
             return resolved
 
-        sections = ["version = 1", "", "[*]", "n-gpu-layers = 99"]
+        sections = ["version = 1", "", "[*]", f"n-gpu-layers = {0 if device == 'none' else 99}"]
         if device is not None:
             sections.append(f"device = {device}")
+        for key, option in (("threads", "threads"), ("threads_batch", "threads-batch")):
+            value = self.llama_config.get(key, 1 if device == "none" else None)
+            if value is not None:
+                if type(value) is not int or not 1 <= value <= 256:
+                    raise ValueError(f"Invalid llama.cpp {key}: expected 1 through 256 threads")
+                sections.append(f"{option} = {value}")
+        parallel = self.llama_config.get("parallel", 1 if device == "none" else None)
+        if parallel is not None:
+            if type(parallel) is not int or not 1 <= parallel <= 64:
+                raise ValueError("Invalid llama.cpp parallel: expected 1 through 64 slots")
+            sections.append(f"parallel = {parallel}")
         sections.extend(cache_options)
         sections.extend(["models-max = 1", ""])
         default_alias = aliases[0][0]
@@ -473,6 +484,17 @@ class LlamaCppManagedRuntime:
                 if type(gpu_layers) is not int or not 0 <= gpu_layers <= 999:
                     raise ValueError(f"Invalid llama.cpp gpu_layers for {logical}")
                 sections.append(f"n-gpu-layers = {gpu_layers}")
+            for key, option in (("threads", "threads"), ("threads_batch", "threads-batch")):
+                value = entry.get(key)
+                if value is not None:
+                    if type(value) is not int or not 1 <= value <= 256:
+                        raise ValueError(f"Invalid llama.cpp {key} for {logical}: expected 1 through 256 threads")
+                    sections.append(f"{option} = {value}")
+            if "parallel" in entry:
+                parallel = entry["parallel"]
+                if type(parallel) is not int or not 1 <= parallel <= 64:
+                    raise ValueError(f"Invalid llama.cpp parallel for {logical}: expected 1 through 64 slots")
+                sections.append(f"parallel = {parallel}")
             if context_length:
                 sections.append(f"ctx-size = {context_length}")
             sections.append("")

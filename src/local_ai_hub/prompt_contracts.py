@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable
+
+
+MODEL_SUBSTITUTION_CONTRACT_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,35 @@ _CAPABILITIES = {
     ),
 }
 
+# Exact variants used by hardware.PROFILE_OVERRIDES and the pinned FP4 catalog.
+# They share intended task scope, not runtime identity or quality qualification.
+# Never strip an arbitrary suffix: a fine-tune, quantization, or user alias needs
+# its own declaration before we can describe its intended capabilities.
+_CAPABILITY_ALIASES = {
+    "qwen2.5-coder:3b-instruct-q4_K_M": "qwen2.5-coder:3b",
+    "qwen2.5-coder:7b-instruct-q4_K_M": "qwen2.5-coder:7b",
+    "qwen2.5-coder:14b-instruct-q4_K_M": "qwen2.5-coder:14b",
+    "qwen2.5-coder:32b-instruct-q4_K_M": "qwen2.5-coder:32b",
+    "qwen3.5:9b-q4_K_M": "qwen3.5:9b",
+    "qwen3.5:9b-nvfp4": "qwen3.5:9b",
+}
+_NORMALIZED_ALIASES = {alias.lower(): target for alias, target in _CAPABILITY_ALIASES.items()}
+
+# These are the separate trained artifacts in model_distribution's pinned
+# DISTRIBUTION_REGISTRY, not alternate names for the foreground base model.
+for _preprocessing_model in (
+    "qwen2.5-coder-prep-v4:3b",
+    "qwen2.5-coder-prep-v3:1.5b",
+    "qwen2.5-coder-prep-v3:0.5b",
+):
+    _CAPABILITIES[_preprocessing_model] = ModelCapability(
+        _preprocessing_model, "preprocessing", ("preprocess",),
+        (
+            "inference", "single_file_explain", "root_cause", "cross_file_reasoning",
+            "architecture", "security_decision", "apply_changes", "final_verification",
+        ),
+    )
+
 _OPERATION_GUIDANCE = {
     "delegate": "Answer the bounded task using the supplied evidence.",
     "code": (
@@ -91,28 +123,53 @@ _OPERATION_GUIDANCE = {
 
 
 def capability_for(model: str, *, role: str = "") -> ModelCapability:
-    """Return conservative capabilities for a configured or custom model."""
+    """Return declared task scope without inferring competence from a name.
+
+    The requested identity is preserved, including a recognized quantization.
+    A role describes intended use; assigning it cannot create model capability.
+    These declarations are neither backend readiness nor quality evidence.
+    """
+    del role
     if type(model) is not str or not model or model.strip() != model or "\x00" in model:
         model = ""
-    if type(role) is not str or "\x00" in role:
-        role = ""
     normalized = model.lower()
-    known = _CAPABILITIES.get(normalized)
+    known = _CAPABILITIES.get(_NORMALIZED_ALIASES.get(normalized, normalized))
     if known is not None:
-        if str(role).lower() == "vision" and "visual_review" not in known.can:
-            return ModelCapability(known.model, known.tier, known.can + ("visual_review",), known.cannot)
-        return known
-    if "vl" in normalized or str(role).lower() == "vision":
-        return ModelCapability(model, "vision", ("visual_review", "visual_issue_list", "extract"), ("source_only_reasoning", "security_decision", "apply_changes", "final_verification"))
-    if "deepseek-r1" in normalized or any(size in normalized for size in ("9b", "12b", "13b", "14b", "32b", "70b", "72b")):
-        return ModelCapability(model, "heavy", ("bounded_review", "root_cause", "cross_file_reasoning", "patch_plan", "compare"), ("security_decision", "apply_changes", "final_verification"))
-    if "7b" in normalized:
-        return _CAPABILITIES["qwen2.5-coder:7b"]
-    if "3b" in normalized:
-        return _CAPABILITIES["qwen2.5-coder:3b"]
-    if "1.5b" in normalized or "1b" in normalized:
-        return _CAPABILITIES["qwen2.5-coder:1.5b"]
-    return _CAPABILITIES["qwen2.5-coder:0.5b"]
+        return replace(known, model=model)
+    return ModelCapability(
+        model, "unknown", (),
+        ("unqualified_inference", "security_decision", "apply_changes", "final_verification"),
+    )
+
+
+def can_substitute_model(requested: str, candidate: str, operation: str) -> bool:
+    """Preserve declared task scope during automatic model replacement.
+
+    This is a necessary scope check, not model qualification or permission to
+    execute. Explicit custom requests remain possible; unknown identities and
+    operations simply provide no basis for automatic substitution.
+    """
+    if type(operation) is not str:
+        return False
+    operation = operation.strip().lower().replace("-", "_")
+    code = {"simple_patch_plan", "patch_plan", "root_cause", "cross_file_reasoning"}
+    review = {"bounded_review", "root_cause", "cross_file_reasoning"}
+    reasoning = {"single_file_explain", "root_cause", "cross_file_reasoning", "compare"}
+    text = code | review | reasoning | {"test_plan"}
+    relevant_scope = {
+        "code": code, "complete_code": code, "scaffold": code, "speculative_draft": code,
+        "review": review, "review_diff": review, "speculative_review": review,
+        "reason": reasoning, "reasoning": reasoning, "second_opinion": reasoning,
+        "general": text, "delegate": text, "solve": text,
+        "generate_tests": {"test_plan"},
+        "compress": {"compress"}, "preprocess": {"preprocess"},
+        "vision": {"visual_review", "visual_issue_list", "accessibility_observation", "extract"},
+    }.get(operation, set())
+    required = set(capability_for(requested).can) & relevant_scope
+    available = set(capability_for(candidate).can)
+    if "patch_plan" in available:
+        available.add("simple_patch_plan")
+    return bool(required and required.issubset(available))
 
 
 def _clip(value: str, limit: int) -> str:
@@ -181,7 +238,7 @@ def build_prompt(
         "Never report a bare location such as 'line 42': attach every location to a supplied path as path:line. "
         "If TASK requests an exact output shape, follow it exactly without adding sections; keep evidence and uncertainty only where that shape allows. "
         f"Operation contract: {guidance} {profile_rule} "
-        f"Model capability tier: {capability.tier}. Allowed strengths: {', '.join(capability.can)}. "
+        f"Model capability tier: {capability.tier}. Allowed strengths: {', '.join(capability.can) or 'none declared'}. "
         f"Out of scope for this model: {', '.join(capability.cannot)}.",
         2100,
     )
@@ -244,7 +301,7 @@ def get_model_tier(model: str) -> str:
 
 
 def can_model_perform(model: str, action: str) -> bool:
-    """Return True if the model's conservative capability matrix includes action."""
+    """Check declared intended scope; this does not grant runtime qualification."""
     if not model or isinstance(model, bool) or not isinstance(model, str):
         return False
     if not action or isinstance(action, bool) or not isinstance(action, str):
@@ -253,15 +310,15 @@ def can_model_perform(model: str, action: str) -> bool:
     return action.strip().lower() in cap.can
 
 def cannot_model_perform(model: str, action: str) -> bool:
-    """Return True if the model's capability matrix excludes action."""
+    """Return True unless the model has a declaration for this action."""
     if not model or isinstance(model, bool) or not isinstance(model, str):
         return True
     if not action or isinstance(action, bool) or not isinstance(action, str):
         return True
     cap = capability_for(model)
-    return action.strip().lower() in cap.cannot
+    return action.strip().lower() not in cap.can
 
 
 def list_supported_models() -> tuple[str, ...]:
-    """Return tuple of known static capability models."""
-    return tuple(_CAPABILITIES.keys())
+    """Return exact identities with declared scope, without implying readiness."""
+    return tuple((*_CAPABILITIES, *_CAPABILITY_ALIASES))

@@ -87,6 +87,13 @@ def test_opencode_session_metadata_reaches_mcp_tool_context(monkeypatch) -> None
 
 def test_compress_input_error_points_to_canonical_text_without_dispatch(monkeypatch) -> None:
     from local_ai_hub import mcp_server
+    from capability_evidence_support import execution_manifest_for_task_actions
+
+    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
+    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("compress",)))
+    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
     calls: list[str] = []
 

@@ -19,6 +19,11 @@
 - Preserve exact Git checkout identity across ambiguous tags, unborn branches, detached HEAD and linked worktrees.
 - Return the intended MCP and task-contract validation errors without secondary exceptions, isolate feature-catalog tests, and preserve benchmark fixture bytes on Windows checkouts.
 - Refresh the API coverage artifact and reviewed preprocessing inventory disposition to match the current interfaces.
+- Complete learning candidate progression through HTTP and MCP with separately configured Ed25519 reviewers and approvals bound to the current candidate, installation and validity window.
+- Reject candidates created in a promoted state and prevent stale learning transitions or SLO updates from overwriting concurrent changes.
+- Use exact declared model capabilities for automatic resident and fallback substitutions, preserve explicit model/heavy choices, and invalidate cached results from the previous substitution contract.
+- Share one request deadline across repository solving, model queues, cache waits and fallback attempts; preserve collected evidence and unresolved execution state in incomplete responses.
+- Keep installed MCP action metadata and Laya guidance aligned with effective features, and identify unknown model capabilities explicitly in generated instructions.
 - Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
 - Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
 - Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.

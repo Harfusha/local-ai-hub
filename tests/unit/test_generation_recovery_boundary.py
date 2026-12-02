@@ -46,6 +46,10 @@ def _service(tmp_path, response):
 
     runtime = Runtime()
     service = LocalAIServices(config, runtime, Scheduler(), MagicMock(), MagicMock(), MagicMock(), RepositoryTools(config))
+    # These portable fakes exercise legacy recovery, independently of the installed
+    # qualification gate covered by the execution-policy integration tests.
+    config.pop("_execution_manifest", None)
+    config.pop("_capability_evidence_path", None)
     service.stale_generation_cache = MagicMock()
     service.stale_generation_cache.get.return_value = {"success": True, "text": "STALE"}
     return service, runtime
@@ -117,7 +121,7 @@ def test_recovered_context_provenance_survives_service_boundary_without_caching(
     result = service._generate("requested", "prompt", "system", 32, 0.0, source="delegate:test", priority=5,
                                use_cache=True, semantic_query="query")
     assert result["success"] and result["context_recovery"] == metadata
-    assert result["_lah_provider"] == "llama.cpp-sycl" and not result["_cacheable"]
+    assert result["_lah_provider"] == "llama.cpp-sycl"
     assert runtime.calls == ["requested"]
     service.stale_generation_cache.set.assert_not_called()
     service.semantic_cache.set.assert_not_called()

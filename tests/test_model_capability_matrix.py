@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+
+import pytest
+
+from capability_evidence_support import config, evidence, identity, model, perf, receipt
+from local_ai_hub.model_capability_matrix import (
+    EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
+    load_assist_manifest, load_execution_manifest, resolve_assist_manifest,
+    resolve_execution_manifest, select_assist_route, select_task_route,
+)
+
+
+def resolve(*, cfg=None, models=None, receipts=None, measurements=None):
+    return resolve_execution_manifest(
+        config() if cfg is None else cfg,
+        installed=[model()] if models is None else models,
+        qualifications=[receipt()] if receipts is None else receipts,
+        host_results=[perf()] if measurements is None else measurements,
+    )
+
+
+def choose(manifest, **overrides):
+    args = {"purpose": "log_level", "language": "en", "input_tokens": 100,
+            "output_tokens": 64, "label_count": 4}
+    return select_assist_route(manifest, "classify", **{**args, **overrides})
+
+
+def test_missing_evidence_is_grey_not_inferred_from_14b_name():
+    result = resolve(models=[{**model(), "model": "unverified:14b"}], receipts=[])
+    assert result["available_kinds"] == []
+    assert {cell["state"] for cell in result["tasks"].values()} == {"grey"}
+
+
+def test_one_qualified_task_does_not_promote_other_tasks():
+    result = resolve()
+    assert result["available_kinds"] == ["classify"]
+    assert choose(result) is not None
+    assert choose(result, purpose="security_review") is None
+    assert choose(result, input_tokens=2049) is None
+    assert choose(result, output_tokens=257) is None
+    assert choose(result, label_count=9) is None
+    assert result["tasks"]["semantic_analysis"]["state"] == "grey"
+
+
+@pytest.mark.parametrize("field", EXECUTION_IDENTITY_FIELDS)
+def test_every_material_execution_change_invalidates_qualification(field):
+    result = resolve(models=[{**model(), field: "changed"}])
+    assert result["available_kinds"] == []
+    assert choose(result) is None
+
+
+@pytest.mark.parametrize("field", EXECUTION_IDENTITY_FIELDS)
+def test_incomplete_execution_identity_cannot_qualify(field):
+    candidate = receipt()
+    del candidate[field]
+    result = resolve(receipts=[candidate])
+    assert result["tasks"]["classify"]["state"] == "grey"
+
+
+@pytest.mark.parametrize("change", [
+    {"case_count": 2}, {"case_ids": ["duplicate"] * 40}, {"group_count": 1},
+    {"operator_reviewed": False}, {"evaluation_kind": "simulation"},
+    {"expires_at": "2020-01-01T00:00:00+00:00"}, {"critical_failures": False},
+    {"critical_failures": -1}, {"max_context_tokens": 100},
+])
+def test_insufficient_or_nonreviewed_evidence_never_becomes_green(change):
+    assert resolve(receipts=[{**receipt(), **change}])["available_kinds"] == []
+
+
+@pytest.mark.parametrize("change", [
+    {"passed": False}, {"critical_failures": 1}, {"revoked": True},
+    {"metrics": {**receipt()["metrics"], "hallucinated_path_rate": 0.1}},
+])
+def test_failed_or_revoked_qualification_is_red(change):
+    result = resolve(receipts=[{**receipt(), **change}])
+    assert result["tasks"]["classify"]["state"] == "red"
+
+
+def test_missing_host_measurement_keeps_quality_separate_from_feasibility():
+    result = resolve(measurements=[])
+    assert result["tasks"]["classify"]["state"] == "amber"
+    assert result["tasks"]["classify"]["quality"] == "qualified"
+
+
+@pytest.mark.parametrize("change", [
+    {"host_id": "some-other-computer"}, {"runtime_version": "changed"},
+    {"device": "other-device"}, {"sample_count": 2}, {"measurement_kind": "simulation"},
+    {"p95_total_ms": float("nan")}, {"memory_budget_bytes": 1},
+    {"peak_memory_bytes": 0}, {"memory_budget_bytes": 0}, {"max_context_tokens": 0},
+    {"load_state": "warm"}, {"concurrency": True},
+])
+def test_other_host_or_unmeasured_execution_bucket_cannot_qualify(change):
+    assert resolve(measurements=[{**perf(), **change}])["available_kinds"] == []
+
+
+def test_transient_readiness_residency_and_queue_do_not_change_manifest_generation():
+    before = resolve()
+    after = resolve(models=[{**model(), "backend_ready": False, "resident": False}],
+                    measurements=[{**perf(), "queue_p95_ms": 600, "p95_total_ms": 2400,
+                                   "sample_count": 80}])
+    assert after["available_kinds"] == ["classify"]
+    assert before["generation_id"] == after["generation_id"]
+    assert choose(after, input_tokens=100) is not None
+
+
+def test_confirmed_backend_removal_or_operator_disable_revokes():
+    assert resolve(models=[{**model(), "backend_compatible": False}])["tasks"]["classify"]["state"] == "red"
+    assert resolve(cfg={**config(), "features": {"local_models": False}})["available_kinds"] == []
+
+
+def test_warm_measurements_include_bounded_cold_load_when_not_resident():
+    result = resolve(measurements=[{**perf(), "load_state": "warm", "cold_load_p95_ms": 2200}])
+    assert choose(result)["p95_total_ms"] == 4000
+    assert select_task_route(result, "classify", purpose="log_level", input_tokens=100,
+                             output_tokens=64, label_count=3, max_total_ms=3999) is None
+
+
+def test_narrow_measured_bucket_is_usable_without_promoting_larger_envelope():
+    result = resolve(measurements=[{**perf(), "max_input_tokens": 256, "max_output_tokens": 64}])
+    assert choose(result) is not None
+    assert choose(result, input_tokens=257) is None
+    assert choose(result, output_tokens=65) is None
+
+
+def test_effective_context_intersects_actual_model_provider_host_and_policy():
+    cfg = {**config(), "_hardware": {"profile": "high"}, "models": {"reasoning": "qwen2.5-coder:14b"},
+           "model_execution": {"smart": {"context_tokens": 131072, "max_context_tokens": 131072}}}
+    inventory = {**model(), "model": "qwen2.5-coder:14b", "max_context_tokens": 32768,
+                 "provider_max_context_tokens": 65536}
+    qualification = {**receipt(), "max_input_tokens": 120000, "max_output_tokens": 2048,
+                     "max_context_tokens": 131072}
+    measured = {**perf(), "device_kind": "gpu", "max_input_tokens": 120000,
+                "max_output_tokens": 2048, "max_context_tokens": 65536,
+                "memory_budget_bytes": 16 * 1024 ** 3}
+    limits = effective_context_envelope(cfg, inventory, qualification, measured)
+    assert limits is not None
+    assert limits["max_context_tokens"] == 32768
+    assert limits["max_input_tokens"] <= 32768 - 2048 - limits["context_reserve_tokens"]
+
+
+def test_high_and_max_offer_same_qualified_families():
+    qualifier = {**receipt(), "task_kind": "cross_file_design", "purpose": "local_ai_repo.solve", "domain": "code"}
+    high = resolve(cfg={**config(), "_hardware": {"profile": "high"}}, receipts=[qualifier])
+    maximum = resolve(cfg={**config(), "_hardware": {"profile": "max"}}, receipts=[qualifier])
+    assert high["available_kinds"] == maximum["available_kinds"] == ["cross_file_design"]
+    assert high["generation_id"] != maximum["generation_id"]
+    assert select_task_route(high, "cross_file_design", purpose="local_ai_repo.solve",
+                             domain="code", input_tokens=100, output_tokens=64) is not None
+    assert select_task_route(high, "cross_file_design", purpose="local_ai_repo.solve",
+                             domain="general", input_tokens=100, output_tokens=64) is None
+
+
+def test_vision_qualification_never_grants_text_or_unbounded_image_input():
+    qualifier = {**receipt(), "task_kind": "vision", "purpose": "local_ai_task.vision",
+                 "modality": "vision", "max_images": 2}
+    result = resolve(receipts=[qualifier])
+    args = {"purpose": "local_ai_task.vision", "input_tokens": 100, "output_tokens": 64}
+    assert select_task_route(result, "vision", **args) is None
+    assert select_task_route(result, "vision", modality="vision", image_count=1, **args) is not None
+    assert select_task_route(result, "vision", modality="vision", image_count=3, **args) is None
+
+
+def test_specific_review_operation_is_not_implicitly_promoted_by_general_analysis():
+    assert ("local_ai_task", "review") in TASK_ACTIONS["repository_review"]
+    assert ("local_ai_task", "review") not in TASK_ACTIONS["semantic_analysis"]
+
+
+def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text(json.dumps({**evidence(), "tasks": {"semantic_analysis": {"state": "green"}}}))
+    assert load_assist_manifest(cfg)["available_kinds"] == ["classify"]
+    assert load_execution_manifest(cfg)["tasks"]["semantic_analysis"]["state"] == "grey"
+    path.write_text(json.dumps({**evidence(), "qualifications": [{**receipt(), "revoked": True}]}))
+    assert load_assist_manifest(cfg)["available_kinds"] == []
+
+
+def test_schema_one_or_malformed_snapshot_never_auto_upgrades(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    for payload in ("{bad", json.dumps({**evidence(), "schema_version": 1}), '{"schema_version":2,"x":NaN}'):
+        path.write_text(payload)
+        assert load_assist_manifest(cfg)["available_kinds"] == []
+    path.write_text("x" * (4 * 1024 * 1024 + 1))
+    assert load_assist_manifest(cfg)["available_kinds"] == []
+
+
+def test_route_selection_rejects_malformed_and_boolean_bounds_without_exception():
+    assert choose(resolve(), input_tokens=True) is None
+    assert choose(resolve(), output_tokens=True) is None
+    result = resolve()
+    result["tasks"]["classify"]["routes"][0]["limits"]["min_input_tokens"] = "invalid"
+    assert choose(result) is None
+    result = resolve()
+    result["tasks"]["classify"]["routes"][0]["limits"]["context_reserve_tokens"] = -1
+    assert choose(result) is None
+
+
+def test_execution_identity_and_language_are_not_wildcards():
+    assert choose(resolve(), language="cs") is None
+    result = resolve()
+    assert select_task_route(result, "classify", purpose="log_level", input_tokens=100,
+                             output_tokens=64, label_count=2, execution=identity()) is not None
+    assert select_task_route(result, "classify", purpose="log_level", input_tokens=100,
+                             output_tokens=64, label_count=2,
+                             execution={**identity(), "template_digest": "wrong"}) is None
+
+
+def test_only_assist_projection_uses_assist_kinds_but_preserves_shared_generation():
+    general = resolve()
+    assist = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[perf()])
+    assert set(assist["tasks"]) == {"classify", "extract", "summarize"}
+    assert assist["generation_id"] == general["generation_id"]
+
+
+def test_order_of_evidence_does_not_change_effective_generation():
+    second = {**receipt(), "task_kind": "extract", "purpose": "key_value", "max_fields": 4}
+    first = resolve(receipts=[receipt(), second], measurements=[perf(), {**perf(), "p95_total_ms": 1900}])
+    other = resolve(receipts=[second, receipt()], measurements=[{**perf(), "p95_total_ms": 1900}, perf()])
+    assert first["generation_id"] == other["generation_id"]
+    assert first["tasks"] == other["tasks"]
+    changed = deepcopy(second)
+    changed["max_fields"] = 3
+    assert resolve(receipts=[receipt(), changed])["generation_id"] != first["generation_id"]
+
+
+@pytest.mark.parametrize("kind,modality,purpose,domain,count", [
+    ("embedding", "embedding", "query", "retrieval", "items"),
+    ("reranking", "ranking", "relevance", "retrieval", "candidates"),
+    ("laya_advice", "text", "execution_decision", "coordination", "payload_bytes"),
+])
+def test_auxiliary_routes_use_measured_zero_generation_input_and_resource_bounds(kind, modality, purpose, domain, count):
+    qualification = {**receipt(), "task_kind": kind, "modality": modality, "purpose": purpose,
+                     "domain": domain, "max_output_tokens": 0, "max_context_tokens": 512,
+                     "max_input_tokens": 512, "max_" + count: 8}
+    measured = {**perf(), "max_output_tokens": 0, "max_context_tokens": 512,
+                "max_input_tokens": 512, "max_" + count: 4}
+    result = resolve(receipts=[qualification], measurements=[measured],
+                     models=[{**model(), "max_context_tokens": 512, "provider_max_context_tokens": 512}])
+    kwargs = {"purpose": purpose, "domain": domain, "modality": modality,
+              "input_tokens": 512, "output_tokens": 0}
+    route = select_task_route(result, kind, resource_counts={count: 4}, **kwargs)
+    assert route is not None
+    assert route["limits"]["context_reserve_tokens"] == 0
+    assert route["device_kind"] == "cpu"
+    assert select_task_route(result, kind, resource_counts={count: 5}, **kwargs) is None
+    assert select_task_route(result, kind, **kwargs) is None
+    assert select_task_route(result, kind, resource_counts={count: True}, **kwargs) is None
+    assert select_task_route(result, kind, resource_counts={count: 1},
+                             **{**kwargs, "output_tokens": 1}) is None
+
+
+def test_revoked_duplicate_receipt_cannot_be_resurrected_by_an_old_success_row():
+    result = resolve(receipts=[receipt(), {**receipt(), "revoked": True}])
+    assert result["tasks"]["classify"]["state"] == "red"
+    assert choose(result) is None
+
+
+def test_execution_identity_binds_auxiliary_dimensions_and_truncation_without_changing_generation_contract():
+    import hashlib
+    import json
+    from local_ai_hub.model_capability_matrix import execution_settings_identity
+    legacy_envelope = {"options": {"temperature": 0}, "think": False, "format": "json"}
+    payload = {**legacy_envelope, "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 128}}
+    expected = hashlib.sha256(json.dumps(legacy_envelope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert execution_settings_identity(payload) == expected
+    embedding = {"options": {}, "truncate": False, "dimensions": 384}
+    assert execution_settings_identity(embedding) != execution_settings_identity({**embedding, "truncate": True})
+    assert execution_settings_identity(embedding) != execution_settings_identity({**embedding, "dimensions": 768})
+    assert execution_settings_identity(embedding) != execution_settings_identity({"options": {}})
+
+
+@pytest.mark.parametrize("field,before,after", [
+    ("tools", [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
+              [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]),
+    ("tool_choice", "auto", "required"),
+    ("response_format", {"type": "json_object"}, {"type": "json_schema", "json_schema": {"type": "array"}}),
+])
+def test_execution_identity_binds_tool_and_response_contracts(field, before, after):
+    from local_ai_hub.model_capability_matrix import execution_settings_identity
+    baseline = {"options": {"temperature": 0}}
+    assert execution_settings_identity({**baseline, field: before}) != execution_settings_identity(baseline)
+    assert execution_settings_identity({**baseline, field: before}) != execution_settings_identity({**baseline, field: after})
+
+
+def test_transcription_uses_observed_decoder_context_and_measured_audio_duration():
+    qualification = {**receipt(), "task_kind": "transcription", "purpose": "transcribe", "modality": "audio",
+                     "max_context_tokens": 448, "max_input_tokens": 224, "max_output_tokens": 224,
+                     "max_audio_seconds": 30}
+    measurement = {**perf(), "max_context_tokens": 448, "max_input_tokens": 224,
+                   "max_output_tokens": 224, "max_audio_seconds": 15}
+    installed = {**model(), "max_context_tokens": 448, "provider_max_context_tokens": 448,
+                 "context_reserve_tokens": 0}
+    result = resolve(receipts=[qualification], measurements=[measurement], models=[installed])
+    arguments = {"purpose": "transcribe", "modality": "audio", "input_tokens": 224,
+                 "output_tokens": 224, "audio_seconds": 15}
+    route = select_task_route(result, "transcription", **arguments)
+    assert route is not None
+    assert route["limits"]["max_context_tokens"] == 448
+    assert route["limits"]["context_reserve_tokens"] == 0
+    assert route["limits"]["max_audio_seconds"] == 15
+    assert select_task_route(result, "transcription", **{**arguments, "audio_seconds": 16}) is None
+    assert select_task_route(result, "transcription", **{**arguments, "output_tokens": 225}) is None
+    missing_host_audio = resolve(receipts=[qualification], measurements=[{k: v for k, v in measurement.items() if k != "max_audio_seconds"}], models=[installed])
+    assert select_task_route(missing_host_audio, "transcription", **arguments) is None
+
+
+def test_routes_retain_reviewed_corpus_and_suite_for_alternative_comparison():
+    route = choose(resolve())
+    assert route["dataset_hash"] == receipt()["dataset_hash"]
+    assert route["suite_version"] == receipt()["suite_version"]
+
+
+def test_routes_expose_only_matching_material_reproduction_settings_and_measured_allocation():
+    from local_ai_hub.model_capability_matrix import execution_settings_identity
+    payload = {"prompt": "not reproduction metadata", "options": {
+        "num_gpu": 0, "num_thread": 1, "num_ctx": 99999, "num_predict": 99999,
+        "native_backend_settings_hash": "native-settings"}, "format": "json", "think": False}
+    bound = {"execution_settings_hash": execution_settings_identity(payload)}
+    record = {**receipt(), **bound, "execution_parameters": payload}
+    measurement = {**perf(), **bound, "max_context_tokens": 16384}
+    result = resolve(models=[{**model(), **bound}], receipts=[record], measurements=[measurement])
+    route = choose(result)
+    assert route["performance"]["max_context_tokens"] == 16384
+    assert route["limits"]["max_context_tokens"] == 8192
+    assert route["execution_parameters"] == {
+        "options": {"num_gpu": 0, "num_thread": 1, "native_backend_settings_hash": "native-settings"},
+        "format": "json", "think": False}
+    record["execution_parameters"] = {**payload, "options": {"num_gpu": 99}}
+    changed = choose(resolve(models=[{**model(), **bound}], receipts=[record], measurements=[measurement]))
+    assert "execution_parameters" not in changed

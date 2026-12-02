@@ -123,11 +123,15 @@ def is_retryable_local_backend_error(value: Any) -> bool:
 
 
 def _generation_cache_dispatch(cache: Any, key: str, compute: Any, compute_inner: Any, *,
-                               use_cache: bool, request_cancel_event: threading.Event | None) -> tuple[Any, bool, bool]:
+                               use_cache: bool, request_cancel_event: threading.Event | None,
+                               wait_timeout_seconds: float | None = None) -> tuple[Any, bool, bool]:
     # Cancellation belongs to one request, so its in-flight computation must never
     # become the shared leader for another caller.
     if use_cache and request_cancel_event is None:
-        return cache.get_or_compute(key, compute)
+        return cache.get_or_compute(
+            key, compute,
+            **({"wait_timeout_seconds": wait_timeout_seconds} if wait_timeout_seconds is not None else {}),
+        )
     return compute_inner(), False, False
 
 
@@ -266,6 +270,7 @@ from . import service_generation as _service_generation
 from .service_generation import ServiceGenerationMixin
 from . import service_delegation as _service_delegation
 from .service_delegation import ServiceDelegationMixin
+from .service_bounded_assist import ServiceBoundedAssistMixin
 from . import service_repository as _service_repository
 from .service_repository import ServiceRepositoryMixin
 from . import service_coordination as _service_coordination
@@ -277,7 +282,7 @@ from .service_review import ServiceReviewMixin
 from . import service_commands as _service_commands
 from .service_commands import ServiceCommandMixin
 
-class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
+class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
     commands: Any = None
     task_store: Any = None
     verification_store: Any = None
@@ -325,6 +330,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
         deterministic: Any | None = None,
         external_tools: Any | None = None,
     ):
+        from .model_capability_matrix import capability_evidence_path, load_execution_manifest
+        config["_capability_evidence_path"] = str(capability_evidence_path(config) or "")
+        config["_execution_manifest"] = load_execution_manifest(config)
         self.config = config
         self.runtime = runtime
         self.scheduler = scheduler
@@ -762,8 +770,14 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
         return {}
 
     def _resident_optimize(self, route: dict[str, Any], task_type_override: str, complexity_override: str) -> dict[str, Any]:
+        if "_execution_manifest" in self.config or "_capability_evidence_path" in self.config:
+            # Scoped preference needs the final prompt/settings/envelope, which
+            # is available only at generation admission. Name-only history is
+            # diagnostic and cannot change an installed task's execution route.
+            return route
         cfg = self.config.get("routing", {})
-        if not cfg.get("prefer_resident_model", True):
+        if (not cfg.get("prefer_resident_model", True)
+                or complexity_override == "heavy" or route.get("model_override") is True):
             return route
         try:
             active = self.scheduler.status().get("active_model")
@@ -772,14 +786,24 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
         if not active:
             return route
 
+        from .prompt_contracts import can_substitute_model
+
+        # Residency and timing observations cannot grant task competence. Keep
+        # substitutions within the original model's declared scope for this
+        # task; unrelated modalities do not constrain textual work. These are
+        # intended scopes, not a claim of measured semantic quality.
+        if not can_substitute_model(route.get("model"), active, route.get("task_type")):
+            return route
+
         models = self.config["models"]
         desired = route["model"]
         reason = None
         resident_execution_role = None
         if route["task_type"] in {"code", "review"}:
             if desired == models.get("fast_code") and active == models.get("heavy_code"):
-                # Heavy meets the fast tier quality gate. Once benchmark history exists,
-                # keep it resident only when that is actually expected to be faster.
+                # The task-scope check above is independent of the role label.
+                # Keep a suitable model resident only when timing observations
+                # actually predict a benefit.
                 tuner_ready = bool(self.tuner is not None and self.tuner.ready(str(desired), str(active)))
                 if tuner_ready and self.tuner.prefer_resident(str(desired), str(active)):
                     desired = active
@@ -1077,6 +1101,19 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
 
 
 
+
+
+from .execution_admission import request_budgeted as _request_budgeted
+
+# These public request owners cover HTTP, MCP, SDK and internal entrypoints.
+# Nested composition retains one ledger; status/cancel/recovery stays unbudgeted.
+for _budgeted_method in (
+    "delegate", "delegate_profile", "review", "reason", "second_opinion", "assist",
+    "speculative_draft", "task_scaffold", "review_diff", "compress", "complete_code",
+    "generate_tests", "delegate_repo", "solve_repo", "route_context", "vision", "transcribe",
+    "batch_delegate", "continue_conversation",
+):
+    setattr(LocalAIServices, _budgeted_method, _request_budgeted(getattr(LocalAIServices, _budgeted_method)))
 
 
 class _ServicesModuleProxy(types.ModuleType):

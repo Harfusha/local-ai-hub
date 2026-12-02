@@ -4,14 +4,21 @@ import copy
 import math
 import threading
 import time
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 from .model_policy import ModelExecutionPolicy
 from .ollama import ModelPreparationCancelled, OllamaRuntime
+from .ollama_models import ModelPreparationAdmissionRejected, ModelPreparationNotStarted
 
 
 class _HandoffCancelled(Exception):
     pass
+
+
+class _CPUDispatchRejected(RuntimeError):
+    def result(self) -> dict[str, Any]:
+        from .execution_admission import capability_rejection
+        return capability_rejection(str(self))
 
 
 class TieredOllamaRuntime:
@@ -37,6 +44,8 @@ class TieredOllamaRuntime:
         self._unload_failures = 0
         self._last_handoff_error: str | None = None
         self._active_endpoint: str | None = None
+        # Dispatch evidence only. CPU/RAM ownership remains in the scheduler.
+        self._cpu_dispatch: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
         self._hub_models = {str(model) for model in config.get("models", {}).values() if str(model or "")}
         llama_models = config.get("llama_cpp", {}).get("models", {})
         if isinstance(llama_models, dict):
@@ -83,6 +92,11 @@ class TieredOllamaRuntime:
         _, runtime, _ = self._runtime_for_model(model)
         reader = getattr(runtime, "model_digest", None)
         return reader(model) if callable(reader) else None
+
+    def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
+        _, runtime, _ = self._runtime_for_model(model)
+        reader = getattr(runtime, "execution_identity", None)
+        return reader(model, provider=provider, payload=payload) if callable(reader) else None
 
     @staticmethod
     def _details(runtime: Any, *, force_refresh: bool = False) -> list[dict[str, Any]]:
@@ -179,8 +193,44 @@ class TieredOllamaRuntime:
         self._last_handoff_error = None
         self._active_endpoint = name
 
-    def _target(self, model: str, *, should_stop: Any = None, deadline: float | None = None) -> tuple[Any, str]:
+    def _cpu_dispatch_current(self, name: str, target: Any, model: str, payload: Mapping[str, Any]) -> bool:
+        from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+
+        entry = self._cpu_dispatch.get((name, model))
+        if entry is None or entry[0] is not target:
+            return False
+        resource = entry[1]
+        options = payload.get("options", {})
+        prepared_options = resource.get("payload", {}).get("options", {})
+        if (not isinstance(options, Mapping) or payload.get("model") != model
+                or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
+                or type(options.get("num_thread")) is not int or options["num_thread"] != resource.get("cpu_threads")
+                or type(options.get("num_ctx")) is not int or options["num_ctx"] != prepared_options.get("num_ctx")
+                or type(options.get("num_predict")) is not int or options["num_predict"] < 1
+                or execution_settings_identity(payload) != resource.get("execution_settings_hash")):
+            return False
+        required = ("model", "qualification_id", "model_digest", "provider", "device", "device_kind",
+                    "runtime_version", "execution_settings_hash")
+        route = next((route for cell in load_execution_manifest(self.config).get("tasks", {}).values()
+                      for route in cell.get("routes", ())
+                      if all(route.get(key) == resource.get(key) for key in required)), None)
+        if route is None:
+            return False
+        performance, limits = route["performance"], route["limits"]
+        return (performance["peak_memory_bytes"] <= resource["required_memory_bytes"] <= performance["memory_budget_bytes"]
+                and options["num_ctx"] <= limits["max_context_tokens"]
+                and options["num_predict"] <= limits["max_output_tokens"])
+
+    def _target(self, model: str, *, payload: Mapping[str, Any] | None = None,
+                should_stop: Any = None, deadline: float | None = None) -> tuple[Any, str]:
         name, target, peer = self._runtime_for_model(model)
+        options = payload.get("options", {}) if isinstance(payload, Mapping) else {}
+        if isinstance(options, Mapping) and options.get("num_gpu") == 0:
+            self._check_handoff(should_stop, deadline if deadline is not None else float("inf"))
+            if not self._cpu_dispatch_current(name, target, model, payload):
+                raise _CPUDispatchRejected("CPU dispatch requires the exact current qualified preparation.")
+            return target, name
+        self._cpu_dispatch.clear()
         self._handoff(name, target, peer, should_stop=should_stop, deadline=deadline)
         return target, name
 
@@ -197,25 +247,44 @@ class TieredOllamaRuntime:
             if self._lock.acquire(timeout=0.05 if remaining is None else min(0.05, remaining)):
                 return None
 
-    def request(self, endpoint: str, payload: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
-        if endpoint == "/api/show" and isinstance(payload, dict):
-            name = payload.get("name")
-            if isinstance(name, str) and name:
-                _, runtime, _ = self._runtime_for_model(name)
-                return runtime.request(endpoint, payload, timeout)
+    def request(self, endpoint: str, payload: dict[str, Any] | None = None, timeout: float | None = None, *,
+                should_stop: Any = None, deadline: float | None = None) -> dict[str, Any]:
+        limits = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
+        if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
+            name = (payload or {}).get("model", (payload or {}).get("name"))
+            runtime = self._runtime_for_model(name)[1] if isinstance(name, str) and name else self.fast
+            return runtime.request(endpoint, payload, timeout, **limits)
         model = str((payload or {}).get("model", ""))
         if not model:
-            return self.fast.request(endpoint, payload, timeout)
-        with self._lock:
+            return self.fast.request(endpoint, payload, timeout, **limits)
+        effective_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
+        failure = self._acquire_request_lock(should_stop, effective_deadline)
+        if failure is not None:
+            return {**failure, "operation_not_started": True, "terminal": True, "retryable": False}
+        try:
             try:
-                target, _ = self._target(model)
+                target, _ = self._target(model, payload=payload, should_stop=should_stop, deadline=effective_deadline)
+            except _CPUDispatchRejected as exc:
+                return exc.result()
+            except _HandoffCancelled as exc:
+                return {"success": False, "preempted": True, "error": str(exc), "operation_not_started": True}
             except TimeoutError as exc:
                 return {"success": False, "timed_out": True, "error": str(exc)}
             except RuntimeError as exc:
                 return {"error": str(exc), "retryable": True}
-            return target.request(endpoint, payload, timeout)
+            remaining = None if effective_deadline is None else effective_deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return {"success": False, "timed_out": True, "error": "model handoff deadline expired", "operation_not_started": True}
+            target_timeout = min(timeout, remaining) if timeout is not None and remaining is not None else remaining if remaining is not None else timeout
+            if effective_deadline is not None:
+                limits["deadline"] = effective_deadline
+            return target.request(endpoint, payload, target_timeout, **limits)
+        finally:
+            self._lock.release()
 
     def request_stream(self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any, timeout: float | None = None, *, on_thinking: Any | None = None, should_stop: Any | None = None, deadline: float | None = None) -> dict[str, Any]:
+        if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
+            return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline)
         cancellation = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
         model = str((payload or {}).get("model", ""))
         if not model:
@@ -228,7 +297,9 @@ class TieredOllamaRuntime:
             if callable(should_stop) and should_stop():
                 return {"success": False, "preempted": True, "error": "request cancelled before model handoff"}
             try:
-                target, _ = self._target(model, should_stop=should_stop, deadline=lock_deadline)
+                target, _ = self._target(model, payload=payload, should_stop=should_stop, deadline=lock_deadline)
+            except _CPUDispatchRejected as exc:
+                return exc.result()
             except _HandoffCancelled as exc:
                 return {"success": False, "preempted": True, "error": str(exc)}
             except TimeoutError as exc:
@@ -254,6 +325,8 @@ class TieredOllamaRuntime:
         timeout: float | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
+        if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
+            return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline)
         model = str((payload or {}).get("model", ""))
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
         failure = self._acquire_request_lock(should_stop, lock_deadline)
@@ -263,7 +336,9 @@ class TieredOllamaRuntime:
             if callable(should_stop) and should_stop():
                 return {"success": False, "preempted": True, "error": "request cancelled before model handoff"}
             try:
-                target, _ = self._target(model, should_stop=should_stop, deadline=lock_deadline)
+                target, _ = self._target(model, payload=payload, should_stop=should_stop, deadline=lock_deadline)
+            except _CPUDispatchRejected as exc:
+                return exc.result()
             except _HandoffCancelled as exc:
                 return {"success": False, "preempted": True, "error": str(exc)}
             except TimeoutError as exc:
@@ -304,13 +379,28 @@ class TieredOllamaRuntime:
         post_unload_admission: Any | None = None,
         should_stop: Any | None = None,
         deadline: float | None = None,
+        execution_admission: Mapping[str, Any] | None = None,
     ) -> list[str]:
         failure = self._acquire_request_lock(should_stop, deadline)
         if failure is not None:
             if failure.get("preempted"):
-                raise ModelPreparationCancelled(str(failure["error"]))
-            raise TimeoutError(str(failure["error"]))
+                raise ModelPreparationCancelled(str(failure["error"]), operation_not_started=True)
+            raise ModelPreparationNotStarted(str(failure["error"]))
         try:
+            if execution_admission is not None:
+                if not isinstance(execution_admission, Mapping) or execution_admission.get("device_kind") != "cpu":
+                    error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": "qualified_cpu_intent_invalid",
+                                                               "operation_not_started": True})
+                    error.operation_not_started = True
+                    raise error
+                name, target, _peer = self._runtime_for_model(model)
+                self._cpu_dispatch.pop((name, model), None)
+                prepared = target.prepare_model(model, unload_others=False, execution_admission=execution_admission,
+                                                should_stop=should_stop, deadline=deadline)
+                if not isinstance(prepared, list) or prepared:
+                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "qualified_cpu_prepare_unconfirmed"})
+                self._cpu_dispatch[(name, model)] = (target, copy.deepcopy(dict(execution_admission)))
+                return prepared
             try:
                 target, _ = self._target(model, should_stop=should_stop, deadline=deadline)
             except _HandoffCancelled as exc:
@@ -338,10 +428,12 @@ class TieredOllamaRuntime:
         return self.unload_model(model)
 
     def unload_model(self, model: str, *, should_stop: Any | None = None, deadline: float | None = None) -> bool:
-        _, target, _ = self._runtime_for_model(model)
-        if should_stop is not None or deadline is not None:
-            return bool(target.unload_model(model, should_stop=should_stop, deadline=deadline))
-        return bool(target.unload_model(model))
+        name, target, _ = self._runtime_for_model(model)
+        with self._lock:
+            self._cpu_dispatch.pop((name, model), None)
+            if should_stop is not None or deadline is not None:
+                return bool(target.unload_model(model, should_stop=should_stop, deadline=deadline))
+            return bool(target.unload_model(model))
 
     def unload_configured_models(
         self,
@@ -372,6 +464,7 @@ class TieredOllamaRuntime:
         end = min(time.monotonic() + timeout, float(deadline) if deadline is not None else float("inf"))
         reports: dict[str, dict[str, Any]] = {}
         with self._lock:
+            self._cpu_dispatch.clear()
             for name, runtime, include_llama in (("fast", self.fast, True), ("smart", self.smart, False)):
                 remaining_seconds = max(0.001, end - time.monotonic())
                 unload = getattr(runtime, "unload_configured_models", None)
@@ -542,7 +635,9 @@ class TieredOllamaRuntime:
         }
 
     def stop_managed_server(self) -> bool:
-        return bool(self.smart.stop_managed_server())
+        with self._lock:
+            self._cpu_dispatch = {key: value for key, value in self._cpu_dispatch.items() if key[0] != "smart"}
+            return bool(self.smart.stop_managed_server())
 
     def unload_managed_models(self, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
         """Unload Hub-owned sidecar models and verify absence within a deadline."""
@@ -569,6 +664,7 @@ class TieredOllamaRuntime:
             return names
 
         with self._lock:
+            self._cpu_dispatch = {key: value for key, value in self._cpu_dispatch.items() if key[0] != "smart"}
             try:
                 names = loaded_names()
                 unknown = [name for name in names if name not in self._hub_models]
@@ -604,9 +700,24 @@ class TieredOllamaRuntime:
         return self.request("/api/embeddings", {"model": model, "prompt": prompt})
 
     def evict_if_needed(self, required_model: str) -> bool:
+        from .monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
+
         _, target, peer = self._runtime_for_model(required_model)
-        try:
-            self._unload_peer(peer)
-        except RuntimeError:
+        timeout = min(30.0, max(0.1, float(self.config.get("smart_ollama", {}).get("handoff_timeout_seconds", 10))))
+        deadline = time.monotonic() + timeout
+        inherited = current_deadline()
+        if inherited is not None:
+            deadline = min(deadline, inherited.deadline)
+        if self._acquire_request_lock(None, deadline) is not None:
             return False
-        return bool(target.evict_if_needed(required_model))
+        try:
+            with deadline_scope(MonotonicDeadline(deadline=deadline)):
+                self._cpu_dispatch.clear()
+                try:
+                    self._unload_peer(peer, deadline=deadline)
+                    self._check_handoff(None, deadline)
+                except (RuntimeError, TimeoutError):
+                    return False
+                return bool(target.evict_if_needed(required_model))
+        finally:
+            self._lock.release()

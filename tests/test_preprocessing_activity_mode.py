@@ -207,6 +207,7 @@ def test_background_executor_only_admits_preprocessing_in_preprocessing_mode(tmp
     worker.runtime = runtime
     worker.policy = Policy()
     task = {"prompt": "hello", "system": "", "schema": {}, "max_tokens": 32}
+    worker._foreground_requested = lambda: False
     selected = set_operational_mode(tmp_path, "preprocessing")
     assert worker._generate_one(task, preemptible=False)["error_code"] == "operational_mode_paused"
     assert worker._generate_one(task, preemptible=False, preprocessing=True)["error_code"] == "operational_mode_paused"
@@ -621,6 +622,7 @@ def test_cpu_fallback_serializes_concurrent_project_batches(tmp_path):
     worker._acquire_session = lambda: False
     acquisitions = []
     worker._acquire_cpu_session = lambda: acquisitions.append(True) or True
+    worker._foreground_requested = lambda: False
     worker.parallel, worker._active = 4, 0
     worker._stats = {"batches": 0, "submitted": 0, "completed": 0, "failed": 0}
     worker._executor = ThreadPoolExecutor(max_workers=4)

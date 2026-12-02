@@ -268,7 +268,15 @@ class AppRuntimeMixin:
             incident_store=self.agent_incidents,
         )
         self.agent_routing = RoutingEngine(cfg=self.config, state_store=self.agent_state)
-        self.agent_learning = LearningStore(self.agent_state)
+        from .learning_approval import LearningPromotionVerifier
+        learning_reviewers = agent_state_cfg.get("learning_reviewers", {})
+        self.agent_learning = LearningStore(
+            self.agent_state,
+            approval_verifier=(
+                LearningPromotionVerifier(self.agent_state.db_path, learning_reviewers)
+                if learning_reviewers else None
+            ),
+        )
         self.services = LocalAIServices(
             self.config, self.runtime, self.scheduler, self.embeddings,
             self.artifacts, self.telemetry, self.repo_tools, self.repo_state,
@@ -817,11 +825,17 @@ class AppRuntimeMixin:
 
     def capabilities(self) -> dict[str, Any]:
         from .features import FeatureSet
-        fs = FeatureSet.from_config(self.config)
+        from .execution_admission import capability_snapshot
+        from .model_capability_matrix import load_execution_manifest
+        manifest = load_execution_manifest(self.config)
+        fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
         return {
             "success": True,
             "version": __version__,
             "mcp_surface": "compact",
+            "execution_capabilities": capability_snapshot(self.config, manifest),
+            "capabilities": fs.capability_status(),
+            "capability_generation": fs.capability_generation,
             "features": {
                 "status": fs.status,
                 "repo": fs.repo,
@@ -855,7 +869,7 @@ class AppRuntimeMixin:
                 "deterministic symbol/reference/call/import index before semantic retrieval",
                 "content-addressed exact evidence IDs with lazy source disclosure",
                 "idle-only durable preprocessing: snapshots, RAG, FTS, code index, semantic cards and learned task capsules",
-                "read-only tool-aware Ollama explorer/worker/critic loops using the same shared caches",
+                "request-specific tool loops with qualified, bounded model calls",
                 "Local AI deterministic tool bootstrap before local-model reasoning, with explicit project registration",
                 "CPU-only code embeddings/reranking run outside the GPU queue and stay usable during foreground inference",
                 "hardware-aware model concurrency/context defaults with explicit user overrides",
@@ -863,7 +877,7 @@ class AppRuntimeMixin:
                 "managed Serena symbol intelligence behind the compact hub surface",
                 "evidence-driven fast-tier completion gate and direct smart-tier path when a scout would be redundant",
                 "lossless exact-line token routing for oversized source/log/reference context",
-                "canonical local stage cache shared across Codex/Claude/Gemini before projection",
+                "qualified pure inference shared across independent subscribers before projection",
                 "L1 RAM plus self-healing persistent SQLite caches",
                 "conservative semantic generation reuse and concurrent semantic-scope coalescing",
                 "repo-state cached search/profile/map/context/diff/impact/RAG results",

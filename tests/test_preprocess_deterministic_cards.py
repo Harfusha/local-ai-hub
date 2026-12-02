@@ -30,6 +30,7 @@ def test_barrel_export_and_types_synthesize_deterministic_card_without_llm(tmp_p
         code_index=MagicMock(),
     )
     prep._init_db()
+    prep.scheduler.foreground_busy.return_value = False
 
     with prep._db_lock, closing(prep._connect()) as con:
         con.execute(
@@ -55,3 +56,4 @@ def test_barrel_export_and_types_synthesize_deterministic_card_without_llm(tmp_p
 
     # Runtime LLM should NEVER have been called for this barrel file!
     assert runtime.generate.call_count == 0
+    prep.close()

@@ -198,6 +198,7 @@ _CURRENT_ROUTE_PATHS = {
  'post_ingest_diagram_1': ['/api/rag/ingest_diagram'],
 }
 _CURRENT_ADDED_ROUTES = {
+    'post_assist_1': {'paths': ['/api/assist'], 'before': 'post_second_opinion_1'},
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_project_config_1': {'paths': ['/api/project/config'], 'before': 'post_browser_capability_1'},
     'post_recovery_journal_1': {'paths': ['/api/recovery-journal'], 'before': 'post_agent_state_tasks_1'},

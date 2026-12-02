@@ -7,10 +7,12 @@ import subprocess
 import os
 import tomllib
 import sqlite3
+import shutil
 from contextlib import closing
 import pytest
 from pathlib import Path
 from local_ai_hub.config import load_config
+from provider_generation_support import seal_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("local_ai_hub_setup", ROOT / "tools" / "setup.py")
@@ -2100,6 +2102,7 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
     manifest = tmp_path / "plugins" / "codex" / "local-ai-hub" / "plugin.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    seal_plugin(manifest.parent)
     calls = []
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
 
@@ -2112,6 +2115,7 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
         if command[1:3] == ["plugin", "list"]:
             raise AssertionError("refresh must not enumerate every installed Codex plugin")
         if command[1:3] == ["plugin", "add"]:
+            shutil.copytree(manifest.parent, codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.1.0")
             return subprocess.CompletedProcess(command, 0, json.dumps({"version": "8.1.0"}), "")
         raise AssertionError(command)
 
@@ -2176,6 +2180,8 @@ def test_codex_hub_plugin_refresh_does_not_reinstall_an_already_current_version(
     cached_manifest = codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.1.0" / "plugin.json"
     cached_manifest.parent.mkdir(parents=True)
     cached_manifest.write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    seal_plugin(manifest.parent)
+    seal_plugin(cached_manifest.parent)
     calls = []
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr(setup.shutil, "which", lambda name: "codex.exe" if name == "codex" else None)
@@ -2251,6 +2257,7 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
     installed_path.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
         "scope": "user", "installPath": str(old_install), "version": "8.1.0",
     }]}}), encoding="utf-8")
+    seal_plugin(source_manifest.parent.parent)
     calls = []
 
     def fake_run(command, **_kwargs):
@@ -2259,6 +2266,7 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
         new_manifest = new_install / ".claude-plugin" / "plugin.json"
         new_manifest.parent.mkdir(parents=True)
         new_manifest.write_text(source_manifest.read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copytree(source_manifest.parent.parent, new_install, dirs_exist_ok=True)
         installed_path.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
             "scope": "user", "installPath": str(new_install), "version": "8.2.0",
         }]}}), encoding="utf-8")

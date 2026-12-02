@@ -1,0 +1,217 @@
+"""Synthetic GGUF/process fixtures exercise proof checks, never hardware quality."""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+from pathlib import Path
+import struct
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub import backend_execution_identity as module
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+from local_ai_hub.monotonic_deadline import MonotonicDeadline
+
+
+def string(value):
+    raw = value.encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def gguf_bytes(*, split=1):
+    entries = [
+        ("general.architecture", 8, string("test")), ("general.file_type", 4, struct.pack("<I", 15)),
+        ("test.context_length", 4, struct.pack("<I", 8192)),
+        ("tokenizer.ggml.model", 8, string("test-tokenizer")),
+        ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 2) + string("a") + string("b")),
+        ("split.count", 4, struct.pack("<I", split)),
+    ]
+    return b"GGUF" + struct.pack("<IQQ", 3, 1, len(entries)) + b"".join(
+        string(key) + struct.pack("<I", kind) + value for key, kind, value in entries) + b"test-only-tensor-bytes"
+
+
+class Process:
+    def __init__(self, pid, executable, command, started):
+        self.pid, self.executable, self.command, self.started = pid, executable, command, started
+        self.descendants = []
+        self.running = True
+
+    def create_time(self):
+        return self.started
+
+    def cmdline(self):
+        return list(self.command)
+
+    def exe(self):
+        return str(self.executable)
+
+    def cwd(self):
+        return str(self.executable.parent)
+
+    def is_running(self):
+        return self.running
+
+    def children(self, **kwargs):
+        return list(self.descendants)
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    runtime_dir, model_dir = tmp_path / "runtime", tmp_path / "models"
+    runtime_dir.mkdir()
+    model_dir.mkdir()
+    model, executable = model_dir / "actual.gguf", runtime_dir / "llama-server"
+    model.write_bytes(gguf_bytes())
+    executable.write_bytes(b"test-only-native-server")
+    preset = runtime_dir / "hub.models.ini"
+    preset.write_text(f"version = 1\n[*]\ndevice = none\nn-gpu-layers = 0\nthreads = 1\nthreads-batch = 1\nparallel = 1\n[served]\nmodel = {model}\nctx-size = 4096\n")
+    pid_path = tmp_path / "native.pid"
+    pid_path.write_text("42")
+    started = time.time() + 1
+    owner = Process(42, executable, [str(executable), "--models-preset", str(preset), "--device", "none"], started)
+    child = Process(43, executable, [str(executable), "--model", str(model), "--alias", "served", "--device", "none",
+                                    "--n-gpu-layers", "0", "--threads", "1", "--threads-batch", "1", "--parallel", "1"], started)
+    owner.descendants = [child]
+    connection = SimpleNamespace(pid=42, status="LISTEN", laddr=SimpleNamespace(port=12438, ip="127.0.0.1"))
+    psutil = SimpleNamespace(net_connections=lambda **_: [connection], Process=lambda pid: owner if pid == 42 else child)
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    managed = SimpleNamespace(runtime_dir=runtime_dir, model_dir=model_dir, pid_path=pid_path)
+    router = SimpleNamespace(_entry=lambda name: ({"served_model": "served"}, "http://127.0.0.1:12438") if name == "logical" else None,
+                             managed_runtime=managed)
+    runtime = SimpleNamespace(llama_cpp=router)
+    props = {"model_path": str(model), "chat_template": "actual server template", "build_info": "test-build",
+             "total_slots": 1, "default_generation_settings": {"n_ctx": 4096, "speculative": False,
+                 "params": {"temperature": .8, "top_p": .95, "n_predict": -1, "repeat_last_n": 64}}}
+    rows = [{"id": "served", "status": {"value": "loaded"}}]
+    urls = []
+
+    def read(url, deadline):
+        deadline.check()
+        urls.append(url)
+        return {"data": deepcopy(rows)} if url.endswith("/models") else deepcopy(props)
+
+    monkeypatch.setattr(module, "_json_get", read)
+    return SimpleNamespace(runtime=runtime, props=props, rows=rows, owner=owner, child=child,
+                           model=model, executable=executable, preset=preset, urls=urls, psutil=psutil)
+
+
+def final_payload(observed, **options):
+    return {"model": "logical", "prompt": "bounded", "options": {
+        "num_gpu": 0, "num_thread": observed["cpu_threads"], "num_ctx": 4096,
+        "native_backend_settings_hash": observed["provider_settings_hash"], **options}}
+
+
+def test_owned_native_identity_uses_actual_bytes_template_process_and_settings(native):
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    assert observed is not None
+    assert observed["provider"] == "llama.cpp-cpu" and observed["device_kind"] == "cpu"
+    assert observed["model_digest"] == hashlib.sha256(native.model.read_bytes()).hexdigest()
+    assert observed["template_digest"] == hashlib.sha256(b"actual server template").hexdigest()
+    assert observed["quantization"] == "GGUF:15"
+    assert observed["allocated_context_tokens"] == observed["max_context_tokens"] == 4096
+    assert observed["process_id"] == 43 and observed["cpu_threads"] == 1
+    assert module.observe_llama_cpp_identity(native.runtime, "logical", payload=final_payload(observed)) == observed
+
+
+@pytest.mark.parametrize("options", [{"num_gpu": 1}, {"num_gpu": False}, {"num_thread": 2},
+                                     {"num_ctx": 8192}, {"native_backend_settings_hash": "configured-label"}])
+def test_native_cpu_intent_requires_actual_matching_process_controls(native, options):
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    assert module.observe_llama_cpp_identity(native.runtime, "logical", payload=final_payload(observed, **options)) is None
+
+
+def test_default_sampler_change_invalidates_qualified_payload(native):
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    native.props["default_generation_settings"]["params"]["top_p"] = .5
+    current = module.observe_llama_cpp_identity(native.runtime, "logical")
+    assert current["provider_settings_hash"] != observed["provider_settings_hash"]
+    assert module.observe_llama_cpp_identity(native.runtime, "logical", payload=final_payload(observed)) is None
+
+
+@pytest.mark.parametrize("state", ["unloaded", "loading", "failed", None])
+def test_observation_does_not_query_props_for_an_unloaded_or_unknown_alias(native, state):
+    native.rows[0]["status"]["value"] = state
+    assert module.observe_llama_cpp_identity(native.runtime, "logical") is None
+    assert native.urls == ["http://127.0.0.1:12438/models"]
+
+
+def test_wrong_file_unowned_process_and_gpu_mode_never_become_cpu(native):
+    native.props["model_path"] = str(native.model.parent / "other.gguf")
+    assert module.observe_llama_cpp_identity(native.runtime, "logical") is None
+    native.props["model_path"] = str(native.model)
+    native.child.command[native.child.command.index("none")] = "CUDA0"
+    native.child.command[native.child.command.index("--n-gpu-layers") + 1] = "99"
+    assert module.observe_llama_cpp_identity(native.runtime, "logical") is None
+    native.psutil.net_connections = lambda **_: []
+    assert module.observe_llama_cpp_identity(native.runtime, "logical") is None
+
+
+def test_dead_or_replaced_process_fails_identity(native):
+    original = module.observe_llama_cpp_identity(native.runtime, "logical")
+    assert original is not None
+    native.child.running = False
+    assert module.observe_llama_cpp_identity(native.runtime, "logical") is None
+
+
+def test_actual_file_change_and_split_model_do_not_reuse_cached_identity(native):
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    native.model.write_bytes(gguf_bytes(split=2))
+    assert module.observe_llama_cpp_identity(native.runtime, "logical") is None
+    assert observed["model_digest"] == hashlib.sha256(gguf_bytes()).hexdigest()
+
+
+def test_context_slots_bind_total_allocation_separately_from_per_call_context(native):
+    native.props["total_slots"] = 2
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    assert observed["max_context_tokens"] == 4096
+    assert observed["allocated_context_tokens"] == 8192
+
+
+def test_native_identity_cancellation_prevents_metadata_and_hashing(native):
+    assert module.observe_llama_cpp_identity(native.runtime, "logical", should_stop=lambda: True) is None
+    assert native.urls == []
+    assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload={}, should_stop=lambda: True) is None
+
+
+def test_cpu_load_plan_reads_owned_preset_and_never_loads_a_model(native):
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    native.urls.clear()
+    native.rows[0]["status"]["value"] = "unloaded"
+    result = module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed))
+    assert result["model_digest"] == observed["model_digest"]
+    assert result["allocated_context_tokens"] == 4096
+    assert result["semantic_qualified"] is False
+    assert native.urls == ["http://127.0.0.1:12438/models"]
+    native.rows.append({"id": "unrelated", "status": {"value": "loaded"}})
+    assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed)) is None
+
+
+def test_cpu_load_plan_rejects_edited_preset_and_thread_mismatch(native):
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed, num_thread=2)) is None
+    native.preset.write_text(native.preset.read_text().replace("device = none", "device = CUDA0"))
+    assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed)) is None
+
+
+def test_gguf_parser_rejects_excessive_array_before_allocating(tmp_path):
+    path = tmp_path / "bad.gguf"
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 1, 1) + string("tokenizer.ggml.tokens")
+                     + struct.pack("<IIQ", 9, 8, 4_000_001))
+    with pytest.raises(ValueError, match="array"):
+        module._file_identity(path, MonotonicDeadline(1), gguf=True)
+
+
+def test_managed_cpu_preset_defaults_are_explicit_and_operator_values_survive(tmp_path):
+    managed = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {"models": {
+        "logical": {"served_model": "served", "context_length": 4096}}}})
+    managed._write_preset(device="none")
+    preset = (managed.runtime_dir / "hub.models.ini").read_text()
+    for expected in ("n-gpu-layers = 0", "device = none", "threads = 1", "threads-batch = 1", "parallel = 1"):
+        assert expected in preset
+    managed.llama_config.update(threads=3, threads_batch=2, parallel=2)
+    managed._write_preset(device="none")
+    preset = (managed.runtime_dir / "hub.models.ini").read_text()
+    assert "threads = 3" in preset and "threads-batch = 2" in preset and "parallel = 2" in preset

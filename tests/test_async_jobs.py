@@ -11,6 +11,7 @@ from contextlib import closing, nullcontext
 import local_ai_hub.async_jobs as async_jobs_module
 from local_ai_hub import sqlite_support
 from local_ai_hub.async_jobs import AsyncJobManager
+from local_ai_hub.request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget
 
 
 def test_rag_index_is_a_durable_gpu_admitted_job():
@@ -1174,7 +1175,10 @@ def test_recovery_requeues_interrupted_idempotent_rag_index(tmp_path):
         or {"success": True, "workspace": payload["workspace"]}
     )
     now = time.time()
-    payload = json.dumps({"root": str(tmp_path.resolve()), "workspace": "root-recovery"})
+    payload = json.dumps({
+        "root": str(tmp_path.resolve()), "workspace": "root-recovery",
+        AsyncJobManager.EXECUTION_BUDGET_STATE: ExecutionBudget.from_request(manager.config).snapshot(),
+    })
     with closing(manager._connect()) as con:
         con.execute(
             "INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,attempts,created_at,updated_at,expires_at) VALUES(?,?,?,?, 'running',1,?,?,?)",
@@ -1831,5 +1835,143 @@ def test_invalid_throttle_flag_is_not_coerced_in_resource_sample(tmp_path):
         assert result["state"] == "rejected"
         assert result["reason"] == "resource_telemetry_invalid"
         assert result["resource_sample"]["throttle_background"] is None
+    finally:
+        manager.close()
+
+
+def test_async_budget_reservation_is_durable_before_backend_handoff(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    observed = []
+    submitted = manager.submit("reason", {"task": "bounded"}, dispatch_delay_seconds=30)
+    job_id = submitted["job_id"]
+
+    def execute(_action, payload):
+        assert AsyncJobManager.EXECUTION_BUDGET_STATE not in payload
+        ledger = current_execution_budget()
+        assert ledger is not None
+        ticket = ledger.reserve("model-a", 50, 20)
+        saved = json.loads(manager._row(job_id)["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        observed.append(saved["usage"])
+        ticket.complete(input_tokens=40, output_tokens=5, confirmed=True)
+        return {"success": True}
+
+    manager.executor = execute
+    try:
+        manager._execute(job_id)
+        saved = json.loads(manager._row(job_id)["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        assert observed[0]["model_calls"] == 1
+        assert observed[0]["output_tokens"] == 20
+        assert saved["usage"]["model_calls"] == 1
+        assert saved["usage"]["output_tokens"] == 5
+        assert current_execution_budget() is None
+    finally:
+        manager.close()
+
+
+def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    forged = ExecutionBudget.from_request({"hardware": {"profile": "max"}}, {
+        "execution_budget": {"max_model_calls": 32, "timeout_seconds": 300},
+    }).snapshot()
+    try:
+        submitted = manager.submit("reason", {
+            "task": "forged", AsyncJobManager.EXECUTION_BUDGET_STATE: forged,
+        }, dispatch_delay_seconds=30)
+        saved = json.loads(manager._row(submitted["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        assert saved["budget_id"] != forged["budget_id"]
+        assert saved["limits"]["max_model_calls"] == 1
+        assert saved["limits"]["timeout_seconds"] == 15
+    finally:
+        manager.close()
+
+
+def test_async_requeue_preserves_consumed_budget_and_original_deadline(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    submitted = manager.submit("reason", {"task": "no refill"}, dispatch_delay_seconds=30)
+    job_id = submitted["job_id"]
+    before = json.loads(manager._row(job_id)["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+    calls = []
+
+    def execute(_action, _payload):
+        current_execution_budget().reserve("model-a", 20, 10)
+        calls.append("backend")
+        return {"success": False, "error": "known failure", "retryable": False, "terminal": True}
+
+    manager.executor = execute
+    try:
+        manager._execute(job_id)
+        with closing(manager._connect()) as con:
+            con.execute("UPDATE async_jobs SET state='queued' WHERE job_id=?", (job_id,))
+            con.commit()
+        manager._execute(job_id)
+        row = manager._row(job_id)
+        after = json.loads(row["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        assert calls == ["backend"]
+        assert row["state"] == "failed"
+        assert json.loads(row["result_json"])["error_code"] == "execution_budget_exceeded"
+        assert after["expires_at"] == before["expires_at"]
+        assert after["usage"]["model_calls"] == 1
+    finally:
+        manager.close()
+
+
+def test_async_queue_wait_consumes_execution_deadline_without_running_executor(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    submitted = manager.submit("reason", {"task": "queue deadline"}, dispatch_delay_seconds=30)
+    job_id = submitted["job_id"]
+    called = []
+    manager.executor = lambda *_: called.append(True) or {"success": True}
+    try:
+        with closing(manager._connect()) as con:
+            payload = json.loads(manager._row(job_id)["payload_json"])
+            payload[AsyncJobManager.EXECUTION_BUDGET_STATE]["expires_at"] = time.time() - 1
+            con.execute("UPDATE async_jobs SET payload_json=? WHERE job_id=?", (json.dumps(payload), job_id))
+            con.commit()
+        manager._execute(job_id)
+        row = manager._row(job_id)
+        assert not called
+        assert row["state"] == "failed"
+        assert json.loads(row["result_json"])["budget_reason"].startswith("deadline:")
+    finally:
+        manager.close()
+
+
+def test_async_budget_cannot_charge_after_attempt_loss_or_cancellation(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    submitted = manager.submit("reason", {"task": "fence"}, dispatch_delay_seconds=30)
+    job_id = submitted["job_id"]
+    try:
+        with closing(manager._connect()) as con:
+            con.execute("UPDATE async_jobs SET state='running',attempts=2 WHERE job_id=?", (job_id,))
+            con.commit()
+        snapshot = json.loads(manager._row(job_id)["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        stale = ExecutionBudget.from_snapshot(snapshot, persist=manager._budget_persistence_callback(job_id, 1))
+        with pytest.raises(BudgetExceededError, match="attempt_lost"):
+            stale.reserve("model-a", 20, 10)
+        manager.cancel(job_id)
+        cancelled = ExecutionBudget.from_snapshot(snapshot, persist=manager._budget_persistence_callback(job_id, 2))
+        with pytest.raises(BudgetExceededError, match="cancelled"):
+            cancelled.reserve("model-a", 20, 10)
+    finally:
+        manager.close()
+
+
+def test_async_missing_spent_allowance_does_not_replay_an_interrupted_job(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    submitted = manager.submit("reason", {"task": "missing snapshot"}, dispatch_delay_seconds=30)
+    job_id = submitted["job_id"]
+    called = []
+    manager.executor = lambda *_: called.append(True) or {"success": True}
+    try:
+        with closing(manager._connect()) as con:
+            payload = json.loads(manager._row(job_id)["payload_json"])
+            payload.pop(AsyncJobManager.EXECUTION_BUDGET_STATE)
+            con.execute("UPDATE async_jobs SET payload_json=?,attempts=1 WHERE job_id=?", (json.dumps(payload), job_id))
+            con.commit()
+        manager._execute(job_id)
+        row = manager._row(job_id)
+        assert not called
+        assert row["state"] == "failed"
+        assert json.loads(row["result_json"])["budget_reason"] == "persisted_allowance_unknown"
     finally:
         manager.close()

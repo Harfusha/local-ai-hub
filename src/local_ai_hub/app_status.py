@@ -238,7 +238,10 @@ class AppStatusMixin:
                     row["project"] = proj_name
                     projects.append(row)
             from .features import FeatureSet
-            fs = FeatureSet.from_config(self.config)
+            from .execution_admission import capability_snapshot
+            from .model_capability_matrix import load_execution_manifest
+            manifest = load_execution_manifest(self.config)
+            fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
             observability, telemetry_healthy = read("telemetry.summary", lambda: self.telemetry.realtime_summary(scope=scope, light=light), {})
             accelerators, accelerator_healthy = read("accelerators", lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config))
             background_gpu, background_gpu_healthy = read("background_gpu", self.background_gpu.status, {})
@@ -319,6 +322,8 @@ class AppStatusMixin:
                 "hardware": dict(self.config.get("_hardware", {})),
                 "hardware_profile": fs.hardware_profile,
                 "capabilities": fs.capability_status(),
+                "execution_capabilities": capability_snapshot(self.config, manifest),
+                "capability_generation": fs.capability_generation,
                 "accelerators": accelerators,
                 "code_intelligence": code_intelligence,
                 "runtime_profile": {

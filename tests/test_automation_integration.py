@@ -7,6 +7,7 @@ import pytest
 from local_ai_hub import mcp_server
 from local_ai_hub.config import validate_config, ConfigError
 from local_ai_hub.operation_contracts import operation_actions, operation_input_schema, validate_operation_arguments
+from capability_evidence_support import execution_manifest_for_operations
 
 
 def test_automation_is_a_closed_explicit_existing_tool_action():
@@ -25,6 +26,11 @@ def test_mcp_dispatches_without_local_model_execution(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(mcp_server.FEATURES, "local_automation_qualified", True)
+    monkeypatch.setattr(
+        mcp_server.FEATURES,
+        "execution_manifest",
+        execution_manifest_for_operations((("local_ai_task", "automation"),)),
+    )
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda path, payload, **kwargs: calls.append((path, payload, kwargs)) or {"success": True, "automation": {"session_id": "s", "session_key": "k"}})
     result = mcp_server.local_ai_task(action="automation", root="C:/repo", task_id="t", automation={"op": "open", "mode": "isolated", "url": "http://localhost/"})
     assert result["automation"]["session_key"] == "k"

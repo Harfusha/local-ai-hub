@@ -1,4 +1,12 @@
-from local_ai_hub.prompt_contracts import build_prompt, capability_for, list_supported_models
+import pytest
+
+from local_ai_hub.prompt_contracts import (
+    build_prompt,
+    can_model_perform,
+    cannot_model_perform,
+    capability_for,
+    list_supported_models,
+)
 
 
 def test_candidate_fast_model_has_own_conservative_advisory_scope():
@@ -23,6 +31,95 @@ def test_supported_vision_model_keeps_identity_without_assuming_backend_support(
     package = build_prompt(operation="vision", model="qwen3-vl:4b", task="Describe the UI")
     assert package.capability.model == candidate.model
     assert "visual_review" in package.system
+
+
+@pytest.mark.parametrize("model", [
+    "custom-coder:3b", "unregistered-coder:14b", "tiny-17b", "huge-13b",
+    "custom-vl:4b", "deepseek-r1-custom", "qwen2.5-coder:7b-finetuned",
+    "qwen2.5-coder:7b-q2_k", "qwen2.5-coder-prep-v99:3b",
+    "my-org/qwen2.5-coder:7b", "qwen3.5:4b-q4_K_M", "",
+])
+def test_unknown_model_cannot_borrow_capability_from_a_name_or_role(model):
+    capability = capability_for(model, role="vision")
+    assert capability.model == model
+    assert capability.tier == "unknown"
+    assert capability.can == ()
+    for action in ("classify", "root_cause", "visual_review", "apply_changes", "undeclared"):
+        assert not can_model_perform(model, action)
+        assert cannot_model_perform(model, action)
+    prompt = build_prompt(operation="reason", model=model, task="Diagnose this supplied source.")
+    assert prompt.capability.model == model
+    assert prompt.capability.tier == "unknown"
+    assert "Allowed strengths: none declared" in prompt.system
+
+
+@pytest.mark.parametrize("model", ["qwen2.5-coder:3b", "qwen2.5-coder:7b-instruct-q4_K_M"])
+def test_vision_role_does_not_promote_text_model(model):
+    ordinary = capability_for(model)
+    vision = capability_for(model, role="vision")
+    assert vision == ordinary
+    assert "visual_review" not in vision.can
+    assert cannot_model_perform(model, "visual_review")
+
+
+@pytest.mark.parametrize(("model", "base"), [
+    ("qwen2.5-coder:3b-instruct-q4_K_M", "qwen2.5-coder:3b"),
+    ("qwen2.5-coder:7b-instruct-q4_K_M", "qwen2.5-coder:7b"),
+    ("qwen2.5-coder:14b-instruct-q4_K_M", "qwen2.5-coder:14b"),
+    ("qwen2.5-coder:32b-instruct-q4_K_M", "qwen2.5-coder:32b"),
+    ("qwen3.5:9b-q4_K_M", "qwen3.5:9b"),
+    ("qwen3.5:9b-nvfp4", "qwen3.5:9b"),
+])
+def test_shipped_quantized_routes_preserve_exact_identity_and_declared_scope(model, base):
+    capability = capability_for(model)
+    declared = capability_for(base)
+    assert model in list_supported_models()
+    assert capability.model == model
+    assert capability.tier == declared.tier
+    assert capability.can == declared.can
+    assert capability.cannot == declared.cannot
+
+
+def test_pinned_preprocessing_artifacts_have_only_preprocessing_scope():
+    from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+
+    for model in DISTRIBUTION_REGISTRY:
+        capability = capability_for(model)
+        assert capability.model == model
+        assert capability.tier == "preprocessing"
+        assert capability.can == ("preprocess",)
+        assert not can_model_perform(model, "bounded_review")
+        assert cannot_model_perform(model, "bounded_review")
+
+
+def test_every_shipped_foreground_and_preprocessing_route_has_declared_scope():
+    from local_ai_hub.hardware import PROFILE_OVERRIDES, profile_overrides
+
+    routes = list(PROFILE_OVERRIDES.values())
+    routes.append(profile_overrides("max", {"gpus": [{"vram_mb": 32768}]}))
+    for config in routes:
+        models = config.get("models", {})
+        for role in ("background_code", "draft_code", "fast_code", "heavy_code", "reasoning", "general", "vision"):
+            if role in models:
+                capability = capability_for(models[role])
+                assert capability.tier != "unknown", (role, models[role])
+                assert capability.model == models[role]
+        for role in ("model", "draft_model", "refiner_model"):
+            model = config.get("preprocessing", {}).get(role)
+            if model:
+                assert capability_for(model).can == ("preprocess",)
+
+
+def test_execution_policy_reports_unknown_scope_instead_of_counterfeit_capability():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    rows = ModelExecutionPolicy({"models": {
+        "fast_code": "custom-7b", "vision": "qwen2.5-coder:3b",
+    }}).summary()["models"]
+    assert rows[0]["model"] == "custom-7b"
+    assert rows[0]["capability_tier"] == "unknown"
+    assert rows[0]["can"] == []
+    assert "visual_review" not in rows[1]["can"]
 
 
 def test_retired_model_tags_are_not_in_the_prompt_capability_registry():

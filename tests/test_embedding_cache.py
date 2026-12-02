@@ -539,7 +539,7 @@ def test_sentence_transformers_cuda_inference_error_retries_on_cpu(monkeypatch):
     model._load_error = None
     model._load_error_time = 0.0
     model.batch_size = 8
-    model._cpu_gate = type("Gate", (), {"slot": lambda *_args: nullcontext()})()
+    model._cpu_gate = type("Gate", (), {"slot": lambda *_args, **_kwargs: nullcontext()})()
     model._model_provenance = lambda _identity: {"revision": "test", "digest": "test"}
     model._model_provenance_lock = threading.Lock()
     model._model_provenance_by_identity = {}

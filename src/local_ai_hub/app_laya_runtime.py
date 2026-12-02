@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 
+from .execution_admission import request_budgeted
+
 from .app import (
     Any as Any,
     Mapping as Mapping,
@@ -72,8 +74,9 @@ class AppLayaRuntimeMixin:
                     revision=revision,
                     expected_sha256=expected_sha256,
                     allow_cpu=runtime_cfg.get("allow_cpu", True) is True,
-                    cpu_only=config.get("hardware", {}).get("profile") == "cpu",
+                    cpu_only=config.get("_hardware", config.get("hardware", {})).get("profile") == "cpu",
                     capacity_manager=self.scheduler,
+                    config=config,
                 )
                 self._laya_runtime_adapter = adapter
             return adapter
@@ -245,6 +248,7 @@ class AppLayaRuntimeMixin:
             device=device,
         )
 
+    @request_budgeted
     def evaluate_laya_context_source(
         self,
         operation: Any,
@@ -384,6 +388,8 @@ class AppLayaRuntimeMixin:
             outcome_recorder=record_outcome,
         )
         decision = outcome.decision
+        if getattr(outcome, "execution_error", None) is not None:
+            return {**outcome.execution_error, "baseline": baseline, "capture_status": "not_eligible"}
         self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline)
         runtime = outcome.runtime
         return {
@@ -405,6 +411,7 @@ class AppLayaRuntimeMixin:
             "candidate": {key: captured[key] for key in ("candidate_id", "duplicate", "status", "runtime_output_recorded") if key in captured},
         }
 
+    @request_budgeted
     def evaluate_laya_decision(
         self,
         operation: Any,
@@ -564,6 +571,8 @@ class AppLayaRuntimeMixin:
             outcome_recorder=record_outcome,
         )
         decision = outcome.decision
+        if getattr(outcome, "execution_error", None) is not None:
+            return {**outcome.execution_error, "baseline": baseline, "capture_status": "not_eligible"}
         self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline)
         capture_status = "not_eligible" if request.task_id is None else captured.get("capture_status")
         if capture_status is None:

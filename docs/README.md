@@ -30,7 +30,7 @@ choosing an action.
 | Durable execution and completion evidence | [Verified execution](VERIFIED_EXECUTION.md) |
 | Change review, staging and commit plans | [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md) |
 | Repository indexing | [Code index](CODE_INDEX.md) · [Storage](CODE_INDEX_STORAGE.md) · [Maintenance](CODE_INDEX_MAINTENANCE.md) |
-| Model routes and installation | [Model capabilities](MODEL_CAPABILITIES.md) · [Distribution](MODEL_DISTRIBUTION.md) · [Capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) |
+| Model routes and installation | [Model capabilities](MODEL_CAPABILITIES.md) · [Qualified execution](EXECUTION_POLICY.md) · [Distribution](MODEL_DISTRIBUTION.md) · [Capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) |
 | Optional managed/external llama.cpp | [llama.cpp and Intel SYCL](LLAMA_CPP_SYCL.md) |
 | Training and evaluation tooling | [Model training](MODEL_TRAINING.md) · [Agent evaluation](agent-evaluation/README.md) |
 | Context size and accounting | [Token economy](TOKEN_ECONOMY.md) |

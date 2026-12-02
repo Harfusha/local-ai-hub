@@ -12,6 +12,7 @@ import threading
 import tempfile
 import time
 from collections import deque
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,12 +28,25 @@ class BreakerState:
     half_open_probe: bool = False
     half_open_probe_since: float = 0.0
     probe_generation: int = 0
+    recovery_successes: int = 0
+    epoch: int = 0
 
 
 @dataclass(frozen=True)
 class CircuitBreakerAdmission:
     allowed: bool
     probe_generation: int | None = None
+    epoch: int = 0
+
+    def __bool__(self) -> bool:
+        return self.allowed
+
+
+@dataclass(frozen=True)
+class ExecutionCircuitAdmission:
+    allowed: bool
+    scopes: tuple[tuple[str, str, CircuitBreakerAdmission], ...]
+    blocked_scope: str = ""
 
     def __bool__(self) -> bool:
         return self.allowed
@@ -114,19 +128,20 @@ class CircuitBreakerRegistry:
                 # open circuit or a live probe to admit a fresh resource name.
                 return CircuitBreakerAdmission(False)
             if not state.opened_at:
-                return CircuitBreakerAdmission(True)
+                return CircuitBreakerAdmission(True, epoch=state.epoch)
             if now - state.opened_at < self.cooldown_seconds:
                 return CircuitBreakerAdmission(False)
             if state.half_open_probe:
                 # Auto-expire stale probe after timeout (prevents permanent lockdown)
                 if now - state.half_open_probe_since > self.probe_timeout_seconds:
                     state.half_open_probe = False
+                    state.recovery_successes = 0
                 else:
                     return CircuitBreakerAdmission(False)
             state.half_open_probe = True
             state.half_open_probe_since = now
             state.probe_generation += 1
-            return CircuitBreakerAdmission(True, state.probe_generation)
+            return CircuitBreakerAdmission(True, state.probe_generation, state.epoch)
 
     def probe_generation(self, key: str) -> int:
         key = self._clean_key(key)
@@ -143,11 +158,16 @@ class CircuitBreakerRegistry:
                 state.half_open_probe = False
                 state.half_open_probe_since = 0.0
 
-    def success(self, key: str, *, probe_generation: int | None = None) -> None:
+    def success(self, key: str, *, probe_generation: int | None = None, required_successes: int = 1,
+                admission_epoch: int | None = None) -> None:
         key = self._clean_key(key)
+        if type(required_successes) is not int or not 1 <= required_successes <= 32:
+            raise ValueError("required_successes must be an integer between 1 and 32")
         with self._lock:
             state = self._get_or_create_locked(key)
             if state is not None:
+                if admission_epoch is not None and admission_epoch != state.epoch:
+                    return
                 if probe_generation is None and state.half_open_probe:
                     return
                 if probe_generation is not None and (
@@ -156,14 +176,30 @@ class CircuitBreakerRegistry:
                     or time.monotonic() - state.half_open_probe_since > self.probe_timeout_seconds
                 ):
                     return
+                if probe_generation is not None:
+                    state.recovery_successes += 1
+                    if state.recovery_successes < required_successes:
+                        state.half_open_probe = False
+                        state.half_open_probe_since = 0.0
+                        # The next bounded exclusive probe may run immediately;
+                        # ordinary requests still cannot form a recovery wave.
+                        state.opened_at = time.monotonic() - self.cooldown_seconds
+                        if state.opened_at == 0:
+                            state.opened_at = -1e-9
+                        return
                 # An expired probe may still report after this circuit recovers.
-                self._states[key] = BreakerState(probe_generation=state.probe_generation)
+                self._states[key] = BreakerState(probe_generation=state.probe_generation, epoch=state.epoch)
 
-    def failure(self, key: str, *, probe_generation: int | None = None) -> None:
+    def failure(self, key: str, *, probe_generation: int | None = None, immediate: bool = False,
+                admission_epoch: int | None = None) -> None:
         key = self._clean_key(key)
+        if type(immediate) is not bool:
+            raise ValueError("immediate must be a boolean")
         with self._lock:
             state = self._get_or_create_locked(key)
             if state is None:
+                return
+            if admission_epoch is not None and admission_epoch != state.epoch:
                 return
             if probe_generation is None and state.half_open_probe:
                 return
@@ -174,9 +210,75 @@ class CircuitBreakerRegistry:
             ):
                 return
             state.failures += 1
+            state.epoch += 1
+            if immediate:
+                state.failures = max(state.failures, self.failure_threshold)
+            state.recovery_successes = 0
             state.half_open_probe = False
             if state.failures >= self.failure_threshold:
                 state.opened_at = time.monotonic()
+
+    def allow_execution(
+        self, identity: Mapping[str, Any], *, endpoint: str, resource_shape: str,
+    ) -> ExecutionCircuitAdmission:
+        """Use the same bounded registry for shared backend and exact resource health."""
+        fields = ("provider", "model_digest", "device", "execution_settings_hash")
+        if (not isinstance(identity, Mapping)
+                or any(not isinstance(identity.get(key), str) or not identity[key].strip()
+                       or len(identity[key]) > 512 or "\0" in identity[key] for key in fields)
+                or not isinstance(endpoint, str) or not endpoint.strip() or len(endpoint) > 2048 or "\0" in endpoint
+                or not isinstance(resource_shape, str) or not resource_shape.strip()
+                or len(resource_shape) > 512 or "\0" in resource_shape):
+            raise ValueError("execution recovery requires exact backend and resource identity")
+        backend = {"provider": identity["provider"], "endpoint": endpoint}
+        resource = {**backend, **{key: identity[key] for key in fields}, "shape": resource_shape}
+        scopes = (
+            ("backend", "backend:" + hashlib.sha256(json.dumps(backend, sort_keys=True).encode()).hexdigest()),
+            ("resource", "resource:" + hashlib.sha256(json.dumps(resource, sort_keys=True).encode()).hexdigest()),
+        )
+        admitted: list[tuple[str, str, CircuitBreakerAdmission]] = []
+        with self._lock:
+            for scope, key in scopes:
+                decision = self.allow(key)
+                if not decision.allowed:
+                    for _name, accepted_key, accepted in admitted:
+                        if accepted.probe_generation is not None:
+                            self.abandon_probe(accepted_key, probe_generation=accepted.probe_generation)
+                    return ExecutionCircuitAdmission(False, tuple(admitted), scope)
+                admitted.append((scope, key, decision))
+        return ExecutionCircuitAdmission(True, tuple(admitted))
+
+    def execution_success(self, admission: ExecutionCircuitAdmission) -> None:
+        if not isinstance(admission, ExecutionCircuitAdmission) or not admission.allowed:
+            return
+        for _scope, key, decision in admission.scopes:
+            self.success(key, probe_generation=decision.probe_generation, required_successes=2,
+                         admission_epoch=decision.epoch)
+
+    def execution_failure(self, admission: ExecutionCircuitAdmission, *, failure_kind: str) -> None:
+        """A confirmed backend outage or resource failure constrains only its scope."""
+        if failure_kind not in ("backend", "resource"):
+            raise ValueError("failure_kind must be backend or resource")
+        if not isinstance(admission, ExecutionCircuitAdmission) or not admission.allowed:
+            return
+        for scope, key, decision in admission.scopes:
+            if scope == failure_kind:
+                self.failure(key, probe_generation=decision.probe_generation, immediate=True,
+                             admission_epoch=decision.epoch)
+            elif scope == "backend" and failure_kind == "resource":
+                # An OOM establishes backend reachability, not capacity for that
+                # execution shape. Independent devices/shapes remain usable.
+                self.success(key, probe_generation=decision.probe_generation, required_successes=2,
+                             admission_epoch=decision.epoch)
+            elif decision.probe_generation is not None:
+                self.abandon_probe(key, probe_generation=decision.probe_generation)
+
+    def abandon_execution(self, admission: ExecutionCircuitAdmission) -> None:
+        if not isinstance(admission, ExecutionCircuitAdmission):
+            return
+        for _scope, key, decision in admission.scopes:
+            if decision.probe_generation is not None:
+                self.abandon_probe(key, probe_generation=decision.probe_generation)
 
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -187,6 +289,7 @@ class CircuitBreakerRegistry:
                     "open": bool(state.opened_at and now - state.opened_at < self.cooldown_seconds),
                     "cooldown_remaining_seconds": round(max(0.0, self.cooldown_seconds - (now - state.opened_at)), 2) if state.opened_at else 0.0,
                     "half_open_probe": bool(state.half_open_probe and now - state.half_open_probe_since <= self.probe_timeout_seconds),
+                    "recovery_successes": state.recovery_successes,
                 }
                 for key, state in self._states.items()
             }

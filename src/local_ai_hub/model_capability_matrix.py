@@ -1,0 +1,595 @@
+"""One evidence-derived capability manifest for installed semantic routes.
+
+Resolution is deterministic and performs no inference, provisioning or network
+probe. Task quality and host feasibility are deliberately separate. A model tag,
+parameter count, profile or operator feature flag never supplies missing evidence.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import platform
+from typing import Any
+
+from .model_policy import ModelExecutionPolicy
+from .model_quality import quality_floor_failures
+from .operation_contracts import CAPABILITY_REGISTRY
+
+SCHEMA_VERSION = 2
+ASSIST_KINDS = ("classify", "extract", "summarize")
+AUXILIARY_KINDS = ("embedding", "reranking", "laya_advice")
+_AUXILIARY_COUNT = {"embedding": "items", "reranking": "candidates", "laya_advice": "payload_bytes"}
+# These are projections of the existing operation registry, not another router.
+_CAPABILITY_KINDS = {
+    "semantic_analysis": "task.semantic_analysis",
+    "repository_review": "repo.diff_review",
+    "cross_file_design": "repo.solve",
+    "code_generation": "task.code_generation",
+    "vision": "task.vision",
+    "automation": "task.automation",
+    "reranking": "retrieval.reranking",
+    "bounded_local_work": "work.bounded_submission",
+    "search_summaries": "repo.search_summary",
+}
+TASK_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    kind: tuple(CAPABILITY_REGISTRY[capability]["operations"])
+    for kind, capability in _CAPABILITY_KINDS.items()
+}
+TASK_ACTIONS.update({kind: (("local_ai_task", "assist"),) for kind in ASSIST_KINDS})
+TASK_ACTIONS["semantic_analysis"] = tuple(
+    operation for operation in TASK_ACTIONS["semantic_analysis"]
+    if operation not in TASK_ACTIONS["repository_review"]
+)
+TASK_ACTIONS.update({
+    "compress": (("local_ai_task", "compress"),), "preprocess": (), "embedding": (),
+    "laya_advice": (("local_ai_coord", "laya_decision"),),
+    "transcription": (("local_ai_task", "transcribe"),),
+})
+TASK_KINDS = tuple(TASK_ACTIONS)
+EXECUTION_IDENTITY_FIELDS = (
+    "model_digest", "provider", "quantization", "tokenizer_digest",
+    "template_digest", "prompt_contract", "recipe_version", "stop_contract",
+    "execution_settings_hash",
+)
+_MIN_EVALUATED_CASES = 20
+_MAX_RECORDS = 512
+_MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
+_RECEIPT_FIELDS = (
+    "receipt_id", "suite_version", "dataset_hash", "run_id", "evaluator_id",
+    "evidence_artifact_id", "purpose", "language", "domain", "modality",
+)
+
+
+def _text(value: Any) -> bool:
+    return type(value) is str and bool(value.strip()) and value == value.strip() and "\0" not in value
+
+
+def _positive_int(value: Any) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+def _nonnegative_int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _positive_finite(value: Any) -> float:
+    return float(value) if type(value) in (int, float) and math.isfinite(float(value)) and value > 0 else 0.0
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def execution_identity(record: Mapping[str, Any]) -> dict[str, str] | None:
+    """Return the complete material execution identity, or no identity at all."""
+    if not isinstance(record, Mapping) or any(not _text(record.get(k)) for k in EXECUTION_IDENTITY_FIELDS):
+        return None
+    return {key: record[key] for key in EXECUTION_IDENTITY_FIELDS}
+
+
+def execution_settings_parameters(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose material settings while keeping context/output envelope separate."""
+    options = payload.get("options", {})
+    if not isinstance(options, Mapping):
+        raise ValueError("execution options must be a mapping")
+    return {
+        "options": {key: value for key, value in options.items()
+                    if key not in {"num_ctx", "num_predict"}},
+        "think": payload.get("think", False), "format": payload.get("format"),
+        **{key: payload[key] for key in ("truncate", "dimensions", "tools", "tool_choice", "response_format", "raw")
+           if key in payload},
+    }
+
+
+def execution_settings_identity(payload: Mapping[str, Any]) -> str:
+    """Fingerprint final sampler/execution settings, excluding bounded envelope.
+
+    ``num_ctx`` and ``num_predict`` are admitted separately against measured
+    limits. All other supplied options, thinking mode and output format remain
+    material; stream transport and keep-alive do not change answer semantics.
+    Embedding truncation policy, vector dimensions, tool definitions, tool
+    choice and response schemas bind when supplied. Absent optional settings
+    preserve existing generative identities.
+    """
+    return _digest(execution_settings_parameters(payload))
+
+
+def current_host_identity(config: Mapping[str, Any] | None = None) -> str:
+    """Bind host measurements locally without querying or loading a backend."""
+    # Runtime injection supports installations with their own stable device ID.
+    supplied = config.get("_capability_host_id") if isinstance(config, Mapping) else None
+    if _text(supplied):
+        return str(supplied)
+    return _digest({"node": platform.node(), "system": platform.system(),
+                    "machine": platform.machine()})
+
+
+def _identity_matches(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    identity = execution_identity(left)
+    return identity is not None and identity == execution_identity(right)
+
+
+def _not_expired(record: Mapping[str, Any]) -> bool:
+    expiry = record.get("expires_at")
+    if expiry is None:
+        return True
+    if not _text(expiry):
+        return False
+    try:
+        parsed = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+        return parsed.tzinfo is not None and parsed > datetime.now(timezone.utc)
+    except (ValueError, OverflowError):
+        return False
+
+
+def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
+    if receipt.get("revoked") is True:
+        return "qualification_revoked"
+    if receipt.get("passed") is False or _positive_int(receipt.get("critical_failures")):
+        return "task_quality_failed"
+    if execution_identity(receipt) is None or any(not _text(receipt.get(k)) for k in _RECEIPT_FIELDS):
+        return "qualification_identity_incomplete"
+    if not _not_expired(receipt):
+        return "qualification_expired"
+    if receipt.get("evaluation_kind") != "held_out" or receipt.get("operator_reviewed") is not True:
+        return "reviewed_held_out_evidence_required"
+    if receipt.get("passed") is not True or type(receipt.get("critical_failures")) is not int or receipt["critical_failures"] != 0:
+        return "task_quality_unknown"
+    case_count = _positive_int(receipt.get("case_count"))
+    case_ids = receipt.get("case_ids")
+    if (case_count < _MIN_EVALUATED_CASES or not isinstance(case_ids, list)
+            or len(case_ids) != case_count or any(not _text(case) for case in case_ids)
+            or len(set(case_ids)) != case_count or _positive_int(receipt.get("group_count")) < 2):
+        return "insufficient_independent_cases"
+    metrics = receipt.get("metrics")
+    if not isinstance(metrics, Mapping) or metrics.get("case_count") != case_count or quality_floor_failures(metrics):
+        return "task_quality_failed"
+    if receipt.get("modality") not in ("text", "vision", "audio", "embedding", "ranking"):
+        return "unsupported_modality"
+    if any(not _positive_int(receipt.get(k)) for k in ("max_input_tokens", "max_context_tokens")):
+        return "qualification_envelope_missing"
+    if receipt.get("task_kind") in AUXILIARY_KINDS:
+        count = _AUXILIARY_COUNT[str(receipt["task_kind"])]
+        if type(receipt.get("max_output_tokens")) is not int or receipt["max_output_tokens"] != 0 or not _positive_int(receipt.get("max_" + count)):
+            return "qualification_envelope_missing"
+    elif not _positive_int(receipt.get("max_output_tokens")):
+        return "qualification_envelope_missing"
+    if receipt["max_input_tokens"] + receipt["max_output_tokens"] > receipt["max_context_tokens"]:
+        return "qualification_envelope_invalid"
+    if receipt.get("task_kind") == "classify" and not _positive_int(receipt.get("max_labels")):
+        return "qualification_envelope_missing"
+    if receipt.get("task_kind") == "extract" and not _positive_int(receipt.get("max_fields")):
+        return "qualification_envelope_missing"
+    return None
+
+
+def effective_context_envelope(
+    config: Mapping[str, Any], model: Mapping[str, Any],
+    qualification: Mapping[str, Any], host: Mapping[str, Any],
+) -> dict[str, int] | None:
+    """Intersect measured context/KV capacity, model/provider and active policy.
+
+    This is an upper envelope, not permission to truncate evidence. Every final
+    packed payload must still be admitted by the same ModelExecutionPolicy.
+    """
+    caps = [model.get("max_context_tokens"), model.get("provider_max_context_tokens"),
+            qualification.get("max_context_tokens"), host.get("max_context_tokens")]
+    if any(not _positive_int(value) for value in caps):
+        return None
+    if qualification.get("task_kind") in AUXILIARY_KINDS:
+        if (type(qualification.get("max_output_tokens")) is not int or qualification["max_output_tokens"] != 0
+                or type(host.get("max_output_tokens")) is not int or host["max_output_tokens"] != 0):
+            return None
+        count = _AUXILIARY_COUNT[str(qualification["task_kind"])]
+        resource_limit = min(_positive_int(qualification.get("max_" + count)),
+                             _positive_int(host.get("max_" + count)))
+        input_limit = min(_positive_int(qualification.get("max_input_tokens")),
+                          _positive_int(host.get("max_input_tokens")), *(int(value) for value in caps))
+        if not input_limit or not resource_limit:
+            return None
+        return {"min_input_tokens": 0, "max_input_tokens": input_limit,
+                "max_output_tokens": 0, "max_context_tokens": min(int(value) for value in caps),
+                "context_reserve_tokens": 0, "max_" + count: resource_limit}
+    output = min(_positive_int(qualification.get("max_output_tokens")),
+                 _positive_int(host.get("max_output_tokens")))
+    source_limit = min(_positive_int(qualification.get("max_input_tokens")),
+                       _positive_int(host.get("max_input_tokens")))
+    if not output or not source_limit:
+        return None
+    context = min(int(value) for value in caps)
+    provider_reserve = _nonnegative_int(model.get("context_reserve_tokens", 0))
+    if provider_reserve is None:
+        return None
+    if qualification.get("task_kind") == "transcription" and qualification.get("modality") == "audio":
+        # A speech decoder exposes its own finite text context. Applying LLM
+        # context buckets or a synthetic 256-token reserve would make measured
+        # 448-token decoders unusable and misrepresent their actual envelope.
+        input_limit = min(source_limit, context - output - provider_reserve)
+        audio_limit = min(_positive_int(qualification.get("max_audio_seconds")),
+                          _positive_int(host.get("max_audio_seconds")))
+        minimums = [_nonnegative_int(row.get("min_input_tokens", 0)) for row in (qualification, host)]
+        if input_limit < 1 or not audio_limit or any(value is None for value in minimums):
+            return None
+        minimum = max(minimums)
+        if minimum > input_limit:
+            return None
+        return {"min_input_tokens": minimum, "max_input_tokens": input_limit,
+                "max_output_tokens": output, "max_context_tokens": context,
+                "context_reserve_tokens": provider_reserve, "max_audio_seconds": audio_limit}
+    try:
+        memory_mb = _positive_int(host.get("vram_budget_bytes", host.get("memory_budget_bytes"))) // (1024 * 1024)
+        execution = ModelExecutionPolicy(dict(config)).profile(
+            str(model.get("model", "")), role=str(qualification.get("role", "")),
+            input_tokens=source_limit, output_tokens=output, requested_ctx=context,
+            force_think=qualification.get("thinking") if type(qualification.get("thinking")) is bool else None,
+            vram_free_mb=memory_mb if host.get("device_kind") == "gpu" else None,
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+    policy_reserve = max(0, execution.num_ctx - execution.prompt_budget_tokens - max(256, output))
+    reserve = max(provider_reserve, policy_reserve)
+    context = min(context, execution.max_ctx, execution.num_ctx)
+    input_limit = min(source_limit, execution.prompt_budget_tokens, context - max(256, output) - reserve)
+    if input_limit < 1:
+        return None
+    limits = {
+        "min_input_tokens": max(0, _nonnegative_int(qualification.get("min_input_tokens", 0)) or 0,
+                                _nonnegative_int(host.get("min_input_tokens", 0)) or 0),
+        "max_input_tokens": input_limit,
+        "max_output_tokens": output,
+        "max_context_tokens": context,
+        "context_reserve_tokens": reserve,
+    }
+    if limits["min_input_tokens"] > input_limit:
+        return None
+    for name in ("max_labels", "max_fields", "max_images", "max_audio_seconds", "max_files", "max_steps"):
+        value = _positive_int(qualification.get(name))
+        if value:
+            limits[name] = value
+    return limits
+
+
+def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str) -> str | None:
+    if not _identity_matches(model, host) or host.get("host_id") != host_id:
+        return "host_identity_mismatch"
+    if host.get("device_kind") not in {"cpu", "gpu", "unified", "npu"}:
+        return "host_device_kind_unknown"
+    if not _text(host.get("device")) or not _text(host.get("runtime_version")):
+        return "host_identity_incomplete"
+    if host.get("runtime_version") != model.get("runtime_version"):
+        return "host_runtime_changed"
+    if host.get("device") != model.get("device") or model.get("host_id") != host_id:
+        return "host_device_changed"
+    if host.get("measured") is not True or host.get("measurement_kind") != "live":
+        return "live_host_measurement_required"
+    if _positive_int(host.get("sample_count")) < 20:
+        return "host_sample_count_insufficient"
+    if host.get("load_state") not in ("cold", "warm") or not _positive_int(host.get("concurrency")):
+        return "host_execution_bucket_missing"
+    if host.get("load_state") == "warm" and not _positive_finite(host.get("cold_load_p95_ms")):
+        return "cold_load_measurement_missing"
+    if not _positive_finite(host.get("p95_total_ms")):
+        return "host_latency_unknown"
+    peak = _positive_int(host.get("peak_memory_bytes"))
+    memory_budget = _positive_int(host.get("memory_budget_bytes"))
+    if not peak or not memory_budget:
+        return "host_memory_unknown"
+    if peak > memory_budget:
+        return "host_memory_exceeded"
+    for resource in ("ram", "vram"):
+        used = host.get(f"peak_{resource}_bytes")
+        budget = host.get(f"{resource}_budget_bytes")
+        if used is not None or budget is not None:
+            if _nonnegative_int(used) is None or _nonnegative_int(budget) is None:
+                return "host_memory_unknown"
+            if used > budget:
+                return "host_memory_exceeded"
+    if not _not_expired(host):
+        return "host_measurement_expired"
+    return None
+
+
+def _safe_records(records: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(records, (list, tuple)) or len(records) > _MAX_RECORDS:
+        return []
+    return [record for record in records if isinstance(record, Mapping)]
+
+
+def _stable_route(route: Mapping[str, Any]) -> dict[str, Any]:
+    # Ordinary timing/history/queue changes do not publish a new agent contract.
+    return {key: value for key, value in route.items()
+            if key not in {"p95_total_ms", "performance", "quality_metrics", "case_count"}}
+
+
+def resolve_execution_manifest(
+    config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
+    qualifications: Sequence[Mapping[str, Any]], host_results: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Derive eligible routes for each exact task, never infer them from names."""
+    cfg = config if isinstance(config, Mapping) else {}
+    features = cfg.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    enabled = features.get("tasks", True) is True and features.get("local_models", True) is True
+    host_id = current_host_identity(cfg)
+    inventory, receipts, measurements = map(_safe_records, (installed, qualifications, host_results))
+    revoked_ids = {row.get("receipt_id") for row in receipts
+                   if row.get("revoked") is True and _text(row.get("receipt_id"))}
+    cells: dict[str, dict[str, Any]] = {}
+    for kind in TASK_KINDS:
+        routes: list[dict[str, Any]] = []
+        diagnostics: list[dict[str, str]] = []
+        quality_eligible = False
+        blocked = False
+        for record in receipts:
+            if record.get("task_kind") != kind:
+                continue
+            reason = "qualification_revoked" if record.get("receipt_id") in revoked_ids else _qualification_reason(record)
+            if reason:
+                blocked = blocked or reason in {"task_quality_failed", "qualification_revoked"}
+                diagnostics.append({"receipt_id": str(record.get("receipt_id", "")), "reason": reason})
+                continue
+            model = next((item for item in inventory if item.get("model") == record.get("model")
+                          and _identity_matches(item, record)), None)
+            quality_eligible = True
+            if model is None:
+                diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "verified_execution_identity_missing"})
+                continue
+            if model.get("installed") is not True or model.get("identity_verified") is not True:
+                blocked = True
+                diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "verified_weights_missing"})
+                continue
+            # A brief outage/residency change belongs to live admission. A
+            # confirmed compatibility withdrawal is a stable revocation.
+            if model.get("backend_compatible") is not True or model.get("backend_disabled") is True:
+                blocked = True
+                diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "backend_incompatible_or_disabled"})
+                continue
+            matching = [host for host in measurements if host.get("model") == model.get("model")
+                        and _host_reason(host, model, host_id) is None]
+            admitted = False
+            for host in matching:
+                limits = effective_context_envelope(cfg, model, record, host)
+                if limits is None:
+                    continue
+                if kind == "vision" and record["modality"] != "vision":
+                    continue
+                if record["modality"] == "vision" and not limits.get("max_images"):
+                    continue
+                if record["modality"] == "audio" and not limits.get("max_audio_seconds"):
+                    continue
+                identity = execution_identity(record)
+                assert identity is not None
+                qualification_id = _digest({"identity": identity, "receipt_id": record["receipt_id"],
+                                             "dataset_hash": record["dataset_hash"], "kind": kind,
+                                             "purpose": record["purpose"], "language": record["language"],
+                                             "domain": record["domain"], "modality": record["modality"],
+                                             "limits": limits})
+                p95 = float(host["p95_total_ms"])
+                cold_load = _positive_finite(host.get("cold_load_p95_ms"))
+                if host["load_state"] == "warm":
+                    p95 += cold_load
+                route = {
+                    "model": model["model"], **identity, "task_kind": kind,
+                    "purpose": record["purpose"], "language": record["language"],
+                    "domain": record["domain"], "modality": record["modality"],
+                    "limits": limits, "receipt_id": record["receipt_id"],
+                    "dataset_hash": record["dataset_hash"], "suite_version": record["suite_version"],
+                    "evidence_artifact_id": record["evidence_artifact_id"],
+                    "qualification_id": qualification_id, "host_id": host_id,
+                    "device": host["device"], "device_kind": host["device_kind"],
+                    "runtime_version": host["runtime_version"],
+                    "p95_total_ms": p95,
+                    "quality_metrics": dict(record["metrics"]), "case_count": record["case_count"],
+                    "performance": {key: host.get(key) for key in (
+                        "sample_count", "load_state", "concurrency", "p95_total_ms", "cold_load_p95_ms",
+                        "peak_memory_bytes", "memory_budget_bytes", "max_context_tokens", "queue_p95_ms", "prefill_p95_ms",
+                        "generation_p95_ms", "validation_p95_ms")},
+                }
+                parameters = record.get("execution_parameters")
+                if isinstance(parameters, Mapping):
+                    try:
+                        normalized_parameters = execution_settings_parameters(parameters)
+                        if execution_settings_identity(normalized_parameters) == record["execution_settings_hash"]:
+                            # Export only material, fingerprint-matching fields;
+                            # arbitrary prompts/context/output fields cannot be
+                            # injected through recorded reproduction metadata.
+                            route["execution_parameters"] = json.loads(json.dumps(normalized_parameters, allow_nan=False))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                routes.append(route)
+                admitted = True
+            if not admitted:
+                diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "compatible_host_envelope_missing"})
+        routes.sort(key=lambda route: (route["model"], route["qualification_id"], route["device"]))
+        # Several timing buckets can admit the same stable envelope. Keep the
+        # conservative total so inventory order never changes the contract.
+        unique: dict[str, dict[str, Any]] = {}
+        for route in routes:
+            key = _digest(_stable_route(route))
+            if key not in unique or route["p95_total_ms"] > unique[key]["p95_total_ms"]:
+                unique[key] = route
+        routes = list(unique.values())
+        if not enabled:
+            state, reason, routes = "red", "tasks_disabled", []
+        elif routes:
+            state, reason = "green", "qualified_and_measured"
+        elif blocked:
+            state, reason = "red", "qualification_or_installation_unavailable"
+        elif quality_eligible:
+            state, reason = "amber", "compatible_host_envelope_missing"
+        else:
+            state, reason = "grey", "insufficient_task_evidence"
+        cells[kind] = {"state": state, "reason": reason, "routes": routes,
+                       "quality": "qualified" if quality_eligible else "unqualified" if blocked else "unknown",
+                       "diagnostics": sorted(diagnostics, key=lambda row: (row["receipt_id"], row["reason"]))}
+    hardware = cfg.get("_hardware", cfg.get("hardware", {}))
+    hardware = hardware if isinstance(hardware, Mapping) else {}
+    result = {"schema_version": SCHEMA_VERSION, "profile": hardware.get("profile", "unknown"),
+              "host_id": host_id, "tasks": cells,
+              "available_kinds": [kind for kind in TASK_KINDS if cells[kind]["state"] == "green"]}
+    stable = {**result, "tasks": {kind: {**cell, "routes": [_stable_route(route) for route in cell["routes"]]}
+                                   for kind, cell in cells.items()}}
+    result["generation_id"] = _digest(stable)
+    return result
+
+
+def select_task_route(
+    manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str = "en",
+    modality: str = "text", domain: str = "general", input_tokens: int,
+    output_tokens: int, variant: str = "", label_count: int = 0, field_count: int = 0,
+    image_count: int = 0, audio_seconds: int = 0, max_total_ms: float | None = None,
+    execution: Mapping[str, Any] | None = None, resource_counts: Mapping[str, int] | None = None,
+    preference: str = "adaptive",
+) -> dict[str, Any] | None:
+    """Choose only a currently qualified exact purpose and bounded envelope."""
+    if not isinstance(manifest, Mapping) or manifest.get("schema_version") != SCHEMA_VERSION:
+        return None
+    tasks = manifest.get("tasks", {})
+    cell = tasks.get(kind) if isinstance(tasks, Mapping) else None
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    auxiliary = kind in AUXILIARY_KINDS
+    if type(input_tokens) is not int or input_tokens < 0 or type(output_tokens) is not int:
+        return None
+    if (auxiliary and output_tokens != 0) or (not auxiliary and output_tokens < 1):
+        return None
+    if auxiliary:
+        count = _AUXILIARY_COUNT[kind]
+        if (not isinstance(resource_counts, Mapping) or set(resource_counts) != {count}
+                or not _positive_int(resource_counts.get(count))):
+            return None
+    if max_total_ms is not None and not _positive_finite(max_total_ms):
+        return None
+    raw_routes = cell.get("routes", ())
+    if not isinstance(raw_routes, (list, tuple)):
+        return None
+    candidates = [route for route in raw_routes if isinstance(route, Mapping)]
+    candidates.sort(key=lambda route: (_positive_finite(route.get("p95_total_ms")) or float("inf"),
+                                       str(route.get("model", ""))))
+    eligible: list[Mapping[str, Any]] = []
+    for route in candidates:
+        limits = route.get("limits", {})
+        if not isinstance(limits, Mapping) or execution_identity(route) is None:
+            continue
+        if (route.get("purpose") != purpose or route.get("language") != language
+                or route.get("domain") != domain or route.get("modality") != modality):
+            continue
+        if variant and route.get("model") != variant:
+            continue
+        if execution is not None and not _identity_matches(route, execution):
+            continue
+        minimum = _nonnegative_int(limits.get("min_input_tokens", 0))
+        reserve = _nonnegative_int(limits.get("context_reserve_tokens", 0))
+        if minimum is None or reserve is None:
+            continue
+        if not (minimum <= input_tokens <= _positive_int(limits.get("max_input_tokens"))):
+            continue
+        if auxiliary:
+            if limits.get("max_output_tokens") != 0 or resource_counts[count] > _positive_int(limits.get("max_" + count)):
+                continue
+        elif output_tokens > _positive_int(limits.get("max_output_tokens")):
+            continue
+        decoder = kind == "transcription" and modality == "audio"
+        output_reserve = 0 if auxiliary else output_tokens if decoder else max(256, output_tokens)
+        if input_tokens + output_reserve + reserve > _positive_int(limits.get("max_context_tokens")):
+            continue
+        if kind == "classify" and (type(label_count) is not int or not 1 <= label_count <= _positive_int(limits.get("max_labels"))):
+            continue
+        if kind == "extract" and (type(field_count) is not int or not 1 <= field_count <= _positive_int(limits.get("max_fields"))):
+            continue
+        if modality == "vision" and (type(image_count) is not int or not 1 <= image_count <= _positive_int(limits.get("max_images"))):
+            continue
+        if modality == "audio" and (type(audio_seconds) is not int or not 1 <= audio_seconds <= _positive_int(limits.get("max_audio_seconds"))):
+            continue
+        if max_total_ms is not None and _positive_finite(route.get("p95_total_ms")) > max_total_ms:
+            continue
+        eligible.append(route)
+    from .planner import rank_qualified_routes
+    ranked = rank_qualified_routes(eligible, preference)
+    return dict(ranked[0]) if ranked else None
+
+
+def capability_evidence_path(config: Mapping[str, Any]) -> Path | None:
+    server = config.get("server", {})
+    server = server if isinstance(server, Mapping) else {}
+    state_dir = server.get("state_dir")
+    if not _text(state_dir):
+        return None
+    try:
+        return Path(state_dir).expanduser() / "model-capability-evidence.json"
+    except (OSError, ValueError):
+        return None
+
+
+def load_capability_evidence(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Read the bounded versioned source snapshot; no derived flags are trusted."""
+    path = capability_evidence_path(config)
+    evidence: dict[str, Any] = {}
+    if path is not None:
+        try:
+            if path.is_file() and path.stat().st_size <= _MAX_EVIDENCE_BYTES:
+                def reject_constant(value: str) -> None:
+                    raise ValueError(f"non-finite JSON value: {value}")
+                obj = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
+                if isinstance(obj, dict) and obj.get("schema_version") == SCHEMA_VERSION:
+                    evidence = obj
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            evidence = {}
+    return evidence
+
+
+def load_execution_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Revalidate bounded source evidence; ignore all precomputed green flags."""
+    evidence = load_capability_evidence(config)
+    return resolve_execution_manifest(config, installed=_safe_records(evidence.get("installed", [])),
+                                      qualifications=_safe_records(evidence.get("qualifications", [])),
+                                      host_results=_safe_records(evidence.get("host_results", [])))
+
+
+def _assist_projection(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    return {**manifest, "tasks": {kind: manifest["tasks"][kind] for kind in ASSIST_KINDS},
+            "available_kinds": [kind for kind in ASSIST_KINDS if kind in manifest["available_kinds"]]}
+
+
+def resolve_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
+                            qualifications: Sequence[Mapping[str, Any]],
+                            host_results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    return _assist_projection(resolve_execution_manifest(config, installed=installed,
+                                                        qualifications=qualifications, host_results=host_results))
+
+
+def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
+    return _assist_projection(load_execution_manifest(config))
+
+
+def select_assist_route(manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str,
+                        input_tokens: int, output_tokens: int, variant: str = "",
+                        label_count: int = 0, field_count: int = 0) -> dict[str, Any] | None:
+    return select_task_route(manifest, kind, purpose=purpose, language=language,
+                             input_tokens=input_tokens, output_tokens=output_tokens, variant=variant,
+                             label_count=label_count, field_count=field_count)

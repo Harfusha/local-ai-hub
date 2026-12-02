@@ -1,9 +1,4 @@
-"""Cross-Encoder Reranking Engine with OpenVINO NPU and DirectML Acceleration.
-
-Rescores candidate document chunks from hybrid retrieval using cross-attention
-over (query, document) pairs with ms-marco-MiniLM-L6-v2.
-Offloads computation to NPU via OpenVINO when available, preserving GPU VRAM for LLM inference.
-"""
+"""Legacy lexical ranking API; qualified neural ranking lives in reranker.py."""
 
 from __future__ import annotations
 
@@ -29,7 +24,7 @@ def _sigmoid(x: float) -> float:
 
 
 class CrossEncoderReranker:
-    """Dispatches cross-encoder inference across OpenVINO NPU, PyTorch CUDA, or CPU."""
+    """Preserve the historical ranking interface with honest lexical provenance."""
 
     def __init__(
         self,
@@ -42,30 +37,9 @@ class CrossEncoderReranker:
         self._backend: str = "stub"
 
     def initialize(self) -> str:
-        """Attempt to load cross-encoder on NPU via OpenVINO, falling back to Torch/CPU."""
-        # 1. Try OpenVINO NPU
-        if self.preferred_device in ("auto", "npu", "NPU"):
-            try:
-                from openvino.runtime import Core  # type: ignore
-                core = Core()
-                devices = core.available_devices
-                if "NPU" in devices:
-                    self._backend = "openvino_npu"
-                    logger.info("CrossEncoder initialized on OpenVINO NPU")
-                    return self._backend
-            except Exception:
-                pass
-
-        # 2. Try PyTorch CUDA / CPU
-        try:
-            import torch
-#             from transformers import AutoTokenizer
-            self._backend = "pytorch_cuda" if torch.cuda.is_available() else "pytorch_cpu"
-            logger.info("CrossEncoder initialized on %s", self._backend)
-            return self._backend
-        except Exception:
-            self._backend = "fallback_heuristic"
-            return self._backend
+        """Report the lexical implementation actually used by this compatibility API."""
+        self._backend = "fallback_heuristic"
+        return self._backend
 
     def rerank(
         self,
@@ -73,7 +47,7 @@ class CrossEncoderReranker:
         documents: Sequence[tuple[str, str]],  # (doc_id, text)
         top_n: int = 10,
     ) -> list[RerankResult]:
-        """Compute exact cross-attention scores for candidate document pairs."""
+        """Compute lexical overlap scores for candidate document pairs."""
         if not documents:
             return []
 

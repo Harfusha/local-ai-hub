@@ -24,6 +24,13 @@ from .accelerators import automatic_embedding_candidates, openvino_cache_dir, op
 from .state_paths import configured_state_dir
 from .json_utils import dumps as json_dumps
 from .model_lifecycle import acquire_locks, load_model, release_model, uses_torch_cuda
+from .execution_admission import installed_policy, request_budgeted
+from .request_budget import BudgetExceededError, current_execution_budget
+from .auxiliary_execution import (
+    AuxiliaryAdmissionError, admit_auxiliary, auxiliary_boundary, auxiliary_call, auxiliary_identity,
+    auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget,
+    run_auxiliary_shared,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +209,7 @@ class EmbeddingModel:
         self._memory_hits = 0
         self._computed = 0
         self._batch_deduplicated = 0
-        self._ollama_model_name = "qwen3-embedding:0.6b" if "qwen" in self.model_name.lower() else self.model_name
+        self._ollama_model_name = self.model_name
         self._loaded_model_name = self.model_name
         self._active_cache_identity: str | None = None
         self._active_embedding_dimension: int | None = None
@@ -463,6 +470,10 @@ class EmbeddingModel:
             "space": stable_hash(space),
             "query": query,
             "text": text,
+            # Empty input is also used to identify an embedding space. Its
+            # identity remains artifact-based while vector reuse follows the
+            # current task qualification generation.
+            "qualification": getattr(self._execution_local, "qualification_id", "") if text else "",
         })
 
     def embedding_space_id(self, identity: str | None = None, *, dimension: int | None = None) -> str:
@@ -804,19 +815,37 @@ class EmbeddingModel:
             }
             if query and isinstance(prompts, dict) and "query" in prompts:
                 kwargs["prompt_name"] = "query"
+            if installed_policy(self.config):
+                kwargs.pop("prompt_name", None)
+                kwargs["prompt"] = self._embedding_prompt(query)
+            self._admit_embedding_batch(batch_texts, query=query)
             try:
-                with self._cpu_gate.slot(priority):
-                    if self.active_backend == "openvino" and str(self.active_device or "").upper().startswith("NPU"):
-                        encoded = self._encode_static_npu_batch(model, batch_texts, prompts=prompts, query=query)
-                    else:
-                        encoded = model.encode(batch_texts, **kwargs)
+                with self._cpu_gate.slot(priority, timeout=auxiliary_timeout(120.0)):
+                    # The gate may wait while a model is replaced or its receipt
+                    # expires. Re-read the exact payload at the physical handoff.
+                    self._admit_embedding_batch(batch_texts, query=query)
+                    with auxiliary_call(model=model_name, kind="embedding", input_tokens=self._embedding_input_tokens(batch_texts, query)):
+                        if self.active_backend == "openvino" and str(self.active_device or "").upper().startswith("NPU"):
+                            encoded = self._encode_static_npu_batch(model, batch_texts, prompts=prompts, query=query,
+                                **({"prompt_override": self._embedding_prompt(query)} if installed_policy(self.config) else {}))
+                        else:
+                            encoded = model.encode(batch_texts, **kwargs)
                 vectors: list[list[float]] = []
                 for vector in encoded:
                     as_list = vector.tolist() if hasattr(vector, "tolist") else list(vector)
                     vectors.append([float(v) for v in as_list])
                 self._execution_local.snapshot = execution_snapshot
                 return vectors, backend
+            except (AuxiliaryAdmissionError, BudgetExceededError):
+                raise
             except Exception as exc:
+                if current_execution_budget() is not None:
+                    # Repeated device/model attempts require a new explicit
+                    # bounded operation; the subscriber reserved this batch once.
+                    raise AuxiliaryAdmissionError({"success": False, "error": str(exc),
+                        "error_code": "embedding_backend_failed", "terminal": True,
+                        "retryable": False, "cleanup_unconfirmed": "cleanup unconfirmed" in str(exc),
+                        "outcome_unknown": "cleanup unconfirmed" in str(exc)}) from exc
                 # OpenVINO may discover an NPU but reject a particular model/shape
                 # at first inference. Advance to iGPU/CPU instead of poisoning RAG.
                 if self.backend == "openvino" and self.active_backend == "openvino":
@@ -842,16 +871,17 @@ class EmbeddingModel:
 
     @staticmethod
     def _encode_static_npu_batch(
-        model: Any, batch_texts: list[str], *, prompts: dict[str, Any], query: bool
+        model: Any, batch_texts: list[str], *, prompts: dict[str, Any], query: bool,
+        prompt_override: str | None = None,
     ) -> Any:
         """Run one fixed-shape OpenVINO NPU batch through SentenceTransformers."""
         import torch
 
         sequence_length = int(getattr(model, "max_seq_length", 512) or 512)
-        prompt = prompts.get("query") if query and isinstance(prompts, dict) else None
+        prompt = prompt_override if prompt_override is not None else prompts.get("query") if query and isinstance(prompts, dict) else None
         preprocess = getattr(model, "preprocess", None)
         if callable(preprocess):
-            features = preprocess(batch_texts, prompt=prompt) if prompt else preprocess(batch_texts)
+            features = preprocess(batch_texts, prompt=prompt) if prompt is not None else preprocess(batch_texts)
         else:
             features = None
         if not isinstance(features, Mapping):
@@ -935,7 +965,7 @@ class EmbeddingModel:
         except (OSError, ValueError):
             return False
 
-    def _encode_ollama(self, texts: list[str]) -> list[list[float]] | None:
+    def _encode_ollama(self, texts: list[str], *, query: bool = False) -> list[list[float]] | None:
         """Call Ollama /api/embed on GPU."""
         from .scheduler import _read_external_reservation
 
@@ -958,18 +988,45 @@ class EmbeddingModel:
         confirmed = False
         response_received = False
         try:
+            self._admit_embedding_batch(texts, query=query)
+            if installed_policy(getattr(self, "config", {})):
+                from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+                runtime = self._auxiliary_ollama_runtime
+                payload = {"model": self._ollama_model_name, "input": texts, "truncate": False}
+                if str(self.device).lower() == "cpu":
+                    payload["options"] = {"num_gpu": 0}
+                from .monotonic_deadline import current_deadline
+
+                deadline = current_deadline()
+                cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
+                with auxiliary_boundary(self.config, "query" if query else "document"), auxiliary_call(model=self._ollama_model_name, kind="embedding", input_tokens=self._embedding_input_tokens(texts, query), completed=False):
+                    data = runtime.request("/api/embed", payload, timeout=auxiliary_timeout(30.0),
+                        should_stop=cancel.is_set if cancel is not None else None,
+                        deadline=deadline.deadline if deadline is not None else None)
+                uncertain = any(data.get(flag) for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))
+                response_received = not uncertain
+                vectors = data.get("embeddings")
+                if not uncertain and isinstance(vectors, list) and len(vectors) == len(texts):
+                    confirmed = True
+                    check_auxiliary_budget("embedding completion")
+                    return vectors
+                raise AuxiliaryAdmissionError({**data, "success": False, "error": data.get("error", "embedding backend failed")})
             req = urllib.request.Request(
                 f"{self.ollama_url}/api/embed",
                 data=json_dumps({"model": self._ollama_model_name, "input": texts}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
-                response_received = True
-                data = json.loads(resp.read().decode("utf-8"))
-                vectors = data.get("embeddings")
-                if isinstance(vectors, list) and len(vectors) == len(texts):
-                    confirmed = True
-                    return vectors
+            with auxiliary_call(model=self._ollama_model_name, kind="embedding", input_tokens=self._embedding_input_tokens(texts, query)):
+                with urllib.request.urlopen(req, timeout=auxiliary_timeout(30.0)) as resp:
+                    response_received = True
+                    data = json.loads(resp.read().decode("utf-8"))
+                    vectors = data.get("embeddings")
+                    if isinstance(vectors, list) and len(vectors) == len(texts):
+                        confirmed = True
+                        return vectors
+        except (AuxiliaryAdmissionError, BudgetExceededError):
+            raise
         except urllib.error.HTTPError:
             response_received = True
             return None
@@ -983,7 +1040,99 @@ class EmbeddingModel:
                 self._release_embedding_gpu(owned_reservation)
         return None
 
+    def _embedding_prompt(self, query: bool) -> str:
+        model = getattr(self, "_model", None)
+        prompts = getattr(model, "prompts", {}) or {}
+        default = getattr(model, "default_prompt_name", None)
+        name = "query" if query and isinstance(prompts, dict) and "query" in prompts else default
+        prefix = prompts.get(name, "") if isinstance(prompts, dict) and name is not None else ""
+        if not isinstance(prefix, str) or (name is not None and (not isinstance(prompts, dict) or name not in prompts)):
+            raise AuxiliaryAdmissionError({"success": False, "error_code": "model_task_not_qualified",
+                "error": "The embedding model's actual prompt metadata is unavailable.", "terminal": True, "retryable": False})
+        return prefix
+
+    def _embedding_input_tokens(self, texts: list[str], query: bool) -> int:
+        prefix = self._embedding_prompt(query)
+        packed = [str(prefix) + text for text in texts]
+        if installed_policy(getattr(self, "config", {})) and self._model is not None:
+            actual_max = getattr(self._model, "max_seq_length", self.max_seq_length)
+            return auxiliary_model_tokens(self._model, packed, max_length=actual_max if type(actual_max) is int and actual_max > 0 else self.max_seq_length)
+        return auxiliary_tokens(packed)
+
+    def _admit_embedding_batch(self, texts: list[str], *, query: bool) -> dict[str, Any]:
+        if not installed_policy(getattr(self, "config", {})):
+            check_auxiliary_budget("embedding admission")
+            return {"success": True, "qualification": {}}
+        backend = self.active_backend or self.backend
+        device = str(self.active_device or self.device)
+        model_name = self._loaded_model_name
+        if backend == "ollama" or (backend == "auto" and "/" not in self.model_name):
+            from .ollama import OllamaRuntime
+            from .auxiliary_execution import ollama_auxiliary_execution
+
+            runtime = getattr(self, "_auxiliary_ollama_runtime", None)
+            if runtime is None:
+                runtime = self._auxiliary_ollama_runtime = OllamaRuntime(self.config)
+            payload = {"model": self._ollama_model_name, "input": texts, "truncate": False}
+            if str(self.device).lower() == "cpu":
+                payload["options"] = {"num_gpu": 0}
+            execution = ollama_auxiliary_execution(runtime, self._ollama_model_name, payload, "embedding-v1")
+            model_name = self._ollama_model_name
+        else:
+            prefix = self._embedding_prompt(query)
+            payload = {"input": texts, "options": {
+                "batch_size": self.batch_size, "max_seq_length": getattr(self._model, "max_seq_length", self.max_seq_length),
+                "normalize_embeddings": True, "prompt": prefix,
+                "static_batch_size": 1 if backend == "openvino" and device.upper().startswith("NPU") else None,
+            }}
+            identity = f"{backend}:{device}:{model_name}"
+            provenance = self._model_provenance(identity)
+            execution = auxiliary_identity(
+                model_digest=provenance.get("digest") or provenance.get("revision"),
+                provider=backend, device=device, payload=payload, contract="embedding-v1", prompt=str(prefix),
+            )
+        decision = admit_auxiliary(self.config, kind="embedding", model=model_name,
+            purpose="query" if query else "document", payload=payload, execution=execution,
+            input_tokens=self._embedding_input_tokens(texts, query), resource_counts={"items": len(texts)})
+        self._execution_local.qualification_id = decision["qualification"].get("qualification_id", "")
+        return decision
+
+    @request_budgeted
     def encode(
+        self, texts: list[str], query: bool = False, priority: int = 3,
+        wait_timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        if current_execution_budget() is None:
+            return self._encode_owned(texts, query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds)
+        if not texts:
+            return {"success": True, "model": self.model_name, "embeddings": []}
+        try:
+            auxiliary_preflight(self.config, kind="embedding", model=self.model_name, purpose="query" if query else "document")
+            if self._model is None and (self.backend not in {"ollama", "auto"} or (self.backend == "auto" and "/" in self.model_name)):
+                with self._encoder_lock:
+                    if not self._ensure_model():
+                        return {"success": False, "error": self._load_error or "embedding model disabled"}
+            clean_texts = [str(text).replace("\r\n", "\n") for text in texts]
+            unique = list(dict.fromkeys(clean_texts))
+            batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
+            batches = [unique[start:start + batch_size] for start in range(0, len(unique), batch_size)]
+            for batch in batches:
+                self._admit_embedding_batch(batch, query=query)
+            cached = self._encode_uncached(clean_texts, query=query, priority=priority, cache_only=True)
+            if cached is not None and cached.get("success") is True:
+                check_auxiliary_budget("cached embedding")
+                return cached
+            key = stable_hash({"request": self._encode_request_key(clean_texts, query),
+                               "qualification": getattr(self._execution_local, "qualification_id", "")})
+            return run_auxiliary_shared(self.flight_group, key,
+                lambda: self._encode_owned(clean_texts, query=query, priority=priority),
+                model=self.model_name, kind="embedding",
+                batch_input_tokens=[self._embedding_input_tokens(batch, query) for batch in batches],
+                wait_timeout=wait_timeout_seconds, drain_event=lambda: getattr(self._model, "cleanup_event", None))
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            return error.result()
+
+    def _encode_owned(
         self,
         texts: list[str],
         query: bool = False,
@@ -1167,15 +1316,31 @@ class EmbeddingModel:
                     and not self._execution_local.ollama_gpu_fenced
                 )
             return output
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            output = error.result()
+            terminal_response = not any(output.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")) and not self._execution_local.ollama_gpu_fenced
+            return output
         finally:
             self._execution_local.gpu_fence_digest = None
             if terminal_response and isinstance(reservation, tuple):
                 self._release_embedding_gpu(reservation)
+            elif isinstance(reservation, tuple):
+                drained = getattr(getattr(self, "_model", None), "cleanup_event", None)
+                if isinstance(drained, threading.Event):
+                    def release_after_drain() -> None:
+                        drained.wait()
+                        self._release_embedding_gpu(reservation)
+                    threading.Thread(target=release_after_drain, name="embedding-gpu-drain", daemon=True).start()
 
     def _encode_uncached(self, texts: list[str], query: bool = False, priority: int = 3,
                          *, cache_only: bool = False) -> dict[str, Any] | None:
         if not texts:
             return {"success": True, "model": self.model_name, "backend": self.backend, "embeddings": []}
+
+        if installed_policy(self.config):
+            admission_batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
+            for start in range(0, len(texts), admission_batch_size):
+                self._admit_embedding_batch(texts[start:start + admission_batch_size], query=query)
 
         vectors: list[list[float] | None] = [None] * len(texts)
         missing_texts: list[str] = []
@@ -1272,7 +1437,7 @@ class EmbeddingModel:
                 for start in range(0, len(missing_texts), self.batch_size):
                     stop = min(len(missing_texts), start + self.batch_size)
                     batch = missing_texts[start:stop]
-                    res = self._encode_ollama(batch)
+                    res = self._encode_ollama(batch, query=query) if installed_policy(self.config) else self._encode_ollama(batch)
                     if res is not None:
                         all_ollama_vectors.extend(res)
                     else:

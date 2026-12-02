@@ -410,8 +410,25 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
     assert t_res1["success"] is True, t_res1.get("error")
     assert any(c[0] == "POST" and c[1] == "/api/agent-state/learning" for c in calls)
 
-    t_res2 = mcp_mod.local_ai_task(action="candidate_promote", candidate="c1", approver="user")
+    t_advance = mcp_mod.local_ai_task(action="candidate_advance", candidate="c1", candidate_status="replay_passed")
+    assert t_advance["success"] is True
+    assert calls[-1][1:3] == ("/api/agent-state/learning", {
+        "action": "advance", "candidate_id": "c1", "status": "replay_passed",
+    })
+
+    # Transport fixture only: the real HTTP store authenticates the signature.
+    approval_receipt = {
+        "domain": "local-ai-hub.learning-promotion.v1", "action": "promote",
+        "store_scope": "a" * 64, "candidate_id": "c1",
+        "baseline_version": "v1", "candidate_version": "v2",
+        "candidate_sha256": "b" * 64, "reviewer_id": "user",
+        "issued_at": 1, "expires_at": 2, "signature": "A" * 86 + "==",
+    }
+    t_res2 = mcp_mod.local_ai_task(action="candidate_promote", candidate="c1", approval_receipt=approval_receipt)
     assert t_res2["success"] is True
+    assert calls[-1][1:3] == ("/api/agent-state/learning", {
+        "action": "promote", "candidate_id": "c1", "approval_receipt": approval_receipt,
+    })
 
 
 def test_http_agent_state_routes(running_app_client):
@@ -1700,6 +1717,7 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
 
 def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: Path, monkeypatch):
     import json
+    import os
     import threading
 
     from local_ai_hub import http_server, opencode_pipe_broker as broker
@@ -1709,6 +1727,10 @@ def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: P
     root = tmp_path / "project"
     root.mkdir()
     _init_git_project(root, "9082e537-ce7e-4858-8efe-c567690476bd")
+    if os.name != "nt":
+        # Exercise the real HTTP task lifecycle with this host's temporary root.
+        # Windows path rejection is covered separately by pipe dispatch tests.
+        monkeypatch.setattr(broker, "_is_local_absolute_windows_path", lambda value: value == str(root))
     with http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler) as server:
         config = tmp_path / "config.toml"
         config.write_text(

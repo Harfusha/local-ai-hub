@@ -1024,7 +1024,7 @@
       "decision": "retain",
       "role": "readiness_or_control",
       "reason": "The desktop reads the registered project inventory and existing preprocessing progress independently of its selected repository.",
-      "response_policy": "Preserve project roots, availability, progress, failure and incomplete metadata from the preprocessor status producer; this read does not start preprocessing or infer state for missing projects.",
+      "response_policy": "Preserve project identities, roots, availability, progress, state, failure and incomplete metadata from the preprocessor status producer; this read does not start preprocessing or infer state for missing projects.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
@@ -5389,6 +5389,51 @@
         ]
       }
     },
+    "MCP local_ai_task.assist": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Synchronous supplied-text classification, extraction or summarization is an explicit bounded task. Installed discovery and argument validation require a current qualified task/purpose/language/model envelope; repository, agent-loop and asynchronous scope are rejected.",
+      "response_policy": "Retain the validated result and source spans, qualification identity/scope, complete=false for abstention or missing fields, coverage and lossless repair metadata. Partial extraction retains independently valid literal fields while success remains false. Preserve admission, execution-budget, cancellation and unresolved-backend errors, operation-started state and recovery handles through projection; advisory output does not authorize tools or edits. Internal diagnostics follow the common field policy.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      },
+      "review_provenance": {
+        "date": "2026-12-02",
+        "review_kind": "checked_out_source_and_synthetic_contract_validation",
+        "base_revision": "612a7373380657b9ca83c208f392ebf2dbf67525",
+        "source_state": "Reviewed the working tree, including uncommitted implementation changes; base_revision alone is not the reviewed source tree.",
+        "reviewed_sources": [
+          "src/local_ai_hub/service_bounded_assist.py",
+          "src/local_ai_hub/operation_contracts.py",
+          "src/local_ai_hub/mcp_tools_task.py",
+          "src/local_ai_hub/http_route_registry.py",
+          "src/local_ai_hub/http_api_post.py",
+          "src/local_ai_hub/mcp_response_compact.py",
+          "src/local_ai_hub/mcp_instrumentation.py",
+          "src/local_ai_hub/projection.py",
+          "src/local_ai_hub/agent_diagnostics.py"
+        ],
+        "validation": {
+          "command": "python -m pytest --no-cache -q tests/test_bounded_assist.py tests/test_mcp_execution_budget_contract.py tests/test_agent_response_noise.py",
+          "result": "99 passed; synthetic contract and projection tests, not live model qualification.",
+          "projection_probe": "Read-only HTTP/MCP projection probe preserved all 13 fields of a partial extraction result and all 9 fields of an unresolved backend result."
+        },
+        "limitations": "Source response-policy review only; no live task ID, approval receipt, installed-runtime result, model-quality claim or hardware acceptance is asserted."
+      }
+    },
     "MCP local_ai_task.automation": {
       "decision": "retain",
       "role": "agent",
@@ -5526,11 +5571,33 @@
         ]
       }
     },
+    "MCP local_ai_task.candidate_advance": {
+      "decision": "diagnostic",
+      "role": "operator_diagnostic",
+      "reason": "Operator-only learning lifecycle administration records a legal next stage; it does not run evaluation, certify results or authorize promotion.",
+      "response_policy": "Require debug_traces.enabled before execution. Preserve the current candidate snapshot or actionable validation/concurrency error. Promotion is a separate independently signed operation; private accounting never goes on wire.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
     "MCP local_ai_task.candidate_create": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Hub model routing, evaluation, benchmark or learning-data administration; no ordinary repository work depends on invoking this explicitly.",
-      "response_policy": "Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
+      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -5551,8 +5618,8 @@
     "MCP local_ai_task.candidate_promote": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Hub model routing, evaluation, benchmark or learning-data administration; no ordinary repository work depends on invoking this explicitly.",
-      "response_policy": "Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
+      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -6323,8 +6390,8 @@
     "POST /api/agent-state/learning": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator troubleshooting, raw history, hardware inspection, routing experiment or model evaluation; gated before reading or execution. Trace list off returns only its disabled empty envelope.",
-      "response_policy": "Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
+      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_agent_state_learning_1",
@@ -6472,6 +6539,46 @@
           "self._handle_post_artifact_list"
         ],
         "action_literals": []
+      }
+    },
+    "POST /api/assist": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Direct HTTP access to the same supplied-text bounded-assist owner is necessary for SDK/MCP callers. The service independently validates the closed request shape, current qualification and complete input/output envelope; it cannot rely on cached MCP discovery.",
+      "response_policy": "Return the advisory validated result, exact qualification identity and explicit completeness/coverage. Preserve abstention, retained valid extraction fields and zero-inference repair descriptions without promoting incomplete or failed work. The cancellable handler forwards cancellation, _send maps failed service results to their HTTP error status, and project_agent_response retains actionable budget/admission/error/retry/unknown-outcome recovery state while removing disabled diagnostics.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_assist_1",
+        "literal_response_fields": [],
+        "response_producers": [
+          "_invoke_cancellable_request",
+          "local:result",
+          "service_method"
+        ],
+        "action_literals": []
+      },
+      "review_provenance": {
+        "date": "2026-12-02",
+        "review_kind": "checked_out_source_and_synthetic_contract_validation",
+        "base_revision": "612a7373380657b9ca83c208f392ebf2dbf67525",
+        "source_state": "Reviewed the working tree, including uncommitted implementation changes; base_revision alone is not the reviewed source tree.",
+        "reviewed_sources": [
+          "src/local_ai_hub/service_bounded_assist.py",
+          "src/local_ai_hub/operation_contracts.py",
+          "src/local_ai_hub/mcp_tools_task.py",
+          "src/local_ai_hub/http_route_registry.py",
+          "src/local_ai_hub/http_api_post.py",
+          "src/local_ai_hub/mcp_response_compact.py",
+          "src/local_ai_hub/mcp_instrumentation.py",
+          "src/local_ai_hub/projection.py",
+          "src/local_ai_hub/agent_diagnostics.py"
+        ],
+        "validation": {
+          "command": "python -m pytest --no-cache -q tests/test_bounded_assist.py tests/test_mcp_execution_budget_contract.py tests/test_agent_response_noise.py",
+          "result": "99 passed; synthetic contract and projection tests, not live model qualification.",
+          "projection_probe": "Read-only HTTP/MCP projection probe preserved all 13 fields of a partial extraction result and all 9 fields of an unresolved backend result."
+        },
+        "limitations": "Source response-policy review only; no live task ID, approval receipt, installed-runtime result, model-quality claim or hardware acceptance is asserted."
       }
     },
     "POST /api/async-jobs": {
