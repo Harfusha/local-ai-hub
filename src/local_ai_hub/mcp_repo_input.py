@@ -135,6 +135,7 @@ def _bounded_search_summary_input(
     *,
     total_matches: Any = None,
     has_more: Any = None,
+    max_chars: int = 12000,
 ) -> tuple[str, list[dict[str, Any]]]:
     from . import mcp_server as services_module
     root_fingerprint = services_module.hashlib.sha256(services_module._client_root(root).encode("utf-8", errors="replace")).hexdigest()
@@ -161,6 +162,7 @@ def _bounded_search_summary_input(
         coverage.append("Do not infer counts beyond these exact values or describe unshown results.")
         return " ".join(coverage)
 
+    max_chars = max(1, min(12000, max_chars)) if type(max_chars) is int else 12000
     payload["coverage_note"] = coverage_note(0)
     sources: list[dict[str, Any]] = []
     serialized = services_module.json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -172,7 +174,8 @@ def _bounded_search_summary_input(
             for key in ("path", "start_line", "end_line", "evidence_id")
             if isinstance(match.get(key), (str, int)) and not isinstance(match.get(key), bool)
         }
-        entry_text = str(match.get("text", match.get("snippet", "")))[:1200]
+        raw_entry_text = str(match.get("text", match.get("snippet", "")))
+        entry_text = raw_entry_text[:1200]
         excerpt_content = "\n".join(
             services_module.re.sub(r"^\s*\d+:\s?", "", line)
             for line in entry_text.splitlines()
@@ -209,7 +212,7 @@ def _bounded_search_summary_input(
             "matches": [*payload["matches"], entry],
         }
         candidate_text = services_module.json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))
-        if len(candidate_text) > 12000:
+        if len(candidate_text) > max_chars:
             original_text = entry["text"]
             low, high = 0, len(original_text)
             best: tuple[str, str] | None = None
@@ -217,7 +220,7 @@ def _bounded_search_summary_input(
                 mid = (low + high) // 2
                 entry["text"] = original_text[:mid]
                 trial = services_module.json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))
-                if len(trial) <= 12000:
+                if len(trial) <= max_chars:
                     best = (entry["text"], trial)
                     low = mid + 1
                 else:
@@ -228,7 +231,70 @@ def _bounded_search_summary_input(
         payload["matches"].append(entry)
         serialized = candidate_text
         if source:
+            source["text_chars"] = len(entry["text"])
+            source["text_truncated"] = len(entry["text"]) < len(raw_entry_text)
             sources.append(source)
     payload["coverage_note"] = coverage_note(len(payload["matches"]))
     serialized = services_module.json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return serialized, sources
+
+
+def _repository_search_assist_input(
+    summary_input: str, sources: list[dict[str, Any]], *, max_chars: int = 8192,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Project bounded search excerpts into assist text while retaining source spans."""
+    from . import mcp_server as services_module
+
+    try:
+        payload = services_module.json.loads(summary_input)
+    except (TypeError, ValueError):
+        return "", []
+    if not isinstance(payload, dict) or not isinstance(payload.get("matches"), list):
+        return "", []
+    cap = max(256, min(8192, max_chars)) if type(max_chars) is int else 8192
+    coverage = payload.get("coverage_note")
+    prefix = str(coverage)[:cap]
+    parts = [prefix]
+    used = len(prefix)
+    mapped: list[dict[str, Any]] = []
+    excerpt_budget = max(0, cap - used - 180)
+    source_index = 0
+    for match in payload["matches"]:
+        if not isinstance(match, dict):
+            continue
+        while source_index < len(sources) and any(
+            match.get(key) != sources[source_index].get(key)
+            for key in ("path", "start_line", "end_line", "evidence_id")
+            if key in match or key in sources[source_index]
+        ):
+            source_index += 1
+        if source_index >= len(sources):
+            break
+        source = sources[source_index]
+        source_index += 1
+        path, start, end = source.get("path"), source.get("start_line"), source.get("end_line")
+        excerpt = match.get("text")
+        if (type(path) is not str or type(start) is not int or type(end) is not int
+                or start < 1 or end < start or type(excerpt) is not str or not excerpt):
+            continue
+        header = f"\nSource {len(mapped) + 1} {path}:{start}-{end}\n"
+        remaining = excerpt_budget - sum(len(part) for part in parts[1:]) - len(header)
+        if remaining <= 0:
+            break
+        bounded_excerpt = excerpt[:remaining]
+        if not bounded_excerpt.strip():
+            continue
+        parts.append(header + bounded_excerpt)
+        used += len(header) + len(bounded_excerpt)
+        was_truncated = source.get("text_truncated") is True or len(bounded_excerpt) < len(excerpt)
+        mapped.append({**source, "excerpt": bounded_excerpt,
+                       "text_chars": len(bounded_excerpt), "text_truncated": was_truncated})
+        if was_truncated:
+            break
+    omitted = max(0, len(sources) - len(mapped))
+    text_truncated = any(item["text_truncated"] for item in mapped)
+    selection = (
+        f"\nSummary source coverage: included={len(mapped)}; omitted={omitted}; "
+        f"excerpt_text_truncated={'yes' if text_truncated else 'no'}."
+    )
+    return "".join(parts) + selection, mapped

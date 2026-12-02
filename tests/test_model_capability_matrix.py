@@ -7,10 +7,11 @@ import pytest
 
 from capability_evidence_support import config, evidence, identity, model, perf, receipt
 from local_ai_hub.model_capability_matrix import (
-    ASSIST_OUTPUT_SCHEMAS, EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
+    ASSIST_OUTPUT_SCHEMAS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
+    EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
     host_fingerprint,
     load_assist_manifest, load_execution_manifest, resolve_assist_manifest,
-    resolve_execution_manifest, select_assist_route, select_task_route,
+    resolve_bounded_assist_manifest, resolve_execution_manifest, select_assist_route, select_task_route,
 )
 
 
@@ -27,6 +28,21 @@ def choose(manifest, **overrides):
     args = {"purpose": "log_level", "language": "en", "input_tokens": 100,
             "output_tokens": 64, "label_count": 4}
     return select_assist_route(manifest, "classify", **{**args, **overrides})
+
+
+def _bounded_receipt(**changes):
+    return {**receipt(), "output_schema_id": "bounded_assist.classify.v1",
+            "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+            "valid_until": "2099-01-01T00:00:00Z", **changes}
+
+
+def _bounded_perf(**changes):
+    hardware = config()["_hardware"]
+    return {**perf(), "backend_ready": True, "task_kind": "classify", "purpose": "log_level",
+            "language": "en", "output_schema_id": "bounded_assist.classify.v1",
+            "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+            "qualification_receipt_id": "reviewed-case-set", "valid_until": "2099-01-01T00:00:00Z",
+            "host_fingerprint": host_fingerprint(hardware), **changes}
 
 
 def test_missing_evidence_is_grey_not_inferred_from_14b_name():
@@ -172,10 +188,12 @@ def test_specific_review_operation_is_not_implicitly_promoted_by_general_analysi
 def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
     path = tmp_path / "model-capability-evidence.json"
-    path.write_text(json.dumps({**evidence(), "tasks": {"semantic_analysis": {"state": "green"}}}))
+    strict_evidence = {"schema_version": 2, "installed": [model()],
+                       "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()]}
+    path.write_text(json.dumps({**strict_evidence, "tasks": {"semantic_analysis": {"state": "green"}}}))
     assert load_assist_manifest(cfg)["available_kinds"] == ["classify"]
     assert load_execution_manifest(cfg)["tasks"]["semantic_analysis"]["state"] == "grey"
-    path.write_text(json.dumps({**evidence(), "qualifications": [{**receipt(), "revoked": True}]}))
+    path.write_text(json.dumps({**strict_evidence, "qualifications": [{**_bounded_receipt(), "revoked": True}]}))
     assert load_assist_manifest(cfg)["available_kinds"] == []
 
 
@@ -192,7 +210,8 @@ def test_generated_assist_actions_refresh_after_evidence_changes(tmp_path):
 
     path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
     assert "assist" not in task_schema()["properties"]["action"]["enum"]
-    path.write_text(json.dumps(evidence()))
+    path.write_text(json.dumps({"schema_version": 2, "installed": [model()],
+                                "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()]}))
     qualified = task_schema()
     assert "assist" in qualified["properties"]["action"]["enum"]
     assert any(
@@ -405,3 +424,180 @@ def test_routes_expose_only_matching_material_reproduction_settings_and_measured
     record["execution_parameters"] = {**payload, "options": {"num_gpu": 99}}
     changed = choose(resolve(models=[{**model(), **bound}], receipts=[record], measurements=[measurement]))
     assert "execution_parameters" not in changed
+
+
+def test_one_task_evaluation_does_not_promote_other_tasks():
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
+    assert m["available_kinds"] == ["classify"]
+    assert m["tasks"]["extract"]["state"] == "grey"
+    assert m["tasks"]["summarize"]["state"] == "grey"
+    assert select_assist_route(m, "classify", purpose="log_level", language="en",
+                               input_tokens=100, output_tokens=32, label_count=5) is not None
+    assert select_assist_route(m, "classify", purpose="security_review", language="en",
+                               input_tokens=100, output_tokens=32, label_count=5) is None
+    assert select_assist_route(m, "classify", purpose="log_level", language="en",
+                               input_tokens=2049, output_tokens=32, label_count=5) is None
+    assert select_assist_route(m, "classify", purpose="log_level", language="en",
+                               input_tokens=100, output_tokens=32, label_count=9) is None
+
+def test_repository_search_route_requires_its_exact_assist_prompt_and_wildcard_language():
+    repository_receipt = {
+        **_bounded_receipt(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+        "output_schema_id": "bounded_assist.summarize.v1",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+    }
+    repository_measurement = {
+        **_bounded_perf(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+        "output_schema_id": "bounded_assist.summarize.v1",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+    }
+    qualified = resolve_bounded_assist_manifest(
+        config(), installed=[model()], qualifications=[repository_receipt],
+        host_results=[repository_measurement],
+    )
+    route = select_assist_route(
+        qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
+        input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
+    )
+    assert qualified["tasks"]["summarize"]["state"] == "green", qualified["tasks"]["summarize"]
+    assert route["prompt_contract_id"] == ASSIST_PROMPT_CONTRACT_ID
+    assert select_assist_route(
+        qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="en",
+        input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
+    ) is not None
+    assert select_assist_route(
+        qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
+        input_tokens=100, output_tokens=32, prompt_contract_id="other-prompt.v1",
+    ) is None
+
+    missing_prompt = resolve_bounded_assist_manifest(
+        config(), installed=[model()], qualifications=[{k: v for k, v in repository_receipt.items()
+                                                        if k != "prompt_contract_id"}],
+        host_results=[repository_measurement],
+    )
+    assert missing_prompt["tasks"]["summarize"]["state"] == "grey"
+
+def test_nonmatching_model_digest_cannot_grant_green():
+    bad = {**_bounded_receipt(), "model_digest": "b" * 64}
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[bad], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_missing_host_measurement_keeps_candidate_grey():
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_host_measurement_must_match_task_and_qualification_envelope():
+    for changed in ({"task_kind": "extract"}, {"purpose": "other"}, {"language": "cs"},
+                    {"qualification_receipt_id": "different"}, {"max_context_tokens": 512},
+                    {"memory_budget_bytes": None}, {"prompt_contract_id": "old-prompt"}):
+        m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()],
+                                    host_results=[{**_bounded_perf(), **changed}])
+        assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_unknown_prompt_contract_is_not_qualified_for_any_assistance_kind():
+    m = resolve_bounded_assist_manifest(config(), installed=[model()],
+                                qualifications=[{**_bounded_receipt(), "prompt_contract_id": "old-prompt"}],
+                                host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_boolean_critical_failure_count_cannot_grant_green():
+    for passed in (True, False):
+        m = resolve_bounded_assist_manifest(config(), installed=[model()],
+                                    qualifications=[{**_bounded_receipt(), "passed": passed, "critical_failures": False}],
+                                    host_results=[_bounded_perf()])
+        assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_unknown_backend_state_is_not_green():
+    m = resolve_bounded_assist_manifest(config(), installed=[{**model(), "backend_ready": None}],
+                                qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_qualified_model_requires_evaluation_scope_and_passed_cases():
+    weak = {**_bounded_receipt(), "case_count": 2}
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[weak], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_reviewed_failed_evaluation_is_red_but_expired_evidence_is_grey():
+    failed = {**_bounded_receipt(), "passed": False}
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[failed], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "red"
+    expired = {**failed, "valid_until": "2020-01-01T00:00:00Z"}
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[expired], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_profile_does_not_forge_task_capability_and_manifest_is_stable():
+    cfg = config("high")
+    left = resolve_bounded_assist_manifest(cfg, installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
+    right = resolve_bounded_assist_manifest(cfg, installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
+    assert left == right
+    assert left["generation_id"] != resolve_bounded_assist_manifest(config("max"),
+        installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])["generation_id"]
+
+def test_disabled_local_models_remain_red():
+    m = resolve_bounded_assist_manifest(config(features={"tasks": False}), installed=[model()],
+                                qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "red"
+
+def test_generated_actions_refresh_after_evidence_changes_without_reloading_config(tmp_path):
+    import json
+    from local_ai_hub.generator import generate_mcp_tool_schemas
+    from local_ai_hub.model_capability_matrix import load_assist_manifest
+
+    cfg = {**config("cpu"), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    cfg["_assist_evidence_path"] = str(path)
+    cfg["_assist_manifest"] = load_assist_manifest(cfg)
+
+    def task_schema():
+        return generate_mcp_tool_schemas(cfg)["local_ai_task"]["parameters"]
+
+    path.write_text(json.dumps({
+        "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
+    }))
+    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+
+    path.write_text(json.dumps({
+        "schema_version": 2, "installed": [model()],
+        "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()],
+    }))
+    qualified = task_schema()
+    assert "assist" in qualified["properties"]["action"]["enum"]
+    assert any(
+        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
+        for rule in qualified["allOf"]
+    )
+
+    path.write_text(json.dumps({
+        "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
+    }))
+    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+
+def test_invalid_or_oversized_snapshot_does_not_promote_models(tmp_path):
+    from local_ai_hub.model_capability_matrix import load_assist_manifest
+
+    cfg = {"server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text("{bad")
+    assert load_assist_manifest(cfg)["available_kinds"] == []
+    path.write_text("x" * (1024 * 1024 + 1))
+    assert load_assist_manifest(cfg)["available_kinds"] == []
+
+def test_host_and_output_schema_are_part_of_green_capability_identity():
+    foreign_host = {**_bounded_perf(), "host_fingerprint": "0" * 64}
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[foreign_host])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+    old_contract = {**_bounded_receipt()}
+    old_contract.pop("output_schema_id")
+    m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[old_contract], host_results=[_bounded_perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+def test_expired_or_undated_evidence_cannot_grant_green():
+    for invalid in (None, "2020-01-01T00:00:00Z", "2099-01-01"):
+        qualification = {**_bounded_receipt(), "valid_until": invalid}
+        m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[qualification], host_results=[_bounded_perf()])
+        assert m["available_kinds"] == []
+        host = {**_bounded_perf(), "valid_until": invalid}
+        m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[host])
+        assert m["available_kinds"] == []

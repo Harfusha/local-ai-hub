@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import subprocess
@@ -25,6 +26,8 @@ from .sqlite_support import (
 from .work_contracts import (
     _TERMINAL,
     _WORK_CANCEL_EVENT,
+    _WORK_DEADLINE_EPOCH_KEY,
+    _WORK_MODEL_CALLS_KEY,
     _WORK_PERMISSION_FIELDS,
     _bounded_int,
     _bounded_work_scope,
@@ -286,6 +289,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 worker.start()
 
     def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request_started_at = time.time()
         if "tenant" in payload:
             return {"success": False, "error": "retired work-order field: tenant", "terminal": True}
         if not self.enabled:
@@ -421,13 +425,14 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             "max_output_tokens": _bounded_int(payload.get("max_output_tokens"), self.default_max_output_tokens, 0, 4096),
             "keep_failed_workspace": keep_failed,
         }
-        now = time.time()
         # Keep cross-store task validation outside the work-order write transaction.
         # Preserve idempotent retries for an existing work_id before consulting the
         # task store, then recheck under the admission transaction before insertion.
         preexisting = self._row(work_id)
         if preexisting is not None:
             existing_payload = json.loads(str(preexisting["payload_json"] or "{}"))
+            existing_payload.pop(_WORK_MODEL_CALLS_KEY, None)
+            existing_payload.pop(_WORK_DEADLINE_EPOCH_KEY, None)
             if (
                 str(preexisting["root"]) != str(root)
                 or str(preexisting["task"]) != task
@@ -475,6 +480,8 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                     ).fetchone()
                     if existing is not None:
                         existing_payload = json.loads(str(existing["payload_json"] or "{}"))
+                        existing_payload.pop(_WORK_MODEL_CALLS_KEY, None)
+                        existing_payload.pop(_WORK_DEADLINE_EPOCH_KEY, None)
                         if (
                             str(existing["root"]) != str(root)
                             or str(existing["task"]) != task
@@ -496,7 +503,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                         transaction.rollback()
                         return {"success": False, "error": "work-order queue is full", "retryable": True, "terminal": False}
                     con.execute("INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                                (work_id, str(root), task, "queued", json_dumps(normalized, separators=(",", ":")), now, now))
+                                (work_id, str(root), task, "queued", json_dumps(normalized, separators=(",", ":")), request_started_at, request_started_at))
                     transaction.commit()
                 except BaseException:
                     transaction.rollback()
@@ -737,6 +744,69 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
     def _event(self, work_id: str) -> threading.Event:
         with self._lock:
             return self._waiters.setdefault(work_id, threading.Event())
+
+    def _reserve_work_model_calls(
+        self, work_id: str, limit: int, count: int, *, attempt: WorkAttemptFence | None = None,
+    ) -> bool:
+        """Atomically reserve logical model attempts in the durable work payload."""
+        if type(limit) is not int or limit < 0 or type(count) is not int or count < 0:
+            return False
+        guard = self._state_attempt_guard(work_id, attempt)
+        with guard, closing(self._connect()) as con:
+            with write_transaction(con, max_duration_seconds=5.0, rollback_label="work model-call budget"):
+                row = con.execute(
+                    "SELECT state,payload_json FROM work_orders WHERE work_id=?", (work_id,)
+                ).fetchone()
+                if row is None or str(row["state"]) in _TERMINAL:
+                    return False
+                raw_payload = str(row["payload_json"] or "{}")
+                payload = json.loads(raw_payload)
+                if not isinstance(payload, dict):
+                    raise RuntimeError("work model-call budget payload is invalid")
+                used = payload.get(_WORK_MODEL_CALLS_KEY, 0)
+                if type(used) is not int or used < 0:
+                    raise RuntimeError("work model-call budget counter is invalid")
+                if used + count > limit:
+                    return False
+                payload[_WORK_MODEL_CALLS_KEY] = used + count
+                changed = con.execute(
+                    "UPDATE work_orders SET payload_json=?,updated_at=? WHERE work_id=? AND payload_json=?",
+                    (json_dumps(payload, separators=(",", ":")), time.time(), work_id, raw_payload),
+                ).rowcount
+                return int(changed or 0) == 1
+
+    def _ensure_work_deadline_epoch(
+        self, work_id: str, budget_seconds: int, *, attempt: WorkAttemptFence | None = None,
+    ) -> float:
+        """Set deadline once in the existing payload; recovery reuses its wall-clock value."""
+        if type(budget_seconds) is not int or budget_seconds <= 0:
+            raise ValueError("work deadline budget must be positive")
+        guard = self._state_attempt_guard(work_id, attempt)
+        with guard, closing(self._connect()) as con:
+            with write_transaction(con, max_duration_seconds=5.0, rollback_label="work deadline budget"):
+                row = con.execute(
+                    "SELECT state,payload_json,created_at FROM work_orders WHERE work_id=?", (work_id,)
+                ).fetchone()
+                if row is None or str(row["state"]) in _TERMINAL:
+                    raise LeaseLostError("work order is terminal or unavailable")
+                raw_payload = str(row["payload_json"] or "{}")
+                payload = json.loads(raw_payload)
+                if not isinstance(payload, dict):
+                    raise RuntimeError("work deadline payload is invalid")
+                existing = payload.get(_WORK_DEADLINE_EPOCH_KEY)
+                if existing is not None:
+                    if isinstance(existing, bool) or not isinstance(existing, (int, float)) or not math.isfinite(float(existing)):
+                        raise RuntimeError("persisted work deadline is invalid")
+                    return float(existing)
+                deadline_epoch = float(row["created_at"]) + budget_seconds
+                payload[_WORK_DEADLINE_EPOCH_KEY] = deadline_epoch
+                changed = con.execute(
+                    "UPDATE work_orders SET payload_json=?,updated_at=? WHERE work_id=? AND payload_json=?",
+                    (json_dumps(payload, separators=(",", ":")), time.time(), work_id, raw_payload),
+                ).rowcount
+                if int(changed or 0) != 1:
+                    raise RuntimeError("work deadline reservation was not persisted")
+                return deadline_epoch
 
     def _set_state(
         self, work_id: str, state: str, result: dict[str, Any], *,
@@ -990,7 +1060,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             + (f"\nAGENT ANSWER TO PRIOR BLOCKER:\n{str(payload.get('agent_answer',''))[:8000]}" if payload.get("agent_answer") else "")
         )
         res = self._ask(root, prompt, json_dumps(context, ensure_ascii=False)[:14000], requested_max_tokens)
-        if payload.get("mode") == "bounded" and not _certain_work_model_response(res):
+        if not _certain_work_model_response(res):
             raise ValueError(_work_model_response_error(res, "work planner"))
         parsed = _json_object(str(res.get("text", ""))) if isinstance(res, dict) and res.get("success", True) else None
         if not parsed or not isinstance(parsed.get("steps"), list):

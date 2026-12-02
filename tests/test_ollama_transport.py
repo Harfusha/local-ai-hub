@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT
 from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -353,6 +354,46 @@ def test_non_stream_request_can_retry_without_exposing_partial_chunks(monkeypatc
 
     assert attempts == 2
     assert result["response"] == "complete"
+
+
+def test_stream_retry_is_blocked_by_shared_work_call_budget(monkeypatch: pytest.MonkeyPatch):
+    attempts = 0
+
+    @contextmanager
+    def fail_before_output(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise URLError("connection reset")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(ollama_module, "_open_interruptible_response", fail_before_output)
+    monkeypatch.setattr(ollama_module, "_cancel_response_on_stop", lambda *_args, **_kwargs: nullcontext())
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()  # candidate's first physical attempt
+    token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": False, "lock": threading.Lock()})
+    try:
+        result = _runtime(attempts=3).request_stream(
+            "/api/generate", {"model": "test"}, lambda _text: None, timeout=2
+        )
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert attempts == 1
+    assert result["error_code"] == "work_model_call_budget_exhausted"
+    assert result["terminal"] is True and result["retryable"] is False
+    assert shared.used == 1
+
+
+def test_json_metadata_retry_does_not_consume_model_call_budget():
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()
+    token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": False, "lock": threading.Lock()})
+    try:
+        assert ollama_module._admit_nested_model_retry(2, "/api/tags") is True
+        assert ollama_module._admit_nested_model_retry(2, "/api/generate") is False
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert shared.used == 1
 
 
 def test_request_preserves_explicit_non_stream_mode(monkeypatch: pytest.MonkeyPatch):

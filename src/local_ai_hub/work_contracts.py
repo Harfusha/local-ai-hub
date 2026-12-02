@@ -19,6 +19,67 @@ from typing import Any
 
 _WORK_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("bounded_work_cancel_event", default=None)
 _WORK_DEADLINE: ContextVar[float | None] = ContextVar("bounded_work_deadline", default=None)
+_WORK_MODEL_ATTEMPT: ContextVar[dict[str, Any] | None] = ContextVar("work_model_attempt_budget", default=None)
+_WORK_MODEL_ATTEMPT_FALLBACK_LOCK = threading.Lock()
+_WORK_MODEL_CALLS_KEY = "_work_model_calls_used"
+_WORK_DEADLINE_EPOCH_KEY = "_work_deadline_at_epoch"
+
+
+def effective_work_deadline(started: float, max_seconds: int, inherited: float | None) -> float:
+    """Honor both the inherited ingress deadline and this work stage's local limit."""
+    local_deadline = started + int(max_seconds)
+    return min(inherited, local_deadline) if inherited is not None else local_deadline
+
+
+def monotonic_deadline_from_epoch(deadline_epoch: float, *, wall_time: float, monotonic_time: float) -> float:
+    """Convert a durable wall-clock deadline to this process's monotonic clock."""
+    return monotonic_time + max(0.0, float(deadline_epoch) - wall_time)
+
+
+class WorkModelCallBudget:
+    """One atomic limit shared by outer work calls and nested model fallbacks."""
+
+    def __init__(self, limit: int, *, initial_used: int = 0, reserve_callback: Any = None) -> None:
+        self.limit = max(0, int(limit))
+        self._used = max(0, int(initial_used))
+        self._reserve_callback = reserve_callback
+        self._lock = threading.Lock()
+
+    @property
+    def used(self) -> int:
+        with self._lock:
+            return self._used
+
+    def reserve(self, count: int = 1) -> bool:
+        if type(count) is not int or count < 0:
+            return False
+        with self._lock:
+            if self._used + count > self.limit:
+                return False
+            if self._reserve_callback is not None and not self._reserve_callback(count):
+                return False
+            self._used += count
+            return True
+
+
+def reserve_work_model_attempt() -> bool | None:
+    """Use outer call's reserved slot once; charge nested fallback attempts atomically."""
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return None
+    claim_lock = current.get("lock")
+    if claim_lock is None:
+        claim_lock = _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        if current.get("base_pending") is True:
+            current["base_pending"] = False
+            return True
+        if type(current.get("reserved_pending")) is int and current["reserved_pending"] > 0:
+            current["reserved_pending"] -= 1
+            return True
+    budget = current.get("budget")
+    reserve = getattr(budget, "reserve", None)
+    return bool(callable(reserve) and reserve())
 
 
 from pathlib import PureWindowsPath
@@ -49,6 +110,10 @@ def _work_model_uncertainty(response: Any) -> str | None:
     for flag in _UNCERTAIN_MODEL_FLAGS:
         if response.get(flag, False) is not False:
             return flag
+    if "prompt_budget" in response:
+        prompt_budget = response["prompt_budget"]
+        if not isinstance(prompt_budget, dict) or prompt_budget.get("truncated") is not False:
+            return "prompt_budget.truncated"
     if "final_response_produced" in response and response["final_response_produced"] is not True:
         return "final_response_produced"
     if "final_response_status" in response and response["final_response_status"] != "produced":
@@ -64,8 +129,8 @@ def _certain_work_model_response(response: Any) -> bool:
 def _work_model_response_error(response: Any, phase: str) -> str:
     reason = _work_model_uncertainty(response)
     if reason is not None:
-        return f"bounded {phase} returned uncertain response: {reason}"
-    return f"bounded {phase} returned an unsuccessful response"
+        return f"work {phase} returned uncertain response: {reason}"
+    return f"work {phase} returned an unsuccessful response"
 
 
 def _mark_rolled_back_validation_stale(validation: list[dict[str, Any]]) -> None:

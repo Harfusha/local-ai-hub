@@ -241,10 +241,11 @@ HARDWARE_PROFILE_ORDER = ("cpu", "integrated", "low", "balanced", "medium", "hig
 _HARDWARE_PROFILE_RANK = {name: rank for rank, name in enumerate(HARDWARE_PROFILE_ORDER)}
 CAPABILITY_REGISTRY = {
     "repo.search_summary": {
-        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "balanced",
-        "backend": "local_model", "authority": "advisory", "quality_gate": "not_qualified_by_default",
+        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "cpu",
+        "backend": "local_model", "authority": "advisory",
+        "quality_gate": "repository_search_assist_receipt_and_source_span_validation",
         "feature_gate": "search_summaries",
-        "unavailable_reason": "requires_balanced_profile_or_evaluated_backend",
+        "unavailable_reason": "requires_balanced_profile_and_repository_search_assist_receipt",
     },
     "repo.diff_review": {
         "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review"), ("local_ai_task", "review_diff")), "minimum_profile": "balanced",

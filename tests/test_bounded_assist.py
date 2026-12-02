@@ -18,11 +18,27 @@ class Fake(ServiceBoundedAssistMixin):
 
 
 from capability_evidence_support import config, model, receipt, perf
-from local_ai_hub.model_capability_matrix import resolve_assist_manifest
+from local_ai_hub.model_capability_matrix import resolve_bounded_assist_manifest
 
-MANIFEST = resolve_assist_manifest(config(), installed=[model()],
-                                   qualifications=[receipt()], host_results=[perf()])
-
+_assist_receipt = {**receipt(), "output_schema_id": "bounded_assist.classify.v1",
+                    "prompt_contract_id": "bounded_assist.prompt.v1", "valid_until": "2099-01-01T00:00:00Z"}
+_assist_perf = {**perf(), "backend_ready": True, "task_kind": "classify", "purpose": "log_level",
+                "language": "en", "output_schema_id": "bounded_assist.classify.v1",
+                "prompt_contract_id": "bounded_assist.prompt.v1", "qualification_receipt_id": "reviewed-case-set",
+                "valid_until": "2099-01-01T00:00:00Z",
+                "host_fingerprint": __import__("local_ai_hub.model_capability_matrix", fromlist=["host_fingerprint"]).host_fingerprint(config()["_hardware"])}
+MANIFEST = resolve_bounded_assist_manifest(config(), installed=[model()],
+                                   qualifications=[_assist_receipt], host_results=[_assist_perf])
+ROUTE = {
+    "model": "small:1.5b", "model_digest": "a" * 64, "receipt_id": "reviewed",
+    "prompt_contract_id": "bounded_assist.prompt.v1",
+    "output_schema_id": "bounded_assist.classify.v1",
+    "provider": "ollama", "quantization": "Q4_K_M",
+    "purpose": "log_level", "language": "en", "limits": {
+        "max_input_tokens": 4000, "max_output_tokens": 256, "max_context_tokens": 4096,
+        "max_labels": 4,
+    }
+}
 
 
 def request():
@@ -146,7 +162,7 @@ def test_invalid_qualification_fails_closed_before_inference():
     del broken["tasks"]["classify"]["routes"][0]["provider"]
     service = Fake(manifest=broken)
     result = service.assist(request())
-    assert result["error_code"] == "assist_not_qualified"
+    assert result["error_code"] == "assist_invalid_qualification"
     assert service.calls == []
 
 
@@ -179,3 +195,33 @@ def test_format_normalization_is_lossless_and_ambiguous_json_is_rejected():
     for malformed in ('{"label":"ERROR","label":"INFO"}', '{"value":NaN}', 'prefix {"label":"ERROR"}'):
         with pytest.raises(ValueError):
             _parse_model_json(malformed)
+def test_repository_search_uses_wildcard_language_and_exact_prompt_contract():
+    from local_ai_hub.model_capability_matrix import (
+        ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
+    )
+
+    route = {
+        **ROUTE, "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+        "output_schema_id": "bounded_assist.summarize.v1",
+        "limits": {"max_input_tokens": 4000, "max_output_tokens": 256, "max_context_tokens": 4096},
+    }
+    manifest = {"tasks": {"summarize": {"state": "green", "routes": [route]}}}
+    service = Fake(output={"summary": "The search found a stable parser.", "spans": ["def parse(value):"]}, manifest=manifest)
+    result = service.assist({
+        "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
+        "language": "*", "text": "Source src/parser.py:1-3\ndef parse(value):", "max_tokens": 128,
+    })
+
+    assert result["success"] is True
+    assert service.calls[0][0][0] == "small:1.5b"
+
+    wrong_prompt = {"tasks": {"summarize": {"state": "green", "routes": [{
+        **route, "prompt_contract_id": "other-prompt.v1",
+    }]}}}
+    rejected = Fake(output={"summary": "Not qualified.", "spans": ["text"]}, manifest=wrong_prompt)
+    assert rejected.assist({
+        "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
+        "language": "*", "text": "text", "max_tokens": 128,
+    })["error_code"] == "assist_not_qualified"
+    assert rejected.calls == []

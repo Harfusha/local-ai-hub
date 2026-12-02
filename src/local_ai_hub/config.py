@@ -704,11 +704,11 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     data["_hardware"] = detected
     # One reviewed installation projection drives discovery and live admission.
     # Merely naming a model or enabling a rollout flag never qualifies a task.
-    from .model_capability_matrix import capability_evidence_path, load_execution_manifest
+    from .model_capability_matrix import capability_evidence_path, load_assist_manifest, load_execution_manifest
     data["_capability_evidence_path"] = str(capability_evidence_path(data) or "")
     data["_execution_manifest"] = load_execution_manifest(data)
     data["_assist_evidence_path"] = data["_capability_evidence_path"]
-    data["_assist_manifest"] = data["_execution_manifest"]
+    data["_assist_manifest"] = load_assist_manifest(data)
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)
