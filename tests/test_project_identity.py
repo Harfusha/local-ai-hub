@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -51,6 +52,79 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
     expected_revision = "unborn" if unborn else revision
     assert _git_checkout_generation(tmp_path) == (root, ".git", expected_revision, "main")
     assert get_git_context(tmp_path) == ("main", expected_revision)
+
+
+def test_checkout_generation_reports_timed_out_probe_without_command_paths(monkeypatch, tmp_path):
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    (tmp_path / ".git").mkdir()
+
+    def timeout_rev_parse(command, *, timeout, **_kwargs):
+        if "symbolic-ref" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="refs/heads/main\n")
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(subprocess, "run", timeout_rev_parse)
+    with pytest.raises(RepoPlanValidationError, match="rev-parse timed out") as error:
+        _git_checkout_generation(tmp_path)
+
+    assert str(tmp_path) not in str(error.value)
+    assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+
+
+@pytest.mark.parametrize("cancel_case", ["staged_edit_then_restore", "staged_delete_then_restore"])
+def test_repository_snapshot_matches_head_diff_when_index_change_is_cancelled_by_worktree(
+    tmp_path, cancel_case,
+):
+    from local_ai_hub.project_identity import repository_snapshot_id
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.name", "Fixture")
+    _git(tmp_path, "config", "user.email", "fixture@example.invalid")
+    source = tmp_path / "tracked.py"
+    original = "value = 1\n"
+    source.write_text(original, encoding="utf-8")
+    _git(tmp_path, "add", "--", source.name)
+    _git(tmp_path, "commit", "-q", "-m", "initial")
+    baseline = repository_snapshot_id(tmp_path)
+
+    if cancel_case == "staged_edit_then_restore":
+        source.write_text("value = 2\n", encoding="utf-8")
+        _git(tmp_path, "add", "--", source.name)
+        source.write_text(original, encoding="utf-8")
+    else:
+        _git(tmp_path, "rm", "-q", "--", source.name)
+        source.write_text(original, encoding="utf-8")
+
+    # Recreate the existing diff-plus-untracked path set used by the snapshot.
+    # It intentionally excludes the staged edit cancelled by restored bytes.
+    old_diff_paths = _git(
+        tmp_path, "diff", "--name-only", "--no-renames", "-z", "--ignore-submodules=none",
+        "HEAD", "--", ".",
+    ).stdout.split("\0")
+    old_untracked_paths = _git(
+        tmp_path, "ls-files", "--others", "--exclude-standard", "-z", "--", ".",
+    ).stdout.split("\0")
+    old_dirty_paths = {path.encode() for path in (*old_diff_paths, *old_untracked_paths) if path}
+    generation = _git_checkout_generation(tmp_path)
+    assert generation is not None
+    expected = hashlib.sha256(json.dumps(generation[2], separators=(",", ":"), ensure_ascii=False).encode())
+    for raw_path in sorted(old_dirty_paths):
+        path = tmp_path / raw_path.decode()
+        expected.update(b"\0dirty-path\0")
+        expected.update(raw_path)
+        expected.update(b"\0")
+        expected.update(str(path.lstat().st_mode & 0o777).encode("ascii"))
+        expected.update(b"file\0")
+        expected.update(path.read_bytes())
+
+    assert repository_snapshot_id(tmp_path) == expected.hexdigest()
+    if cancel_case == "staged_edit_then_restore":
+        assert not old_dirty_paths
+        assert repository_snapshot_id(tmp_path) == baseline
+    else:
+        assert old_dirty_paths == {source.name.encode()}
+        assert repository_snapshot_id(tmp_path) != baseline
 
 
 @pytest.mark.parametrize("warn_ambiguous", ["true", "false"])

@@ -249,6 +249,7 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
     git = ["git", "-C", str(root)]
     options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
     error = "Cannot verify repository checkout generation"
+    probe = "symbolic-ref"
     try:
         symbolic = subprocess.run(
             [*git, "symbolic-ref", "--quiet", "HEAD"],
@@ -267,6 +268,7 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
         # Full symbolic names also avoid "heads/main" for branch/tag collisions.
         # The final HEAD name detects switching branches (even at the same OID)
         # between the symbolic-ref observation and this metadata read.
+        probe = "rev-parse"
         observed = subprocess.run(
             [*git, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--revs-only",
              "--show-toplevel", "--git-common-dir", ref, f"{ref}^{{commit}}",
@@ -286,10 +288,12 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
             # rev-parse can also DWIM a missing full ref into another namespace.
             # Only exact absence establishes an unborn branch; corrupt refs and
             # missing objects must keep publication fenced.
+            probe = "show-ref"
             existing = subprocess.run(
                 [*git, "show-ref", "--verify", "--quiet", ref], timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
             )
             if existing.returncode == 1:
+                probe = "symbolic-ref"
                 current = subprocess.run(
                     [*git, "symbolic-ref", "--quiet", "HEAD"],
                     timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
@@ -297,8 +301,12 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
                 if current.returncode == 0 and current.stdout.strip() == ref:
                     return top, common, "unborn", branch
         raise RepoPlanValidationError(error)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RepoPlanValidationError(error) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RepoPlanValidationError(f"{error} ({probe} timed out)") from exc
+    except OSError as exc:
+        raise RepoPlanValidationError(f"{error} ({probe} unavailable)") from exc
+    except subprocess.SubprocessError as exc:
+        raise RepoPlanValidationError(f"{error} ({probe} failed)") from exc
 
 
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
