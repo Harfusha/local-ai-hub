@@ -1423,7 +1423,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return llama_models
         return list(self._meta_cache.get("installed", []))
 
-    def model_digest(self, model: str) -> str | None:
+    def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
         """Return the installed Ollama digest for an exact model name."""
         target = str(model or "").strip().casefold()
         if not target:
@@ -1435,7 +1435,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         cache_at = cache_at if isinstance(cache_at, dict) else {}
         cached = meta_cache.get("model_digests")
         if (
-            now - cache_at.get("model_digests", 0) < 5.0
+            not force_refresh and now - cache_at.get("model_digests", 0) < 5.0
             and isinstance(cached, dict)
         ):
             return cached.get(target)

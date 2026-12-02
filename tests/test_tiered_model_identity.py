@@ -40,3 +40,19 @@ def test_missing_digest_reader_fails_closed():
     tiered.smart = object()
     tiered.fast = object()
     assert tiered.model_digest("smart-model") is None
+
+
+def test_fresh_digest_bypasses_cache_and_uses_selected_tier():
+    from local_ai_hub.ollama import OllamaRuntime
+    runtime = object.__new__(OllamaRuntime)
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    rows = [{"models": [{"name": "smart-model", "digest": "a" * 64}]},
+            {"models": [{"name": "smart-model", "digest": "b" * 64}]}]
+    runtime.request = lambda *_args, **_kwargs: rows.pop(0)
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = object()
+    tiered.smart = runtime
+    assert tiered.model_digest("smart-model") == "a" * 64
+    assert tiered.model_digest("smart-model", force_refresh=True) == "b" * 64

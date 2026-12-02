@@ -185,7 +185,7 @@ class ServiceBoundedAssistMixin:
             return _error("assist_invalid_qualification", "Qualified execution identity is missing", 422)
         digest_reader = getattr(getattr(self, "runtime", None), "model_digest", None)
         try:
-            installed_digest = digest_reader(route["model"]) if callable(digest_reader) else None
+            installed_digest = digest_reader(route["model"], force_refresh=True) if callable(digest_reader) else None
         except Exception:
             installed_digest = None
         if not isinstance(installed_digest, str) or not installed_digest:

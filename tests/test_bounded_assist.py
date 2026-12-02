@@ -10,7 +10,7 @@ class Fake(ServiceBoundedAssistMixin):
         self.config = {"_assist_manifest": manifest or {}}
         self.calls = []
         self.output = output
-        self.runtime = SimpleNamespace(model_digest=lambda _model: "a" * 64)
+        self.runtime = SimpleNamespace(model_digest=lambda _model, **_kwargs: "a" * 64)
 
     def _generate(self, *args, **kwargs):
         self.calls.append((args, kwargs))
@@ -54,12 +54,20 @@ def test_unqualified_assist_never_calls_model():
 def test_changed_or_unavailable_installed_model_identity_never_runs():
     for digest in ("b" * 64, None):
         service = Fake(manifest=MANIFEST)
-        service.runtime.model_digest = lambda _model: digest
+        service.runtime.model_digest = lambda _model, **_kwargs: digest
         result = service.assist(request())
         assert result["error_code"] == "assist_model_identity_unavailable"
         assert result["retryable"] is (digest is None)
         assert result["terminal"] is (digest is not None)
         assert service.calls == []
+
+
+def test_assist_requests_fresh_installed_identity():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    calls = []
+    service.runtime.model_digest = lambda model, **kwargs: calls.append((model, kwargs)) or "a" * 64
+    assert service.assist(request())["success"] is True
+    assert calls == [("small:1.5b", {"force_refresh": True})]
 
 
 def test_unsupported_purpose_cannot_relabel_architecture_review():
@@ -119,7 +127,7 @@ def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
     changed = copy.deepcopy(MANIFEST)
     changed["tasks"]["classify"]["routes"][0]["model_digest"] = "b" * 64
     service2 = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=changed)
-    service2.runtime.model_digest = lambda _model: "b" * 64
+    service2.runtime.model_digest = lambda _model, **_kwargs: "b" * 64
     assert service2.assist(request())["success"] is True
     assert service2.calls[0][1]["project_config_digest"] != args["project_config_digest"]
 
