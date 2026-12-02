@@ -3136,6 +3136,28 @@ def test_install_repair_and_upgrade_preserve_generation_ownership(tmp_path, monk
     assert installed_asset.read_bytes() == f"generated {operation} capability".encode()
 
 
+def test_payload_swap_preserves_unowned_same_path_data(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    _generation_payload_root(source, b"portable snapshot")
+    packaged = source / "plugins" / "custom" / "operator.txt"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_bytes(b"shipped v1")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+
+    assert setup.copy_install_tree(install, config)
+    installed = install / "plugins" / "custom" / "operator.txt"
+    installed.write_bytes(b"operator data")
+    packaged.write_bytes(b"shipped v2")
+
+    assert setup.copy_install_tree(install, config)
+    assert installed.read_bytes() == b"operator data"
+
+
 def test_payload_swap_rollback_restores_generation_manifest_and_assets(tmp_path, monkeypatch):
     from local_ai_hub import generated_assets
 

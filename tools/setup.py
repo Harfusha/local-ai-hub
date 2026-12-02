@@ -403,10 +403,13 @@ def copy_install_tree(
         or (UPDATE_SOURCE_ROOT / name).exists()
         or (UPDATE_SOURCE_ROOT / name).is_symlink()
     )
+    verified_source_root: Path | None = None
 
     def verify_generated_assets() -> tuple[bool, str]:
+        nonlocal verified_source_root
         try:
             verified_source = _verified_portable_source_root()
+            verified_source_root = verified_source
             validate_payload_replacement(
                 install_dir, UPDATE_SOURCE_ROOT, payload_roots,
                 incoming_verified=verified_source is not None,
@@ -433,6 +436,7 @@ def copy_install_tree(
     success, detail = replace_install_payload(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
         retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
+        incoming_verified=verified_source_root is not None,
         before_commit=guarded_before_commit, after_swap=after_swap,
         before_rollback=before_rollback, after_rollback=after_rollback,
         ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "local_ai_hub.egg-info"),
