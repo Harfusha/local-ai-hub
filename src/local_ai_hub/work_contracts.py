@@ -110,6 +110,10 @@ def _work_model_uncertainty(response: Any) -> str | None:
     for flag in _UNCERTAIN_MODEL_FLAGS:
         if response.get(flag, False) is not False:
             return flag
+    if "prompt_budget" in response:
+        prompt_budget = response["prompt_budget"]
+        if not isinstance(prompt_budget, dict) or prompt_budget.get("truncated") is not False:
+            return "prompt_budget.truncated"
     if "final_response_produced" in response and response["final_response_produced"] is not True:
         return "final_response_produced"
     if "final_response_status" in response and response["final_response_status"] != "produced":
@@ -125,8 +129,8 @@ def _certain_work_model_response(response: Any) -> bool:
 def _work_model_response_error(response: Any, phase: str) -> str:
     reason = _work_model_uncertainty(response)
     if reason is not None:
-        return f"bounded {phase} returned uncertain response: {reason}"
-    return f"bounded {phase} returned an unsuccessful response"
+        return f"work {phase} returned uncertain response: {reason}"
+    return f"work {phase} returned an unsuccessful response"
 
 
 def _mark_rolled_back_validation_stale(validation: list[dict[str, Any]]) -> None:

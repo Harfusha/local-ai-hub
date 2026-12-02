@@ -474,7 +474,7 @@ class WorkExecutorMixin:
                  f"NEW EVIDENCE / FAILURE:\n{reason[:4000]}")
             res=call_model(self._ask,root_s,req,json_dumps(current,ensure_ascii=False)[:18000],1800); replans+=1
             assert_active()
-            if mode == "bounded" and not _certain_work_model_response(res):
+            if not _certain_work_model_response(res):
                 raise RuntimeError(_work_model_response_error(res, "repair"))
             patch=_diff_from_text(str(res.get("text","")))
             if not patch:
@@ -709,7 +709,7 @@ class WorkExecutorMixin:
                         if mode == "bounded":
                             outcome.setdefault("model_observations", []).append(_work_model_observation(res))
                         assert_active()
-                        if mode == "bounded" and not _certain_work_model_response(res):
+                        if not _certain_work_model_response(res):
                             raise RuntimeError(_work_model_response_error(res, "local worker"))
                         patch=_diff_from_text(str(res.get("text","")))
                         if not patch:
@@ -753,12 +753,12 @@ class WorkExecutorMixin:
                            f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}")
                         vr=call_model(self._ask,root_s,q,json_dumps(diff,ensure_ascii=False)[:18000],1200,review=True)
                         assert_active()
-                        if mode == "bounded" and not _certain_work_model_response(vr):
+                        if not _certain_work_model_response(vr):
                             raise RuntimeError(_work_model_response_error(vr, "review"))
                         parsed=_json_object(str(vr.get("text",""))) or {"passed":False,"summary":"verifier returned invalid result","risks":["invalid verifier response"]}
-                        if mode == "bounded" and (type(parsed.get("passed")) is not bool
-                                                  or ("needs_agent" in parsed and type(parsed["needs_agent"]) is not bool)):
-                            raise RuntimeError("bounded review returned invalid boolean result")
+                        if (type(parsed.get("passed")) is not bool
+                                or ("needs_agent" in parsed and type(parsed["needs_agent"]) is not bool)):
+                            raise RuntimeError("work review returned invalid boolean result")
                         outcome["verification"]=parsed
                         if parsed.get("needs_agent"):
                             rolled = self._rollback_transaction(work_id, root, journal, keep=False, attempt=attempt,
@@ -804,16 +804,16 @@ class WorkExecutorMixin:
                          f"VALIDATION:\n{json_dumps(validation,ensure_ascii=False)}")
                 final=call_model(self._ask,root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True)
                 assert_active()
-                if mode == "bounded" and not _certain_work_model_response(final):
+                if not _certain_work_model_response(final):
                     raise RuntimeError(_work_model_response_error(final, "final verifier"))
                 verification=_json_object(str(final.get("text",""))) or {"passed":False,"summary":"invalid final verifier response","risks":["invalid verifier response"]}
-                if mode == "bounded" and type(verification.get("passed")) is not bool:
-                    raise RuntimeError("bounded verifier returned an invalid passed flag")
-                if mode == "bounded" and (not isinstance(verification.get("criteria"), list) or any(
+                if type(verification.get("passed")) is not bool:
+                    raise RuntimeError("work verifier returned an invalid passed flag")
+                if (not isinstance(verification.get("criteria"), list) or any(
                     not isinstance(item, dict) or not isinstance(item.get("criterion"), str) or not item["criterion"].strip()
                     or type(item.get("passed")) is not bool for item in verification["criteria"]
                 )):
-                    raise RuntimeError("bounded verifier returned invalid criterion results")
+                    raise RuntimeError("work verifier returned invalid criterion results")
                 if changed and validated_generation != mutation_generation:
                     verification["passed"]=False
                 if criteria:

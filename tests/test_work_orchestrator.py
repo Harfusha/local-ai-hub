@@ -21,7 +21,14 @@ from local_ai_hub import http_server
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.work_orchestrator import WorkOrchestrator, _patch_changes, _patch_paths, _stable_toposort_steps
 from local_ai_hub.work_contracts import _WORK_CANCEL_EVENT, _WORK_DEADLINE, WorkModelCallBudget, effective_work_deadline
+from local_ai_hub.work_contracts import _certain_work_model_response
 from local_ai_hub.work_contracts import monotonic_deadline_from_epoch
+
+
+def test_truncated_model_input_cannot_be_a_certain_work_response():
+    assert not _certain_work_model_response({"success": True, "prompt_budget": {"truncated": True}})
+    assert not _certain_work_model_response({"success": True, "prompt_budget": {"truncated": "false"}})
+    assert _certain_work_model_response({"success": True, "prompt_budget": {"truncated": False}})
 import local_ai_hub.work_orchestrator as work_orchestrator_module
 from local_ai_hub.execution_pool import ExecutionPool
 from local_ai_hub.agent_events import AgentStateStore
@@ -2004,3 +2011,57 @@ def test_work_order_claim_uses_bounded_write_transaction(tmp_path, monkeypatch):
             "SELECT state FROM work_orders WHERE work_id = ?", ("work-1",)
         ).fetchone()[0]
     assert state == "planning"
+
+
+@pytest.mark.parametrize("mode", ["bounded", "execute", "plan", "plan_only", "dry_run"])
+def test_work_planner_rejects_uncertain_model_output_in_every_mode(tmp_path, mode):
+    services = FakeServices("")
+    services.delegate_repo = lambda *_args, **_kwargs: {
+        "success": True,
+        "prompt_budget": {"truncated": True},
+        "text": json.dumps({"steps": [{"id": "s1", "kind": "inspect", "task": "inspect"}]}),
+    }
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / f"state-{mode}", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        with pytest.raises(ValueError, match="uncertain response: prompt_budget.truncated"):
+            wo._plan(
+                str(tmp_path), "inspect repository",
+                {
+                    "mode": mode,
+                    "acceptance_criteria": ["inspection is complete"],
+                    "budget": {"max_steps": 4, "max_tokens": 350},
+                    "permissions": {"edit": False},
+                },
+                {},
+            )
+    finally:
+        wo.close()
+
+
+def test_execute_does_not_apply_uncertain_edit_response(tmp_path):
+    root = init_repo(tmp_path)
+
+    class TruncatedEditServices(FakeServices):
+        def delegate_repo(self, args, *, cancel_event=None):
+            response = super().delegate_repo(args, cancel_event=cancel_event)
+            if self.delegate_calls > 1:
+                response["prompt_budget"] = {"truncated": True}
+            return response
+
+    services = TruncatedEditServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "change old to new",
+            "acceptance_criteria": ["a.txt contains new"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 8},
+        })
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+
+        assert result["status"] == "failed", result
+        assert "prompt_budget.truncated" in result.get("error", "")
+        assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
+    finally:
+        wo.close()
