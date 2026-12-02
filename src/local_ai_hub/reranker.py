@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any
 
-from .cache import SQLiteCache, SingleFlightGroup, TieredCache, stable_hash
+from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, TieredCache, stable_hash
 from .priority_gate import CooperativePriorityGate
 from .accelerators import automatic_embedding_candidates, openvino_cache_dir, openvino_device_candidates
 from .state_paths import configured_state_dir
@@ -1044,10 +1044,14 @@ class Reranker:
     def rerank(
         self, query: str, documents: list[str], top_k: int | None = None,
         priority: int = 3, allow_cpu_fallback: bool | None = None,
-        qualification: dict[str, Any] | None = None,
+        qualification: dict[str, Any] | None = None, cancel_event: Any | None = None,
     ) -> dict[str, Any]:
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "terminal": True, "retryable": False,
+                    "error": "reranker request was cancelled before GPU admission", "results": []}
         if current_execution_budget() is None or not self.enabled or not documents:
-            return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback, qualification)
+            return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback,
+                                      qualification, cancel_event)
         try:
             if qualification is None:
                 return {"success": False, "error_code": "reranker_unqualified",
@@ -1090,7 +1094,8 @@ class Reranker:
                                            qualification),
                 model=self.model_name, kind="rerank",
                 batch_input_tokens=[self._reranking_input_tokens(self._prediction_payload(batch)) for batch in batches],
-                drain_event=lambda: getattr(self._model, "cleanup_event", None))
+                drain_event=lambda: getattr(self._model, "cleanup_event", None),
+                cancel_event=cancel_event)
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             return {**error.result(), "results": []}
 
@@ -1102,7 +1107,13 @@ class Reranker:
         priority: int = 3,
         allow_cpu_fallback: bool | None = None,
         qualification: dict[str, Any] | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "success": False, "cancelled": True, "terminal": True, "retryable": False,
+                "error": "reranker request was cancelled before GPU admission", "results": [],
+            }
         if qualification is None and self._qualification_required():
             return {"success": False, "error_code": "reranker_unqualified",
                     "error": "reranker lacks exact model, host and retrieval evaluation evidence",
@@ -1137,6 +1148,7 @@ class Reranker:
                 priority=priority,
                 allow_cpu_fallback=allow_cpu_fallback,
                 qualification=qualification,
+                cancel_event=cancel_event,
             )
         reservation = self._claim_gpu_reservation() if self._needs_gpu_admission() else None
         if reservation is False:
@@ -1176,6 +1188,7 @@ class Reranker:
                         priority=priority,
                         allow_cpu_fallback=allow_cpu_fallback,
                         qualification=qualification,
+                        cancel_event=cancel_event,
                     )
                     if lease_lost.is_set():
                         result = {
@@ -1193,6 +1206,7 @@ class Reranker:
                 priority=priority,
                 allow_cpu_fallback=allow_cpu_fallback,
                 qualification=qualification,
+                cancel_event=cancel_event,
             )
             return result
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
@@ -1218,7 +1232,13 @@ class Reranker:
         priority: int = 3,
         allow_cpu_fallback: bool = True,
         qualification: dict[str, Any] | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "success": False, "cancelled": True, "terminal": True, "retryable": False,
+                "error": "reranker request was cancelled before inference", "results": [],
+            }
         if not self._qualification_is_live(qualification):
             return {"success": False, "error_code": "reranker_unqualified",
                     "error": "reranker qualification changed while waiting for execution",
@@ -1252,17 +1272,24 @@ class Reranker:
             "top_k": clean_top_k,
             "allow_cpu_fallback": allow_cpu_fallback,
         })
-        result, _coalesced = self.flight_group.do(
-            request_key,
-            lambda: self._rerank_uncached(
-                clean_query,
-                clean_docs,
-                top_k=clean_top_k,
-                priority=clean_priority,
-                allow_cpu_fallback=allow_cpu_fallback,
-                qualification=qualification,
-            ),
-        )
+        try:
+            result, _coalesced = self.flight_group.do(
+                request_key,
+                lambda: self._rerank_uncached(
+                    clean_query,
+                    clean_docs,
+                    top_k=clean_top_k,
+                    priority=clean_priority,
+                    allow_cpu_fallback=allow_cpu_fallback,
+                    qualification=qualification,
+                ),
+                cancel_event=cancel_event,
+            )
+        except SingleFlightWaitCancelled:
+            return {
+                "success": False, "cancelled": True, "terminal": True, "retryable": False,
+                "error": "waiting for shared reranker inference was cancelled", "results": [],
+            }
         if not self._qualification_is_live(qualification):
             return {"success": False, "error_code": "reranker_unqualified",
                     "error": "reranker qualification changed while queued",

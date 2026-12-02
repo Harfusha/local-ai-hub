@@ -376,6 +376,10 @@ class _FlightOnlyStorage:
         return {"completed_storage": False}
 
 
+class SingleFlightWaitCancelled(Exception):
+    """A coalesced waiter abandoned its wait; the physical owner keeps running."""
+
+
 class SingleFlightGroup:
     """Coalesces concurrent identical in-flight function calls into a single execution.
     
@@ -430,7 +434,10 @@ class SingleFlightGroup:
             share=share, on_subscribe=on_subscribe,
         )
 
-    def do(self, key: str, fn: Callable[[], Any], timeout_seconds: float | None = None) -> tuple[Any, bool]:
+    def do(
+        self, key: str, fn: Callable[[], Any], timeout_seconds: float | None = None,
+        *, cancel_event: Any | None = None,
+    ) -> tuple[Any, bool]:
         """Execute fn or wait for active flight with the same key. Returns (result, coalesced: bool).
 
         Thread safety: holder list is written by the owner thread and read by waiters only
@@ -453,7 +460,19 @@ class SingleFlightGroup:
                 self._coalesced_calls[idx] += 1
 
         if not owner:
-            if not event.wait(timeout):
+            if cancel_event is None:
+                completed = event.wait(timeout)
+            else:
+                wait_until = time.monotonic() + max(0.01, float(timeout))
+                while not event.is_set() and not cancel_event.is_set():
+                    remaining = wait_until - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    event.wait(min(remaining, 0.05))
+                if cancel_event.is_set() and not event.is_set():
+                    raise SingleFlightWaitCancelled("waiting for shared work was cancelled")
+                completed = event.is_set()
+            if not completed:
                 with self._locks[idx]:
                     self._timeouts[idx] += 1
                 raise TimeoutError(f"singleflight wait timed out for key: {key[:64]}")

@@ -261,6 +261,7 @@ def auxiliary_timeout(default: float = 60.0) -> float:
 def run_auxiliary_shared(
     flight_group: Any, key: str, operation: Any, *, model: str, kind: str,
     batch_input_tokens: list[int], wait_timeout: float | None = None, drain_event: Any = None,
+    cancel_event: Any | None = None,
 ) -> dict[str, Any]:
     """Separate subscriber allowance from the worker's bounded physical ledger."""
     from .client import CURRENT_REQUEST_CANCEL_EVENT
@@ -270,7 +271,7 @@ def run_auxiliary_shared(
 
     budget = current_execution_budget()
     if budget is None:
-        result, _ = flight_group.do(key, operation, timeout_seconds=wait_timeout)
+        result, _ = flight_group.do(key, operation, timeout_seconds=wait_timeout, cancel_event=cancel_event)
         return result
     budget.check(kind + " subscription")
     compute_budget = budget.clone_for_compute()
@@ -310,7 +311,11 @@ def run_auxiliary_shared(
 
     class SubscriptionCancellation:
         def is_set(self) -> bool:
-            return bool((inherited_cancel is not None and inherited_cancel.is_set()) or (job_cancel is not None and job_cancel()))
+            return bool(
+                (inherited_cancel is not None and inherited_cancel.is_set())
+                or (cancel_event is not None and cancel_event.is_set())
+                or (job_cancel is not None and job_cancel())
+            )
 
     result, _, _ = flight_group.get_or_compute_shared(
         key, compute, work_timeout_seconds=compute_budget.deadline.remaining_seconds,

@@ -257,6 +257,7 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
     import tools.benchmark_rag_reranker as benchmark_module
     import local_ai_hub.embeddings as embeddings_module
     import local_ai_hub.rag as rag_module
+    import local_ai_hub.model_capability_matrix as matrix_module
     import local_ai_hub.reranker_evaluation as evaluation_module
 
     observed_state_dirs = []
@@ -285,6 +286,10 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
         def __init__(self, config):
             assert "_reranker_evaluation_only" not in config
             observed_state_dirs.append(Path(config["server"]["state_dir"]))
+            self._snapshot_path = Path(config["server"]["state_dir"]) / "fake-reranker-snapshot"
+            self._snapshot_path.mkdir()
+            (self._snapshot_path / "config.json").write_text("{}", encoding="utf-8")
+            (self._snapshot_path / "weights.safetensors").write_bytes(b"mock-only")
 
         def prewarm(self):
             return True
@@ -321,7 +326,7 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
             paths = [path.relative_to(search_root[0]).as_posix() for path in paths][:top_k]
             if query == "no results":
                 paths = []
-            ordered = list(reversed(paths)) if use_reranker else paths
+            ordered = paths
             observed_searches.append({"query": query, "workspace": workspace,
                                       "top_k": top_k, "reranked": use_reranker})
             if query == fail_query:
@@ -334,7 +339,7 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
     monkeypatch.setattr(rag_module, "RAGStore", FakeRAGStore)
     monkeypatch.setattr(evaluation_module, "OfflineEvaluationReranker", FakeOfflineReranker)
     monkeypatch.setattr(benchmark_module, "OfflineEvaluationReranker", FakeOfflineReranker)
-    monkeypatch.setattr("local_ai_hub.host_identity.host_fingerprint", lambda: "c" * 64)
+    monkeypatch.setattr(matrix_module, "host_fingerprint", lambda _hardware: "c" * 64)
     return observed_state_dirs, observed_searches
 
 
@@ -346,9 +351,10 @@ def test_offline_qualification_candidate_pairs_real_retrieval_and_reranker_in_is
 
     report = run_offline_qualification_candidate(
         root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
     )
 
-    assert report["candidate_status"] == "pending_operator_review"
+    assert report["candidate_status"] == "candidate_metrics_measured", report["qualification_blockers"]
     assert report["qualification_state"] == "grey"
     assert report["production_qualification"] is False
     assert report["operator_review"] == {"status": "pending", "required": True}
@@ -363,7 +369,9 @@ def test_offline_qualification_candidate_pairs_real_retrieval_and_reranker_in_is
     assert "end_to_end_retrieval_latency_ms" in report["metrics"]["reranked"]
     assert all("reranked_retrieval_latency_ms" in sample for case in report["cases"]
                for sample in case["samples"])
-    assert report["memory_measurements"] == {"status": "not_measured", "peak_memory_missing": True}
+    assert report["memory_measurements"]["status"] == "measured"
+    assert report["memory_measurements"]["scope"].startswith("whole_benchmark_process")
+    assert report["memory_measurements"]["memory_budget_bytes"] == 10**12
     assert "peak_ram_mb" not in report and "peak_vram_mb" not in report
     assert report["environment"]["loaded_snapshot_digest_sha256"] == "a" * 64
     assert report["environment"]["runtime_fingerprint_sha256"] == "b" * 64
@@ -374,12 +382,14 @@ def test_offline_qualification_candidate_pairs_real_retrieval_and_reranker_in_is
     assert any(item["reranked"] is False for item in observed_searches)
     assert any(item["reranked"] is True for item in observed_searches)
     assert report["dataset"]["candidate_pool_policy"] == "union_of_expected_paths_and_source_anchored_evidence_paths"
-    assert report["dataset"]["held_out_cases"] == 0
+    assert report["dataset"]["cases_in_distinct_case_set"] == 22
+    assert report["dataset"]["case_ids_and_normalized_queries_disjoint_from_development"] is True
+    assert "not an independent corpus holdout" in report["limitations"][2]
     assert report["dataset"]["negative_cases"] == 2
     assert report["metrics"]["negative_baseline"]["measured_cases"] == 2
     assert report["metrics"]["negative_baseline"]["false_positive_rate"] == 0.5
     assert report["metrics"]["negative_reranked"]["false_positive_rate"] == 0.5
-    assert any("cannot support general RAG quality claims" in item for item in report["limitations"])
+    assert any("not an independent corpus holdout" in item for item in report["limitations"])
     assert observed_state_dirs and all(not path.exists() for path in observed_state_dirs)
 
 
@@ -391,6 +401,7 @@ def test_offline_qualification_candidate_stays_incomplete_without_loaded_identit
 
     report = run_offline_qualification_candidate(
         root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
     )
 
     assert report["candidate_status"] == "incomplete"
@@ -412,6 +423,7 @@ def test_offline_qualification_candidate_does_not_claim_pairing_after_partial_ru
 
     report = run_offline_qualification_candidate(
         root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
     )
 
     assert report["qualification_state"] == "grey"
