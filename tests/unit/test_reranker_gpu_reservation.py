@@ -6,11 +6,11 @@ import time
 import local_ai_hub.external_gpu_reservation as gpu_reservation_module
 from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
 import local_ai_hub.reranker as reranker_module
-from local_ai_hub.reranker import Reranker
+from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
 
 def _cuda_reranker(tmp_path, monkeypatch):
-    reranker = Reranker({
+    reranker = OfflineEvaluationReranker({
         "server": {"state_dir": str(tmp_path)},
         "models": {"reranker_backend": "torch", "reranker_device": "cuda"},
     })
@@ -31,6 +31,23 @@ def test_cuda_reranker_uses_shared_gpu_reservation(tmp_path, monkeypatch):
     assert result["success"] is True
     assert not (tmp_path / "external-gpu-reservation").exists()
     assert not (tmp_path / "external-gpu-reservation.lease.json").exists()
+
+
+def test_pre_cancelled_cuda_reranker_skips_gpu_admission(tmp_path, monkeypatch):
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+    admission_calls = []
+    monkeypatch.setattr(reranker, "_claim_gpu_reservation", lambda: admission_calls.append(True))
+    cancel_event = threading.Event()
+    cancel_event.set()
+
+    result = reranker.rerank("query", ["document"], cancel_event=cancel_event)
+
+    assert result["success"] is False
+    assert result["cancelled"] is True
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert admission_calls == []
+    assert not (tmp_path / "external-gpu-reservation").exists()
 
 
 def test_cuda_reranker_marks_shared_reservation_active_until_call_returns(tmp_path, monkeypatch):
