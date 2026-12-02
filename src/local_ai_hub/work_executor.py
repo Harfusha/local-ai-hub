@@ -94,7 +94,7 @@ class WorkExecutorMixin:
         deadline_token = None
         monitor_stop = None
         cancellation_monitor = None
-        if payload.get("mode") == "bounded":
+        if payload.get("mode") in {"bounded", "execute", "plan", "plan_only", "dry_run"}:
             cancel_event = threading.Event()
             deadline_at = time.monotonic() + budget_seconds
             with self._lock:
@@ -249,8 +249,6 @@ class WorkExecutorMixin:
         def budget_ok() -> bool:
             return time.monotonic() < deadline_at and llm_calls<int(budget["max_llm_calls"])
         def assert_active() -> None:
-            if mode != "bounded":
-                return
             if self._cancelled(work_id):
                 raise InterruptedError("work order cancelled")
             if time.monotonic() >= deadline_at:

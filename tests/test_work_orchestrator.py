@@ -19,6 +19,7 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub import http_server
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.work_orchestrator import WorkOrchestrator, _patch_changes, _patch_paths, _stable_toposort_steps
+from local_ai_hub.work_contracts import _WORK_CANCEL_EVENT, _WORK_DEADLINE
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
@@ -205,7 +206,7 @@ class FakeServices:
     def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000):
         cp = subprocess.run(["git", "-C", root, "diff"], capture_output=True, text=True, check=False)
         return {"success": True, "diff": cp.stdout}
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         self.delegate_requests.append(dict(args))
         self.delegate_complexities.append(args.get("complexity"))
@@ -223,7 +224,7 @@ class FakeServices:
             }
             return {"success": True, "text": json.dumps(plan)}
         return {"success": True, "text": self.patch}
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         self.verify_calls += 1
         return {"success": True, "text": json.dumps({
             "passed": True, "summary": "verified", "criteria": [{"criterion":"a.txt contains new","passed":True}], "risks": []
@@ -315,7 +316,7 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
     )
 
     class ReviewServices(FakeServices):
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             self.verify_calls += 1
             if "Review exactly one acceptance obligation" in args["question"]:
                 result = {"criterion": criterion, "passed": True, "summary": "scoped review"}
@@ -401,7 +402,7 @@ def test_planner_dag_is_stably_toposorted_and_cycles_fail_closed():
 
 def test_planner_rejects_unknown_step_kind_and_missing_acceptance(tmp_path):
     class UnknownKindServices(FakeServices):
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "summary": "unknown planner kind",
                 "steps": [{"id": "s1", "kind": "unknown", "task": "inspect", "depends_on": [], "acceptance": []}],
@@ -419,7 +420,7 @@ def test_planner_rejects_unknown_step_kind_and_missing_acceptance(tmp_path):
 
 def test_planner_enforces_edit_and_command_budgets_and_retains_acceptance(tmp_path):
     class BudgetPlanServices(FakeServices):
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "summary": "bounded plan",
                 "steps": [
@@ -465,7 +466,7 @@ def test_planner_enforces_edit_and_command_budgets_and_retains_acceptance(tmp_pa
 
 def test_planner_rejects_duplicate_ids_instead_of_sanitizing(tmp_path):
     class OddPlanServices(FakeServices):
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "summary": "odd planner output",
                 "steps": [
@@ -781,15 +782,15 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
         def __init__(self):
             super().__init__("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
 
-        def delegate_repo(self, args):
-            response = super().delegate_repo(args)
+        def delegate_repo(self, args, *, cancel_event=None):
+            response = super().delegate_repo(args, cancel_event=cancel_event)
             if self.delegate_calls == 1:
                 plan = json.loads(response["text"])
                 plan["validation_commands"] = ["pytest -q tests"]
                 response["text"] = json.dumps(plan)
             return response
 
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({"passed": True, "summary": "checked",
                     "criteria": [{"criterion": "pytest suite", "passed": True}], "risks": []})}
 
@@ -906,6 +907,43 @@ def test_edit_retries_stop_at_configured_attempt_limit(tmp_path):
         wo.close()
 
 
+def test_execute_mode_shares_deadline_cancellation_with_nested_model_call(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    observed = {}
+
+    def intercept_execution(row, attempt, attempt_ttl):
+        observed["deadline"] = _WORK_DEADLINE.get()
+        observed["cancel_event"] = _WORK_CANCEL_EVENT.get()
+        response = wo._ask(str(root), "nested call", "context")
+        observed["response"] = response
+        raise RuntimeError("intercepted after nested call")
+
+    def nested_model_call(args, *, cancel_event=None):
+        observed["nested_cancel_event"] = cancel_event
+        return {"success": True, "text": "ok"}
+
+    monkeypatch.setattr(wo, "_execute_fenced", intercept_execution)
+    monkeypatch.setattr(services, "delegate_repo", nested_model_call)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "bounded duration example",
+            "acceptance_criteria": ["request completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 1},
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "failed"
+        assert observed["deadline"] is not None
+        assert observed["cancel_event"] is not None
+        assert observed["nested_cancel_event"] is observed["cancel_event"]
+    finally:
+        wo.close()
+
+
 def test_patch_failure_retry_includes_exact_current_file_contents(tmp_path):
     root = init_repo(tmp_path)
     bad_patch = "--- a/a.txt\n+++ b/a.txt\n@@ -4 +4 @@\n-nope\n+new\n"
@@ -944,7 +982,7 @@ def test_failed_patch_source_skips_private_key_material(tmp_path):
     assert source == ""
 
 
-def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_path):
+def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_path, monkeypatch):
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
 
@@ -954,12 +992,8 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
             self.verification_started = threading.Event()
             self.release_verification = threading.Event()
 
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             self.verify_calls += 1
-            if self.verify_calls >= 2:
-                self.verification_started.set()
-                if not self.release_verification.wait(timeout=20):
-                    return {"success": False, "text": "verification wait expired"}
             return {"success": True, "text": json.dumps({
                 "passed": True, "summary": "verified",
                 "criteria": [{"criterion": "a.txt contains new", "passed": True}], "risks": [],
@@ -973,6 +1007,15 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
         acceptance_criteria=("a.txt contains new",),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
+    persist_receipts = wo._persist_handoff_receipts
+
+    def block_after_receipt_collection(work_id, receipts, validation, *, attempt=None):
+        services.verification_started.set()
+        if not services.release_verification.wait(timeout=20):
+            raise AssertionError("receipt handoff wait expired")
+        return persist_receipts(work_id, receipts, validation, attempt=attempt)
+
+    monkeypatch.setattr(wo, "_persist_handoff_receipts", block_after_receipt_collection)
     try:
         submitted = wo.submit({
             "root": str(root.resolve()),
@@ -1008,7 +1051,7 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
             super().__init__("")
             self.validation_runs = []
 
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             self.delegate_calls += 1
             if self.delegate_calls == 1:
                 return {"success": True, "text": json.dumps({
@@ -1022,7 +1065,7 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
                 })}
             return {"success": True, "text": "{}"}
 
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "passed": True,
                 "summary": "suite verified",
@@ -1128,7 +1171,7 @@ class BlockingReviewServices(FakeServices):
         self.prompts = []
         self.block_once = True
 
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.prompts.append(str(args.get("task", "")))
         if "PLAN A CODING WORK ORDER" in str(args.get("task", "")):
             self.delegate_calls += 1
@@ -1145,14 +1188,14 @@ class BlockingReviewServices(FakeServices):
         self.delegate_calls += 1
         return {"success": True, "text": self.patch}
 
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         if self.block_once:
             self.block_once = False
             return {"success": True, "text": json.dumps({
                 "passed": False, "summary": "need API-shape decision", "criteria": [], "risks": [],
                 "needs_agent": True, "question": "Preserve API shape?",
             })}
-        return super().second_opinion(args)
+        return super().second_opinion(args, cancel_event=cancel_event)
 
 
 def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
@@ -1220,7 +1263,7 @@ class RepairServices(FakeServices):
         super().__init__("")
         self.run_calls = 0
 
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         if self.delegate_calls == 1:
             return {"success": True, "text": json.dumps({
@@ -1243,7 +1286,7 @@ class RepairServices(FakeServices):
             return {"success": False, "exit_code": 1, "error": "new evidence: expected fixed"}
         return {"success": True, "exit_code": 0, "error": ""}
 
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         return {"success": True, "text": json.dumps({
             "passed": True, "summary": "verified after bounded repair",
             "criteria": [{"criterion":"a.txt contains fixed","passed":True}], "risks": []
