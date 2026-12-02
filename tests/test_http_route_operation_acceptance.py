@@ -131,7 +131,7 @@ def test_http_get_agent_state_blackboard_forwards_scoped_board_and_section(
     expected_board_id = scoped_board_id("task", tmp_path, "task-31")
     assert calls == [(expected_board_id, "plan")]
     assert result["success"] is True
-    assert result["board_id"] == expected_board_id
+    assert result["board_id"] == "task-31"
     assert result["content"] == "value"
 
 

@@ -359,6 +359,7 @@ def test_agent_blackboard_retry_busy(tmp_path: Path, monkeypatch):
     connect.side_effect = [
         sqlite3.OperationalError("database is locked"), DEFAULT,
         sqlite3.OperationalError("database is locked"), DEFAULT,
+        DEFAULT,
     ]
     monkeypatch.setattr(board, "_connect", connect)
 

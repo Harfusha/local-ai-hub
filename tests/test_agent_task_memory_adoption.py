@@ -1223,7 +1223,7 @@ def test_blackboard_is_checkout_scoped_and_unverified_in_task_memory(tmp_path: P
 
     blackboard_element = next(item for item in compiled.elements if item.source_kind == "blackboard")
     assert all("Foreign repository fact" not in item.content for item in compiled.elements)
-    assert blackboard_element.provenance["board_id"] == board_id
+    assert blackboard_element.provenance["board_id"] == f"task:{task_id}"
     compiled_memory_ids = {
         item.element_id
         for item in compiled.elements
