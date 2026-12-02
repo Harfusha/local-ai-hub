@@ -9523,7 +9523,12 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_rerank_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "error_code",
+          "results",
+          "success"
+        ],
         "response_producers": [
           "APP.reranker.rerank"
         ],

@@ -9,10 +9,15 @@ from capability_evidence_support import config, evidence, identity, model, perf,
 from local_ai_hub.model_capability_matrix import (
     ASSIST_OUTPUT_SCHEMAS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
     EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
-    host_fingerprint,
     load_assist_manifest, load_execution_manifest, resolve_assist_manifest,
     resolve_bounded_assist_manifest, resolve_execution_manifest, select_assist_route, select_task_route,
+    RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint, select_assist_route,
 )
+
+
+HOST = {"platform": "Windows", "os": "windows", "arch": "amd64",
+        "cpu": {"name": "Test CPU", "logical_cores": 8},
+        "ram": {"total_gb": 16}, "gpus": [], "npus": []}
 
 
 def resolve(*, cfg=None, models=None, receipts=None, measurements=None):
@@ -43,6 +48,112 @@ def _bounded_perf(**changes):
             "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
             "qualification_receipt_id": "reviewed-case-set", "valid_until": "2099-01-01T00:00:00Z",
             "host_fingerprint": host_fingerprint(hardware), **changes}
+
+
+def reranker_config():
+    return {"_hardware": {**HOST, "profile": "cpu"},
+            "features": {"tasks": True, "local_reranking": True},
+            "models": {"reranker": "cross-encoder:test"},
+            "cpu_retrieval": {"reranker_max_length": 512}, "rag": {"rerank_candidates": 16}}
+
+
+def reranker_installed():
+    return {"model": "cross-encoder:test", "model_digest": "c" * 64,
+            "installed": True, "backend_ready": True}
+
+
+def reranker_receipt(**changes):
+    return {"model": "cross-encoder:test", "model_digest": "c" * 64,
+            "receipt_id": "rerank-receipt", "suite_version": "search-v1",
+            "dataset_hash": "d" * 64, "run_id": "run-rerank-1", "evaluator_id": "reviewed-evaluator",
+            "task_kind": "rerank", "purpose": RERANKER_PURPOSE, "evaluation_id": RERANKER_EVALUATION_ID,
+            "runtime_fingerprint": "f" * 64,
+            "language": "*", "language_coverage": ["cs", "en", "symbol"],
+            "operator_reviewed": True, "reviewer_id": "reviewer-1",
+            "passed": True, "critical_failures": 0, "case_count": 24,
+            "max_candidates": 16, "max_length": 512,
+            "retrieval_metrics": {"status": "measured", "k": 8,
+                                  "baseline": {"ndcg_at_k": 0.6, "reciprocal_rank": 0.5, "recall_at_k": 0.8},
+                                  "candidate": {"ndcg_at_k": 0.7, "reciprocal_rank": 0.6, "recall_at_k": 0.8}},
+            "valid_until": "2099-01-01T00:00:00Z", **changes}
+
+
+def reranker_perf(**changes):
+    return {"model": "cross-encoder:test", "model_digest": "c" * 64,
+            "qualification_receipt_id": "rerank-receipt", "task_kind": "rerank",
+            "purpose": RERANKER_PURPOSE, "evaluation_id": RERANKER_EVALUATION_ID,
+            "runtime_fingerprint": "f" * 64,
+            "dataset_hash": "d" * 64, "max_candidates": 16, "max_length": 512,
+            "measured": True, "backend": "torch", "device": "cpu", "p95_total_ms": 800,
+            "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+            "host_fingerprint": host_fingerprint(HOST), "valid_until": "2099-01-01T00:00:00Z", **changes}
+
+
+def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    host = {**HOST, "profile": "cpu"}
+    qualified = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt()],
+        reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host))],
+    )
+    cell = qualified["capabilities"]["reranking"]
+    assert cell["state"] == "green"
+    assert cell["routes"][0]["model_digest"] == "c" * 64
+
+    tasks_disabled = matrix.resolve_assist_manifest(
+        {**reranker_config(), "features": {"tasks": False, "rag": True, "local_reranking": True}},
+        installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt()],
+        reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host))],
+    )
+    assert tasks_disabled["capabilities"]["reranking"]["state"] == "green"
+
+    for bad_receipt, bad_host, expected_state in (
+        ({"model_digest": "e" * 64}, {}, "grey"),
+        ({"task_kind": "classify"}, {}, "grey"),
+        ({"evaluation_id": "wrong-eval"}, {}, "grey"),
+        ({"retrieval_metrics": {"status": "measured", "k": 8,
+          "baseline": {"ndcg_at_k": .8, "reciprocal_rank": .8, "recall_at_k": .8},
+          "candidate": {"ndcg_at_k": .6, "reciprocal_rank": .7, "recall_at_k": .8}}}, {}, "red"),
+        ({}, {"host_fingerprint": "f" * 64}, "grey"),
+        ({}, {"qualification_receipt_id": "different"}, "grey"),
+        ({}, {"peak_memory_bytes": 1001}, "grey"),
+    ):
+        result = matrix.resolve_assist_manifest(
+            {**reranker_config(), "_hardware": host}, installed=[reranker_installed()],
+            qualifications=[], host_results=[],
+            reranker_qualifications=[reranker_receipt(**bad_receipt)],
+            reranker_host_results=[{**reranker_perf(), "host_fingerprint": matrix.host_fingerprint(host), **bad_host}],
+        )
+        assert result["capabilities"]["reranking"]["state"] == expected_state
+
+    malformed = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt(critical_failures=True, passed=False)],
+        reranker_host_results=[],
+    )
+    assert malformed["capabilities"]["reranking"]["state"] == "grey"
+    unreviewed = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt(operator_reviewed=False)],
+        reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host))],
+    )
+    assert unreviewed["capabilities"]["reranking"]["state"] == "grey"
+
+
+def test_reranker_host_identity_missing_or_feature_disabled_never_green(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "")
+    inputs = dict(installed=[reranker_installed()], qualifications=[], host_results=[],
+                  reranker_qualifications=[reranker_receipt()], reranker_host_results=[reranker_perf()])
+    assert matrix.resolve_assist_manifest(reranker_config(), **inputs)["capabilities"]["reranking"]["state"] == "grey"
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    disabled = {**reranker_config(), "features": {"tasks": True, "local_reranking": False}}
+    assert matrix.resolve_assist_manifest(disabled, **inputs)["capabilities"]["reranking"]["state"] == "grey"
 
 
 def test_missing_evidence_is_grey_not_inferred_from_14b_name():

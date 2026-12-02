@@ -364,6 +364,14 @@ def _refresh_assist_capability_projection() -> bool:
     and call validation aligned with that same generation.
     """
     global FEATURES
+    try:
+        from .config import refresh_mcp_host_snapshot
+
+        refresh_mcp_host_snapshot(CFG)
+    except Exception:
+        # Host identity is optional for the MCP process; unavailable evidence
+        # remains grey and deterministic tools retain their existing contract.
+        pass
     old_manifest = getattr(FEATURES, "assist_manifest", None)
     if not isinstance(old_manifest, dict):
         return False

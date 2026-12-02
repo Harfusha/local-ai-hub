@@ -1164,6 +1164,17 @@ invalid or expired dates cannot enable a route. This describes the current
 reader only; it does not establish a supported calibration workflow or verified
 model qualification.
 
+Reranking now has an evidence-bound route and a separate verified runtime
+readiness state. Without matching evidence and a verified local load, RAG keeps
+its original retrieval order. The current snapshot verification caps total
+input at 2 GiB and 8,192 files; larger snapshots remain unqualified by this
+implementation. The offline candidate benchmark uses an isolated labeled
+source corpus and does not provide held-out generalization or measured peak
+memory; its report does not qualify a model or write live evidence.
+
+Host binding combines OS machine identity with hardware details. Cloned system
+images can share OS identity, and cross-platform behavior remains to be measured.
+
 Every bounded-assistance route also requires the current prompt contract ID in
 both its qualification and host measurement. A receipt for an earlier prompt
 does not qualify the current task, even when the model digest is unchanged.
