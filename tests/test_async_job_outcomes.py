@@ -85,6 +85,31 @@ def _assert_public_metadata(response, receipt):
     assert response["retryable"] is False
 
 
+def _assert_budgeted_receipt(result, receipt):
+    assert set(result) == {*receipt, "execution_budget"}
+    assert {key: value for key, value in result.items() if key != "execution_budget"} == receipt
+    budget = result["execution_budget"]
+    assert set(budget) == {
+        "schema_version", "budget_id", "limits", "usage", "expires_at", "recorded_at",
+        "remaining_seconds", "last_model", "cancelled",
+    }
+    assert budget["schema_version"] == 1
+    assert isinstance(budget["budget_id"], str) and budget["budget_id"]
+    assert set(budget["limits"]) == {
+        "timeout_seconds", "max_model_calls", "max_input_tokens_per_call", "max_input_tokens",
+        "max_output_tokens", "max_retries", "max_model_switches", "max_auxiliary_calls",
+        "max_auxiliary_input_tokens",
+    }
+    assert budget["limits"]["timeout_seconds"] == 15
+    assert set(budget["usage"]) == {
+        "model_calls", "input_tokens", "output_tokens", "retries", "model_switches",
+        "auxiliary_calls", "auxiliary_input_tokens", "physical_calls",
+        "physical_input_tokens", "physical_output_tokens", "shared_logical_calls",
+    }
+    assert all(type(value) is int and value == 0 for value in budget["usage"].values())
+    assert budget["cancelled"] is False and budget["remaining_seconds"] > 0
+
+
 @pytest.mark.parametrize("local_cleanup", [True, False])
 @pytest.mark.parametrize("reported_cleanup", [False, True])
 def test_unknown_receipt_survives_finalization_restart_and_public_readback(
@@ -277,8 +302,11 @@ def test_healthy_completion_encodes_its_receipt_only_once(manager_factory, monke
 
     monkeypatch.setattr(async_jobs_module, "json_dumps", observe_encoding)
 
-    assert manager._execute(job_id)["success"] is True
-    assert encoded_receipts == [receipt]
+    finalized = manager._execute(job_id)
+    assert finalized["success"] is True
+    assert len(encoded_receipts) == 1
+    _assert_budgeted_receipt(encoded_receipts[0], receipt)
+    assert json.loads(manager._row(job_id)["result_json"]) == finalized
 
 
 @pytest.mark.parametrize("evidence_count", [2, 40])
@@ -381,8 +409,21 @@ def test_cancellation_after_artifact_publication_is_retained_and_encoded_once(ma
     assert finalized["state"] == "cancelled"
     assert finalized["success"] is False
     assert finalized["output"] == receipt["output"]
+    assert finalized["evidence_ids"] == receipt["evidence_ids"]
     assert len(encoded_receipts) == 2
-    assert encoded_receipts[0] == receipt
+    _assert_budgeted_receipt(encoded_receipts[0], receipt)
+    assert encoded_receipts[1]["execution_budget"] == encoded_receipts[0]["execution_budget"]
+    assert encoded_receipts[1]["state"] == "cancelled"
+    assert encoded_receipts[1]["success"] is False
+    assert encoded_receipts[1]["cancelled"] is True
+    assert encoded_receipts[1]["terminal"] is True
+    assert encoded_receipts[1]["retryable"] is False
+    assert encoded_receipts[1]["outcome_unknown"] is False
+    assert encoded_receipts[1]["in_progress"] is False
+    assert encoded_receipts[1]["cleanup_unconfirmed"] is False
+    assert {key: encoded_receipts[1][key] for key in receipt if key != "success"} == {
+        key: value for key, value in receipt.items() if key != "success"
+    }
     assert encoded_receipts[1] == finalized
     assert json.loads(manager._row(job_id)["result_json"]) == finalized
 
