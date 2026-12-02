@@ -36,7 +36,11 @@ def lifecycle(tmp_path: Path, monkeypatch):
     for name in ("src", "skills", "tools", "plugins"):
         for root, label in ((source, "candidate"), (install, "previous")):
             (root / name).mkdir()
-            (root / name / "payload.txt").write_text(f"{label} {name}\n", encoding="utf-8")
+            # Lifecycle tests do not model managed generated assets. Keep shared
+            # skills/plugins entries identical so the payload ownership guard
+            # can distinguish this fixture's package baseline from user edits.
+            payload_label = "baseline" if name in {"skills", "plugins"} else label
+            (root / name / "payload.txt").write_text(f"{payload_label} {name}\n", encoding="utf-8")
     for root, version in ((source, "8.2.1"), (install, "8.2.0")):
         (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
         (root / "requirements-core.txt").write_text(f"# dependencies {version}\n", encoding="utf-8")
