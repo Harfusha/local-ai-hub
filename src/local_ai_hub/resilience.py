@@ -400,7 +400,8 @@ class RecoveryJournal:
                 + ([f"retired or unsupported: {', '.join(sorted(extra))}"] if extra else [])
             )
             raise _IncompatibleRecoveryJournalSchema(
-                f"incompatible recovery journal schema; explicit offline conversion required ({names})"
+                f"incompatible recovery journal schema; application updates do not migrate this journal, "
+                f"and the original database is preserved ({names})"
             )
 
     def _create_schema(self) -> bool:
