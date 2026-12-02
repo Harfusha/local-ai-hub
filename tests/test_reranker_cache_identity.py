@@ -22,7 +22,7 @@ class _RevisionedCrossEncoder:
         return [self.score for _ in pairs]
 
 
-def _reranker(state_dir, model: _RevisionedCrossEncoder) -> Reranker:
+def _reranker(state_dir, model: _RevisionedCrossEncoder) -> OfflineEvaluationReranker:
     instance = OfflineEvaluationReranker({
         "server": {"state_dir": str(state_dir)},
         "models": {"reranker": "same-model", "reranker_backend": "torch", "reranker_device": "cpu"},
