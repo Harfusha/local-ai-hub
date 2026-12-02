@@ -586,6 +586,22 @@ class SQLiteCache:
                 pass
             return fallback
 
+    @staticmethod
+    def _finite_timestamp(value: Any) -> float | None:
+        # SQLite's REAL affinity does not prevent malformed text or infinities.
+        try:
+            timestamp = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return timestamp if math.isfinite(timestamp) else None
+
+    def _expired_or_invalid_timestamp(self, created_at: Any, now: float) -> bool:
+        # Unusable timestamps cannot establish freshness, even without a TTL.
+        timestamp = self._finite_timestamp(created_at)
+        return timestamp is None or bool(
+            self.ttl_seconds and now - timestamp > self.ttl_seconds
+        )
+
     def get(self, key: str) -> Any | None:
         if not isinstance(key, str) or not key or "\x00" in key:
             return None
@@ -599,7 +615,7 @@ class SQLiteCache:
                 ).fetchone()
                 if not row:
                     return None
-                if self.ttl_seconds and now - float(row[1]) > self.ttl_seconds:
+                if self._expired_or_invalid_timestamp(row[1], now):
                     con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
                     con.commit()
                     return None
@@ -647,8 +663,7 @@ class SQLiteCache:
                     ).fetchall()
                     for r in rows:
                         k = str(r[0])
-                        created_at = float(r[2])
-                        if self.ttl_seconds and now - created_at > self.ttl_seconds:
+                        if self._expired_or_invalid_timestamp(r[2], now):
                             keys_to_delete.append(k)
                             continue
                         try:
@@ -705,8 +720,8 @@ class SQLiteCache:
                     extra = int(count) - self.max_entries
                     if extra > 0:
                         con.execute(
-                            "DELETE FROM cache_entries WHERE rowid IN (SELECT rowid FROM cache_entries WHERE namespace=? ORDER BY accessed_at ASC LIMIT ?)",
-                            (self.namespace, extra + 32),
+                            "DELETE FROM cache_entries WHERE rowid IN (SELECT rowid FROM cache_entries WHERE namespace=? ORDER BY accessed_at ASC, rowid ASC LIMIT ?)",
+                            (self.namespace, extra),
                         )
                     self._writes_since_prune = 0
                 con.commit()
@@ -812,31 +827,47 @@ class SQLiteCache:
         now = time.monotonic()
         cached = getattr(self, "_cached_stats", None)
         if cached is not None and now - cached[0] < 3.0:
-            return dict(cached[1])
+            return {**cached[1], "busy_fallbacks": self.busy_fallbacks}
 
-        def op() -> dict[str, Any]:
+        def op() -> dict[str, Any] | None:
             with closing(self._connect()) as con:
                 row = con.execute(
                     "SELECT COUNT(*), COALESCE(SUM(hits),0), COALESCE(MIN(created_at),0), COALESCE(MAX(accessed_at),0) FROM cache_entries WHERE namespace=?",
                     (self.namespace,),
                 ).fetchone()
+            oldest_created_at = self._finite_timestamp(row[2])
+            latest_accessed_at = self._finite_timestamp(row[3])
+            if oldest_created_at is None or latest_accessed_at is None:
+                # Bad row metadata is not database corruption. Return unavailable
+                # statistics without caching invalid aggregates or recovering DB.
+                return None
             res = {
                 "namespace": self.namespace,
                 "entries": int(row[0]),
                 "hits": int(row[1]),
-                "oldest_created_at": float(row[2]),
-                "latest_accessed_at": float(row[3]),
+                "oldest_created_at": oldest_created_at,
+                "latest_accessed_at": latest_accessed_at,
                 "busy_fallbacks": self.busy_fallbacks,
             }
             self._cached_stats = (now, res)
-            return res
+            return dict(res)
 
+        result = self._safe(op, None)
+        if result is not None:
+            return result
+        # Build fallback metadata after _safe records the current failure. Never
+        # refresh the last successful snapshot's age with unavailable DB data.
         fallback = (
             dict(cached[1])
             if cached is not None
-            else {"namespace": self.namespace, "entries": 0, "hits": 0, "busy_fallbacks": self.busy_fallbacks, "degraded": False}
+            else {"namespace": self.namespace, "entries": 0, "hits": 0}
         )
-        return self._safe(op, fallback)
+        fallback.update({
+            "busy_fallbacks": self.busy_fallbacks,
+            "degraded": True,
+            "stale": cached is not None,
+        })
+        return fallback
 
 
 class TieredCache:
@@ -1059,7 +1090,8 @@ class TieredCache:
 class _CacheFlight(threading.Event):
     def __init__(self) -> None:
         super().__init__()
-        self.uncached_result: dict[str, Any] | None = None
+        self.result: dict[str, Any] | None = None
+        self.cache_hit = False
 
 
 class SingleFlightCache:
@@ -1073,7 +1105,6 @@ class SingleFlightCache:
         self._locks = [threading.Lock() for _ in range(self.num_shards)]
         self._inflight_shards: list[dict[str, _CacheFlight]] = [{} for _ in range(self.num_shards)]
         self._inflight_started_shards: list[dict[str, float]] = [{} for _ in range(self.num_shards)]
-        self._errors_shards: list[dict[str, tuple[float, str]]] = [{} for _ in range(self.num_shards)]
         self._hits = [0] * self.num_shards
         self._misses = [0] * self.num_shards
         self._coalesced_waiters = [0] * self.num_shards
@@ -1151,7 +1182,6 @@ class SingleFlightCache:
         lock = self._locks[idx]
         inflight = self._inflight_shards[idx]
         inflight_started = self._inflight_started_shards[idx]
-        errors = self._errors_shards[idx]
 
         with lock:
             event = inflight.get(key)
@@ -1200,52 +1230,47 @@ class SingleFlightCache:
                     "owner_age_seconds": round(max(0.0, time.monotonic() - started), 3),
                     "error": "identical work is still running; do not start a duplicate",
                 }, False, True
-            if event.uncached_result is not None:
-                return dict(event.uncached_result), False, True
+            # The outcome belongs to this flight. A later request may already
+            # have replaced/evicted its cache entry before this waiter resumes.
+            if event.cache_hit:
+                self._hits[idx] += 1
+            if event.result is not None:
+                return dict(event.result), event.cache_hit, True
+            return {"success": False, "error": "coalesced request failed"}, False, True
+
+        try:
+            # A prior owner can publish between the first lookup and admission.
+            # Recheck after claiming this key, without holding a shard lock
+            # across persistent cache I/O for unrelated keys.
             cached = self.cache.get(key)
             if isinstance(cached, dict):
+                event.result = dict(cached)
+                event.cache_hit = True
                 self._hits[idx] += 1
-                return cached, True, True
-            with lock:
-                err_entry = errors.get(key)
-                err = err_entry[1] if err_entry else None
-            return {"success": False, "error": err or "coalesced request failed"}, False, True
-
-        self._misses[idx] += 1
-        try:
+                return dict(cached), True, False
+            self._misses[idx] += 1
             result = compute()
-            if isinstance(result, dict) and (
-                result.get("success", "error" not in result) or result.get("_cacheable") is False
-            ):
-                cacheable = bool(result.get("_cacheable", True))
-                clean_result = dict(result)
-                clean_result.pop("_cacheable", None)
-                if cacheable:
-                    self.cache.set(key, clean_result)
-                else:
-                    # Only waiters attached to this flight receive an uncached outcome.
-                    event.uncached_result = dict(clean_result)
-                result = clean_result
-                with lock:
-                    errors.pop(key, None)
-                    now = time.monotonic()
-                    for k in [k for k, v in errors.items() if isinstance(v, tuple) and now - v[0] > 60.0]:
-                        errors.pop(k, None)
-            else:
-                with lock:
-                    now = time.monotonic()
-                    err_msg = str(result.get("error", "request failed")) if isinstance(result, dict) else "request failed"
-                    errors[key] = (now, err_msg)
-                    for k in [k for k, v in errors.items() if isinstance(v, tuple) and now - v[0] > 60.0]:
-                        errors.pop(k, None)
+            if isinstance(result, dict):
+                result = dict(result)
+                cacheable = bool(result.pop("_cacheable", True))
+                # Preserve the full failure contract (including cancellation
+                # and unknown outcomes) for attached waiters, without caching
+                # failures for subsequent independent requests.
+                event.result = dict(result)
+                if cacheable and result.get("success", "error" not in result):
+                    try:
+                        self.cache.set(key, result)
+                    except Exception:
+                        # Derived storage cannot undo completed work. The flight
+                        # still delivers the actual result to every subscriber.
+                        pass
+                    # Publishing fresh work does not establish a cache hit.
+                    # Subscribers reuse the flight result, not a cache read.
             return result, False, False
         except Exception as exc:
-            with lock:
-                now = time.monotonic()
-                errors[key] = (now, str(exc))
-                for k in [k for k, v in errors.items() if isinstance(v, tuple) and now - v[0] > 60.0]:
-                    errors.pop(k, None)
-            return {"success": False, "error": str(exc), "error_type": type(exc).__name__}, False, False
+            result = {"success": False, "error": str(exc), "error_type": type(exc).__name__}
+            event.result = dict(result)
+            return result, False, False
         finally:
             with lock:
                 inflight.pop(key, None)

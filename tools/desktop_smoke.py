@@ -4,8 +4,8 @@ Offline mode uses an empty installation. Online mode runs a real isolated Hub
 with inference, preprocessing, managed tools and observability disabled; no
 production state.
 Both modes measure idle, active F5 input and minimized use. Online active F5
-refreshes are confirmed by the isolated Hub. Samples include Rust desktop and
-separately bounded child data.
+refreshes require a successful Projects inventory from the isolated Hub, matching
+the native landing view. Samples include Rust desktop and separately bounded child data.
 """
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ import time
 from urllib.request import urlopen
 
 
+PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
+
+
 @contextmanager
 def isolated_hub(temp: Path):
     from local_ai_hub import http_server
@@ -33,11 +36,28 @@ def isolated_hub(temp: Path):
     observed_refresh = threading.Event()
 
     class SmokeHandler(http_server.Handler):
+        def send_response(self, code, message=None):
+            self._smoke_status = code
+            return super().send_response(code, message)
+
+        def _send(self, status, data, **kwargs):
+            super()._send(status, data, **kwargs)
+            self._smoke_payload = data
+
         def do_GET(self):
+            self._smoke_status = None
+            self._smoke_payload = None
             super().do_GET()
-            if self.path == "/ready":
+            payload = self._smoke_payload
+            if self._smoke_status != 200 or not isinstance(payload, dict) or payload.get("success") is not True:
+                return
+            if self.path == "/ready" and payload.get("ready") is True:
                 observed_ready.set()
-            elif self.path.startswith("/api/live/status?"):
+            elif (
+                self.path.partition("?")[0] == PROJECTS_REFRESH_PATH
+                and isinstance(payload.get("projects"), list)
+                and not payload.get("outcome_unknown")
+            ):
                 observed_refresh.set()
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), SmokeHandler)
@@ -206,7 +226,7 @@ def _verified_refresh(process, observed_refresh, timeout=20):
     observed_refresh.clear()
     _send_refresh_key(process)
     if not observed_refresh.wait(timeout=timeout):
-        raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
+        raise RuntimeError("Native F5 refresh did not reach the isolated Hub with a successful Projects inventory")
 
 
 def _sample_resources(process, monitored, seconds, activity=None):
@@ -399,6 +419,10 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
+                # The landing view loads automatically. Retire that first read
+                # before clearing its evidence and requiring a new F5 refresh.
+                if not observed_refresh.wait(timeout=20):
+                    raise RuntimeError("Initial native Projects read did not return a successful inventory")
                 _verified_refresh(process, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
@@ -406,7 +430,7 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
             idle = _sample_resources(process, monitored, sample_seconds)
             if online is not None:
                 active_activity = lambda: _verified_refresh(process, observed_refresh)
-                active_verification = "each F5 followed by isolated Hub status request"
+                active_verification = "each F5 followed by a successful isolated Hub Projects inventory"
             else:
                 active_activity = lambda: _send_refresh_key(process)
                 active_verification = "foreground F5 input injected; Hub absent"

@@ -229,10 +229,12 @@ def replace_install_payload(
         return False, f"config source path contains a link or junction: {config_source}"
     entries: list[tuple[Path, Path, bool]] = []
     directories = ("src", "skills", "tools", "plugins")
-    # Older release fixtures may not have a desktop tree. A current checkout
-    # ships the locked native source, never the local Rust target build cache.
-    if (source_root / "desktop").is_dir():
-        directories += ("desktop",)
+    # Older releases may lack these trees. Current builds need both the locked
+    # desktop source and the browser extension files declared by setuptools.
+    # The native build cache remains excluded from the payload.
+    for name in ("desktop", "browser_bridge"):
+        if (source_root / name).is_dir():
+            directories += (name,)
     for name in directories:
         source, target = source_root / name, install_dir / name
         if source.resolve() != target.resolve():

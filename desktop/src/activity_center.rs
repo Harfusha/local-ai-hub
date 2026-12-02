@@ -1,6 +1,6 @@
 //! Read-only activity review. Dismissal changes session retention only; it never
 //! cancels a request, retries a mutation, or applies an old response to a view.
-use super::{inspector, theme, Completed, RunningOperation};
+use super::{inspector, result_outcome_unknown, theme, Completed, RunningOperation};
 use eframe::egui;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,12 +17,12 @@ enum Outcome {
 impl Outcome {
     fn from_result(result: &Result<Value, String>) -> Self {
         match result {
+            result if result_outcome_unknown(result) => Self::Unknown,
             Ok(value) => match value.get("success").and_then(Value::as_bool) {
                 Some(true) => Self::Completed,
                 Some(false) => Self::Failed,
                 None => Self::Unreported,
             },
-            Err(error) if error.to_ascii_lowercase().contains("outcome unknown") => Self::Unknown,
             Err(_) => Self::Failed,
         }
     }
@@ -438,6 +438,18 @@ mod tests {
         let cases = [
             (Ok(json!({"success":true})), Outcome::Completed),
             (Ok(json!({"success":false})), Outcome::Failed),
+            (
+                Ok(json!({"success":false,"outcome_unknown":true})),
+                Outcome::Unknown,
+            ),
+            (
+                Ok(json!({"success":true,"outcome_unknown":true})),
+                Outcome::Unknown,
+            ),
+            (
+                Ok(json!({"success":false,"error_type":"outcome_unknown"})),
+                Outcome::Unknown,
+            ),
             (Ok(json!({"success":"true"})), Outcome::Unreported),
             (Ok(json!({"status":"completed"})), Outcome::Unreported),
             (
@@ -545,11 +557,15 @@ mod tests {
             (3, result(3, 1, Err("outcome unknown".into()))),
             (4, result(4, 1, Ok(json!({"message":"received"})))),
             (5, result(5, 2, Ok(json!({"success":true})))),
+            (
+                6,
+                result(6, 2, Ok(json!({"success":true,"outcome_unknown":true}))),
+            ),
         ]);
-        dismiss_completed(&mut retained, &[1, 2, 3, 4, 99]);
+        dismiss_completed(&mut retained, &[1, 2, 3, 4, 6, 99]);
         assert_eq!(
             retained.keys().copied().collect::<Vec<_>>(),
-            vec![2, 3, 4, 5]
+            vec![2, 3, 4, 5, 6]
         );
     }
 

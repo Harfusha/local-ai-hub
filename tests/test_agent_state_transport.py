@@ -1739,16 +1739,12 @@ def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: P
             )
 
             def call(action, **fields):
-                reply = broker.dispatch_managed_mcp_request(
-                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                        "name": "local_ai_goal_task",
-                        "arguments": {"action": action, "root": str(root), "task_id": task_id, **fields},
-                        "_meta": {"ai.opencode/sessionID": session_id, "ai.opencode/clientInstanceID": "c" * 32},
-                    }},
-                    lambda _: {}, session_state={"initialized": True}, repository_root=str(root),
-                    goal_task_handler=goal_handler,
+                # Exercise the portable HTTP handler directly. The managed
+                # AppContainer pipe separately requires a Windows repository path.
+                return goal_handler(
+                    {"action": action, "root": str(root), "task_id": task_id, **fields},
+                    {"ai.opencode/sessionID": session_id, "ai.opencode/clientInstanceID": "c" * 32},
                 )
-                return json.loads(reply["result"]["content"][0]["text"])
 
             read = call("get")
             claim = call("claim")

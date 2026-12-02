@@ -358,5 +358,6 @@ def test_agent_blackboard_retry_busy(tmp_path: Path):
     assert r1["success"] is True
 
     # Merge works smoothly
-    r2 = board.merge("board-1", [{"section": "plan", "content": {"step": 2}, "author": "agent-b", "clock": {"agent-b": 1}, "timestamp": time.time(), "version": 2}])
+    r2 = board.merge("board-1", {"plan": {"content": {"step": 2}, "author": "agent-b", "clock": {"agent-b": 1}, "timestamp": time.time(), "version": 2}})
     assert r2["success"] is True
+    assert board.get("board-1", "plan")["section"]["content"] == {"step": 2}

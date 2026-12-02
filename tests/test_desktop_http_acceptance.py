@@ -706,6 +706,21 @@ def test_desktop_supervisor_lifecycle(tmp_path):
         assert (state / "service.disabled").is_file()
         again = call("lifecycle", action="stop", confirmed=True)
         assert again["ok"], again
+
+        # Uninstall must retire the real Hub child as well as its supervisor
+        # before the installation's interpreter and loaded files can be removed.
+        started = call("lifecycle", action="start", confirmed=True)
+        assert started["ok"], started
+        third = {role: owner(role) for role in ("supervisor", "hub")}
+        uninstalled = subprocess.run(
+            [sys.executable, str(ROOT / "tools/service.py"), "uninstall"],
+            capture_output=True, text=True, encoding="utf-8", timeout=45,
+            env=env, cwd=ROOT, check=False,
+        )
+        assert uninstalled.returncode == 0, (uninstalled.stdout, uninstalled.stderr)
+        assert uninstalled.stdout.strip() == "uninstalled"
+        assert_stopped(third)
+        assert not (state / "service.managed").exists()
     finally:
         # On failure, only terminate identities proven to belong to this
         # temporary state directory; never use a listening PID alone.

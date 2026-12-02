@@ -10,7 +10,8 @@ from local_ai_hub.agent_surface import diagnostics_disabled_response
 
 
 def test_disabled_diagnostics_point_to_desktop_settings():
-    assert "desktop settings" in diagnostics_disabled_response()["error"].casefold()
+    guidance = diagnostics_disabled_response()["error"].casefold()
+    assert all(label in guidance for label in ("desktop", "settings", "detailed telemetry"))
 
 
 def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics():

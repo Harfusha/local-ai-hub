@@ -477,7 +477,9 @@ class ManagedAppContainerProcessSession:
             raise RuntimeError("session has no staged project workspace")
         if self.processes or self.state not in {"exited", "cancelled"}:
             raise RuntimeError("workspace patch cannot be exported while child state is live or uncertain")
-        if any(self.process_exit_codes.values()):
+        if (self.workspace_owner_pid is None
+                or self.process_exit_codes.get(self.workspace_owner_pid) != 0
+                or any(self.process_exit_codes.values())):
             raise RuntimeError("workspace patch requires successful child exits")
         if not wait_job_object_empty(self.job_handle, timeout_ms=5000):
             self.state = "cleanup_failed"

@@ -82,6 +82,19 @@ MAINTENANCE = {
 }
 
 
+class DesktopOutcomeUnknownError(RuntimeError):
+    """The operation was dispatched but its completion could not be confirmed."""
+
+
+def _unknown_outcome_receipt(error: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "error": f"Outcome unknown: {error}. Inspect the operation state before retrying.",
+        "outcome_unknown": True,
+        "do_not_retry": True,
+    }
+
+
 class HubControl:
     """Explicit, bounded operations only. Reads must never start the service."""
 
@@ -145,6 +158,8 @@ class HubControl:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable.")
             result = client.post(path, dict(payload), timeout=120.0)
+            if result.get("outcome_unknown"):
+                raise DesktopOutcomeUnknownError(str(result.get("error") or "Hub did not confirm completion"))
             if result.get("success") is not True:
                 raise RuntimeError(str(result.get("error") or "Hub did not confirm completion"))
             return result
@@ -458,7 +473,9 @@ def checked_post(control: HubControl, route: str, payload: dict[str, Any],
             raise RuntimeError("Hub is not reachable. Start Hub first.")
         post_options = {"cancel_on_disconnect": True} if cancel_on_disconnect else {}
         result = client.post(route, payload, timeout=timeout, **post_options)
-        if result.get("success") is False or result.get("outcome_unknown"):
+        if result.get("outcome_unknown"):
+            raise DesktopOutcomeUnknownError(str(result.get("error") or "Hub did not confirm the outcome"))
+        if result.get("success") is False:
             raise RuntimeError(str(result.get("error") or "Hub did not confirm the outcome"))
         return result
     finally:
@@ -481,15 +498,27 @@ def checked_desktop_post(control: HubControl, route: str, payload: dict[str, Any
             "X-LocalAI-Request-ID": "req_" + uuid.uuid4().hex[:12],
             "Content-Type": "application/json",
         }
-        connection.request("POST", route, json.dumps(payload, allow_nan=False).encode("utf-8"), headers)
-        response = connection.getresponse()
-        raw = response.read(1_000_001)
+        body = json.dumps(payload, allow_nan=False).encode("utf-8")
+        try:
+            connection.request("POST", route, body, headers)
+            response = connection.getresponse()
+            raw = response.read(1_000_001)
+        except (OSError, http.client.HTTPException) as exc:
+            raise DesktopOutcomeUnknownError("Knowledge operation response was not received") from exc
         if len(raw) > 1_000_000:
-            raise RuntimeError("Knowledge response too large")
-        result = json.loads(raw)
-        if response.status != 200 or not isinstance(result, dict) or result.get("success") is not True:
-            message = result.get("error") if isinstance(result, dict) else None
-            raise RuntimeError(str(message or "Knowledge operation was not confirmed"))
+            raise DesktopOutcomeUnknownError("Knowledge response too large")
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            raise DesktopOutcomeUnknownError("Invalid knowledge response") from exc
+        if not isinstance(result, dict) or type(result.get("success")) is not bool:
+            raise DesktopOutcomeUnknownError("Knowledge operation was not confirmed")
+        if result.get("outcome_unknown"):
+            raise DesktopOutcomeUnknownError(str(result.get("error") or "Knowledge operation was not confirmed"))
+        if result["success"] is False:
+            raise RuntimeError(str(result.get("error") or "Knowledge operation was not confirmed"))
+        if response.status != 200:
+            raise DesktopOutcomeUnknownError("Knowledge receipt conflicts with its HTTP status")
         return result
     finally:
         if connection is not None:
@@ -562,16 +591,32 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
                     progress("upload", 0, length)
                 body = BoundedArchiveBody(stream, length, progress)
                 headers.update({"Content-Type": "application/zip", "Content-Length": str(length)})
-                connection.request("POST", "/api/bundle/import?" + urlencode({"target_root": root}), body, headers)
-                if body.remaining:
-                    raise RuntimeError("Incomplete archive upload; verify outcome before retrying.")
-                response = connection.getresponse()
-            raw = response.read(8_000_001)
+                try:
+                    connection.request("POST", "/api/bundle/import?" + urlencode({"target_root": root}), body, headers)
+                    if body.remaining:
+                        raise DesktopOutcomeUnknownError("Incomplete archive upload")
+                    response = connection.getresponse()
+                    raw = response.read(8_000_001)
+                except DesktopOutcomeUnknownError:
+                    raise
+                except (OSError, http.client.HTTPException, RuntimeError) as exc:
+                    # The Hub may already have imported the archive. A failed
+                    # upload/receipt is not evidence that replay is safe.
+                    raise DesktopOutcomeUnknownError("Import upload or response was interrupted") from exc
             if len(raw) > 8_000_000:
-                raise RuntimeError("Import response too large; verify outcome before retrying.")
-            result = json.loads(raw)
-            if response.status != 200 or result.get("success") is not True:
+                raise DesktopOutcomeUnknownError("Import response too large")
+            try:
+                result = json.loads(raw)
+            except (ValueError, UnicodeError, RecursionError) as exc:
+                raise DesktopOutcomeUnknownError("Invalid import response") from exc
+            if not isinstance(result, dict) or type(result.get("success")) is not bool:
+                raise DesktopOutcomeUnknownError("Import was not confirmed")
+            if result.get("outcome_unknown"):
+                raise DesktopOutcomeUnknownError(str(result.get("error") or "Import was not confirmed"))
+            if result["success"] is False:
                 raise RuntimeError(str(result.get("error") or "Import not confirmed"))
+            if response.status != 200:
+                raise DesktopOutcomeUnknownError("Import receipt conflicts with its HTTP status")
             return result
         if file.exists() or file.is_symlink():
             raise ValueError("Destination exists; select a new filename.")
@@ -997,14 +1042,16 @@ def main() -> int:
 
         result = dispatch(HubControl(config), request, progress=report_progress)
         envelope = {"ok": True, "result": result}
+    except DesktopOutcomeUnknownError as exc:
+        envelope = _unknown_outcome_receipt(str(exc)[:4000])
     except Exception as exc:
         envelope = {"ok": False, "error": str(exc)[:4000]}
     try:
         output = json.dumps(envelope, ensure_ascii=True, allow_nan=False)
         if len(output) > 8_000_000:
-            output = json.dumps({"ok": False, "error": "Response exceeds desktop limit; narrow scope."})
-    except (ValueError, TypeError):
-        output = json.dumps({"ok": False, "error": "Invalid Hub response"})
+            output = json.dumps(_unknown_outcome_receipt("Response exceeds desktop limit; narrow scope"))
+    except (ValueError, TypeError, RecursionError):
+        output = json.dumps(_unknown_outcome_receipt("Invalid Hub response"))
     sys.stdout.write(output + "\n")
     return 0
 

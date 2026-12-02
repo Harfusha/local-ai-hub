@@ -134,7 +134,9 @@ def test_resolve_project_context_caches_until_config_changes(tmp_path: Path, mon
     state_dir.mkdir()
     root = tmp_path / "repo"
     root.mkdir()
-    (root / ".git").mkdir()
+    # A malformed .git marker intentionally prevents context reuse so a failed
+    # Git probe can recover. Exercise the normal cache with a real repository.
+    subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
     (root / ".local-ai.toml").write_text('project_type = "python"\n', encoding="utf-8")
 
     invalidate_project_context_cache()

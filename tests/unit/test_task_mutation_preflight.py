@@ -1435,6 +1435,40 @@ def test_http_task_contract_revision_rejects_incomplete_and_extra_fields(monkeyp
     assert not writes
 
 
+@pytest.mark.parametrize("error_type", [ValueError, agent_tasks_module.InvalidTransitionError])
+def test_http_task_contract_revision_reports_store_errors(monkeypatch, tmp_path, error_type):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    calls = []
+
+    def reject_revision(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise error_type("task contract cannot be revised in its current state")
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True), revise_contract=reject_revision,
+    )))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "owner",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: SimpleNamespace(owner="owner"),
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": "task-revise", "contract": _contract().to_dict(),
+        "reason": "requirements clarified", "expected_revision": 1,
+    })
+
+    assert len(calls) == 1
+    assert responses == [(400, {
+        "success": False, "error": "task contract cannot be revised in its current state",
+        "terminal": True, "retryable": False,
+    })]
+
+
 def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidation(monkeypatch, tmp_path):
     from local_ai_hub import http_server
     from local_ai_hub.http_post_tasks import handle_agent_state_tasks

@@ -35,17 +35,17 @@ fn request_state_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
 
 fn retained_result_outcome(result: &Result<Value, String>) -> &'static str {
     match result {
+        result if result_outcome_unknown(result) => "Outcome unknown",
         Ok(value) if value["success"] == true => "Succeeded",
         Ok(value) if value["success"] == false => "Failed",
         Ok(_) => "Response received",
-        Err(error) if error.contains("outcome unknown") => "Outcome unknown",
         Err(_) => "Error",
     }
 }
 
 fn retained_result_summary(result: &Result<Value, String>) -> String {
     match result {
-        Err(error) if error.contains("outcome unknown") => {
+        result if result_outcome_unknown(result) => {
             "The operation outcome could not be confirmed. Refresh to verify its current state."
                 .into()
         }
@@ -1343,12 +1343,18 @@ mod retained_result_tests {
 
     #[test]
     fn retained_result_summary_marks_unknown_outcomes() {
-        let result = Err("outcome unknown: worker disconnected".to_owned());
-        assert_eq!(retained_result_outcome(&result), "Outcome unknown");
-        assert_eq!(
-            retained_result_summary(&result),
-            "The operation outcome could not be confirmed. Refresh to verify its current state."
-        );
+        for result in [
+            Err("outcome unknown: worker disconnected".to_owned()),
+            Err("OUTCOME UNKNOWN after connection loss".to_owned()),
+            Ok(json!({"success":false,"outcome_unknown":true})),
+            Ok(json!({"success":false,"error_type":"outcome_unknown"})),
+        ] {
+            assert_eq!(retained_result_outcome(&result), "Outcome unknown");
+            assert_eq!(
+                retained_result_summary(&result),
+                "The operation outcome could not be confirmed. Refresh to verify its current state."
+            );
+        }
     }
 
     #[test]

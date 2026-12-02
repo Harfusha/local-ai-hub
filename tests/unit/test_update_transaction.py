@@ -219,6 +219,28 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual((self.install / "models" / "user.gguf").read_text(encoding="utf-8"), "model\n")
         self.assertEqual((self.install / ".venv" / "marker").read_text(encoding="utf-8"), "runtime\n")
 
+    def test_browser_bridge_payload_is_installed_and_restored_on_failure(self) -> None:
+        bridge = self.source / "browser_bridge"
+        bridge.mkdir()
+        (bridge / "manifest.json").write_text('{"manifest_version":3}\n', encoding="utf-8")
+        installed_bridge = self.install / "browser_bridge"
+        installed_bridge.mkdir()
+        (installed_bridge / "obsolete.js").write_text("old extension", encoding="utf-8")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+            after_swap=lambda: (False, "activation failed"),
+        )
+        self.assertFalse(success)
+        self.assertIn("rollback completed", detail)
+        self.assertEqual((installed_bridge / "obsolete.js").read_text(encoding="utf-8"), "old extension")
+        self.assertFalse((installed_bridge / "manifest.json").exists())
+
+        success, detail = update_transaction.replace_install_payload(self.source, self.install, self.config, ())
+        self.assertTrue(success, detail)
+        self.assertFalse((installed_bridge / "obsolete.js").exists())
+        self.assertEqual((installed_bridge / "manifest.json").read_bytes(), (bridge / "manifest.json").read_bytes())
+
     def test_one_time_retired_dashboard_report_cleanup_is_transactional(self) -> None:
         retired = self.install / "auto-update-dashboard.json"
         retired.write_text("{\"status\":\"complete\"}\n", encoding="utf-8")

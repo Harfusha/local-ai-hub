@@ -148,6 +148,59 @@ mod tests {
     }
 
     #[test]
+    fn request_and_telemetry_history_keep_their_own_pages_when_navigating() {
+        let mut app = Desktop::new();
+        visit(&mut app, "Requests");
+        app.telemetry_limit = 50;
+        app.telemetry_page_older(800);
+        app.telemetry_page_older(700);
+        let requests = json!({"timeline":[{"id":650}],"next_cursor":650,"has_more":true});
+        app.snapshot = Some(requests.clone());
+        app.snapshot_view = "Requests".into();
+
+        visit(&mut app, "Telemetry history");
+        assert_eq!(
+            app.telemetry_before, 0,
+            "a new history starts at its newest page"
+        );
+        assert_eq!(app.telemetry_limit, 100);
+        assert!(app.telemetry_page_back.is_empty());
+        app.telemetry_limit = 250;
+        app.telemetry_page_older(450);
+        let telemetry = json!({"timeline":[{"id":400}],"next_cursor":400,"has_more":true});
+        app.snapshot = Some(telemetry.clone());
+        app.snapshot_view = "Telemetry history".into();
+
+        assert!(app.navigate_history(Direction::Back));
+        assert_eq!(app.snapshot.as_ref(), Some(&requests));
+        assert_eq!(app.telemetry_before, 700);
+        assert_eq!(app.telemetry_limit, 50);
+        assert_eq!(app.telemetry_page_back, vec![0, 800]);
+        assert!(app.telemetry_page_newer());
+        assert_eq!(app.telemetry_before, 800);
+
+        assert!(app.navigate_history(Direction::Forward));
+        assert_eq!(app.snapshot.as_ref(), Some(&telemetry));
+        assert_eq!(app.telemetry_before, 450);
+        assert_eq!(app.telemetry_limit, 250);
+        assert_eq!(app.telemetry_page_back, vec![0]);
+    }
+
+    #[test]
+    fn an_evicted_history_cannot_reuse_another_views_cursor() {
+        let mut app = Desktop::new();
+        visit(&mut app, "Requests");
+        app.telemetry_page_older(200);
+        visit(&mut app, "Telemetry history");
+        app.telemetry_page_older(900);
+        app.view_cache.clear();
+
+        assert!(app.navigate_history(Direction::Back));
+        assert_eq!(app.telemetry_before, 0);
+        assert!(app.telemetry_page_back.is_empty());
+    }
+
+    #[test]
     fn confirmations_and_scope_changes_cannot_replay_old_navigation() {
         let mut app = Desktop::new();
         visit(&mut app, "Tasks");

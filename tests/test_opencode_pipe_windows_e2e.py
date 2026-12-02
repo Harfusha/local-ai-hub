@@ -1468,6 +1468,20 @@ _BRIDGE_READY_SCRIPT = (
 )
 
 
+_WORKSPACE_CONFLICT_SCRIPT = """
+const fs = require('node:fs');
+fs.writeFileSync('existing.txt', 'opencode');
+fs.writeFileSync('ready.txt', 'ready', {flag: 'wx'});
+const deadline = setTimeout(() => process.exit(124), Number(process.argv[1]));
+const poll = setInterval(() => {
+  if (!fs.existsSync('release.txt')) return;
+  clearInterval(poll);
+  clearTimeout(deadline);
+  process.exit(0);
+}, 20);
+"""
+
+
 def test_managed_bridge_and_open_code_children_share_one_job_without_secret_inheritance():
     from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
 
@@ -1734,8 +1748,7 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
     from local_ai_hub.opencode_workspace import WorkspaceSnapshotError
 
     node = shutil.which("node")
-    powershell = shutil.which("powershell")
-    assert node and powershell
+    assert node
     project = tmp_path / "project"
     _init_managed_workspace(project)
     source_file = project / "existing.txt"
@@ -1756,18 +1769,15 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
         session.launch_bridge(node, ["-e", _BRIDGE_READY_SCRIPT], environment)
         ready = workspace / "ready.txt"
-        script = (
-            "[IO.File]::WriteAllText('existing.txt','opencode'); "
-            "[IO.File]::WriteAllText('ready.txt','ready'); Start-Sleep -Seconds 3"
-        )
-        pid = session.launch(
-            powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], environment
-        )
+        # Hold the child until the host edit is complete. A sleep races the host
+        # and also makes this workspace test depend on PowerShell cmdlet loading.
+        pid = session.launch(node, ["-e", _WORKSPACE_CONFLICT_SCRIPT, "10000"], environment)
         deadline = time.monotonic() + 10
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ready.exists(), "AppContainer did not write the staged readiness marker"
         source_file.write_text("user-edit", encoding="utf-8")
+        (workspace / "release.txt").write_text("source edit complete", encoding="utf-8")
 
         assert session.wait_child(pid, 10_000) == 0
 

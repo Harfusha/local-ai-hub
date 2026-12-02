@@ -10,3 +10,6 @@ tools/winappcli/winappcli-v0.8.0-x64.zip filter=lfs diff=lfs merge=lfs -text
 /skills/token-economizer/SKILL.md text eol=lf
 /plugins/*/local-ai-hub/skills/** text eol=lf
 /plugins/antigravity/local-ai-hub/rules/AGENTS.md text eol=lf
+
+# Digest-pinned review evidence must retain the exact bytes stored in Git.
+/benchmarks/fixtures/git_change_evaluation/** -text

@@ -6,7 +6,7 @@
 
 Local AI Hub **8.2.1** is a local service for coding agents. It indexes repositories, retrieves source evidence, supplies optional local inference, and tracks plans, task progress and verification. A native Rust desktop and the CLI provide operator controls; agents connect through MCP or the Python/HTTP API.
 
-> **Current checkout:** the consolidated `master` has known runtime/build defects under repair in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13). The guides describe the checked-in interfaces, not a successful deployment of this candidate. Choose a revision with passing release and installed-runtime checks before upgrading a working installation.
+> **Current checkout:** assess the exact revision using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/workflows/ci.yml). The guides describe the checked-in interfaces, not a successful deployment of this candidate. Choose a revision with passing release and installed-runtime checks before upgrading a working installation.
 
 ## What you can use it for
 

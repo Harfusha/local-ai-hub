@@ -25,6 +25,7 @@ from local_ai_hub.process_utils import (
     terminate_owned_process,
 )
 from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.startup_timing import startup_wait_seconds
 
 ROOT_CONFIG = ROOT / "config.toml"
 CFG = load_config(os.environ.get("LOCAL_AI_CONFIG") or (str(ROOT_CONFIG) if ROOT_CONFIG.is_file() else None))
@@ -245,8 +246,8 @@ def kill_hub() -> bool:
             return _role_stopped("hub")
     return _role_stopped("hub")
 
-def stop_managed_ollama() -> bool:
-    if not bool(CFG.get("headless", {}).get("stop_managed_ollama_on_stop", True)):
+def stop_managed_ollama(*, force: bool = False) -> bool:
+    if not force and not bool(CFG.get("headless", {}).get("stop_managed_ollama_on_stop", True)):
         return True
     try:
         return bool(OllamaRuntime(CFG).stop_managed_server())
@@ -316,7 +317,7 @@ def _windows_service_manager() -> tuple[str, int]:
     return "schtasks", returncode
 
 
-def native_stop() -> dict[str, object]:
+def native_stop(*, force_managed_ollama: bool = False) -> dict[str, object]:
     errors: list[str] = []
     manager: dict[str, object] = {"supported": True, "success": False, "timed_out": False}
     try:
@@ -332,15 +333,17 @@ def native_stop() -> dict[str, object]:
     elif sys.platform == "darwin":
         dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
         if not dest.is_file():
-            manager.update(backend="launchctl", supported=False, reason="managed_launch_agent_not_installed")
+            manager.update(backend="launchctl", supported=False, success=True, reason="managed_launch_agent_not_installed")
         else:
             result = run(["launchctl", "bootout", f"gui/{os.getuid()}", str(dest)])
             manager.update(_service_manager_stop_result("launchctl", result.returncode))
     else:
         systemctl = shutil.which("systemctl")
         dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
-        if not systemctl or not dest.is_file():
-            manager.update(backend="systemctl", supported=False, reason="managed_user_unit_not_installed")
+        if not dest.is_file():
+            manager.update(backend="systemctl", supported=False, success=True, reason="managed_user_unit_not_installed")
+        elif not systemctl:
+            manager.update(_service_manager_stop_result("systemctl", 127))
         else:
             result = run([systemctl, "--user", "stop", "local-ai-hub.service"])
             manager.update(_service_manager_stop_result("systemctl", result.returncode))
@@ -362,7 +365,7 @@ def native_stop() -> dict[str, object]:
         hub_stopped = _role_stopped("hub")
     if not hub_stopped:
         errors.append("hub_stop_unverified")
-    ollama_stopped = stop_managed_ollama()
+    ollama_stopped = stop_managed_ollama(force=True) if force_managed_ollama else stop_managed_ollama()
     if not ollama_stopped:
         errors.append("managed_ollama_stop_unverified")
     stopped = supervisor_stopped and hub_stopped and listener is None and ollama_stopped
@@ -414,12 +417,7 @@ def native_start() -> None:
 
 
 def _startup_wait_seconds() -> float:
-    """Allow the supervisor's cold-start grace plus time for readiness checks."""
-    try:
-        grace = float(CFG.get("headless", {}).get("startup_grace_seconds", 120.0))
-    except (TypeError, ValueError, OverflowError):
-        grace = 120.0
-    return min(330.0, max(12.0, grace + 30.0))
+    return startup_wait_seconds(CFG)
 
 
 def wait_for_hub(timeout: float | None = None) -> bool:
@@ -465,7 +463,7 @@ def install_windows() -> str:
         def psq(value: object) -> str:
             return "'" + str(value).replace("'", "''") + "'"
         script = "; ".join([
-            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(str(script_path))} -WorkingDirectory {psq(str(ROOT))}",
+            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(subprocess.list2cmdline([str(script_path)]))} -WorkingDirectory {psq(str(ROOT))}",
             "$t=New-ScheduledTaskTrigger -AtLogOn",
             "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable",
             f"Register-ScheduledTask -TaskName {psq(task)} -Action $a -Trigger $t -Settings $s -Force | Out-Null",
@@ -547,24 +545,74 @@ def install() -> str:
     return install_linux()
 
 
-def uninstall() -> None:
-    mark_disabled(True)
-    kill_supervisor()
-    if os.name == "nt":
-        set_windows_user_startup(False)
-        run(["schtasks", "/Delete", "/TN", "LocalAIHubSupervisor", "/F"])
-    elif sys.platform == "darwin":
-        dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
-        run(["launchctl", "bootout", f"gui/{os.getuid()}", str(dest)])
-        dest.unlink(missing_ok=True)
-    else:
-        systemctl = shutil.which("systemctl")
-        dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
-        if systemctl:
-            run([systemctl, "--user", "disable", "--now", "local-ai-hub.service"])
-            run([systemctl, "--user", "daemon-reload"])
-        dest.unlink(missing_ok=True)
-    MANAGED.unlink(missing_ok=True)
+def uninstall() -> dict[str, Any]:
+    # Uninstall can be followed immediately by removal of the interpreter and
+    # its loaded libraries. The ordinary stop preference must not leave an
+    # owned runtime alive while reporting that this installation was removed.
+    result: dict[str, Any] = native_stop(force_managed_ollama=True)
+    result["uninstalled"] = False
+    if not result["success"]:
+        return result
+
+    def failure(reason: str, returncode: int | None = None) -> dict[str, Any]:
+        result["success"] = False
+        result["errors"].append(reason)
+        if returncode is not None:
+            result["uninstall_returncode"] = returncode
+        return result
+
+    def checked(returncode: int, operation: str) -> bool:
+        if returncode == 0:
+            return True
+        failure(f"{operation}_{'timeout' if returncode == 124 else 'failed'}", returncode)
+        return False
+
+    try:
+        if os.name == "nt":
+            removed: set[str] = set()
+            # A task and a user startup entry can coexist. Recheck ownership
+            # after each removal, preserving registrations from other installs.
+            for _ in range(3):
+                backend, returncode = _windows_service_manager()
+                if not checked(returncode, "service_registration_probe"):
+                    return result
+                if backend == "detached":
+                    break
+                if backend in removed:
+                    return failure("service_registration_remains")
+                if backend == "schtasks":
+                    cp = run(["schtasks", "/Delete", "/TN", "LocalAIHubSupervisor", "/F"])
+                    if not checked(cp.returncode, "schtasks_uninstall"):
+                        return result
+                elif backend == "windows-user-startup":
+                    if not set_windows_user_startup(False):
+                        return failure("windows_startup_uninstall_failed")
+                else:
+                    return failure("service_registration_unknown")
+                removed.add(backend)
+        elif sys.platform == "darwin":
+            # native_stop already confirmed bootout for a registered agent.
+            dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
+            dest.unlink(missing_ok=True)
+        else:
+            dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
+            if dest.is_file():
+                systemctl = shutil.which("systemctl")
+                if not systemctl:
+                    return failure("systemctl_uninstall_failed", 127)
+                cp = run([systemctl, "--user", "disable", "--now", "local-ai-hub.service"])
+                if not checked(cp.returncode, "systemctl_uninstall"):
+                    return result
+                dest.unlink()
+                cp = run([systemctl, "--user", "daemon-reload"])
+                if not checked(cp.returncode, "systemctl_reload"):
+                    return result
+        MANAGED.unlink(missing_ok=True)
+    except OSError as exc:
+        result["error"] = str(exc)
+        return failure("service_uninstall_filesystem_failed")
+    result["uninstalled"] = True
+    return result
 
 
 def main() -> int:
@@ -572,7 +620,13 @@ def main() -> int:
     parser.add_argument("action", choices=["install", "start", "stop", "restart", "status", "uninstall"])
     action = parser.parse_args().action
     if action == "install": print(install()); return 0
-    if action == "uninstall": uninstall(); print("uninstalled"); return 0
+    if action == "uninstall":
+        result = uninstall()
+        if not result.get("success"):
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 1
+        print("uninstalled")
+        return 0
     if action == "stop":
         result = native_stop()
         if not result.get("success"):

@@ -60,6 +60,7 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
             return result
         if op.startswith("semaphore_"):
             payload = {"name": bridge.text_field(args, "name", 200)}
+            request_timeout = 120.0
             if op == "semaphore_release":
                 payload["lease_id"] = bridge.text_field(args, "id", 200)
                 payload["owner"] = bridge.text_field(args, "owner", 200)
@@ -75,7 +76,11 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                     raise ValueError("Wait timeout must be 0–600 seconds")
                 payload.update({"owner": bridge.text_field(args, "id", 200), "capacity": capacity,
                                 "ttl_seconds": ttl_seconds, "timeout": timeout})
-            result = bridge.checked_post(control, "/api/coord/" + op, payload)
+                # Leave room for the acquisition receipt after the selected
+                # wait. Expiring HTTP at 120 seconds while the Hub is still
+                # waiting can hide a lease granted later to this owner.
+                request_timeout = max(request_timeout, timeout + 30.0)
+            result = bridge.checked_post(control, "/api/coord/" + op, payload, timeout=request_timeout)
             if op == "semaphore_release" and result.get("released") is not True:
                 raise RuntimeError("Semaphore lease was not released; check exact owner and lease")
             return result

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import inspect
-import importlib
+import json
 import os
+import subprocess
 import sys
 from concurrent.futures import CancelledError
 from pathlib import Path
@@ -722,62 +723,62 @@ def test_async_task_submit_contract_uses_task_context_without_async_alias() -> N
     assert invented_alias and "async" in invented_alias
 
 
-def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, monkeypatch) -> None:
-    original_config = os.environ.get("LOCAL_AI_CONFIG")
-    original_features = local_ai_mcp.FEATURES
-    disabled_config = tmp_path / "disabled.toml"
-    disabled_config.write_text(
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[features]\nbatch_replacement = false\n\n[server]\nstate_dir = "{(tmp_path / "disabled-state").as_posix()}"\nauto_start_ollama = true\n\n[models]\nfast_code = "test-model"\n',
+@pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "enabled"])
+def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, enabled: bool) -> None:
+    # Registration projects schemas and callable signatures at import time.
+    # Reloading this shared module under a monkeypatched fixture mixes catalogs
+    # and mutates functions still referenced by unrelated wire tests.
+    state_dir = tmp_path / "state"
+    config = tmp_path / "catalog.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+        '[hardware]\nprofile = "high"\n\n'
+        f'[features]\nbatch_replacement = {str(enabled).lower()}\n\n'
+        '[server]\nstate_dir = ' + json.dumps(state_dir.as_posix()) + '\n'
+        'auto_start_ollama = true\n\n[models]\nfast_code = "test-model"\n',
         encoding="utf-8",
     )
-    enabled_config = tmp_path / "enabled.toml"
-    enabled_config.write_text(
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[features]\nbatch_replacement = true\n\n[server]\nstate_dir = "{(tmp_path / "enabled-state").as_posix()}"\nauto_start_ollama = true\n\n[models]\nfast_code = "test-model"\n',
-        encoding="utf-8",
+    env = os.environ.copy()
+    env["LOCAL_AI_CONFIG"] = str(config)
+    env["PYTHONPATH"] = os.pathsep.join(
+        path for path in (str(ROOT / "src"), env.get("PYTHONPATH", "")) if path
     )
-    try:
-        monkeypatch.setenv("LOCAL_AI_CONFIG", str(disabled_config))
-        importlib.reload(local_ai_mcp)
-        assert Path(local_ai_mcp.CFG["server"]["state_dir"]) == tmp_path / "disabled-state"
-        disabled_schema = local_ai_mcp.mcp._tool_manager._tools["local_ai_repo"].parameters["properties"]
-        assert "batch_replace" not in disabled_schema["action"].get("enum", [])
-        assert "edits" not in disabled_schema
-        assert "dry_run" not in disabled_schema
-        assert "owner" not in disabled_schema
-        assert "lease_id" not in disabled_schema
-        assert "edits" not in inspect.signature(local_ai_mcp.local_ai_repo).parameters
-        assert "dry_run" not in inspect.signature(local_ai_mcp.local_ai_repo).parameters
-        disabled_action = get_type_hints(local_ai_mcp.local_ai_repo)["action"]
-        assert get_origin(disabled_action) is Literal
-        assert "batch_replace" not in get_args(disabled_action)
+    probe = subprocess.run(
+        [sys.executable, "-c", """
+import inspect
+import json
+from typing import Literal, get_args, get_origin, get_type_hints
+from local_ai_hub import mcp_server
 
-        monkeypatch.setenv("LOCAL_AI_CONFIG", str(enabled_config))
-        importlib.reload(local_ai_mcp)
-        assert Path(local_ai_mcp.CFG["server"]["state_dir"]) == tmp_path / "enabled-state"
-        enabled_schema = local_ai_mcp.mcp._tool_manager._tools["local_ai_repo"].parameters["properties"]
-        coord_schema = local_ai_mcp.mcp._tool_manager._tools["local_ai_coord"].parameters["properties"]
-        async_task_schema = local_ai_mcp.mcp._tool_manager._tools["local_ai_task"].parameters["properties"]
-        assert "batch_replace" in enabled_schema["action"]["enum"]
-        assert "edits" in enabled_schema
-        assert "dry_run" in enabled_schema
-        assert "owner" in enabled_schema
-        assert "lease_id" in enabled_schema
-        assert "request_id" in async_task_schema
-        assert not {"memory_reap", "relation_record", "relation_find", "relation_traverse"}.intersection(
-            coord_schema["action"].get("enum", [])
-        )
-        assert "edits" in inspect.signature(local_ai_mcp.local_ai_repo).parameters
-        assert "dry_run" in inspect.signature(local_ai_mcp.local_ai_repo).parameters
-        enabled_action = get_type_hints(local_ai_mcp.local_ai_repo)["action"]
-        assert get_origin(enabled_action) is Literal
-        assert "batch_replace" in get_args(enabled_action)
-    finally:
-        if original_config is None:
-            monkeypatch.delenv("LOCAL_AI_CONFIG", raising=False)
-        else:
-            monkeypatch.setenv("LOCAL_AI_CONFIG", original_config)
-        importlib.reload(local_ai_mcp)
-        local_ai_mcp.FEATURES = original_features
+tools = mcp_server.mcp._tool_manager._tools
+action = get_type_hints(mcp_server.local_ai_repo)["action"]
+print(json.dumps({
+    "state_dir": mcp_server.CFG["server"]["state_dir"],
+    "repo": tools["local_ai_repo"].parameters["properties"],
+    "coord": tools["local_ai_coord"].parameters["properties"],
+    "task": tools["local_ai_task"].parameters["properties"],
+    "parameters": list(inspect.signature(mcp_server.local_ai_repo).parameters),
+    "literal_action": get_origin(action) is Literal,
+    "actions": list(get_args(action)),
+}))
+"""],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+    catalog = json.loads(probe.stdout)
+    assert Path(catalog["state_dir"]) == state_dir
+    schema = catalog["repo"]
+    assert ("batch_replace" in schema["action"].get("enum", [])) is enabled
+    for field in ("edits", "dry_run", "owner", "lease_id"):
+        assert (field in schema) is enabled
+    for field in ("edits", "dry_run"):
+        assert (field in catalog["parameters"]) is enabled
+    assert catalog["literal_action"] is True
+    assert ("batch_replace" in catalog["actions"]) is enabled
+    assert "request_id" in catalog["task"]
+    assert not {"memory_reap", "relation_record", "relation_find", "relation_traverse"}.intersection(
+        catalog["coord"]["action"].get("enum", [])
+    )
 
 
 def test_mcp_descriptions_explain_agent_tier_boundaries() -> None:

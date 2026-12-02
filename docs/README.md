@@ -62,7 +62,8 @@ residual-gap ledger](audits/2026-12-02-local-ai-hub-cleanup-residual-gaps.md) is
 a dated focused snapshot, not full-suite, package, update-install, or host-runtime
 acceptance. The [consolidated December 2 status crosswalk](REMAINING_WORK_2026-12-02.md#10-sjednocený-status-dokumentů-plánů-a-handoffů)
 brings plan/spec/handoff dispositions into one overview; it does not replace the
-file-backed planner.
+file-backed planner. Subsequent repairs must be assessed on their own resulting
+revision using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/workflows/ci.yml).
 
 ## History, proposals and evidence
 

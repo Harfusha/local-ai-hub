@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(config, "load_config", lambda *_args, **_kwargs: {
+        "server": {"state_dir": str(tmp_path / "state"), "port": 29865},
+    })
+    spec = importlib.util.spec_from_file_location(
+        "service_uninstall_contract", Path(__file__).parents[1] / "tools/service.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt", getuid=lambda: 1000))
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(module, "_windows_service_manager", Mock(return_value=("detached", 0)))
+    monkeypatch.setattr(module, "run", Mock(side_effect=lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0)))
+    monkeypatch.setattr(module, "set_windows_user_startup", Mock(return_value=True))
+    monkeypatch.setattr(module, "kill_supervisor", Mock(wraps=module.kill_supervisor))
+    monkeypatch.setattr(module, "kill_hub", Mock(wraps=module.kill_hub))
+    monkeypatch.setattr(module, "find_listening_pid", Mock(return_value=None))
+    runtime = Mock()
+    runtime.stop_managed_server.return_value = True
+    monkeypatch.setattr(module, "OllamaRuntime", Mock(return_value=runtime))
+    module.mark_managed()
+    return module
+
+
+def test_uninstall_verifies_all_owned_processes_before_reporting_success(service):
+    result = service.uninstall()
+
+    assert result["success"] is True
+    assert result["uninstalled"] is True
+    assert result["stopped"] is True
+    service.kill_supervisor.assert_called_once()
+    service.kill_hub.assert_called_once()
+    service.OllamaRuntime.return_value.stop_managed_server.assert_called_once()
+    assert service.DISABLED.exists()
+    assert not service.MANAGED.exists()
+    # No owned registration exists; a foreign task/startup entry must survive.
+    service.run.assert_not_called()
+    service.set_windows_user_startup.assert_not_called()
+
+
+@pytest.mark.parametrize(("role", "error"), [
+    ("supervisor", "supervisor_stop_unverified"),
+    ("hub", "hub_stop_unverified"),
+    ("ollama", "managed_ollama_stop_unverified"),
+])
+def test_uninstall_preserves_registration_and_markers_when_cleanup_is_unverified(
+    service, monkeypatch, role, error,
+):
+    if role == "ollama":
+        service.OllamaRuntime.return_value.stop_managed_server.return_value = False
+    else:
+        getattr(service, f"kill_{role}").return_value = False
+        monkeypatch.setattr(service, "_role_stopped", lambda _role: False)
+
+    result = service.uninstall()
+
+    assert result["success"] is False
+    assert result["uninstalled"] is False
+    assert error in result["errors"]
+    assert service.MANAGED.exists()
+    assert service.DISABLED.exists()
+    service.run.assert_not_called()
+    service.set_windows_user_startup.assert_not_called()
+    # One failed role must not prevent cleanup of the other owned roles.
+    service.kill_supervisor.assert_called_once()
+    service.kill_hub.assert_called_once()
+    service.OllamaRuntime.return_value.stop_managed_server.assert_called_once()
+
+
+def test_uninstall_cleans_owned_runtime_even_when_ordinary_stop_keeps_it_running(service):
+    service.CFG["headless"] = {"stop_managed_ollama_on_stop": False}
+    assert service.native_stop()["success"] is True
+    service.OllamaRuntime.assert_not_called()
+
+    result = service.uninstall()
+
+    assert result["success"] is True
+    assert result["managed_ollama_stopped"] is True
+    service.OllamaRuntime.return_value.stop_managed_server.assert_called_once()
+
+
+@pytest.mark.parametrize("verified_child", [True, False])
+def test_uninstall_retains_hub_child_ownership_checks_after_stopping_supervisor(
+    service, monkeypatch, verified_child,
+):
+    supervisor, launcher, listener = 101, 202, 303
+    for role, pid, marker_pid in (("supervisor", supervisor, supervisor), ("hub", launcher, listener)):
+        (service.STATE / f"{role}.owner.json").write_text(json.dumps({
+            "pid": pid, "role": role, "state_dir": str(service.STATE),
+        }), encoding="utf-8")
+        (service.STATE / f"{role}.pid").write_text(str(marker_pid), encoding="utf-8")
+    stopped = []
+    tick = [0.0]
+    monkeypatch.setattr(service, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: tick[0],
+        sleep=lambda seconds: tick.__setitem__(0, tick[0] + seconds),
+    ))
+    monkeypatch.setattr(service, "pid_alive", lambda pid: pid not in stopped)
+    monkeypatch.setattr(service, "process_owner_state", lambda owner, *_args:
+                        "stale" if owner["pid"] in stopped else "owned")
+    monkeypatch.setattr(service, "process_parent_pid", lambda _pid: launcher if verified_child else 999)
+    monkeypatch.setattr(service, "process_owner_record", lambda pid, _state, role: {"pid": pid, "role": role})
+    monkeypatch.setattr(service, "terminate_owned_process", lambda owner, *_args, **_kwargs:
+                        stopped.append(owner["pid"]) or True)
+    service.find_listening_pid.side_effect = lambda _port: None if listener in stopped else listener
+
+    result = service.uninstall()
+
+    assert result["success"] is verified_child
+    assert result["uninstalled"] is verified_child
+    assert stopped == ([supervisor, listener, launcher] if verified_child else [supervisor])
+    assert service.MANAGED.exists() is (not verified_child)
+    if not verified_child:
+        assert "hub_port_listener_remains" in result["errors"]
+        assert "hub_stop_unverified" in result["errors"]
+
+
+def test_windows_uninstall_removes_both_owned_registration_types_and_verifies_absence(service):
+    service._windows_service_manager.side_effect = [
+        ("schtasks", 0),  # native stop
+        ("schtasks", 0), ("windows-user-startup", 0), ("detached", 0),
+    ]
+
+    result = service.uninstall()
+
+    assert result["success"] is True
+    assert [call.args[0] for call in service.run.call_args_list] == [
+        ["schtasks", "/Change", "/TN", "LocalAIHubSupervisor", "/DISABLE"],
+        ["schtasks", "/Delete", "/TN", "LocalAIHubSupervisor", "/F"],
+    ]
+    service.set_windows_user_startup.assert_called_once_with(False)
+    assert service._windows_service_manager.call_count == 4
+    assert not service.MANAGED.exists()
+
+
+@pytest.mark.parametrize("returncode", [1, 124])
+def test_windows_uninstall_reports_failed_task_removal(service, returncode):
+    service._windows_service_manager.return_value = ("schtasks", 0)
+    service.run.side_effect = lambda command, **_kwargs: subprocess.CompletedProcess(
+        command, returncode if "/Delete" in command else 0,
+    )
+
+    result = service.uninstall()
+
+    assert result["success"] is False
+    assert result["uninstalled"] is False
+    assert result["stopped"] is True
+    assert "schtasks_uninstall_" + ("timeout" if returncode == 124 else "failed") in result["errors"]
+    assert service.MANAGED.exists()
+    service.set_windows_user_startup.assert_not_called()
+
+
+def test_windows_uninstall_does_not_confirm_registration_that_remains_after_delete(service):
+    service._windows_service_manager.return_value = ("schtasks", 0)
+
+    result = service.uninstall()
+
+    assert result["success"] is False
+    assert "service_registration_remains" in result["errors"]
+    assert sum("/Delete" in call.args[0] for call in service.run.call_args_list) == 1
+    assert service.MANAGED.exists()
+
+
+def test_windows_uninstall_preserves_task_when_ownership_probe_fails(service):
+    service._windows_service_manager.return_value = ("schtasks", 124)
+
+    result = service.uninstall()
+
+    assert result["success"] is False
+    assert "schtasks_stop_timeout" in result["errors"]
+    service.run.assert_not_called()
+    service.set_windows_user_startup.assert_not_called()
+    assert service.MANAGED.exists()
+
+
+def test_windows_uninstall_reports_registry_removal_failure(service):
+    service._windows_service_manager.return_value = ("windows-user-startup", 0)
+    service.set_windows_user_startup.return_value = False
+
+    result = service.uninstall()
+
+    assert result["success"] is False
+    assert "windows_startup_uninstall_failed" in result["errors"]
+    service.run.assert_not_called()
+    assert service.MANAGED.exists()
+
+
+@pytest.mark.parametrize("failure", [None, "disable", "daemon-reload"])
+def test_linux_uninstall_reloads_only_after_successful_disable_and_unit_removal(service, monkeypatch, failure):
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(service.shutil, "which", lambda _name: "systemctl")
+    unit = Path.home() / ".config/systemd/user/local-ai-hub.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nRestart=always\n", encoding="utf-8")
+
+    def run(command, **_kwargs):
+        if "daemon-reload" in command:
+            assert not unit.exists(), "reload must observe the unit removal"
+        return subprocess.CompletedProcess(command, 1 if failure in command else 0)
+
+    service.run.side_effect = run
+    result = service.uninstall()
+
+    assert result["success"] is (failure is None)
+    assert unit.exists() is (failure == "disable")
+    assert service.MANAGED.exists() is (failure is not None)
+
+
+@pytest.mark.parametrize("returncode", [0, 124])
+def test_macos_uninstall_removes_plist_only_after_verified_bootout(service, monkeypatch, returncode):
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="posix", getuid=lambda: 1000))
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
+    plist = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_text("owned launch agent", encoding="utf-8")
+    service.run.side_effect = lambda command, **_kwargs: subprocess.CompletedProcess(command, returncode)
+
+    result = service.uninstall()
+
+    assert result["success"] is (returncode == 0)
+    assert plist.exists() is (returncode != 0)
+    service.run.assert_called_once_with(["launchctl", "bootout", "gui/1000", str(plist)])
+    assert service.MANAGED.exists() is (returncode != 0)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_uninstall_cli_reports_process_cleanup_result(service, monkeypatch, capsys, stopped):
+    service.kill_supervisor.return_value = stopped
+    monkeypatch.setattr(sys, "argv", ["service.py", "uninstall"])
+
+    assert service.main() == (0 if stopped else 1)
+
+    output = capsys.readouterr().out
+    if stopped:
+        assert output == "uninstalled\n"
+    else:
+        result = json.loads(output)
+        assert result["success"] is False
+        assert result["uninstalled"] is False
+        assert "supervisor_stop_unverified" in result["errors"]
