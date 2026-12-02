@@ -9,6 +9,7 @@ import time
 from typing import Any, Mapping
 
 from .llama_cpp import _stop_requested
+from .inference_route import required_inference_device
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,16 @@ class OllamaModelsMixin:
         the method in the runtime rather than duplicating load/unload/context logic in
         scheduler/background callers so all adapters share one contract.
         """
+        required_device = required_inference_device()
+        if required_device is not None:
+            route_resolver = getattr(self.llama_cpp, "cpu_route_device_for_model", None)
+            if (required_device != "none" or not callable(route_resolver)
+                    or route_resolver(model) != required_device):
+                raise ModelPreparationAdmissionRejected({
+                    "state": "rejected",
+                    "reason": "inference_route_changed",
+                    "retryable": False,
+                })
         if execution_admission is not None:
             return self._prepare_qualified_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
         mixed = isinstance(self.config.get("llama_cpp"), dict) and self.config["llama_cpp"].get("managed_with_ollama") is True
@@ -513,6 +524,12 @@ class OllamaModelsMixin:
             deadline=prepare_deadline,
         ):
             return []
+        if required_inference_device() is not None:
+            raise ModelPreparationAdmissionRejected({
+                "state": "rejected",
+                "reason": "inference_route_unavailable",
+                "retryable": False,
+            })
         check_active()
         if llama_enabled and not bool(self.config.get("llama_cpp", {}).get("fallback_to_ollama", True)) and self.llama_cpp.supports_model(model):
             raise RuntimeError("configured llama.cpp SYCL model is not available")

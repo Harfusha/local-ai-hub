@@ -312,6 +312,7 @@ def export_workspace_patch(snapshot: GitWorkspaceSnapshot) -> bytes:
         git_dir = Path(snapshot.host_metadata.name) / "git"
         index = temp_root / "index"
         env.update({"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(workspace), "GIT_INDEX_FILE": str(index)})
+        # Build the index from the baseline tree so Git checks content even when file stats match.
         _git(workspace, "read-tree", snapshot.baseline_commit, env=env)
         paths = _git_workspace_project_paths(workspace, env)
         if len(paths) > snapshot.max_files:

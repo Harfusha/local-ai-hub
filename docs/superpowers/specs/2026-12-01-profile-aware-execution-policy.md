@@ -1418,6 +1418,14 @@ of the current `master` baseline recorded above. The Local AI Hub planner MCP
 actions are not available in the implementing host, and no matching live plan
 was found in the tracked plan directory. Plan JSON was therefore left intact.
 
+Current admission uses fresh host RAM pressure and, on Windows, a fresh CPU
+counter to reduce scheduler concurrency. CPU pressure on Linux and macOS is
+unknown; missing or stale host measurements do not impose a new limit. A
+managed llama.cpp CPU route may bypass GPU telemetry only when its model,
+device, process and connected endpoint are verified. If listener ownership
+cannot be established, the route remains unavailable. These checks do not
+constitute model qualification or measured hardware performance.
+
 Run the maintained documentation checker, direct link/anchor validation,
 focused tests and `git diff --check` on the resulting revision. Report each
 actual result and keep hardware, model-quality, desktop and end-to-end

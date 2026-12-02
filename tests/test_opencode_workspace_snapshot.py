@@ -162,7 +162,14 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
 
     workspace = session.prepare_workspace(source)
     request.addfinalizer(session.workspace_snapshot.close)
-    (workspace / "tracked.py").write_text("value = 2\n", encoding="utf-8")
+    tracked = workspace / "tracked.py"
+    baseline_git = Path(session.workspace_snapshot.host_metadata.name) / "git"
+    baseline_git_args = (f"--git-dir={baseline_git}", f"--work-tree={workspace}")
+    baseline_mtime = 1_000_000_000
+    os.utime(tracked, (baseline_mtime, baseline_mtime))
+    _git(workspace, *baseline_git_args, "config", "core.trustctime", "false")
+    _git(workspace, *baseline_git_args, "update-index", "--refresh")
+    tracked.write_text("value = 2\n", encoding="utf-8")
 
     assert workspace == stage / "project"
     session.state = "running"
@@ -173,7 +180,10 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
     session.state = "exited"
     session.process_exit_codes = {11: 0}
 
-    def failed_save(_patch):
+    def failed_save(patch):
+        assert b"value = 2" in patch
+        # A same-size edit can share the baseline stat metadata on retry.
+        os.utime(tracked, (baseline_mtime, baseline_mtime))
         raise OSError("disk unavailable")
 
     with pytest.raises(OSError, match="disk unavailable"):

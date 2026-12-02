@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from local_ai_hub.async_jobs import AsyncJobManager
 import local_ai_hub.async_jobs as async_jobs
-from local_ai_hub.scheduler import AffinityScheduler, QueueFullError
+from local_ai_hub.inference_route import required_inference_device
+from local_ai_hub.scheduler import AffinityScheduler, QueueFullError, _host_resource_pressure_level
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
@@ -17,6 +19,7 @@ class _Runtime:
         self.resource = fresh_gpu_resource() if resource is None else resource
         self.cache = cache_stats or {}
         self.resource_status_calls: list[bool] = []
+        self.prepare_devices: list[str | None] = []
 
     def resource_status(self, *, force: bool = False) -> dict[str, object]:
         self.resource_status_calls.append(force)
@@ -35,6 +38,7 @@ class _Runtime:
         return True
 
     def prepare_model(self, _model: str, **_kwargs: object) -> list[str]:
+        self.prepare_devices.append(required_inference_device())
         return []
 
 
@@ -96,13 +100,43 @@ def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_pa
 
         assert exc_info.value.admission["reason"] == "vram_telemetry_unavailable"
         assert exc_info.value.admission["vram_admission"] == "unknown"
-        assert scheduler.runtime.resource_status_calls == [False]
+        assert scheduler.runtime.resource_status_calls and all(
+            force is False for force in scheduler.runtime.resource_status_calls
+        )
         assert executed == []
     finally:
         scheduler.close()
 
 
-def test_cpu_profile_preserves_missing_gpu_sample_behavior(tmp_path) -> None:
+@pytest.mark.parametrize("resource", [
+    {"available": False, "pressure_level": "unknown", "telemetry_error": "sample_pending"},
+    {**fresh_gpu_resource(), "telemetry_stale": True, "sample_age_seconds": 9.0},
+])
+def test_managed_cpu_route_can_run_without_fresh_gpu_sample(tmp_path, resource) -> None:
+    scheduler = _scheduler(tmp_path, resource)
+    scheduler.runtime.cpu_route_device_for_model = lambda _model: "none"
+    try:
+        result = scheduler.submit(
+            "fast", source="cpu-route", background=False,
+            execute=lambda: {
+                "success": True,
+                "_lah_provider": "llama.cpp-cpu",
+                "required_device": required_inference_device(),
+            },
+        )
+        assert result["success"] is True
+        assert result["required_device"] == "none"
+        assert result["admission"]["inference_device"] == "none"
+        assert result["admission"]["vram_admission"] == "not_required"
+        assert scheduler.runtime.prepare_devices == ["none"]
+        assert scheduler.runtime.resource_status_calls and all(
+            force is False for force in scheduler.runtime.resource_status_calls
+        )
+    finally:
+        scheduler.close()
+
+
+def test_cpu_profile_does_not_bypass_missing_gpu_sample_for_gpu_route(tmp_path) -> None:
     scheduler = _scheduler(tmp_path, {
         "available": False,
         "pressure_level": "unknown",
@@ -110,10 +144,11 @@ def test_cpu_profile_preserves_missing_gpu_sample_behavior(tmp_path) -> None:
     })
     scheduler.config["hardware"] = {"profile": "cpu"}
     scheduler.config["_hardware"] = {"profile": "cpu"}
+    scheduler._model_vram_bytes["fast"] = 1024
     try:
-        admission = scheduler._admission(background=False, model="cpu-model")
-        assert admission["state"] == "accepted"
-        assert admission["reason"] == "capacity_available"
+        admission = scheduler._admission(background=False, model="fast")
+        assert admission["state"] == "rejected"
+        assert admission["reason"] == "vram_telemetry_unavailable"
         assert scheduler.runtime.resource_status_calls == [False]
     finally:
         scheduler.close()
@@ -132,6 +167,162 @@ def test_cpu_profile_does_not_bypass_stale_gpu_sample(tmp_path) -> None:
         assert scheduler.runtime.resource_status_calls == [False]
     finally:
         scheduler.close()
+
+
+def _host_sample(*, ram_used_pct=0.0, cpu_pct=None, cpu_state="unknown", age=0.0):
+    total = 16 * 1024**3
+    available = int(total * (1.0 - ram_used_pct / 100.0))
+    sample_time = time.time() - age
+    return {
+        "host_ram_total_bytes": total,
+        "host_ram_available_bytes": available,
+        "host_ram_sample_timestamp": sample_time,
+        "host_cpu_utilization_pct": cpu_pct,
+        "host_cpu_sample_timestamp": sample_time if cpu_pct is not None else None,
+        "host_cpu_sample_state": cpu_state,
+    }
+
+
+def test_fresh_host_cpu_or_ram_pressure_caps_existing_scheduler_parallelism(tmp_path):
+    for sample in (
+        _host_sample(cpu_pct=91.0, cpu_state="available"),
+        _host_sample(ram_used_pct=92.0),
+    ):
+        scheduler = _scheduler(tmp_path, {**fresh_gpu_resource(), **sample}, max_parallel=4)
+        try:
+            scheduler._active_model = None
+            assert _host_resource_pressure_level(scheduler._resource_status()) == "high"
+            assert scheduler._active_parallel_limit() == 1
+        finally:
+            scheduler.close()
+
+
+def test_missing_stale_and_first_host_cpu_samples_do_not_limit_scheduler(tmp_path):
+    samples = (
+        {},
+        _host_sample(cpu_pct=99.0, cpu_state="available", age=30.0),
+        _host_sample(cpu_pct=None, cpu_state="warming_up"),
+    )
+    for sample in samples:
+        scheduler = _scheduler(tmp_path, {**fresh_gpu_resource(), **sample}, max_parallel=4)
+        try:
+            scheduler._active_model = None
+            assert _host_resource_pressure_level(scheduler._resource_status()) in {None, "nominal"}
+            assert scheduler._active_parallel_limit() == 4
+        finally:
+            scheduler.close()
+
+
+def test_host_pressure_overlays_but_does_not_replace_vram_admission(tmp_path):
+    resource = fresh_gpu_resource(pressure_level="nominal")
+    baseline_scheduler = _scheduler(tmp_path, resource)
+    try:
+        baseline = baseline_scheduler._admission(background=False, model="fast")
+    finally:
+        baseline_scheduler.close()
+    with_host = _scheduler(
+        tmp_path, {**resource, **_host_sample(ram_used_pct=96.0)}, max_parallel=4,
+    )
+    try:
+        admission = with_host._admission(background=False, model="fast")
+        assert admission["host_resource_pressure_level"] == "critical"
+        assert admission["pressure_level"] == "critical"
+        assert admission.get("vram_admission") == baseline.get("vram_admission")
+        assert admission.get("vram_available_bytes") == baseline.get("vram_available_bytes")
+    finally:
+        with_host.close()
+
+
+def test_host_pressure_telemetry_read_for_admission_is_nonblocking(tmp_path):
+    runtime = _Runtime({**fresh_gpu_resource(), **_host_sample(ram_used_pct=90.0)})
+    scheduler = AffinityScheduler(runtime, {
+        "models": {"fast_code": "fast"}, "scheduler": {"max_parallel": 4},
+    })
+    try:
+        scheduler._active_model = None
+        assert scheduler._active_parallel_limit() == 1
+        assert runtime.resource_status_calls == [False]
+    finally:
+        scheduler.close()
+
+
+def test_host_pressure_degrades_foreground_and_rejects_background_under_cpu_route(tmp_path):
+    resource = {
+        "available": False, "pressure_level": "unknown",
+        **_host_sample(ram_used_pct=90.0),
+    }
+    scheduler = _scheduler(tmp_path, resource, max_parallel=4)
+    scheduler.runtime.cpu_route_device_for_model = lambda _model: "none"
+    try:
+        foreground = scheduler._admission(background=False, model="fast")
+        background = scheduler._admission(background=True, model="fast")
+        assert foreground["state"] == "degraded"
+        assert foreground["host_resource_pressure_level"] == "high"
+        assert background["state"] == "rejected"
+        assert background["reason"] == "resource_pressure"
+    finally:
+        scheduler.close()
+
+
+def test_host_sampler_reads_live_ram_without_inventory_cache_and_keeps_cpu_unknown(monkeypatch):
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    monkeypatch.setattr(gpu_monitor, "_memory_bytes", lambda: (16 * 1024**3, 3 * 1024**3))
+    monkeypatch.setattr(gpu_monitor, "_windows_sample", lambda: {})
+    monkeypatch.setattr(gpu_monitor, "detect_hardware", lambda: pytest.fail("must not use cached hardware inventory"))
+    sample = gpu_monitor.get_host_resource_telemetry()
+    assert sample["host_ram_total_bytes"] == 16 * 1024**3
+    assert sample["host_ram_available_bytes"] == 3 * 1024**3
+    assert sample["host_ram_sample_timestamp"] > 0
+    assert "host_cpu_utilization_pct" not in sample
+
+
+def test_cpu_counter_requires_two_distinct_samples_before_pressure_use():
+    from local_ai_hub.vram_balancer import VRAMBalancer
+
+    balancer = VRAMBalancer()
+    first = balancer._apply_host_cpu_warmup({
+        "host_cpu_utilization_pct": 97.0, "host_cpu_sample_timestamp": 100.0,
+    })
+    assert first["host_cpu_utilization_pct"] is None
+    assert first["host_cpu_sample_state"] == "warming_up"
+    repeated = balancer._apply_host_cpu_warmup({
+        "host_cpu_utilization_pct": 97.0, "host_cpu_sample_timestamp": 100.0,
+    })
+    assert repeated["host_cpu_utilization_pct"] is None
+    assert repeated["host_cpu_sample_state"] == "sample_reused"
+    second = balancer._apply_host_cpu_warmup({
+        "host_cpu_utilization_pct": 97.0, "host_cpu_sample_timestamp": 101.5,
+    })
+    assert second["host_cpu_utilization_pct"] == 97.0
+    assert second["host_cpu_sample_state"] == "available"
+
+
+def test_vram_status_does_not_wait_for_host_resource_probe():
+    import threading
+    from unittest.mock import patch
+    from local_ai_hub.vram_balancer import VRAMBalancer
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked_host_sample():
+        started.set()
+        release.wait(timeout=2.0)
+        return {}
+
+    balancer = VRAMBalancer()
+    with patch("local_ai_hub.vram_balancer.get_gpu_telemetry", return_value=fresh_gpu_resource()), patch(
+        "local_ai_hub.vram_balancer.get_host_resource_telemetry", side_effect=blocked_host_sample,
+    ):
+        began = time.monotonic()
+        status = balancer.status()
+        assert time.monotonic() - began < 0.2
+        assert status["telemetry_sampling"] is True
+        assert started.wait(timeout=1.0)
+        release.set()
+        completed = balancer.status(force=True)
+        assert completed["available"] is True
 
 
 def test_stale_gpu_sample_is_rejected_without_forced_refresh(tmp_path) -> None:

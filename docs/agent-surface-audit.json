@@ -1023,8 +1023,8 @@
     "GET /api/preprocess/projects": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "The desktop Projects workspace reads registered project inventory and preprocessing progress without selecting a project or starting indexing.",
-      "response_policy": "Preserve exact registered roots, identities, folder availability, worktree identity, indexing observations, progress, state, failures and incomplete metadata; do not infer missing project state.",
+      "reason": "The desktop Projects workspace reads registered project inventory and preprocessing progress without selecting a project or starting indexing. Operator-only read of preprocessing project status; it reports state without starting or mutating indexing.",
+      "response_policy": "Preserve exact registered roots, identities, folder availability, worktree identity, indexing observations, progress, state, failures and incomplete metadata; do not infer missing project state. Preserve scoped per-project status, progress, failure and incomplete metadata from the preprocessor status producer.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
@@ -5392,8 +5392,8 @@
     "MCP local_ai_task.assist": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Synchronous supplied-text classification, extraction or summarization is an explicit bounded task. Installed discovery and argument validation require a current qualified task/purpose/language/model envelope; repository, agent-loop and asynchronous scope are rejected.",
-      "response_policy": "Retain the validated result and source spans, qualification identity/scope, complete=false for abstention or missing fields, coverage and lossless repair metadata. Partial extraction retains independently valid literal fields while success remains false. Preserve admission, execution-budget, cancellation and unresolved-backend errors, operation-started state and recovery handles through projection; advisory output does not authorize tools or edits. Internal diagnostics follow the common field policy.",
+      "reason": "Synchronous supplied-text classification, extraction or summarization is an explicit bounded task. Installed discovery and argument validation require a current qualified task/purpose/language/model envelope; repository, agent-loop and asynchronous scope are rejected. Qualified bounded classify, extract or summarize work over supplied text only; it is not repository workflow execution and has no tool or file API.",
+      "response_policy": "Retain the validated result and source spans, qualification identity/scope, complete=false for abstention or missing fields, coverage and lossless repair metadata. Partial extraction retains independently valid literal fields while success remains false. Preserve admission, execution-budget, cancellation and unresolved-backend errors, operation-started state and recovery handles through projection; advisory output does not authorize tools or edits. Internal diagnostics follow the common field policy. Preserve the bounded result, task kind, purpose, qualification evidence and terminal error or cancellation state; suppress internal observations outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -5596,8 +5596,8 @@
     "MCP local_ai_task.candidate_create": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
-      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot. Hub model routing, evaluation, benchmark or learning-data administration; no ordinary repository work depends on invoking this explicitly.",
+      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire. Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -5618,8 +5618,8 @@
     "MCP local_ai_task.candidate_promote": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
-      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot. Hub model routing, evaluation, benchmark or learning-data administration; no ordinary repository work depends on invoking this explicitly.",
+      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire. Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -6390,8 +6390,8 @@
     "POST /api/agent-state/learning": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
-      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot. Operator troubleshooting, raw history, hardware inspection, routing experiment or model evaluation; gated before reading or execution. Trace list off returns only its disabled empty envelope.",
+      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire. Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_agent_state_learning_1",
@@ -6544,8 +6544,8 @@
     "POST /api/assist": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Direct HTTP access to the same supplied-text bounded-assist owner is necessary for SDK/MCP callers. The service independently validates the closed request shape, current qualification and complete input/output envelope; it cannot rely on cached MCP discovery.",
-      "response_policy": "Return the advisory validated result, exact qualification identity and explicit completeness/coverage. Preserve abstention, retained valid extraction fields and zero-inference repair descriptions without promoting incomplete or failed work. The cancellable handler forwards cancellation, _send maps failed service results to their HTTP error status, and project_agent_response retains actionable budget/admission/error/retry/unknown-outcome recovery state while removing disabled diagnostics.",
+      "reason": "Direct HTTP access to the same supplied-text bounded-assist owner is necessary for SDK/MCP callers. The service independently validates the closed request shape, current qualification and complete input/output envelope; it cannot rely on cached MCP discovery. Direct HTTP surface for qualified synchronous classify, extract or summarize work over supplied text; the service enforces input, task-kind and output-token limits.",
+      "response_policy": "Return the advisory validated result, exact qualification identity and explicit completeness/coverage. Preserve abstention, retained valid extraction fields and zero-inference repair descriptions without promoting incomplete or failed work. The cancellable handler forwards cancellation, _send maps failed service results to their HTTP error status, and project_agent_response retains actionable budget/admission/error/retry/unknown-outcome recovery state while removing disabled diagnostics. Preserve the bounded result, qualification evidence and terminal error or cancellation state; caller text remains opaque and internal observations are removed outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_assist_1",
