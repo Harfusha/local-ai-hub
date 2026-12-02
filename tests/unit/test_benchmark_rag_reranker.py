@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import hashlib
 import json
 from pathlib import Path
 
@@ -8,6 +9,13 @@ import pytest
 
 from tools.benchmark_rag_reranker import (
     _benchmark_embeddings,
+    _qualification_group_metrics,
+    _qualification_source_pool,
+    MAX_BENCHMARK_CASES,
+    MAX_CASE_FILE_BYTES,
+    MAX_EVIDENCE_PER_CASE,
+    MAX_EXPECTED_PATHS_PER_CASE,
+    MAX_QUERY_BYTES,
     _offline_embedding_candidates,
     benchmark_state_dir,
     load_benchmark_dataset,
@@ -52,6 +60,70 @@ def test_embedding_quality_summary_reports_recall_mrr_and_ndcg() -> None:
     ) / (1 + 1 / math.log2(3))
     assert summary["ndcg_at_10"] == pytest.approx((expected_first_ndcg + 1) / 2)
     assert summary["cases"] == 2
+
+
+def test_candidate_group_gate_rejects_one_group_regression() -> None:
+    rows = []
+    for language, baseline, candidate in (("en", 1.0, 0.0), ("cs", 0.0, 1.0)):
+        rows.append({
+            "language": language,
+            "success": True,
+            "expected_paths": ["wanted.py"],
+            "metrics": {
+                "baseline": {"ndcg_at_8": baseline, "mrr": baseline, "recall_at_8": baseline},
+                "reranked": {"ndcg_at_8": candidate, "mrr": candidate, "recall_at_8": candidate},
+            },
+        })
+    rows.append({
+        "category": "negative_only", "success": True, "expected_paths": [],
+        "metrics": {
+            "baseline": {"negative_correct": False},
+            "reranked": {"negative_correct": True},
+        },
+    })
+
+    grouped, passed = _qualification_group_metrics(rows)
+
+    assert passed is False
+    assert grouped["language"]["en"]["non_degrading"] is False
+    assert grouped["language"]["cs"]["non_degrading"] is True
+    assert grouped["category"]["negative_only"]["non_degrading"] is True
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"cases": [{}] * (MAX_BENCHMARK_CASES + 1)}, "case count exceeds"),
+    ({"cases": [{"query": "q" * (MAX_QUERY_BYTES + 1)}]}, "query exceeds"),
+    ({"cases": [{"query": "q", "evidence": [{}] * (MAX_EVIDENCE_PER_CASE + 1)}]}, "evidence count exceeds"),
+    ({"cases": [{"query": "q", "expected_paths": ["x"] * (MAX_EXPECTED_PATHS_PER_CASE + 1)}]}, "expected path count exceeds"),
+])
+def test_benchmark_dataset_rejects_oversized_case_counts_queries_and_evidence(
+        tmp_path, data, expected):
+    case_file = tmp_path / "cases.json"
+    case_file.write_text(json.dumps({"schema_version": 1, **data}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=expected):
+        load_benchmark_dataset(tmp_path, case_file)
+
+
+def test_benchmark_dataset_rejects_oversized_case_file_before_parsing(tmp_path) -> None:
+    case_file = tmp_path / "cases.json"
+    case_file.write_bytes(b" " * (MAX_CASE_FILE_BYTES + 1))
+
+    with pytest.raises(ValueError, match="case file exceeds"):
+        load_benchmark_dataset(tmp_path, case_file)
+
+
+def test_qualification_source_pool_enforces_count_and_total_byte_caps(tmp_path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.py").write_bytes(b"first")
+    (root / "b.py").write_bytes(b"second")
+    cases = [{"expected_paths": ["a.py", "b.py"], "evidence": []}]
+
+    with pytest.raises(ValueError, match="source count exceeds"):
+        _qualification_source_pool(root, cases, max_files=1)
+    with pytest.raises(ValueError, match="source total exceeds"):
+        _qualification_source_pool(root, cases, max_total_bytes=5)
 
 
 def test_negative_candidate_summary_counts_only_successful_lexical_queries() -> None:
@@ -253,7 +325,10 @@ def _qualification_fixture(tmp_path: Path, case_count: int = 20) -> tuple[Path, 
 
 
 def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "a" * 64,
-                                    fail_query: str | None = None):
+                                    fail_query: str | None = None,
+                                    degraded_query: str | None = None,
+                                    partial_index: bool = False,
+                                    index_file_count_delta: int = 0):
     import tools.benchmark_rag_reranker as benchmark_module
     import local_ai_hub.embeddings as embeddings_module
     import local_ai_hub.rag as rag_module
@@ -319,7 +394,10 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
         def index(self, root, *, workspace):
             search_root[0] = Path(root)
             self.services.embed(["source text"], query=False)
-            return {"success": True, "workspace": workspace}
+            return {"success": True, "workspace": workspace,
+                    "files": len(list(Path(root).rglob("*.py"))) + index_file_count_delta,
+                    "skipped_files": 1 if partial_index else 0,
+                    "read_uncertain_paths": ["missed.py"] if partial_index else []}
 
         def search(self, query, *, workspace, top_k, use_reranker, semantic_only):
             paths = sorted(Path(search_root[0]).rglob("*.py"))
@@ -331,6 +409,9 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
                                       "top_k": top_k, "reranked": use_reranker})
             if query == fail_query:
                 return {"success": False, "reranked": False, "retrieval_mode": "semantic", "results": []}
+            if query == degraded_query:
+                return {"success": True, "reranked": False, "degraded": True,
+                        "fallback": "embedding_backend", "results": []}
             return {"success": True, "reranked": use_reranker and bool(paths),
                     "retrieval_mode": "semantic", "results": [{"path": path} for path in ordered]}
 
@@ -384,13 +465,41 @@ def test_offline_qualification_candidate_pairs_real_retrieval_and_reranker_in_is
     assert report["dataset"]["candidate_pool_policy"] == "union_of_expected_paths_and_source_anchored_evidence_paths"
     assert report["dataset"]["cases_in_distinct_case_set"] == 22
     assert report["dataset"]["case_ids_and_normalized_queries_disjoint_from_development"] is True
-    assert "not an independent corpus holdout" in report["limitations"][2]
+    assert any("not an independent corpus holdout" in limitation
+               for limitation in report["limitations"])
     assert report["dataset"]["negative_cases"] == 2
     assert report["metrics"]["negative_baseline"]["measured_cases"] == 2
     assert report["metrics"]["negative_baseline"]["false_positive_rate"] == 0.5
     assert report["metrics"]["negative_reranked"]["false_positive_rate"] == 0.5
     assert any("not an independent corpus holdout" in item for item in report["limitations"])
     assert observed_state_dirs and all(not path.exists() for path in observed_state_dirs)
+
+
+def test_candidate_case_digest_matches_parsed_bytes_if_file_changes_after_parse(tmp_path, monkeypatch):
+    import tools.benchmark_rag_reranker as benchmark_module
+
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    original_bytes = case_file.read_bytes()
+    original_digest = hashlib.sha256(original_bytes).hexdigest()
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    _install_fake_offline_retrieval(monkeypatch)
+    actual_loader = benchmark_module.load_benchmark_dataset
+
+    def load_then_mutate(*args, **kwargs):
+        result = actual_loader(*args, **kwargs)
+        if args[1] == case_file:
+            case_file.write_bytes(original_bytes + b" ")
+        return result
+
+    monkeypatch.setattr(benchmark_module, "load_benchmark_dataset", load_then_mutate)
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
+    )
+
+    assert report["dataset"]["case_file_sha256"] == original_digest
+    assert hashlib.sha256(case_file.read_bytes()).hexdigest() != original_digest
 
 
 def test_offline_qualification_candidate_stays_incomplete_without_loaded_identity(tmp_path, monkeypatch):
@@ -430,6 +539,79 @@ def test_offline_qualification_candidate_does_not_claim_pairing_after_partial_ru
     assert report["baseline"]["paired_candidate_set_verified_per_case"] is False
     failed_negative = next(case for case in report["cases"] if case["case_id"] == "negative-empty-case")
     assert failed_negative["success"] is False
+
+
+def test_offline_qualification_candidate_rejects_successful_degraded_embedding_result(tmp_path, monkeypatch):
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    _install_fake_offline_retrieval(monkeypatch, degraded_query="function 0")
+
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
+    )
+
+    first_positive = next(case for case in report["cases"] if case["case_id"] == "case-00")
+    assert first_positive["success"] is False
+    assert report["candidate_evaluation_passed"] is False
+    assert report["candidate_status"] == "incomplete"
+
+
+def test_offline_qualification_candidate_rejects_partial_index(tmp_path, monkeypatch):
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    _install_fake_offline_retrieval(monkeypatch, partial_index=True)
+
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
+    )
+
+    assert report["dataset"]["index_completeness"]["status"] == "incomplete"
+    assert report["candidate_evaluation_passed"] is False
+    assert report["candidate_status"] == "incomplete"
+    assert report["dataset"]["index_completeness"]["reason"].startswith("RAG index is partial:")
+
+
+def test_offline_qualification_candidate_rejects_index_file_count_mismatch(tmp_path, monkeypatch):
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    _install_fake_offline_retrieval(monkeypatch, index_file_count_delta=-1)
+
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+        memory_budget_bytes=10**12,
+    )
+
+    completeness = report["dataset"]["index_completeness"]
+    assert completeness["status"] == "incomplete"
+    assert completeness["indexed_files"] == completeness["source_pool_files"] - 1
+    assert completeness["reason"].startswith("RAG index file count mismatch:")
+    assert report["candidate_evaluation_passed"] is False
+
+
+def test_offline_qualification_candidate_revalidates_anchors_on_snapshot_bytes(tmp_path, monkeypatch):
+    import tools.benchmark_rag_reranker as benchmark_module
+
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    actual_source_pool = benchmark_module._qualification_source_pool
+
+    def tampered_snapshot(*args, **kwargs):
+        documents, digest = actual_source_pool(*args, **kwargs)
+        documents[0]["_source_bytes"] = b"snapshot bytes without the declared source anchor"
+        return documents, digest
+
+    monkeypatch.setattr(benchmark_module, "_qualification_source_pool", tampered_snapshot)
+    with pytest.raises(ValueError, match="source anchor missing"):
+        run_offline_qualification_candidate(
+            root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+            memory_budget_bytes=10**12,
+        )
 
 
 def test_cuda_benchmark_uses_explicit_shared_state_dir(tmp_path) -> None:

@@ -383,9 +383,15 @@ fn aggregate_stale(snapshot: &Value) -> bool {
         || snapshot["observability"]["summary_cache_stale"] == true
 }
 
+type TelemetryBreakdownField = (&'static str, &'static str);
+type TelemetryBreakdownGroup = (
+    &'static str,
+    &'static str,
+    &'static [TelemetryBreakdownField],
+);
+
 fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
-    type TelemetryGroup<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
-    let groups: [TelemetryGroup<'_>; 3] = [
+    let groups: [TelemetryBreakdownGroup; 3] = [
         (
             "HTTP tail latency",
             "/observability/http_tail_latency/by_action",
@@ -1455,7 +1461,7 @@ fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
         ));
         for (label, total_key, rows_key) in [
             ("Queued jobs", "pending_jobs_total", "pending_jobs"),
-            ("Running jobs", "inflight", "inflight_jobs"),
+            ("Running jobs", "inflight_jobs_total", "inflight_jobs"),
         ] {
             let (value, detail) = workload_count(snapshot, total_key, rows_key)
                 .map(|(count, total)| {
@@ -2571,7 +2577,7 @@ mod tests {
         let snapshot = json!({
             "hub_online": true,
             "scheduler": {"pending_jobs_total": 11, "pending_jobs":[{}], "pending_jobs_truncated":true,
-                "inflight":7, "inflight_jobs":[{},{},{},{},{},{},{}]},
+                "inflight_jobs_total":2, "inflight_jobs":[{},{},{},{},{},{},{}]},
             "observability": {"active_requests": [{}, {}], "data_available": true,
                 "recent_http": [{"duration_ms": 12}], "scope": "process"},
             "async_jobs": {"counts": {"running": 1}},
@@ -2602,7 +2608,7 @@ mod tests {
             "Queued jobs",
             "Running jobs",
             "11",
-            "7",
+            "2",
             "Active async jobs",
             "Recent request durations",
             "Open filtered Requests",
@@ -2651,13 +2657,13 @@ mod tests {
     #[test]
     fn workload_totals_preserve_unknown_and_prefer_server_totals() {
         assert_eq!(
-            workload_count(&json!({}), "inflight", "inflight_jobs"),
+            workload_count(&json!({}), "inflight_jobs_total", "inflight_jobs"),
             None
         );
         assert_eq!(
             workload_count(
-                &json!({"scheduler":{"inflight":0,"inflight_jobs":[]}}),
-                "inflight",
+                &json!({"scheduler":{"inflight_jobs_total":0,"inflight_jobs":[]}}),
+                "inflight_jobs_total",
                 "inflight_jobs"
             ),
             Some((0, true))
@@ -2665,7 +2671,7 @@ mod tests {
         assert_eq!(
             workload_count(
                 &json!({"scheduler":{"inflight_jobs":[{},{}]}}),
-                "inflight",
+                "inflight_jobs_total",
                 "inflight_jobs"
             ),
             Some((2, false)),
