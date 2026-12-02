@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Timer
 
 import pytest
 
@@ -576,24 +576,39 @@ def test_completion_fence_is_task_scoped_across_independent_stores(stores, monke
     )
     entered = Event()
     release = Event()
+    watchdog_fired = Event()
     commit_guard = FencingLeaseStore.commit_guard
+
+    def release_on_watchdog():
+        watchdog_fired.set()
+        entered.set()
+        release.set()
 
     @contextmanager
     def hold_first_commit_guard(store, lease, paths):
         if not entered.is_set():
             entered.set()
-            if not release.wait(5):
-                raise TimeoutError("first completion did not release its test barrier")
+            release.wait()
         with commit_guard(store, lease, paths):
             yield
 
     monkeypatch.setattr(FencingLeaseStore, "commit_guard", hold_first_commit_guard)
     with ThreadPoolExecutor(max_workers=1) as pool:
+        watchdog = Timer(60, release_on_watchdog)
+        watchdog.daemon = True
+        watchdog.start()
         first_completion = pool.submit(
             tasks.complete, first.task_id, actor=first.owner, idempotency_key="first-complete"
         )
+        # If completion fails before reaching the guard, wake the main thread
+        # so the failure is surfaced instead of leaving it waiting forever.
+        first_completion.add_done_callback(lambda _future: entered.set())
         try:
-            assert entered.wait(5)
+            entered.wait()
+            assert not watchdog_fired.is_set(), "first completion did not reach its held fence"
+            if first_completion.done():
+                first_completion.result()
+                pytest.fail("first completion finished before entering its held fence")
             with pytest.raises(LeaseUnavailableError):
                 second_store.complete(
                     first.task_id, actor=first.owner, idempotency_key="same-task-contender"
@@ -601,8 +616,10 @@ def test_completion_fence_is_task_scoped_across_independent_stores(stores, monke
             other_completed = second_store.complete(
                 other.task_id, actor=other.owner, idempotency_key="other-task-complete"
             )
+            assert not watchdog_fired.is_set(), "independent completion required releasing the held fence"
         finally:
             release.set()
+            watchdog.cancel()
         first_completed = first_completion.result(timeout=15)
 
     assert first_completed.status is TaskStatus.COMPLETED
