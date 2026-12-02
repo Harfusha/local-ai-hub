@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+import time
 from typing import Iterator
 
 
@@ -172,12 +173,18 @@ _EMBEDDING_LOAD_WAIT_CAP_SECONDS = 8.0
 
 
 class ServiceRepositoryMixin:
-    def _encode_openvino_bounded(
+    def _encode_qualified_embedding_bounded(
         self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
+        expected_model_digest: str | None = None, cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
+        worker_cancel = (
+            _LinkedCancelEvent(threading.Event(), cancel_event.is_set if cancel_event is not None else lambda: False)
+            if expected_model_digest is not None else cancel_event
+        )
         key = stable_hash({
             "service": id(self), "embedder": id(self.embeddings), "model": model,
-            "texts": texts, "query": query,
+            "texts": texts, "query": query, "expected_model_digest": expected_model_digest,
+            "request_id": id(worker_cancel) if expected_model_digest is not None else None,
         })
         with _EMBEDDING_LOAD_LOCK:
             future = _EMBEDDING_LOADS.get(key)
@@ -185,12 +192,18 @@ class ServiceRepositoryMixin:
                 if not _EMBEDDING_LOAD_CAPACITY.acquire(blocking=False):
                     return {
                         "success": False, "error_code": "embedding_busy",
-                        "error": "OpenVINO embedding model is warming up; retry shortly",
+                        "error": "qualified embedding worker is busy",
                         "operation_not_started": True, "retryable": True, "terminal": False,
                     }
                 try:
+                    encode = (self.embeddings.encode_qualified if expected_model_digest is not None
+                              else self.embeddings.encode)
+                    options = ({"expected_model_digest": expected_model_digest}
+                               if expected_model_digest is not None else {})
+                    if expected_model_digest is not None:
+                        options["cancel_event"] = worker_cancel
                     future = _EMBEDDING_LOAD_EXECUTOR.submit(
-                        self.embeddings.encode, texts, query=query, priority=priority,
+                        encode, texts, query=query, priority=priority, **options,
                         wait_timeout_seconds=wait_timeout,
                     )
                 except Exception:
@@ -207,15 +220,35 @@ class ServiceRepositoryMixin:
                 future.add_done_callback(forget_finished)
 
         bounded_wait = max(0.05, min(float(wait_timeout), _EMBEDDING_LOAD_WAIT_CAP_SECONDS))
-        try:
-            result = future.result(timeout=bounded_wait)
-        except FutureTimeout:
-            return {
-                "success": False, "error_code": "embedding_warming",
-                "error": "OpenVINO embedding model is still warming up",
-                "timed_out": True, "outcome_unknown": True, "retryable": True,
-                "terminal": False,
-            }
+        wait_deadline = time.monotonic() + bounded_wait
+        while True:
+            if future.done():
+                result = future.result()
+                break
+            if cancel_event is not None and cancel_event.is_set():
+                if expected_model_digest is not None and worker_cancel is not None:
+                    worker_cancel.set()
+                return {
+                    "success": False, "error_code": "embedding_cancelled",
+                    "error": "qualified embedding cancellation requested",
+                    "cancelled": True, "outcome_unknown": True, "retryable": False,
+                    "terminal": False,
+                }
+            remaining = wait_deadline - time.monotonic()
+            if remaining <= 0:
+                if expected_model_digest is not None and worker_cancel is not None:
+                    worker_cancel.set()
+                return {
+                    "success": False, "error_code": "embedding_warming",
+                    "error": "qualified embedding work is still running",
+                    "timed_out": True, "outcome_unknown": True, "retryable": True,
+                    "terminal": False,
+                }
+            try:
+                result = future.result(timeout=min(remaining, 0.05))
+                break
+            except FutureTimeout:
+                continue
         return result if isinstance(result, dict) else {"success": False, "error": "embedding failed"}
 
     def embed(self, texts: list[str], *, priority: int = 3, query: bool = False,
@@ -268,9 +301,14 @@ class ServiceRepositoryMixin:
         def encode_uncached(batch: list[str]) -> dict[str, Any]:
             if backend in {"auto", "sentence-transformers", "openvino"}:
                 encode_options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
-                if backend == "openvino" and wait_timeout is not None:
-                    return reject_uncertain(self._encode_openvino_bounded(
-                        batch, model=model, query=query, priority=priority, wait_timeout=wait_timeout,
+                if backend in {"sentence-transformers", "openvino"}:
+                    if not callable(getattr(self.embeddings, "encode_qualified", None)):
+                        return {"success": False, "error_code": "qualified_embedding_backend_unavailable",
+                                "error": "embedding backend cannot enforce an immutable model snapshot"}
+                    bounded_wait = _EMBEDDING_LOAD_WAIT_CAP_SECONDS if wait_timeout is None else wait_timeout
+                    return reject_uncertain(self._encode_qualified_embedding_bounded(
+                        batch, model=model, query=query, priority=priority, wait_timeout=bounded_wait,
+                        expected_model_digest=qualification["model_digest"], cancel_event=cancel_event,
                     ))
                 return reject_uncertain(self.embeddings.encode(batch, query=query, priority=priority, **encode_options))
             batch_size = int(self.config.get("rag", {}).get("embedding_batch_size", 12))
