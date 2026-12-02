@@ -120,7 +120,7 @@ def test_queue_full_http_response_preserves_admission_reason_and_retryability(
     monkeypatch.setattr(app.services, "complete_code", reject_completion)
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
-    assert result["success"] is False
+    assert result.get("success") is False, result
     assert result["status_code"] == 429
     assert result["error_code"] == reason
     assert result["admission_state"] == "rejected"
@@ -132,20 +132,21 @@ def test_queue_full_http_response_preserves_admission_reason_and_retryability(
 def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypatch):
     app, client = live_client
     backend_failure = {
+        "success": False,
         "error": "backend timed out after partial output",
         "error_code": "backend_timeout",
         "timed_out": True,
         "outcome_unknown": True,
         "cleanup_unconfirmed": True,
-        "_lah_partial_response": True,
+        "partial": True,
         "terminal": True,
         "retryable": False,
     }
-    monkeypatch.setattr(app.services.scheduler, "submit", lambda *args, **kwargs: backend_failure)
+    monkeypatch.setattr(app.services, "_generate", lambda *_args, **_kwargs: backend_failure)
 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
-    assert result["success"] is False
+    assert result.get("success") is False, result
     assert result["error_code"] == "backend_timeout"
     for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "partial", "terminal"):
         assert result[key] is True
@@ -156,14 +157,16 @@ def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypa
 @pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
 def test_complete_http_reports_repetition_with_unknown_gpu_outcome(live_client, monkeypatch):
     app, client = live_client
-    monkeypatch.setattr(app.services.scheduler, "submit", lambda *args, **kwargs: {
+    backend_failure = {
         "success": False,
         "error": "model output repetition loop detected",
-        "_lah_repetition_loop_detected": True,
+        "error_code": "model_repetition_loop",
+        "repetition_loop_detected": True,
         "outcome_unknown": True,
         "terminal": True,
         "retryable": False,
-    })
+    }
+    monkeypatch.setattr(app.services, "_generate", lambda *_args, **_kwargs: backend_failure)
 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 

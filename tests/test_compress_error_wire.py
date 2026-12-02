@@ -16,6 +16,20 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
 
     state_dir = tmp_path / "state"
     run_state_migrations(state_dir)
+    from capability_evidence_support import evidence
+    from local_ai_hub.model_capability_matrix import current_host_identity
+
+    capability = evidence()
+    model_name = "test-compressor"
+    host_id = current_host_identity()
+    for model in capability["installed"]:
+        model.update(model=model_name, host_id=host_id)
+    for qualification in capability["qualifications"]:
+        qualification.update(model=model_name, host_id=host_id, task_kind="compress",
+                             purpose="local_ai_task.compress", domain="general")
+    for host in capability["host_results"]:
+        host.update(model=model_name, host_id=host_id)
+    (state_dir / "model-capability-evidence.json").write_text(json.dumps(capability), encoding="utf-8")
     config = tmp_path / "config.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 1\nauto_start_ollama = false\nstate_dir = "'

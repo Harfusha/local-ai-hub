@@ -1863,6 +1863,9 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
     base_url, app = running_http_hub
     monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
+    # This route test supplies its own fake backend; model qualification has separate admission tests.
+    app.config.pop("_execution_manifest", None)
+    app.config.pop("_capability_evidence_path", None)
 
     def fake_generation(endpoint, payload, *, timeout):
         assert endpoint == "/api/generate"

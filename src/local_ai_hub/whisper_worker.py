@@ -121,7 +121,7 @@ def main() -> int:
         result = error.result() if isinstance(error, AuxiliaryAdmissionError) else {
             "success": False, "error_code": "transcription_worker_failed", "error": str(error),
             "terminal": True, "retryable": False}
-    output.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    output.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf-8")
     return 0
 
 

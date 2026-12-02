@@ -299,7 +299,12 @@ def rebuild_agent_state_projection(
                     (str(root), task_id),
                 ).fetchone()
                 if not owned and existing[1] != "canonical-git":
-                    if existing_scope.get("version") == 4 and existing_project_id == project_id:
+                    if (
+                        existing_scope.get("version") == 4
+                        and existing_project_id == project_id
+                        and existing_root
+                        and existing_root != str(root)
+                    ):
                         # Keep a local attempt and its lease even when another checkout projects the same task.
                         retained_runtime_tasks.add(task_id)
                         continue

@@ -418,7 +418,7 @@ def resolve_execution_manifest(
                             # Export only material, fingerprint-matching fields;
                             # arbitrary prompts/context/output fields cannot be
                             # injected through recorded reproduction metadata.
-                            route["execution_parameters"] = json.loads(json.dumps(normalized_parameters, allow_nan=False))
+                            route["execution_parameters"] = json.loads(json.dumps(normalized_parameters, allow_nan=False, separators=(",", ":")))
                     except (TypeError, ValueError, OverflowError):
                         pass
                 routes.append(route)

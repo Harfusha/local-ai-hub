@@ -671,16 +671,19 @@ def test_mcp_forwards_bounded_scope(monkeypatch, tmp_path):
 def test_bounded_scope_reaches_work_endpoint_through_mcp(monkeypatch, tmp_path):
     import asyncio
     from types import SimpleNamespace
-    from local_ai_hub import mcp_server
+    from local_ai_hub import mcp_instrumentation, mcp_server
     calls = []
-    monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
-    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "status": "queued", "work_id": "w1"}))
-    monkeypatch.setattr(mcp_server, "_client_root", lambda root: root)
-    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
-    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
+    services_module = mcp_instrumentation._get_services_module()
+    monkeypatch.setattr(services_module.FEATURES, "work_orchestrator", True)
+    monkeypatch.setattr(services_module.FEATURES, "hardware_profile", "high")
+    monkeypatch.setattr(services_module.FEATURES, "bounded_work_tier", True)
+    monkeypatch.setattr(services_module.FEATURES, "bounded_work_qualified", True)
+    from capability_evidence_support import execution_manifest_for_operations
+    monkeypatch.setattr(services_module.FEATURES, "execution_manifest", execution_manifest_for_operations([("local_ai_work", "submit")]))
+    monkeypatch.setattr(services_module, "CLIENT", SimpleNamespace(post=lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "status": "queued", "work_id": "w1"}))
+    monkeypatch.setattr(services_module, "_client_root", lambda root: root)
+    monkeypatch.setattr(services_module, "_record_adoption", lambda *args, **kwargs: None)
+    monkeypatch.setattr(services_module, "_record_tool_accounting", lambda **kwargs: None)
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_work", {
         "action": "submit", "root": str(tmp_path), "task": "small fix", "mode": "bounded",
         "allowed_paths": ["a.py"], "approved_commands": ["python -m pytest"],

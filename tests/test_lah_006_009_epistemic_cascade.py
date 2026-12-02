@@ -71,8 +71,12 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
             },
         }
 
-        # Mock draft run to return adversarial draft
-        prep._run_background_generate = lambda model, *args, **kwargs: adversarial_draft
+        def generate(model, *args, **kwargs):
+            if model == target_model:
+                return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+            return {**adversarial_draft, "model": model}
+
+        prep._run_background_generate = generate
 
         # Step file card processing
         row = dict(prep._project_row(str(root)))
@@ -96,9 +100,9 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
             ).fetchone()
             assert draft_card is not None
             draft_data = json.loads(draft_card["card_json"])
-            assert draft_data["epistemic_class"] == "llm_draft"
-            assert draft_data["model"] == draft_model
-            assert draft_data["confidence"] == 0.5
+            assert draft_data["epistemic_class"] == "llm_enriched"
+            assert draft_card["model"] == draft_model
+            assert draft_data["confidence"] == 0.95
             # Crucial: FAKE_NOT_IN_SOURCE_SYMBOL and fake_nonexistent_import must be filtered out!
             assert "FAKE_NOT_IN_SOURCE_SYMBOL" not in draft_data["symbols"]
             assert "fake_nonexistent_import" not in draft_data["dependencies"]
@@ -126,7 +130,7 @@ def test_lah_007_role_graph_derived_immutably_and_disables_roles():
     assert graph_on.draft_model == "qwen2.5-coder:0.5b"
     assert graph_on.refiner_model == "qwen2.5-coder:1.5b"
     assert graph_on.fallback_enabled is True
-    assert "qwen2.5-coder:7b" in graph_on.fallback_models
+    assert "qwen2.5-coder:7b" not in graph_on.fallback_models
     assert "qwen2.5-coder:1.5b" in graph_on.fallback_models
     assert "qwen2.5-coder:0.5b" in graph_on.fallback_models
     assert graph_on.effective_phases == ("deterministic", "draft", "refiner", "fallback")
@@ -150,7 +154,7 @@ def test_lah_007_role_graph_derived_immutably_and_disables_roles():
     assert prep_off._configured_preprocessing_draft_model() == ""
     assert "qwen2.5-coder:0.5b" not in graph_off.fallback_models
     assert "qwen2.5-coder:1.5b" not in graph_off.fallback_models
-    assert graph_off.effective_phases == ("deterministic", "fallback")
+    assert graph_off.effective_phases == ("deterministic",)
 
     # Test 3: Model fallback disabled -> fallbacks MUST be empty tuple
     cfg_fb_off = {

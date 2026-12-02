@@ -23,7 +23,7 @@ def _contract(goal: str, criterion: str | None = None) -> GoalContract:
 @pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
 def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, scenario):
     import asyncio
-    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub import http_server, mcp_instrumentation, mcp_server
     from local_ai_hub.client import HubClient
 
     root = init_repo(tmp_path)
@@ -49,15 +49,18 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
     client = HubClient(config_path=str(config), auto_start=False)
     client._http_port = server.server_address[1]
     client.base_url = f"http://127.0.0.1:{client._http_port}"
-    monkeypatch.setattr(mcp_server, "CLIENT", client)
-    monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
-    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
+    services_module = mcp_instrumentation._get_services_module()
+    monkeypatch.setattr(services_module, "CLIENT", client)
+    monkeypatch.setattr(services_module.FEATURES, "work_orchestrator", True)
+    monkeypatch.setattr(services_module.FEATURES, "hardware_profile", "high")
+    monkeypatch.setattr(services_module.FEATURES, "bounded_work_tier", True)
+    monkeypatch.setattr(services_module.FEATURES, "bounded_work_qualified", True)
+    from capability_evidence_support import execution_manifest_for_operations
+    monkeypatch.setattr(services_module.FEATURES, "execution_manifest", execution_manifest_for_operations([("local_ai_work", "submit")]))
+    monkeypatch.setattr(services_module.FEATURES, "tasks", True)
+    monkeypatch.setattr(services_module.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(services_module, "_record_adoption", lambda *args, **kwargs: None)
+    monkeypatch.setattr(services_module, "_record_tool_accounting", lambda **kwargs: None)
     if scenario in {"handoff_storage_none", "handoff_storage_error", "handoff_keep"}:
         original_put = app.artifacts.put
         def fail_handoff(text, *, kind, **kwargs):
@@ -89,18 +92,19 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             def model_digest(self, model):
                 return "a" * 64
             def request(self, endpoint, payload=None, **kwargs):
-                assert endpoint == "/api/show"
-                return {"capabilities": ["completion", "tools"]}
+                if endpoint == "/api/show":
+                    return {"capabilities": ["completion", "tools"]}
+                return self.request_interruptible(endpoint, payload, **kwargs)
             def request_interruptible(self, endpoint, payload, **kwargs):
                 model_requests.append(payload)
                 if len(model_requests) == 1:
                     if scenario == "unadvertised_tool":
-                        return {"message": {"role": "assistant", "content": "", "tool_calls": [
+                        return {"eval_count": 5, "message": {"role": "assistant", "content": "", "tool_calls": [
                             {"id": "bad-call", "function": {"name": "run_command", "arguments": {"command": "delete_all"}}}]}}
-                    return {"message": {"role": "assistant", "content": "", "tool_calls": [
+                    return {"eval_count": 5, "message": {"role": "assistant", "content": "", "tool_calls": [
                         {"id": "call-1", "function": {"name": "repo_search", "arguments": {"query": "old"}}}]}}
                 assert any(m.get("role") == "tool" and "a.txt" in m.get("content", "") for m in payload["messages"])
-                return {"message": {"role": "assistant", "content": "inspection FACT-FROM-TOOL"}}
+                return {"eval_count": 5, "message": {"role": "assistant", "content": "inspection FACT-FROM-TOOL"}}
 
         execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
         monkeypatch.setattr(app.services, "runtime", Runtime())
@@ -115,6 +119,8 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             tool_calls.append((name, bound_root))
             return result
         agent._execute_tool = observe_tool
+        # This test covers the separately qualified tool loop, not model-route admission.
+        monkeypatch.setattr("local_ai_hub.tool_agent.installed_policy", lambda _config: False)
         monkeypatch.setattr(app.services, "tool_agent", agent)
 
     def delegate(*_args, **_kwargs):
@@ -163,7 +169,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             assert report["validation"][0]["exit_code"] == 0
             assert "handoff" in handoff["error"]
         if scenario == "qualified_tools":
-            assert handoff["local_exploration_status"] == "completed"
+            assert handoff["local_exploration_status"] == "completed", report
             assert tool_calls == [("repo_search", str(root))]
             assert len(model_requests) == 2
             assert "inspection FACT-FROM-TOOL" in calls[1]["context"]
@@ -187,7 +193,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
 
 def test_mcp_claim_budget_preserves_real_lease_identity(tmp_path, monkeypatch):
     import asyncio
-    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub import http_server, mcp_instrumentation, mcp_server
     from local_ai_hub.client import HubClient
 
     root = init_repo(tmp_path)
@@ -237,7 +243,7 @@ def test_mcp_reports_active_bounded_deadline_without_terminal_handoff(tmp_path, 
     import asyncio
     import time as real_time
     import local_ai_hub.work_orchestrator as work_module
-    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub import http_server, mcp_instrumentation, mcp_server
     from local_ai_hub.client import HubClient
 
     class Clock:
@@ -266,15 +272,18 @@ def test_mcp_reports_active_bounded_deadline_without_terminal_handoff(tmp_path, 
     client = HubClient(config_path=str(config), auto_start=False)
     client._http_port = server.server_address[1]
     client.base_url = f"http://127.0.0.1:{client._http_port}"
-    monkeypatch.setattr(mcp_server, "CLIENT", client)
-    monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
-    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
+    services_module = mcp_instrumentation._get_services_module()
+    monkeypatch.setattr(services_module, "CLIENT", client)
+    monkeypatch.setattr(services_module.FEATURES, "work_orchestrator", True)
+    monkeypatch.setattr(services_module.FEATURES, "hardware_profile", "high")
+    monkeypatch.setattr(services_module.FEATURES, "bounded_work_tier", True)
+    monkeypatch.setattr(services_module.FEATURES, "bounded_work_qualified", True)
+    from capability_evidence_support import execution_manifest_for_operations
+    monkeypatch.setattr(services_module.FEATURES, "execution_manifest", execution_manifest_for_operations([("local_ai_work", "submit")]))
+    monkeypatch.setattr(services_module.FEATURES, "tasks", True)
+    monkeypatch.setattr(services_module.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(services_module, "_record_adoption", lambda *args, **kwargs: None)
+    monkeypatch.setattr(services_module, "_record_tool_accounting", lambda **kwargs: None)
     entered, release = threading.Event(), threading.Event()
     def stalled(*_args, **_kwargs):
         entered.set()

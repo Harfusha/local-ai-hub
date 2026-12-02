@@ -1438,6 +1438,8 @@ def test_local_ai_task_exposes_named_profile_fields() -> None:
 def test_local_ai_task_vision_forwards_frontend_review_context(monkeypatch) -> None:
     captured = {}
     original_features = local_ai_mcp.FEATURES
+    from capability_evidence_support import execution_manifest_for_operations
+    monkeypatch.setattr(original_features, "execution_manifest", execution_manifest_for_operations([("local_ai_task", "vision")]))
 
     class VisionFeatures:
         vision = True

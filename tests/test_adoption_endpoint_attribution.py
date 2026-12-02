@@ -296,10 +296,13 @@ def test_actual_mcp_call_and_http_report_count_once_without_inference(tmp_path, 
 def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatch):
     import asyncio
     import threading
-    from local_ai_hub import http_server
+    from local_ai_hub import http_server, mcp_instrumentation
     from local_ai_hub.app import LocalAIApp
     from local_ai_hub.client import HubClient
 
+    services_module = mcp_instrumentation._get_services_module()
+    from capability_evidence_support import execution_manifest_for_operations
+    monkeypatch.setattr(services_module.FEATURES, "execution_manifest", execution_manifest_for_operations([("local_ai_task", "second_opinion")]))
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{state.as_posix()}"\nauto_start_ollama = false\n'
@@ -317,13 +320,13 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     client = HubClient(config_path=str(config), auto_start=False)
     client._http_port = server.server_address[1]
     client.base_url = f"http://127.0.0.1:{client._http_port}"
-    monkeypatch.setattr(mcp_server, "CLIENT", client)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
-    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
+    monkeypatch.setattr(services_module, "CLIENT", client)
+    monkeypatch.setattr(services_module.FEATURES, "tasks", True)
+    monkeypatch.setattr(services_module.FEATURES, "hardware_profile", "balanced")
+    monkeypatch.setattr(services_module.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(services_module.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(services_module, "_record_adoption", lambda *_a, **_kw: None)
+    monkeypatch.setattr(services_module, "_record_tool_accounting", lambda **_kw: None)
     complexities = []
     def classify(_task, _context, _task_type, complexity):
         complexities.append(complexity)

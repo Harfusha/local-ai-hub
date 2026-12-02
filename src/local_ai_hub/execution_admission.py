@@ -100,12 +100,12 @@ def explicit_evaluation_request(runtime: Any, payload: Mapping[str, Any], *, on_
 def model_input_tokens(payload: Mapping[str, Any]) -> int:
     """Estimate tokens over the complete packed input; settle actual usage later."""
     if isinstance(payload.get("messages"), list):
-        total = estimate_tokens(json.dumps(payload["messages"], ensure_ascii=False)) + 32
+        total = estimate_tokens(json.dumps(payload["messages"], ensure_ascii=False, separators=(",", ":"))) + 32
     else:
         total = estimate_tokens(str(payload.get("system", ""))) + estimate_tokens(str(payload.get("prompt", ""))) + 32
     for field in ("format", "tools"):
         if payload.get(field) is not None:
-            total += estimate_tokens(json.dumps(payload[field], ensure_ascii=False))
+            total += estimate_tokens(json.dumps(payload[field], ensure_ascii=False, separators=(",", ":")))
     return total
 
 

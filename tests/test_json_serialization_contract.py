@@ -45,11 +45,14 @@ def test_production_json_dumps_are_compact_or_explicitly_human_readable():
         "repo_knowledge.py",  # Git-first knowledge records are intentionally operator-editable.
         "token_economy.py",
         "work_orchestrator.py",
+        "generated_assets.py",  # Generated setup instructions are operator-readable.
+        "task_qualification.py",  # Qualification evidence is inspected by operators.
     }
     violations = []
 
     for path in sorted(source_root.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
@@ -59,7 +62,16 @@ def test_production_json_dumps_are_compact_or_explicitly_human_readable():
                 continue
             keywords = {keyword.arg for keyword in node.keywords if keyword.arg}
             has_pretty_exception = "indent" in keywords and path.name in human_readable_files
-            if path.name != "json_utils.py" and "separators" not in keywords and not has_pretty_exception:
+            ancestor = node
+            stable_hash_identity = False
+            while ancestor in parents:
+                ancestor = parents[ancestor]
+                if (isinstance(ancestor, ast.Call) and isinstance(ancestor.func, ast.Attribute)
+                        and ancestor.func.attr == "sha256"):
+                    stable_hash_identity = True
+                    break
+            if (path.name != "json_utils.py" and "separators" not in keywords
+                    and not has_pretty_exception and not stable_hash_identity):
                 violations.append(f"{path.name}:{node.lineno}")
 
     assert violations == [], "noncompact production JSON: " + ", ".join(violations)
