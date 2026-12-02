@@ -353,20 +353,21 @@ def test_windows_lifecycle_only_controls_owned_scheduler_task(
     monkeypatch.setattr(service, "spawn_detached", spawn)
     calls = []
 
+    def fake_probe(powershell, _script):
+        calls.append("probe")
+        return subprocess.CompletedProcess([powershell], probe_code, stdout=b"")
+
     def fake_run(command, **_kwargs):
-        if command[0] == "powershell":
-            calls.append("probe")
-            code = probe_code
-        else:
-            assert command[:4] in (
-                ["schtasks", "/Change", "/TN", "LocalAIHubSupervisor"],
-                ["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"],
-            )
-            action = command[-1].lstrip("/").lower() if command[1] == "/Change" else "run"
-            calls.append(action)
-            code = disable_code if action == "disable" else 0
+        assert command[:4] in (
+            ["schtasks", "/Change", "/TN", "LocalAIHubSupervisor"],
+            ["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"],
+        )
+        action = command[-1].lstrip("/").lower() if command[1] == "/Change" else "run"
+        calls.append(action)
+        code = disable_code if action == "disable" else 0
         return subprocess.CompletedProcess(command, code)
 
+    monkeypatch.setattr(service, "_run_windows_service_probe", fake_probe)
     monkeypatch.setattr(service, "run", fake_run)
     stopped = service.native_stop()
     assert service.DISABLED.exists()
