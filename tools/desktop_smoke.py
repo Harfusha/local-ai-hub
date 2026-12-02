@@ -202,7 +202,8 @@ def _send_refresh_key(process):
         subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
 
 
-def _verified_refresh(process, observed_refresh, timeout=20):
+def _verified_refresh(process, window_id, observed_refresh, timeout=20):
+    focus_window(process, window_id)
     observed_refresh.clear()
     _send_refresh_key(process)
     if not observed_refresh.wait(timeout=timeout):
@@ -321,7 +322,7 @@ def focus_window(process, window_id):
                 last_state = f"frontmost_pid={front.processIdentifier() if front is not None else 'none'}"
         else:
             try:
-                focused = subprocess.run(["xdotool", "windowfocus", "--sync", window_id],
+                focused = subprocess.run(["xdotool", "windowactivate", "--sync", window_id],
                                          capture_output=True, text=True, timeout=1)
                 if focused.returncode == 0:
                     return
@@ -399,13 +400,13 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
-                _verified_refresh(process, observed_refresh)
+                _verified_refresh(process, window_id, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
             time.sleep(2)
             idle = _sample_resources(process, monitored, sample_seconds)
             if online is not None:
-                active_activity = lambda: _verified_refresh(process, observed_refresh)
+                active_activity = lambda: _verified_refresh(process, window_id, observed_refresh)
                 active_verification = "each F5 followed by isolated Hub status request"
             else:
                 active_activity = lambda: _send_refresh_key(process)
