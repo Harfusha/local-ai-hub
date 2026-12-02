@@ -693,8 +693,6 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
     )
     baseline_aggregate = _qualification_metrics(rows, ranking="baseline")
     reranked_aggregate = _qualification_metrics(rows, ranking="reranked")
-    negative_baseline = _qualification_negative_metrics(rows, ranking="baseline")
-    negative_reranked = _qualification_negative_metrics(rows, ranking="reranked")
     measured_enough = reranked_aggregate["measured_cases"] >= 20
     identity_complete = identity_complete and embedding_identity_complete
     gate_metrics = {
