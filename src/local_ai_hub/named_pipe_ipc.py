@@ -8,6 +8,7 @@ TCP handshake, window scaling, and loopback buffer copying. Drops round-trip lat
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import json
 import logging
 # import os
@@ -135,6 +136,28 @@ class NamedPipeServer:
 
     def stop(self) -> None:
         self._running = False
+        thread = self._thread
+        if not self._is_windows or thread is None or thread is threading.current_thread() or not thread.is_alive():
+            return
+        kernel32 = ctypes.windll.kernel32  # type: ignore
+        kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.CancelSynchronousIo.argtypes = [wintypes.HANDLE]
+        kernel32.CancelSynchronousIo.restype = wintypes.BOOL
+        handle = kernel32.OpenThread(0x0001, False, thread.native_id)
+        if not handle:
+            if not thread.is_alive():
+                return
+            raise OSError("Could not open named pipe server thread for cancellation")
+        try:
+            deadline = time.monotonic() + 2.0
+            while thread.is_alive() and time.monotonic() < deadline:
+                kernel32.CancelSynchronousIo(handle)
+                thread.join(0.02)
+            if thread.is_alive():
+                raise TimeoutError("Named pipe server did not stop")
+        finally:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
 
     def _listen_loop(self) -> None:
         kernel32 = ctypes.windll.kernel32  # type: ignore
@@ -170,6 +193,8 @@ class NamedPipeServer:
                         encoded = resp_msg.encode()
                         written = ctypes.c_ulong(0)
                         kernel32.WriteFile(handle, encoded, len(encoded), ctypes.byref(written), None)
+                        if self._running:
+                            kernel32.FlushFileBuffers(handle)
 
             kernel32.DisconnectNamedPipe(handle)
             kernel32.CloseHandle(handle)

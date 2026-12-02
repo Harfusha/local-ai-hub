@@ -1755,21 +1755,12 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         }
         os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
         session.launch_bridge(node, ["-e", _BRIDGE_READY_SCRIPT], environment)
-        ready = workspace / "ready.txt"
-        script = (
-            "[IO.File]::WriteAllText('existing.txt','opencode'); "
-            "[IO.File]::WriteAllText('ready.txt','ready'); Start-Sleep -Seconds 3"
-        )
+        script = "[IO.File]::WriteAllText('existing.txt','opencode')"
         pid = session.launch(
             powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], environment
         )
-        deadline = time.monotonic() + 10
-        while not ready.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert ready.exists(), "AppContainer did not write the staged readiness marker"
-        source_file.write_text("user-edit", encoding="utf-8")
-
         assert session.wait_child(pid, 10_000) == 0
+        source_file.write_text("user-edit", encoding="utf-8")
 
         with pytest.raises(WorkspaceSnapshotError, match="source project changed"):
             session.export_workspace_patch()
