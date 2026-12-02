@@ -70,9 +70,9 @@ def test_nonmatching_model_digest_cannot_grant_green():
     assert m["tasks"]["classify"]["state"] == "red"
 
 
-def test_missing_host_measurement_keeps_candidate_amber():
+def test_missing_host_measurement_keeps_candidate_grey():
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[])
-    assert m["tasks"]["classify"]["state"] == "amber"
+    assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_unknown_backend_state_is_not_green():
@@ -138,7 +138,7 @@ def test_invalid_or_oversized_snapshot_does_not_promote_models(tmp_path):
 def test_host_and_output_schema_are_part_of_green_capability_identity():
     foreign_host = {**perf(), "host_fingerprint": "0" * 64}
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[foreign_host])
-    assert m["tasks"]["classify"]["state"] == "amber"
+    assert m["tasks"]["classify"]["state"] == "grey"
 
     old_contract = {**receipt()}
     old_contract.pop("output_schema_id")
@@ -154,3 +154,21 @@ def test_expired_or_undated_evidence_cannot_grant_green():
         host = {**perf(), "valid_until": invalid}
         m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[host])
         assert m["available_kinds"] == []
+
+
+def test_capabilities_endpoint_projects_live_task_states(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from local_ai_hub.app import AppRuntimeMixin
+
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text(json.dumps({"schema_version": 2, "installed": [model()],
+                                "qualifications": [receipt()], "host_results": [perf()]}))
+    app = SimpleNamespace(config=cfg, external_tools=SimpleNamespace(status=lambda: {}))
+    capability = AppRuntimeMixin.capabilities(app)["model_capabilities"]
+    assert capability["tasks"]["classify"]["state"] == "green"
+    assert capability["tasks"]["classify"]["routes"][0]["model"] == "small:1.5b"
+    assert capability["tasks"]["summarize"]["state"] == "grey"
+    path.unlink()
+    assert AppRuntimeMixin.capabilities(app)["model_capabilities"]["tasks"]["classify"]["state"] == "grey"

@@ -817,10 +817,23 @@ class AppRuntimeMixin:
 
     def capabilities(self) -> dict[str, Any]:
         from .features import FeatureSet
+        from .model_capability_matrix import load_assist_manifest
         fs = FeatureSet.from_config(self.config)
+        manifest = load_assist_manifest(self.config)
         return {
             "success": True,
             "version": __version__,
+            "model_capabilities": {
+                "generation_id": manifest["generation_id"],
+                "tasks": {
+                    kind: {
+                        "state": cell["state"], "reason": cell["reason"],
+                        "routes": [{key: route[key] for key in ("model", "purpose", "language", "limits")}
+                                   for route in cell["routes"]],
+                    }
+                    for kind, cell in manifest["tasks"].items()
+                },
+            },
             "mcp_surface": "compact",
             "features": {
                 "status": fs.status,

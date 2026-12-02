@@ -219,7 +219,7 @@ def resolve_assist_manifest(
             matches.sort(key=lambda m: (float(m["p95_total_ms"]), m["model"], m["purpose"], m["language"]))
             cell = {"state": "green", "reason": "qualified_and_measured", "routes": matches}
         elif incomplete:
-            cell = {"state": "amber", "reason": "host_measurement_missing", "routes": []}
+            cell = {"state": "grey", "reason": "host_measurement_missing", "routes": []}
         elif rejected:
             cell = {"state": "red", "reason": "identity_or_qualification_failed", "routes": []}
         else:
