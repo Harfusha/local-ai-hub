@@ -9,6 +9,7 @@ import pytest
 from local_ai_hub import mcp_server
 from local_ai_hub.operational_mode import OperationalModeSnapshot
 from local_ai_hub.operation_contracts import operation_actions, operation_metadata, validate_operation_arguments
+from capability_evidence_support import execution_manifest_for_task_actions
 
 
 # Transport/schema fixture only; production verifies an actual Ed25519 signature.
@@ -39,6 +40,9 @@ def _active_task_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.FEATURES, "local_code_generation_qualified", True)
     monkeypatch.setattr(mcp_server.FEATURES, "vision", True)
     monkeypatch.setattr(mcp_server.FEATURES, "local_vision_qualified", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions((
+        "speculative_draft", "vision", "complete_code", "scaffold", "transcribe",
+    )))
     snapshot = OperationalModeSnapshot("active", 1, None)
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: snapshot)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)

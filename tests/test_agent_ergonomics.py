@@ -32,6 +32,7 @@ from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.operation_contracts import validate_operation_arguments, operation_contract
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.response_budget import budget_response, json_tokens
+from capability_evidence_support import execution_manifest_for_operations
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +41,7 @@ def _qualified_local_capability_profile(monkeypatch):
     for name, value in {
         "tasks": True,
         "hardware_profile": "high",
+        "vision": True,
         "bounded_work_tier": True,
         "local_semantic_analysis": True,
         "local_vision_qualified": True,
@@ -48,6 +50,11 @@ def _qualified_local_capability_profile(monkeypatch):
         "bounded_work_qualified": True,
     }.items():
         monkeypatch.setattr(FEATURES, name, value)
+    operations = [
+        ("local_ai_task", action)
+        for action in ("compress", "review", "reason", "second_opinion", "explore", "vision", "transcribe", "complete_code")
+    ] + [("local_ai_repo", "review_diff")]
+    monkeypatch.setattr(FEATURES, "execution_manifest", execution_manifest_for_operations(operations))
 
 
 def test_repo_tools_apply_patch_exact_crlf_and_whitespace(tmp_path: Path):
@@ -1707,17 +1714,15 @@ def test_coord_task_list_uses_status():
 
 
 # ---------------------------------------------------------------------------
-# 8. local_ai_task batch uses canonical tasks
+# 8. removed local_ai_task batch action stays unavailable
 # ---------------------------------------------------------------------------
 
-def test_task_batch_uses_tasks():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc,          patch.object(FEATURES, "tasks", True),          patch.object(FEATURES, "has_any_model", return_value=True):
-        mc.post.return_value = {"success": True, "results": []}
+def test_task_batch_action_is_rejected_without_dispatch():
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         res = local_ai_task(action="batch", tasks=[{"task": "subtask 1"}])
-        assert res.get("success") is True, f"batch with tasks= failed: {res}"
-        calls = [c for c in mc.post.call_args_list if "/api/delegate/batch" in str(c)]
-        assert len(calls) >= 1
-        assert calls[-1][0][1].get("tasks") == [{"task": "subtask 1"}]
+        assert res.get("success") is False
+        assert "unknown" in res.get("error", "").lower()
+        mc.post.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

@@ -58,3 +58,39 @@ def perf():
 def evidence():
     return {"schema_version": 2, "installed": [model()],
             "qualifications": [receipt()], "host_results": [perf()]}
+
+
+def execution_manifest_for_operations(operations):
+    from local_ai_hub.model_capability_matrix import TASK_ACTIONS, resolve_execution_manifest
+
+    operations = tuple(dict.fromkeys(operations))
+    qualifications = []
+    for tool, action in operations:
+        kind = next(kind for kind, operations in TASK_ACTIONS.items()
+                    if (tool, action) in operations)
+        modality = {"vision": "vision", "transcription": "audio"}.get(kind, "text")
+        qualification = receipt() | {
+            "task_kind": kind, "purpose": f"{tool}.{action}", "modality": modality,
+        }
+        if kind == "vision":
+            qualification["max_images"] = 1
+        elif kind == "transcription":
+            qualification["max_audio_seconds"] = 1
+        qualifications.append(qualification)
+
+    host = perf() | {"max_images": 1, "max_audio_seconds": 1}
+    manifest = resolve_execution_manifest(
+        config(), installed=[model()], qualifications=qualifications, host_results=[host],
+    )
+    missing = [
+        (tool, action) for tool, action in operations
+        if not any(route.get("purpose") == f"{tool}.{action}"
+                   for task in manifest["tasks"].values() for route in task["routes"])
+    ]
+    if missing:
+        raise AssertionError(f"Synthetic qualified task routes unavailable: {missing}")
+    return manifest
+
+
+def execution_manifest_for_task_actions(actions):
+    return execution_manifest_for_operations(("local_ai_task", action) for action in actions)
