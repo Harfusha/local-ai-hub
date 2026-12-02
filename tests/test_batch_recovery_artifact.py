@@ -15,6 +15,7 @@ def qualified_batch_actions(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
 
 
 def service_with_artifacts(tmp_path):
