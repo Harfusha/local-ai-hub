@@ -57,7 +57,7 @@ def test_tenant_schema_rejected_without_database_mutation(tmp_path) -> None:
         )
 
     before = hashlib.sha256(database.read_bytes()).digest()
-    with pytest.raises(RuntimeError, match="explicit offline conversion required"):
+    with pytest.raises(RuntimeError, match="retired tenant-shaped durable schema"):
         RAGStore(_config(state_dir))
     assert hashlib.sha256(database.read_bytes()).digest() == before
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -79,7 +79,7 @@ def test_incompatible_non_tenant_schema_is_preserved(tmp_path) -> None:
             "INSERT INTO chunks VALUES ('repo:one', 'a.md', 0, 'hash', 'body', '[]');"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
-    with pytest.raises(RuntimeError, match="explicit offline conversion required"):
+    with pytest.raises(RuntimeError, match="incompatible durable schema"):
         RAGStore(_config(state_dir))
     assert hashlib.sha256(database.read_bytes()).digest() == before
     assert not (state_dir / "cache.sqlite").exists()

@@ -308,14 +308,14 @@ def test_reaper_fails_closed_without_task_provenance(store: TaskStore, tmp_path:
     assert store.get("unscoped").status is TaskStatus.ACTIVE
 
 
-def test_retired_scope_provenance_requires_explicit_conversion(store: TaskStore, tmp_path: Path):
+def test_retired_scope_provenance_is_rejected_without_conversion(store: TaskStore, tmp_path: Path):
     root = tmp_path / "repo"
     root.mkdir()
     task = _create_task(store, root, "malformed")
     state_data = dict(task.checkpoint.state_data)
     state_data["_agent_task_scope"] = {"version": 2, "repo_root": str(root), "tenant_key": "a" * 64}
     malformed = replace(task, checkpoint=replace(task.checkpoint, state_data=state_data))
-    with pytest.raises(RuntimeError, match="offline conversion"):
+    with pytest.raises(RuntimeError, match="unsupported task scope contract"):
         _task_scope_root(malformed)
 
 

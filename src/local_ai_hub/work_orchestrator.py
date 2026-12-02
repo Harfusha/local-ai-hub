@@ -249,7 +249,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                     }
                     if columns != expected_columns:
                         raise RuntimeError(
-                            "unsupported work_orders database schema; explicit offline conversion required"
+                            "unsupported work_orders database schema; database preserved"
                         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as con:

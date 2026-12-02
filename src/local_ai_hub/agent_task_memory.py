@@ -154,7 +154,7 @@ class TaskMemoryMixin:
             return None
         if (type(snapshot.get("schema_version")) is not int or snapshot.get("schema_version") != 2
                 or "tenant_key" in snapshot or not isinstance(snapshot.get("context"), Mapping)):
-            raise ValueError("retired memory snapshot contract requires explicit offline conversion")
+            raise ValueError("unsupported retired memory snapshot contract")
         result = dict(snapshot)
         source_items = list(result.get("items", ()))
         result["items"] = []
@@ -293,7 +293,7 @@ class TaskMemoryMixin:
             if previous is not None:
                 if (type(previous.get("schema_version")) is not int or previous.get("schema_version") != 2 or "tenant_key" in previous
                         or not isinstance(previous.get("context"), Mapping)):
-                    return self._memory_warning("memory_snapshot_requires_offline_conversion")
+                    return self._memory_warning("memory_snapshot_unsupported")
                 if previous.get("items") and previous["context"] != snapshot_context:
                     return {
                         "schema_version": 2, "context": snapshot_context,
@@ -369,7 +369,7 @@ class TaskMemoryMixin:
                                 if not isinstance(provenance, Mapping):
                                     continue
                                 if "tenant" in provenance or "tenant_key" in provenance:
-                                    raise ValueError("retired memory provenance requires offline conversion")
+                                    raise ValueError("retired tenant memory provenance is unsupported")
                                 expired_found = True
                                 break
                             if expired_found:
@@ -480,7 +480,7 @@ class TaskMemoryMixin:
                     if sensitivity not in {"normal", "low", "public", "internal"}:
                         continue
                     if "tenant" in provenance or "tenant_key" in provenance:
-                        raise ValueError("retired memory provenance requires offline conversion")
+                        raise ValueError("retired tenant memory provenance is unsupported")
                     if scope == "repository":
                         if provenance.get("canonical_project_id"):
                             if not root:
@@ -660,7 +660,7 @@ class TaskMemoryMixin:
             return
         if (type(memory_context.get("schema_version")) is not int or memory_context.get("schema_version") != 2 or "tenant_key" in memory_context
                 or not isinstance(memory_context.get("context"), Mapping)):
-            raise CompletionGateError("Retired memory snapshot contract requires explicit offline conversion")
+            raise CompletionGateError("Retired memory snapshot contract is unsupported; task completion is blocked")
         items = memory_context.get("items")
         warnings = memory_context.get("warnings")
         snapshot_context = memory_context["context"]

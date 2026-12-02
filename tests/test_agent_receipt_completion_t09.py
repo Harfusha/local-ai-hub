@@ -362,7 +362,7 @@ def test_receipt_owner_metadata_uses_versioned_existing_details_envelope(stores)
     }
 
 
-def test_legacy_receipt_owner_metadata_requires_offline_conversion(stores):
+def test_legacy_receipt_owner_metadata_is_rejected_at_runtime(stores):
     tasks, verifier, artifacts = stores
     task = task_ready_for_completion(tasks, "task-legacy-receipt-metadata")
     receipt = passing_receipt(tasks, verifier, artifacts, task.task_id)
@@ -381,7 +381,7 @@ def test_legacy_receipt_owner_metadata_requires_offline_conversion(stores):
         )
         con.commit()
 
-    with pytest.raises(ValueError, match="offline conversion required"):
+    with pytest.raises(ValueError, match="runtime does not convert receipts"):
         verifier.completion(
             task.task_id, current_revision=task.checkpoint.state_data["repository_revision"]
         )
@@ -414,7 +414,7 @@ def test_unknown_receipt_metadata_schema_fails_closed(stores):
         )
         con.commit()
 
-    with pytest.raises(ValueError, match="unsupported stored verification receipt metadata; offline conversion required"):
+    with pytest.raises(ValueError, match="unsupported stored verification receipt metadata; runtime does not convert receipts"):
         verifier.completion(
             task.task_id, current_revision=task.checkpoint.state_data["repository_revision"]
         )

@@ -185,7 +185,7 @@ def test_telemetry_preserves_all_source_discovered_exact_http_routes():
     assert not unpreserved, f"exact HTTP route labels are redacted: {unpreserved}"
 
 
-def test_unsupported_telemetry_schema_is_preserved_for_offline_conversion(tmp_path):
+def test_unsupported_telemetry_schema_is_preserved_without_runtime_conversion(tmp_path):
     state = tmp_path / "telemetry"
     store = TelemetryStore(state, enabled=True, flush_interval_seconds=0.01)
     store.record_http(action="/api/status", success=True)
@@ -209,7 +209,7 @@ def test_unsupported_telemetry_schema_is_preserved_for_offline_conversion(tmp_pa
     try:
         TelemetryStore(state, enabled=True, flush_interval_seconds=0.01)
     except RuntimeError as exc:
-        assert "explicit offline conversion required" in str(exc)
+        assert "telemetry schema is unsupported by this runtime" in str(exc)
     else:
         raise AssertionError("unsupported telemetry schema was silently upgraded")
 

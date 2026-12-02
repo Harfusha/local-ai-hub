@@ -661,7 +661,7 @@ class MemoryStore:
                             "LIMIT 1"
                         ).fetchone()
                         if invalid is not None:
-                            raise RuntimeError("invalid memory provenance; explicit offline data conversion is required")
+                            raise RuntimeError("invalid memory provenance; state is unchanged")
                         legacy = con.execute(
                             "SELECT 1 FROM agent_memory_records WHERE "
                             "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant') IS NOT NULL "
@@ -671,7 +671,11 @@ class MemoryStore:
                             "LIMIT 1"
                         ).fetchone()
                         if legacy is not None:
-                            raise RuntimeError("retired memory identity found; explicit offline data conversion is required")
+                            raise RuntimeError(
+                                "state contains retired tenant identity in agent_memory_records.provenance; "
+                                "state is unchanged. No update migration supports this format; "
+                                "preserve the original state and backups for data recovery."
+                            )
                     # SQLite DDL may autocommit statement by statement. Keep the
                     # durable table group invisible until both tables exist.
                     with write_transaction(
@@ -2876,7 +2880,11 @@ class MemoryStore:
                         if not provenance_valid:
                             return False, None
                         if "tenant" in provenance or "tenant_key" in provenance:
-                            raise RuntimeError("retired memory identity found; explicit offline data conversion is required")
+                            raise RuntimeError(
+                                "state contains retired tenant identity in agent_memory_records.provenance; "
+                                "state is unchanged. No update migration supports this format; "
+                                "preserve the original state and backups for data recovery."
+                            )
                         if "_agent_project_scope" in provenance:
                             # A local cache deletion cannot delete the Git
                             # record or truthfully report a knowledge deletion.

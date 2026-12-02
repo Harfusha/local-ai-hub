@@ -88,7 +88,7 @@ def test_existing_tenant_data_blocks_runtime_without_changing_record(tmp_path, k
         con.execute("UPDATE agent_memory_records SET provenance = ? WHERE record_id = ?", (provenance, record.record_id))
         con.commit()
         before = con.execute("SELECT * FROM agent_memory_records WHERE record_id = ?", (record.record_id,)).fetchone()
-    with pytest.raises(RuntimeError, match="explicit offline data conversion"):
+    with pytest.raises(RuntimeError, match="No update migration supports this format"):
         MemoryStore(AgentStateStore(db_path))
     with closing(sqlite3.connect(db_path)) as con:
         after = con.execute("SELECT * FROM agent_memory_records WHERE record_id = ?", (record.record_id,)).fetchone()

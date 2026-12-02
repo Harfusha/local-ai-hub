@@ -50,16 +50,16 @@ def test_warning_snapshot_has_no_owner_partition():
 def test_previous_snapshot_contract_is_not_accepted_or_translated(version):
     snapshot = _snapshot()
     snapshot["schema_version"] = version
-    with pytest.raises(ValueError, match="offline conversion"):
+    with pytest.raises(ValueError, match="unsupported retired memory snapshot contract"):
         TaskStore._fit_memory_snapshot(snapshot)
-    with pytest.raises(CompletionGateError, match="offline conversion"):
+    with pytest.raises(CompletionGateError, match="task completion is blocked"):
         TaskStore._validate_memory_audit(_task(snapshot))
 
 
 def test_retired_partition_key_rejects_even_null():
     snapshot = _snapshot()
     snapshot["tenant_key"] = None
-    with pytest.raises(ValueError, match="offline conversion"):
+    with pytest.raises(ValueError, match="unsupported retired memory snapshot contract"):
         TaskStore._fit_memory_snapshot(snapshot)
 
 
@@ -185,7 +185,7 @@ def test_wire_projection_sanitizes_tasks_when_single_task_is_also_present():
 
 
 def test_wire_does_not_translate_retired_snapshot():
-    with pytest.raises(ValueError, match="offline conversion"):
+    with pytest.raises(ValueError, match="unsupported retired memory snapshot contract"):
         task_memory_projection({"task": {"checkpoint": {"state_data": {
             "memory_context": {"schema_version": 1, "tenant_key": None, "items": []},
         }}}})

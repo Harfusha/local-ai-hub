@@ -673,6 +673,14 @@ def _task_scope_root(task: TaskState) -> str:
     scope = task.checkpoint.state_data.get("_agent_task_scope")
     if scope is None:
         return ""
+    supported_update_scope = False
+    if isinstance(scope, Mapping):
+        scope_version = scope.get("version")
+        supported_update_scope = (
+            scope_version == 2 and set(scope) == {"version", "repo_root"}
+        ) or (
+            scope_version == 3 and set(scope) == {"version", "project_id", "worktree_id", "repo_root"}
+        )
     if (
         not isinstance(scope, Mapping)
         or set(scope) != {"version", "project_id", "worktree_id", "repo_root", "snapshot_id"}
@@ -682,7 +690,11 @@ def _task_scope_root(task: TaskState) -> str:
         or not isinstance(scope.get("worktree_id"), str)
         or not isinstance(scope.get("snapshot_id"), str)
     ):
-        raise RuntimeError("retired task scope contract requires explicit offline conversion")
+        if supported_update_scope:
+            raise RuntimeError(
+                "retired task scope contract; use the supported Agent State update before runtime access"
+            )
+        raise RuntimeError("unsupported task scope contract; task state was not modified")
     try:
         return _canonical_repository_root(scope["repo_root"])
     except ValueError:

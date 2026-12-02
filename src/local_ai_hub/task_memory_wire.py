@@ -153,7 +153,7 @@ def task_memory_projection(value: Any) -> dict[str, Any] | None:
     if (type(memory.get("schema_version")) is not int or memory.get("schema_version") != 2
             or "tenant_key" in memory or "tenant" in memory or not isinstance(context, dict)
             or "tenant" in context or "tenant_key" in context):
-        raise ValueError("retired memory snapshot contract requires explicit offline conversion")
+        raise ValueError("unsupported retired memory snapshot contract")
     bundle = {key: copy.deepcopy(memory[key]) for key in (
         "schema_version", "context", "instruction", "items", "warnings", "estimated_tokens",
     ) if key in memory}

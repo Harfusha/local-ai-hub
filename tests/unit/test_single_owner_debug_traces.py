@@ -36,7 +36,7 @@ def test_old_trace_schema_is_rejected_read_only_and_preserved(tmp_path: Path) ->
     store.path = database
     before = database.read_bytes()
 
-    with pytest.raises(RuntimeError, match="offline conversion required"):
+    with pytest.raises(RuntimeError, match="retired tenant schema"):
         store._preflight_retired_schema()
 
     assert database.read_bytes() == before
