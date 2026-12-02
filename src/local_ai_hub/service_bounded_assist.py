@@ -10,7 +10,7 @@ from typing import Any
 
 from .budget import estimate_tokens
 from .model_capability_matrix import (
-    ASSIST_KINDS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
+    ASSIST_KINDS, ASSIST_PROMPT_CONTRACT_ID,
     load_assist_manifest, select_assist_route,
 )
 
