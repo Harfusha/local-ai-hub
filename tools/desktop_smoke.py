@@ -24,6 +24,10 @@ import time
 from urllib.request import urlopen
 
 
+def _is_refresh_request(path: str) -> bool:
+    return path.partition("?")[0] == "/api/preprocess/projects"
+
+
 @contextmanager
 def isolated_hub(temp: Path):
     from local_ai_hub import http_server
@@ -37,7 +41,7 @@ def isolated_hub(temp: Path):
             super().do_GET()
             if self.path == "/ready":
                 observed_ready.set()
-            elif self.path.startswith("/api/live/status?"):
+            elif _is_refresh_request(self.path):
                 observed_refresh.set()
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), SmokeHandler)
@@ -400,6 +404,8 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
+                if not observed_refresh.wait(timeout=15):
+                    raise RuntimeError("Desktop did not complete its initial Projects request")
                 _verified_refresh(process, window_id, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
