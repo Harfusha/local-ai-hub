@@ -2267,10 +2267,9 @@ def validate_operation_output(tool: str, action: str, result: Any) -> str | None
             error = _validate_output_schema(result[field], schema, f"result.{field}")
             if error:
                 return f"{error} for action='{action}'"
-    if tool in {"local_ai_artifact", "local_ai_status"}:
-        error = _validate_output_schema(result, operation_output_schema(tool, action))
-        if error:
-            return f"{error} for action='{action}'"
+    error = _validate_output_schema(result, operation_output_schema(tool, action))
+    if error:
+        return f"{error} for action='{action}'"
     return None
 
 
