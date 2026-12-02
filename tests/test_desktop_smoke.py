@@ -9,6 +9,29 @@ from unittest.mock import Mock
 from tools import desktop_smoke
 
 
+def test_refresh_observer_only_counts_successful_default_projects_response():
+    observed = threading.Event()
+    desktop_smoke._observe_successful_projects_refresh("/api/live/status?light=1", 200, observed)
+    desktop_smoke._observe_successful_projects_refresh("/ready", 200, observed)
+    desktop_smoke._observe_successful_projects_refresh("/api/preprocess/projects", 503, observed)
+    assert not observed.is_set()
+
+    desktop_smoke._observe_successful_projects_refresh("/api/preprocess/projects", 200, observed)
+    assert observed.is_set()
+
+
+def test_online_smoke_requires_initial_projects_read_before_refresh():
+    observed = threading.Event()
+    observed.set()
+
+    desktop_smoke._wait_for_initial_view_read(observed, timeout=0.01)
+
+
+def test_online_smoke_fails_if_initial_projects_read_is_missing():
+    with pytest.raises(RuntimeError, match="initial Projects read"):
+        desktop_smoke._wait_for_initial_view_read(threading.Event(), timeout=0.01)
+
+
 def test_linux_window_id_matches_xwininfo_tree_entry():
     tree = '0x50d (the root window) (has no name)\n  0x200003 "Local AI Hub": ("local-ai-hub-desktop" "local-ai-hub-desktop") 1200x760+0+0  +0+0\n'
 

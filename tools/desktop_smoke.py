@@ -33,12 +33,19 @@ def isolated_hub(temp: Path):
     observed_refresh = threading.Event()
 
     class SmokeHandler(http_server.Handler):
+        def send_response(self, code, message=None):
+            self._smoke_response_status = code
+            super().send_response(code, message)
+
         def do_GET(self):
+            self._smoke_response_status = None
             super().do_GET()
-            if self.path == "/ready":
+            if self.path == "/ready" and self._smoke_response_status == 200:
                 observed_ready.set()
-            elif self.path.startswith("/api/live/status?"):
-                observed_refresh.set()
+            else:
+                _observe_successful_projects_refresh(
+                    self.path, self._smoke_response_status, observed_refresh,
+                )
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), SmokeHandler)
     app = None
@@ -207,6 +214,21 @@ def _verified_refresh(process, observed_refresh, timeout=20):
     _send_refresh_key(process)
     if not observed_refresh.wait(timeout=timeout):
         raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
+
+
+def _is_successful_projects_refresh(path: str, status: int | None) -> bool:
+    # The desktop opens Projects by default; F5 there reads this inventory.
+    return path == "/api/preprocess/projects" and status == 200
+
+
+def _observe_successful_projects_refresh(path: str, status: int | None, observed_refresh) -> None:
+    if _is_successful_projects_refresh(path, status):
+        observed_refresh.set()
+
+
+def _wait_for_initial_view_read(observed_refresh, timeout=15):
+    if not observed_refresh.wait(timeout=timeout):
+        raise RuntimeError("Desktop's initial Projects read did not reach the isolated Hub")
 
 
 def _sample_resources(process, monitored, seconds, activity=None):
@@ -399,6 +421,7 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
+                _wait_for_initial_view_read(observed_refresh)
                 _verified_refresh(process, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
