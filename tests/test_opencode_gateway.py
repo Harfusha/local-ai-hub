@@ -282,6 +282,11 @@ def test_opencode_gateway_cancels_request_after_client_disconnect(monkeypatch):
 
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
     from local_ai_hub.http_server_proxy import services_module
+    from local_ai_hub import service_commands
+
+    # This test covers disconnect cancellation after route admission. The
+    # unqualified raw-generation rejection is covered separately below.
+    monkeypatch.setattr(service_commands, "generation_proxy_unavailable", lambda _endpoint: None)
 
     captured = {}
     entered = threading.Event()
