@@ -19,6 +19,7 @@ _ORIGINAL_URLOPEN = urlopen
 
 from .llama_cpp import LlamaCppRouter, _cancel_response_on_stop, _open_interruptible_response, _read_response_body, _set_response_timeout, _stop_requested
 from .llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected
+from .inference_route import required_inference_device
 from .llm_context_recovery import fit_recovered_context
 from .ollama_models import (
     ModelPreparationAdmissionRejected,
@@ -326,6 +327,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     def _is_embedding_model(self, model: str) -> bool:
         configured = str(self.config.get("models", {}).get("embedding", "") or "").strip()
         return bool(configured) and str(model or "").strip() == configured
+
+    def cpu_route_device_for_model(self, model: str) -> str | None:
+        return self.llama_cpp.cpu_route_device_for_model(model)
 
     def _llama_version_label(self) -> str:
         if llama_cpp_managed_selected(self.config):
@@ -690,6 +694,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if _stop_requested(should_stop):
             return {"success": False, "preempted": True, "error": "request cancelled before start", "_lah_provider": "ollama"}
         llama_router = getattr(self, "llama_cpp", None)
+        required_device = required_inference_device()
+        if required_device is not None:
+            route_resolver = getattr(self, "cpu_route_device_for_model", None)
+            model = str(payload.get("model", "")) if isinstance(payload, dict) else ""
+            if (required_device != "none" or force_ollama or not callable(route_resolver)
+                    or route_resolver(model) != required_device):
+                return {
+                    "success": False,
+                    "error": "admitted CPU inference route is no longer enforced",
+                    "error_code": "inference_route_changed",
+                    "request_not_sent": True,
+                    "terminal": True,
+                    "retryable": False,
+                    "_lah_provider": "llama.cpp-cpu",
+                }
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
         mixed_selected = (

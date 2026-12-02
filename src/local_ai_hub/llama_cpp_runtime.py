@@ -13,12 +13,22 @@ import tempfile
 import threading
 import time
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from .process_utils import hidden_run_kwargs, pid_alive, popen_managed, process_executable, terminate_tree
+from .process_utils import (
+    find_listening_pid,
+    hidden_run_kwargs,
+    pid_alive,
+    popen_managed,
+    process_executable,
+    process_identity as read_process_identity,
+    terminate_tree,
+)
+from .inference_route import required_inference_device
 from .llm_context_recovery import recovery_route
 
 LLAMA_VERSION = "b10964"
@@ -107,6 +117,15 @@ def llama_cpp_backend_selection(config: dict[str, Any]) -> str:
     return "disabled"
 
 
+def _runtime_stop_requested(should_stop: Any | None) -> bool:
+    if should_stop is None:
+        return False
+    try:
+        return bool(should_stop())
+    except Exception:
+        return True
+
+
 class LlamaCppManagedRuntime:
     """Install and supervise the loopback llama-server selected by mode=on."""
 
@@ -148,8 +167,10 @@ class LlamaCppManagedRuntime:
         self.pid_path = self.state_dir / "llama.cpp.managed.pid"
         self.mode_path = self.state_dir / "llama.cpp.managed-mode"
         self.log_path = self.state_dir / "logs" / "llama.cpp-server.log"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._managed_process: subprocess.Popen[Any] | None = None
+        self._managed_process_identity: dict[str, Any] | None = None
+        self._managed_device: str | None = None
         self._retry_after = 0.0
         self._last_error = ""
         self._recovery_routes: dict[str, dict[str, Any]] = {}
@@ -542,6 +563,112 @@ class LlamaCppManagedRuntime:
         # fallback so a healthy Intel GPU is not abandoned prematurely.
         return [("SYCL0", min(timeout, 180.0)), ("none", timeout)] if intel_windows_gpu else [("none", timeout)]
 
+    def device_attempts(self) -> list[tuple[str, float]]:
+        """Return the exact ordered device choices used by managed startup."""
+        return self._device_attempts(self._intel_windows_gpu_available())
+
+    def guaranteed_cpu_device(self) -> str | None:
+        """Return CPU only when every managed startup/restart is CPU-only."""
+        if not llama_cpp_managed_selected(self.config):
+            return None
+        attempts = self.device_attempts()
+        if len(attempts) == 1 and attempts[0][0] == "none":
+            return "none"
+        return None
+
+    def current_device(self) -> str | None:
+        """Return device only when the marker belongs to this live owned listener."""
+        identity = self.process_identity()
+        if identity is None:
+            return None
+        try:
+            value = self.mode_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if value not in {"none", "CUDA0", "SYCL0"} or value != self._managed_device:
+            return None
+        return value if self.process_identity() == identity else None
+
+    def process_identity(self) -> tuple[int, int] | None:
+        """Bind the live Popen handle, OS creation identity, PID marker and listener."""
+        process = self._managed_process
+        expected = self._managed_process_identity
+        if process is None or not isinstance(expected, dict):
+            return None
+        try:
+            marked_pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
+            if marked_pid != process.pid or process.poll() is not None:
+                return None
+            actual = read_process_identity(marked_pid)
+            if actual != expected or find_listening_pid(self._port_and_url()[0]) != marked_pid:
+                return None
+            created = actual.get("creation_identity")
+            if isinstance(created, bool) or not isinstance(created, int):
+                return None
+            return marked_pid, created
+        except (OSError, TypeError, ValueError):
+            return None
+
+    def verify_inference_endpoint(
+        self, identity: tuple[int, int], expected_device: str, url: str,
+        peer: Any,
+    ) -> bool:
+        """Verify the connected request target is this owned CPU managed endpoint."""
+        try:
+            parsed = urlsplit(url)
+            port, _base_url = self._port_and_url()
+            peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
+            if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+                    or (parsed.port or 80) != port):
+                return False
+            if peer_ip != "127.0.0.1":
+                return False
+            if not isinstance(peer, tuple) or len(peer) < 2 or int(peer[1]) != port:
+                return False
+        except (TypeError, ValueError):
+            return False
+        return (
+            expected_device == "none"
+            and self.current_device() == expected_device
+            and self.process_identity() == identity
+            and find_listening_pid(port) == identity[0]
+        )
+
+    @contextmanager
+    def inference_route_guard(
+        self, expected_device: str, *, deadline: float, should_stop: Any | None = None,
+    ) -> Iterator[dict[str, Any] | None]:
+        """Hold managed lifecycle stable and verify identity/device before and after a call."""
+        acquired = False
+        try:
+            while not acquired:
+                if _runtime_stop_requested(should_stop):
+                    break
+                remaining = float(deadline) - time.monotonic()
+                if remaining <= 0:
+                    break
+                acquired = self._lock.acquire(timeout=min(0.05, remaining))
+            if (not acquired or expected_device != "none"
+                    or self.guaranteed_cpu_device() != expected_device
+                    or self.current_device() != expected_device):
+                yield None
+                return
+            identity = self.process_identity()
+            if identity is None:
+                yield None
+                return
+            session: dict[str, Any] = {"identity": identity, "stable": False}
+            try:
+                yield session
+            finally:
+                session["stable"] = (
+                    self.process_identity() == identity
+                    and self.current_device() == expected_device
+                )
+        finally:
+            if acquired:
+                self._lock.release()
+
     def _intel_windows_gpu_available(self) -> bool:
         if os.name != "nt":
             return False
@@ -646,15 +773,21 @@ class LlamaCppManagedRuntime:
             except Exception:
                 return True
 
+        required_device = required_inference_device()
+        if required_device is not None and (
+            required_device != "none" or self.guaranteed_cpu_device() != required_device
+        ):
+            self._last_error = "required CPU route is not guaranteed by managed device policy"
+            return False
         if stopped():
             return False
         if self.is_online():
-            return True
+            return required_device is None or self.current_device() == required_device
         with self._lock:
             if stopped():
                 return False
             if self.is_online():
-                return True
+                return required_device is None or self.current_device() == required_device
             if self.llama_config.get("managed_with_ollama") is True:
                 port: int | None = None
                 try:
@@ -701,8 +834,15 @@ class LlamaCppManagedRuntime:
             if binary is None:
                 self._last_error = f"llama-server binary not found in managed runtime: {self.runtime_dir}"
                 return False
-            gpu = self._intel_windows_gpu_available()
-            attempts = self._device_attempts(gpu)
+            attempts = self.device_attempts()
+            if required_device is not None:
+                required_attempts = [
+                    (device, wait) for device, wait in attempts if device == required_device
+                ]
+                if not required_attempts:
+                    self._last_error = "required CPU route is unavailable"
+                    return False
+                attempts = required_attempts
             failed_attempts: list[str] = []
             for device, wait_seconds in attempts:
                 if stopped():
@@ -735,8 +875,20 @@ class LlamaCppManagedRuntime:
                         return False
                 ready = (self._ready(url, wait_seconds, proc, should_stop=stopped) if should_stop is not None
                          else self._ready(url, wait_seconds, proc)) if proc is not None else False
-                if proc is not None and ready and not stopped():
+                process_identity = read_process_identity(proc.pid) if proc is not None else None
+                listener_is_owned = bool(
+                    proc is not None and find_listening_pid(port) == proc.pid
+                    and isinstance(process_identity, dict)
+                    and isinstance(process_identity.get("creation_identity"), int)
+                )
+                # Ordinary managed startup keeps its existing health-check
+                # contract. The stronger listener/process binding is required
+                # only for scheduler CPU admission, which bypasses GPU telemetry.
+                if (proc is not None and ready and not stopped()
+                        and (required_device is None or listener_is_owned)):
                     self._managed_process = proc
+                    self._managed_process_identity = process_identity
+                    self._managed_device = device
                     self._recovery_process = proc
                     self._prepared_recovery_routes = dict(self._recovery_routes)
                     self.mode_path.write_text(device, encoding="utf-8")
@@ -747,6 +899,8 @@ class LlamaCppManagedRuntime:
                     exit_code = proc.poll()
                     if not self._terminate_owned_process(proc, 2.0):
                         self._managed_process = proc
+                        self._managed_process_identity = process_identity
+                        self._managed_device = device
                         self._last_error = (
                             f"llama-server {device} could not be stopped after a failed health check. "
                             "See state/logs/llama.cpp-server.log."
@@ -755,6 +909,8 @@ class LlamaCppManagedRuntime:
                         return False
                     if exit_code is not None:
                         failed_attempts.append(f"{device} exit code {exit_code}")
+                    elif ready and required_device is not None and not listener_is_owned:
+                        failed_attempts.append(f"{device} endpoint listener identity was not verified")
                     else:
                         failed_attempts.append(f"{device} did not become healthy")
                 self.pid_path.unlink(missing_ok=True)
@@ -769,24 +925,31 @@ class LlamaCppManagedRuntime:
             return False
 
     def stop(self) -> bool:
-        try:
-            pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
-        except (OSError, ValueError):
+        if not self._lock.acquire(timeout=3.0):
             return False
-        process = self._managed_process
-        if process is not None and process.pid == pid:
-            stopped = self._terminate_owned_process(process, 3.0)
-            if stopped:
-                self._managed_process = None
-        else:
-            executable = Path(process_executable(pid) or "").name.lower()
-            if not pid_alive(pid) or executable not in {"llama-server", "llama-server.exe"}:
-                self.pid_path.unlink(missing_ok=True)
+        try:
+            try:
+                pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
+            except (OSError, ValueError):
                 return False
-            stopped = terminate_tree(pid, grace_seconds=3.0)
-        if stopped:
-            self.pid_path.unlink(missing_ok=True)
-        return stopped
+            process = self._managed_process
+            if process is not None and process.pid == pid:
+                stopped = self._terminate_owned_process(process, 3.0)
+                if stopped:
+                    self._managed_process = None
+                    self._managed_process_identity = None
+                    self._managed_device = None
+            else:
+                executable = Path(process_executable(pid) or "").name.lower()
+                if not pid_alive(pid) or executable not in {"llama-server", "llama-server.exe"}:
+                    self.pid_path.unlink(missing_ok=True)
+                    return False
+                stopped = terminate_tree(pid, grace_seconds=3.0)
+            if stopped:
+                self.pid_path.unlink(missing_ok=True)
+            return stopped
+        finally:
+            self._lock.release()
 
     def status(self) -> dict[str, Any]:
         selected = llama_cpp_managed_selected(self.config) or self.llama_config.get("managed_with_ollama") is True

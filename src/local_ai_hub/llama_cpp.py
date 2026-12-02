@@ -25,10 +25,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from .json_utils import dumps as json_dumps
+from .inference_route import required_inference_device
 from .llm_context_recovery import fit_recovered_context, memory_allocation_error
 
 _ORIGINAL_URLOPEN = urlopen
 _MODEL_LOAD_FAILED: ContextVar[bool] = ContextVar("llama_model_load_failed", default=False)
+_MANAGED_ROUTE_SEND_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
+    "lah_managed_route_send_state", default=None,
+)
 
 
 def _response_socket(response: Any) -> Any | None:
@@ -350,11 +354,16 @@ def _cancel_response_on_stop(response: Any, should_stop: Any | None, deadline: f
 
 
 @contextmanager
-def _open_interruptible_response(request: Request, deadline: float, should_stop: Any | None):
+def _open_interruptible_response(
+    request: Request, deadline: float, should_stop: Any | None,
+    before_send: Any | None = None,
+):
     """Open HTTP request with absolute-deadline and cancellation enforcement."""
     import urllib.request
     active_urlopen = urlopen if urlopen is not _ORIGINAL_URLOPEN else urllib.request.urlopen
     if active_urlopen is not _ORIGINAL_URLOPEN:
+        if before_send is not None:
+            raise _ManagedInferenceRouteViolation(request_sent=False)
         remaining_time = max(0.001, float(deadline) - time.monotonic())
         resp = active_urlopen(request, timeout=remaining_time)
         try:
@@ -386,6 +395,8 @@ def _open_interruptible_response(request: Request, deadline: float, should_stop:
             raise ValueError("interruptible request requires an HTTP URL")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         proxy_info = _http_proxy_for_url(parsed)
+        if before_send is not None and proxy_info is not None:
+            raise _ManagedInferenceRouteViolation(request_sent=False)
         connect_host, connect_port = (proxy_info[0], proxy_info[1]) if proxy_info else (parsed.hostname, port)
         target = parsed.path or "/"
         if parsed.query:
@@ -439,6 +450,8 @@ def _open_interruptible_response(request: Request, deadline: float, should_stop:
                     if key.lower() != "proxy-authorization"
                 }
             connection.sock.settimeout(remaining())
+            if before_send is not None:
+                before_send(current_url, connection.sock.getpeername())
             connection.request(method, request_target, body=body, headers=request_headers)
             connection.sock.settimeout(remaining())
             response = HTTPResponse(connection.sock, method=method)
@@ -498,6 +511,59 @@ def _open_interruptible_response(request: Request, deadline: float, should_stop:
                 pass
             connection.close()
         return
+
+
+class _ManagedInferenceRouteViolation(RuntimeError):
+    def __init__(self, *, request_sent: bool):
+        super().__init__("managed CPU inference route identity changed")
+        self.request_sent = bool(request_sent)
+
+
+@contextmanager
+def _open_managed_route_response(
+    runtime: Any, request: Request, deadline: float, should_stop: Any | None,
+):
+    """Keep the managed lifecycle locked and pin the connected socket to its owner."""
+    required_device = required_inference_device()
+    if required_device is None:
+        with _open_interruptible_response(request, deadline, should_stop) as response:
+            yield response
+        return
+    shared_send_state = _MANAGED_ROUTE_SEND_STATE.get()
+    send_state = shared_send_state if isinstance(shared_send_state, dict) else {"request_sent": False}
+    guard_factory = getattr(runtime, "inference_route_guard", None)
+    verify_endpoint = getattr(runtime, "verify_inference_endpoint", None)
+    if required_device != "none" or not callable(guard_factory) or not callable(verify_endpoint):
+        raise _ManagedInferenceRouteViolation(request_sent=bool(send_state.get("request_sent")))
+    session: dict[str, Any] | None = None
+    try:
+        with guard_factory(required_device, deadline=deadline, should_stop=should_stop) as session:
+            if not isinstance(session, dict):
+                raise _ManagedInferenceRouteViolation(request_sent=False)
+
+            def verify_before_send(url: str, peer: Any) -> None:
+                identity = session.get("identity")
+                if (not isinstance(identity, tuple)
+                        or not verify_endpoint(identity, required_device, url, peer)):
+                    raise _ManagedInferenceRouteViolation(
+                        request_sent=bool(send_state.get("request_sent")),
+                    )
+                send_state["request_sent"] = True
+
+            with _open_interruptible_response(
+                request, deadline, should_stop, before_send=verify_before_send,
+            ) as response:
+                yield response
+    except _ManagedInferenceRouteViolation as exc:
+        if send_state.get("request_sent"):
+            exc.request_sent = True
+        raise
+    except Exception as exc:
+        if isinstance(session, dict) and send_state.get("request_sent") and not session.get("stable"):
+            raise _ManagedInferenceRouteViolation(request_sent=True) from exc
+        raise
+    if not isinstance(session, dict) or not session.get("stable"):
+        raise _ManagedInferenceRouteViolation(request_sent=bool(send_state.get("request_sent")))
 
 
 def _connect_interruptibly(connection: HTTPConnection, remaining: Any) -> None:
@@ -648,6 +714,29 @@ class LlamaCppRouter:
         models = self.settings.get("models", {})
         return isinstance(models, dict) and isinstance(models.get(str(model or "").strip()), dict)
 
+    def cpu_route_device_for_model(self, model: str) -> str | None:
+        """Return CPU only for an explicitly selected managed route with CPU-only starts."""
+        ollama = self.config.get("ollama", {})
+        if (not isinstance(ollama, dict) or ollama.get("enabled") is True
+                or str(self.settings.get("mode", "auto")).strip().lower() != "on"
+                or self.settings.get("managed_with_ollama") is True
+                or self.managed_runtime is None):
+            return None
+        selected = self._entry(model)
+        port_and_url = getattr(self.managed_runtime, "_port_and_url", None)
+        if selected is None or not callable(port_and_url):
+            return None
+        try:
+            route_url = urlsplit(selected[1])
+            managed_port, _managed_url = port_and_url()
+            if (route_url.scheme != "http" or route_url.hostname != "127.0.0.1"
+                    or (route_url.port or 80) != int(managed_port)):
+                return None
+        except (TypeError, ValueError, OSError):
+            return None
+        resolver = getattr(self.managed_runtime, "guaranteed_cpu_device", None)
+        return "none" if callable(resolver) and resolver() == "none" else None
+
     def _healthy(
         self,
         url: str,
@@ -683,7 +772,7 @@ class LlamaCppRouter:
             remaining = request_deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            with _open_interruptible_response(req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
+            with _open_managed_route_response(self.managed_runtime, req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
                 healthy = 200 <= int(getattr(response, "status", 200)) < 300
         except Exception:
             healthy = False
@@ -725,7 +814,7 @@ class LlamaCppRouter:
                 if strict:
                     raise TimeoutError("llama.cpp model inventory deadline expired")
                 return {}
-            with _open_interruptible_response(req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
+            with _open_managed_route_response(self.managed_runtime, req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
                 body = json.loads(_read_response_body(response, request_deadline, should_stop).decode("utf-8", errors="replace") or "{}")
             rows = body.get("data") if isinstance(body, dict) else None
             if not isinstance(rows, list):
@@ -772,6 +861,9 @@ class LlamaCppRouter:
         self, model: str, timeout: float | None = None, should_stop: Any | None = None,
         *, deadline: float | None = None,
     ) -> bool:
+        required_device = required_inference_device()
+        if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
+            return False
         limit = time.monotonic() + min(300.0, max(0.05, float(timeout if timeout is not None else 60.0)))
         if deadline is not None:
             limit = min(limit, float(deadline))
@@ -793,6 +885,9 @@ class LlamaCppRouter:
             return False
         selected = self._entry(model)
         if not selected:
+            return False
+        required_device = required_inference_device()
+        if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
             return False
         entry, url = selected
         total_timeout = min(max(0.05, float(timeout if timeout is not None else 60.0)), 300.0)
@@ -824,7 +919,7 @@ class LlamaCppRouter:
                     return False
                 body = json_dumps({"model": alias}).encode("utf-8")
                 req = Request(f"{url}/models/load", data=body, headers={"Content-Type": "application/json"})
-                with _open_interruptible_response(req, deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, deadline):
+                with _open_managed_route_response(self.managed_runtime, req, deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, deadline):
                     loaded = json.loads(_read_response_body(response, deadline, should_stop).decode("utf-8", errors="replace") or "{}")
                 if isinstance(loaded, dict) and loaded.get("success") is False:
                     _MODEL_LOAD_FAILED.set(True)
@@ -1102,13 +1197,13 @@ class LlamaCppRouter:
                     request_deadline = min(request_deadline, float(deadline))
                 if _stop_requested(should_stop) or request_deadline <= time.monotonic():
                     return False
-                with _open_interruptible_response(req, request_deadline, should_stop) as response, _cancel_response_on_stop(
+                with _open_managed_route_response(self.managed_runtime, req, request_deadline, should_stop) as response, _cancel_response_on_stop(
                     response, should_stop, request_deadline,
                 ):
                     raw = _read_response_body(response, request_deadline, should_stop)
                 result = json.loads(raw.decode("utf-8", errors="replace") or "{}")
             else:
-                with urlopen(req, timeout=5.0) as response:
+                with _open_managed_route_response(self.managed_runtime, req, time.monotonic() + 5.0, should_stop) as response:
                     result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
             self._models.pop(url, None)
             return bool(isinstance(result, dict) and result.get("success", False))
@@ -1225,6 +1320,7 @@ class LlamaCppRouter:
         if deadline is not None:
             limit = min(limit, float(deadline))
         token = _MODEL_LOAD_FAILED.set(False)
+        send_state_token = _MANAGED_ROUTE_SEND_STATE.set({"request_sent": False})
         try:
             with self._managed_slot(limit, should_stop) as acquired:
                 if not acquired:
@@ -1275,6 +1371,7 @@ class LlamaCppRouter:
                     retried.update({"context_recovery": recovery, "_lah_retry_count": 1})
                 return retried
         finally:
+            _MANAGED_ROUTE_SEND_STATE.reset(send_state_token)
             _MODEL_LOAD_FAILED.reset(token)
 
     def _request_stream_once(
@@ -1345,6 +1442,21 @@ class LlamaCppRouter:
                 return {"success": False, "error": "llama.cpp model load failed", "model_load_failed": True,
                         "_lah_provider": "llama.cpp-sycl", "retryable": False}
             return {"_lah_backend_unavailable": "local llama.cpp SYCL server is not ready"}
+        required_device = required_inference_device()
+        if required_device is not None:
+            current_device = getattr(self.managed_runtime, "current_device", None)
+            actual_device = current_device() if callable(current_device) else None
+            if (required_device != "none"
+                    or self.cpu_route_device_for_model(str(payload.get("model", ""))) != required_device
+                    or actual_device != required_device):
+                return {
+                    "error": "admitted CPU inference route is no longer enforced",
+                    "_lah_backend_unavailable": "required CPU backend/device changed",
+                    "_lah_provider": "llama.cpp-cpu",
+                    "request_not_sent": True,
+                    "terminal": True,
+                    "retryable": False,
+                }
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return timed_out()
@@ -1372,7 +1484,9 @@ class LlamaCppRouter:
                     "retryable": False, **metadata}
 
         try:
-            with _open_interruptible_response(req, deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, deadline):
+            with _open_managed_route_response(
+                self.managed_runtime, req, deadline, should_stop,
+            ) as response, _cancel_response_on_stop(response, should_stop, deadline):
                 response_lines = iter(response)
                 while True:
                     remaining = deadline - time.monotonic()
@@ -1451,6 +1565,16 @@ class LlamaCppRouter:
                     if choice.get("finish_reason"):
                         finish_reason = str(choice["finish_reason"])
                         stream_complete = True
+        except _ManagedInferenceRouteViolation as exc:
+            return {
+                "success": False,
+                "error": "managed CPU inference route identity changed",
+                "_lah_provider": "llama.cpp-cpu",
+                "request_not_sent": not exc.request_sent,
+                "outcome_unknown": exc.request_sent,
+                "terminal": True,
+                "retryable": False,
+            }
         except HTTPError as exc:
             try:
                 remaining = deadline - time.monotonic()

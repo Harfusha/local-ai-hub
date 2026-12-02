@@ -8,6 +8,7 @@ import pytest
 
 from local_ai_hub.async_jobs import AsyncJobManager
 import local_ai_hub.async_jobs as async_jobs
+from local_ai_hub.inference_route import required_inference_device
 from local_ai_hub.scheduler import AffinityScheduler, QueueFullError
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
@@ -17,6 +18,7 @@ class _Runtime:
         self.resource = fresh_gpu_resource() if resource is None else resource
         self.cache = cache_stats or {}
         self.resource_status_calls: list[bool] = []
+        self.prepare_devices: list[str | None] = []
 
     def resource_status(self, *, force: bool = False) -> dict[str, object]:
         self.resource_status_calls.append(force)
@@ -35,6 +37,7 @@ class _Runtime:
         return True
 
     def prepare_model(self, _model: str, **_kwargs: object) -> list[str]:
+        self.prepare_devices.append(required_inference_device())
         return []
 
 
@@ -102,7 +105,33 @@ def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_pa
         scheduler.close()
 
 
-def test_cpu_profile_preserves_missing_gpu_sample_behavior(tmp_path) -> None:
+@pytest.mark.parametrize("resource", [
+    {"available": False, "pressure_level": "unknown", "telemetry_error": "sample_pending"},
+    {**fresh_gpu_resource(), "telemetry_stale": True, "sample_age_seconds": 9.0},
+])
+def test_managed_cpu_route_can_run_without_fresh_gpu_sample(tmp_path, resource) -> None:
+    scheduler = _scheduler(tmp_path, resource)
+    scheduler.runtime.cpu_route_device_for_model = lambda _model: "none"
+    try:
+        result = scheduler.submit(
+            "fast", source="cpu-route", background=False,
+            execute=lambda: {
+                "success": True,
+                "_lah_provider": "llama.cpp-cpu",
+                "required_device": required_inference_device(),
+            },
+        )
+        assert result["success"] is True
+        assert result["required_device"] == "none"
+        assert result["admission"]["inference_device"] == "none"
+        assert result["admission"]["vram_admission"] == "not_required"
+        assert scheduler.runtime.prepare_devices == ["none"]
+        assert scheduler.runtime.resource_status_calls == [False]
+    finally:
+        scheduler.close()
+
+
+def test_cpu_profile_does_not_bypass_missing_gpu_sample_for_gpu_route(tmp_path) -> None:
     scheduler = _scheduler(tmp_path, {
         "available": False,
         "pressure_level": "unknown",
@@ -110,10 +139,11 @@ def test_cpu_profile_preserves_missing_gpu_sample_behavior(tmp_path) -> None:
     })
     scheduler.config["hardware"] = {"profile": "cpu"}
     scheduler.config["_hardware"] = {"profile": "cpu"}
+    scheduler._model_vram_bytes["fast"] = 1024
     try:
-        admission = scheduler._admission(background=False, model="cpu-model")
-        assert admission["state"] == "accepted"
-        assert admission["reason"] == "capacity_available"
+        admission = scheduler._admission(background=False, model="fast")
+        assert admission["state"] == "rejected"
+        assert admission["reason"] == "vram_telemetry_unavailable"
         assert scheduler.runtime.resource_status_calls == [False]
     finally:
         scheduler.close()
