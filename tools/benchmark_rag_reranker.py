@@ -18,6 +18,7 @@ import re
 import statistics
 import tempfile
 import time
+import uuid
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -26,12 +27,55 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 from local_ai_hub.client import HubClient
+from local_ai_hub.model_capability_matrix import RERANKER_EVALUATION_ID, RERANKER_PURPOSE
 from local_ai_hub.process_utils import canonical_workspace_id
 from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 from tools.benchmark_live_search import validate_cases
 
 
 CASE_FILE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "search_benchmark_cases.json"
+RERANKER_EVALUATOR_ID = "local_ai_hub.offline_reranker_qualification.v1"
+RERANKER_SUITE_VERSION = "rag_reranker.source_anchored.v1"
+
+
+def process_peak_working_set_bytes() -> int | None:
+    """Return the OS process high-water RSS, without sampling or estimating."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            ]
+
+        counters = PROCESS_MEMORY_COUNTERS_EX()
+        counters.cb = ctypes.sizeof(counters)
+        psapi = ctypes.WinDLL("Psapi.dll", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        if not psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            return None
+        value = int(counters.PeakWorkingSetSize)
+        return value if value > 0 else None
+    try:
+        import resource
+
+        peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        # Darwin reports bytes; Linux and the BSDs report KiB.
+        value = peak if platform.system() == "Darwin" else peak * 1024
+        return value if value > 0 else None
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def load_benchmark_dataset(root: Path, case_file: Path | None = None) -> tuple[dict, list[dict]]:
@@ -260,13 +304,17 @@ def _qualification_case_metrics(ranked_paths: list[str], expected_paths: list[st
     relevant_ranks = sorted(ranks[path] for path in expected if path in ranks)
     first_rank = relevant_ranks[0] if relevant_ranks else None
     dcg = sum(1 / math.log2(rank + 1) for rank in relevant_ranks if rank <= k)
+    dcg8 = sum(1 / math.log2(rank + 1) for rank in relevant_ranks if rank <= 8)
     ideal_hits = min(len(expected), k)
     idcg = sum(1 / math.log2(rank + 1) for rank in range(1, ideal_hits + 1))
+    idcg8 = sum(1 / math.log2(rank + 1) for rank in range(1, min(len(expected), 8) + 1))
     return {
         "recall_at_5": sum(rank <= 5 for rank in relevant_ranks) / len(expected) if expected else None,
+        "recall_at_8": sum(rank <= 8 for rank in relevant_ranks) / len(expected) if expected else None,
         "recall_at_10": sum(rank <= 10 for rank in relevant_ranks) / len(expected) if expected else None,
         "mrr": 1 / first_rank if first_rank else 0.0,
         "ndcg_at_10": dcg / idcg if idcg else 0.0,
+        "ndcg_at_8": dcg8 / idcg8 if idcg8 else 0.0,
         "first_relevant_rank": first_rank,
     }
 
@@ -307,9 +355,20 @@ def _qualification_negative_metrics(rows: list[dict], *, ranking: str) -> dict:
     }
 
 
+def _qualification_gate_metrics(rows: list[dict], *, ranking: str) -> dict:
+    measured = [row for row in rows if row.get("success") is True and row.get("expected_paths")]
+    keys = (("ndcg_at_8", "ndcg_at_k"), ("mrr", "reciprocal_rank"), ("recall_at_8", "recall_at_k"))
+    values = {}
+    for source_key, output_key in keys:
+        metric_values = [row["metrics"][ranking].get(source_key) for row in measured]
+        values[output_key] = statistics.mean(metric_values) if metric_values else None
+    return {"status": "measured" if measured else "unmeasured", "k": 8, **values}
+
+
 def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = None,
                                         repeats: int = 3, device: str = "cpu",
-                                        embedding_model_path: Path | None = None) -> dict:
+                                        embedding_model_path: Path | None = None,
+                                        memory_budget_bytes: int | None = None) -> dict:
     """Measure the real RAG retrieval/rerank path over isolated local state."""
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be between 1 and 20")
@@ -323,15 +382,42 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
     all_cases = dataset["cases"]
     if len(cases) < 20:
         raise ValueError(f"offline qualification requires at least 20 positive cases; found {len(cases)}")
+    selected_case_file = case_file or CASE_FILE
+    if not selected_case_file.is_absolute():
+        selected_case_file = root / selected_case_file
+    selected_case_file = selected_case_file.resolve(strict=True)
+    if selected_case_file == CASE_FILE.resolve(strict=True):
+        raise ValueError("qualification dataset must be separate from the development case set")
+    development = json.loads(CASE_FILE.read_text(encoding="utf-8"))
+    if not isinstance(development, dict) or development.get("schema_version") != 1 \
+            or not isinstance(development.get("cases"), list):
+        raise ValueError("development case set has an unsupported schema")
+    if not isinstance(dataset.get("case_set"), str) or not dataset["case_set"].strip() \
+            or dataset["case_set"] == development.get("case_set"):
+        raise ValueError("qualification dataset must name a distinct case_set from development")
+    development_ids = {case.get("id") for case in development["cases"]
+                       if isinstance(case, dict) and type(case.get("id")) is str}
+    development_queries = {" ".join(str(case.get("query", "")).casefold().split())
+                           for case in development["cases"] if isinstance(case, dict)}
+    overlap = [case.get("id") for case in all_cases if isinstance(case, dict) and (
+        case.get("id") in development_ids
+        or " ".join(str(case.get("query", "")).casefold().split()) in development_queries
+    )]
+    if overlap:
+        raise ValueError(f"qualification cases overlap the development set: {overlap[:3]}")
+    if memory_budget_bytes is not None and (type(memory_budget_bytes) is not int or memory_budget_bytes <= 0):
+        raise ValueError("memory budget must be a positive explicit byte count")
     documents, source_manifest_digest = _qualification_source_pool(root, all_cases)
     case_file_path = (case_file or CASE_FILE)
     if not case_file_path.is_absolute():
         case_file_path = root / case_file_path
     case_file_digest = hashlib.sha256(case_file_path.resolve(strict=True).read_bytes()).hexdigest()
 
-    from local_ai_hub.host_identity import host_fingerprint
+    from local_ai_hub.hardware import detect_hardware
+    from local_ai_hub.model_capability_matrix import host_fingerprint
 
-    host_id = host_fingerprint()
+    hardware_snapshot = detect_hardware("auto")
+    host_id = host_fingerprint(hardware_snapshot)
     rows: list[dict] = []
     embedding_identity: dict[str, Any] = {}
     with tempfile.TemporaryDirectory(prefix="hub-reranker-qualification-") as temp_dir:
@@ -391,6 +477,7 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             loaded = reranker.prewarm() is True
             model_digest = reranker.active_model_digest() if loaded else None
             runtime_fingerprint = reranker.active_runtime_fingerprint() if loaded else None
+            loaded_snapshot_path = reranker._snapshot_path
             loaded_backend = reranker.active_backend if loaded else None
             loaded_device = reranker.active_device if loaded else None
             identity_complete = (
@@ -398,6 +485,8 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
                 and type(runtime_fingerprint) is str
                 and re.fullmatch(r"[0-9a-f]{64}", runtime_fingerprint) is not None
                 and type(host_id) is str and re.fullmatch(r"[0-9a-f]{64}", host_id) is not None
+                and isinstance(loaded_snapshot_path, Path) and loaded_snapshot_path.is_dir()
+                and not loaded_snapshot_path.is_symlink()
                 and type(loaded_backend) is str and type(loaded_device) is str
             )
             workspace = rag.workspace_id(str(corpus_root))
@@ -469,6 +558,9 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
                 success = len(sample_rows) == repeats and all(row["success"] for row in sample_rows)
                 rows.append({
                     "case_id": case["id"],
+                    "query_sha256": hashlib.sha256(
+                        " ".join(case["query"].casefold().split()).encode("utf-8")
+                    ).hexdigest(),
                     "language": case.get("language"),
                     "expected_paths": list(case["expected_paths"]),
                     "negative": not bool(case["expected_paths"]),
@@ -500,6 +592,28 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
     negative_reranked = _qualification_negative_metrics(rows, ranking="reranked")
     measured_enough = reranked_aggregate["measured_cases"] >= 20
     identity_complete = identity_complete and embedding_identity_complete
+    gate_metrics = {
+        "baseline": _qualification_gate_metrics(rows, ranking="baseline"),
+        "candidate": _qualification_gate_metrics(rows, ranking="reranked"),
+    }
+    process_peak = process_peak_working_set_bytes()
+    memory_measured = type(process_peak) is int and process_peak > 0
+    budget_valid = type(memory_budget_bytes) is int and memory_budget_bytes > 0
+    metrics_non_degrading = all(
+        type(gate_metrics["candidate"].get(key)) in (int, float)
+        and type(gate_metrics["baseline"].get(key)) in (int, float)
+        and gate_metrics["candidate"][key] >= gate_metrics["baseline"][key]
+        for key in ("ndcg_at_k", "reciprocal_rank", "recall_at_k")
+    )
+    negative_baseline = _qualification_negative_metrics(rows, ranking="baseline")
+    negative_candidate = _qualification_negative_metrics(rows, ranking="reranked")
+    negative_non_degrading = (
+        type(negative_baseline.get("false_positive_rate")) in (int, float)
+        and type(negative_candidate.get("false_positive_rate")) in (int, float)
+        and negative_candidate["false_positive_rate"] <= negative_baseline["false_positive_rate"]
+    )
+    all_cases_measured = bool(rows) and all(row.get("success") is True for row in rows)
+    candidate_passed = all_cases_measured and metrics_non_degrading and negative_non_degrading
     paired_delta = {
         metric: (
             reranked_aggregate[metric] - baseline_aggregate[metric]
@@ -511,26 +625,57 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
     return {
         "schema_version": 1,
         "report_type": "offline_reranker_qualification_candidate",
-        "candidate_status": "pending_operator_review" if measured_enough and identity_complete else "incomplete",
+        "candidate_status": "candidate_metrics_measured" if (
+            measured_enough and identity_complete and budget_valid and memory_measured
+            and process_peak <= memory_budget_bytes and candidate_passed
+        ) else "incomplete",
         "qualification_state": "grey",
         "production_qualification": False,
         "qualification_blockers": [
-            "No host qualification receipt was recorded.",
-            "The current reranker API exposes no model-scoped peak RAM/VRAM measurement; peak memory was not measured.",
+            "An independent corpus holdout and independent relevance-label provenance are not established by this same-root source-anchored evaluation.",
+            "Operator review has not been recorded.",
+            "No production qualification receipt is produced by this benchmark.",
+            *(["An explicit positive memory budget in bytes was not supplied."] if not budget_valid else []),
+            *(["The operating-system process peak working set could not be measured."] if not memory_measured else []),
+            *(["Measured process peak exceeds the explicitly supplied memory budget."]
+              if memory_measured and budget_valid and process_peak > memory_budget_bytes else []),
+            *(["Candidate retrieval metrics failed the non-degradation criteria."] if not candidate_passed else []),
         ],
         "operator_review": {"status": "pending", "required": True},
         "host_receipt": None,
         "host_receipt_status": "not_recorded",
-        "memory_measurements": {"status": "not_measured", "peak_memory_missing": True},
-        "scope": "real semantic RAG retrieval and reranking over a temporary corpus made only from the union of case expected_paths and source-anchored evidence paths; no full-repository corpus, Hub client, or production state",
+        "memory_measurements": {
+            "status": "measured" if memory_measured else "not_measured",
+            "scope": "whole_benchmark_process_peak_working_set_including_embedder_and_reranker",
+            "peak_memory_bytes": process_peak if memory_measured else None,
+            "budget_source": "explicit_operator_argument" if budget_valid else "missing",
+            "memory_budget_bytes": memory_budget_bytes if budget_valid else None,
+            "within_budget": bool(memory_measured and budget_valid and process_peak <= memory_budget_bytes),
+        },
+        "run_id": str(uuid.uuid4()),
+        "suite_version": RERANKER_SUITE_VERSION,
+        "evaluator_id": RERANKER_EVALUATOR_ID,
+        "purpose": RERANKER_PURPOSE,
+        "evaluation_id": RERANKER_EVALUATION_ID,
+        "max_candidates": 16,
+        "max_length": 512,
+        "candidate_evaluation_passed": candidate_passed,
+        "candidate_failed_cases": sum(row.get("success") is not True for row in rows),
+        "language_coverage": sorted({case["language"] for case in all_cases
+                                      if isinstance(case, dict) and type(case.get("language")) is str
+                                      and case["language"].strip()}),
+        "scope": "real semantic RAG retrieval and reranking over an isolated temporary corpus made only from the same-root case expected_paths and source-anchored evidence paths; no full-repository corpus, Hub client, or production state",
         "environment": {
             "host_fingerprint_sha256": host_id or None,
+            "host_inventory": hardware_snapshot,
             "runtime_fingerprint_sha256": runtime_fingerprint if loaded else None,
             "python_version": platform.python_version(),
             "platform": platform.platform(),
             "backend": loaded_backend,
             "device": loaded_device,
             "model": reranker.active_model_name(),
+            "loaded_snapshot_path": str(loaded_snapshot_path.resolve(strict=False))
+            if loaded and isinstance(loaded_snapshot_path, Path) else None,
             "loaded_snapshot_digest_sha256": model_digest,
             "identity_complete": identity_complete,
             "embedding_model": embedding_identity.get("model"),
@@ -552,7 +697,12 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             "candidate_source_files_sha256": source_manifest_digest,
             "isolated_index": True,
             "candidate_pool_policy": "union_of_expected_paths_and_source_anchored_evidence_paths",
-            "held_out_cases": 0,
+            "cases_in_distinct_case_set": len(all_cases),
+            "development_case_set": development.get("case_set"),
+            "development_case_file_sha256": hashlib.sha256(
+                CASE_FILE.resolve(strict=True).read_bytes()
+            ).hexdigest(),
+            "case_ids_and_normalized_queries_disjoint_from_development": True,
         },
         "repeats_per_case": repeats,
         "baseline": {
@@ -569,15 +719,17 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             "reranked": reranked_aggregate,
             "reranker_delta": paired_delta,
             "negative_baseline": negative_baseline,
-            "negative_reranked": negative_reranked,
+            "negative_reranked": negative_candidate,
+            "candidate_metrics_k8": gate_metrics,
+            "candidate_metrics_non_degrading": candidate_passed,
         },
         "metric_use": "candidate evidence only; operator review and host receipt are still required",
         "cases": rows,
         "limitations": [
             "Human relevance labels are source-anchored but not exhaustive.",
             "Corpus contains only labeled expected/evidence paths; measured negatives are false-positive checks on these cases, not exhaustive relevance judgments.",
-            "No held-out cases or independent corpus split were measured; results cannot support general RAG quality claims.",
-            "Peak RAM/VRAM was not measured and is omitted.",
+            "Case IDs and normalized queries differ from the pinned development case set, but both use the same source root/corpus basis; this is not an independent corpus holdout and does not establish independent label provenance.",
+            "Peak memory is the whole benchmark process high-water working set, including embedding model, reranker and Python runtime; it is a conservative process-level measure, not model-only attribution.",
             "This report does not authorize production qualification or promotion.",
         ],
     }
@@ -999,14 +1151,18 @@ if __name__ == "__main__":
                         help="Optional existing benchmark case file; labels remain source-anchor validated.")
     parser.add_argument("--offline-qualification-candidate", action="store_true",
                         help="Run paired semantic retrieval/reranker evaluation in temporary local state; requires --embedding-model-dir and performs no Hub requests or downloads.")
+    parser.add_argument("--memory-budget-bytes", type=int,
+                        help="Explicit per-host process peak working-set budget for the offline qualification candidate; never inferred from installed RAM.")
     args = parser.parse_args()
     config_path = args.config or args.root / "config.toml"
     if args.offline_qualification_candidate:
-        if args.offline_device != "cpu" or args.embedding_model_dir is None or args.embedding_device != "cpu":
-            parser.error("offline qualification candidate requires CPU reranking/embeddings and --embedding-model-dir")
+        if (args.offline_device != "cpu" or args.embedding_model_dir is None or args.embedding_device != "cpu"
+                or type(args.memory_budget_bytes) is not int or args.memory_budget_bytes <= 0):
+            parser.error("offline qualification candidate requires CPU reranking/embeddings, --embedding-model-dir, and a positive explicit --memory-budget-bytes")
         report = run_offline_qualification_candidate(
             args.root, case_file=args.cases, repeats=args.repeats,
             embedding_model_path=args.embedding_model_dir,
+            memory_budget_bytes=args.memory_budget_bytes,
         )
     else:
         report = run(args.root, config_path, repeats=args.repeats,
