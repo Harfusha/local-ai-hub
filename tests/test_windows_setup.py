@@ -185,6 +185,7 @@ def test_advanced_controls_change_the_review_and_staged_config(paths):
     assert plan["settings"]["semantic_search"] is False
     assert plan["settings"]["codex_http_port"] == 12601
     assert any(model["model"] == "custom-coder:7b" and model["selected"] for model in plan["models"])
+    assert any(model["model"] == "custom-coder:7b" and not model["runtime_admitted"] for model in plan["models"])
     cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
     assert cfg["models"]["fast_code"] == "custom-coder:7b"
     assert cfg["mcp_http"]["enabled"] is True
@@ -253,7 +254,10 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
     plan = windows_setup.review_installation(request, scratch)
     names = {item["model"] for item in plan["models"]}
     assert plan["hardware"]["profile"] == "high"
-    assert "qwen2.5-coder-prep-v4:3b" in names
+    ollama_models = [item for item in plan["models"] if item["source"] == "Ollama"]
+    assert ollama_models
+    assert names.issuperset(item["model"] for item in ollama_models)
+    assert all(item["selected"] and not item["runtime_admitted"] for item in ollama_models)
     assert any(item["source"] == "Hugging Face" for item in plan["models"])
 
 
@@ -306,8 +310,10 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
     request = {
         "backend": "ollama", "desktop": False, "skip_ollama_install": True,
         "choices": {"pull_ollama_models": True, "download_hf_models": False},
-        "ollama_models": ["qwen2.5-coder-prep-v3:1.5b"],
     }
+    initial_plan = windows_setup.review_installation(request, scratch)
+    selected_model = next(item["model"] for item in initial_plan["models"] if item["source"] == "Ollama")
+    request["ollama_models"] = [selected_model]
     request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
 
     def run_setup(command, **_kwargs):
@@ -317,7 +323,7 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
         revision_index = command.index("--expected-install-config") + 1
         windows_setup.setup.verify_install_config_revision(root, command[revision_index])
         assert [flag for flag in command if flag.startswith("--ollama-model=")] == [
-            "--ollama-model=qwen2.5-coder-prep-v3:1.5b",
+            f"--ollama-model={selected_model}",
         ]
         choices = json.loads((scratch / "choices.json").read_text(encoding="utf-8"))
         assert choices["pull_ollama_models"] is True
@@ -337,6 +343,109 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
     assert result["needs_repair"] is True
     assert result["ready"] is False
     assert result["laya_cpu_verified"] is True
+
+
+def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths, monkeypatch):
+    _home, scratch = paths
+    request = {
+        "backend": "ollama", "profile": "high", "desktop": False,
+        "choices": {"pull_ollama_models": True, "download_hf_models": False, "service": False},
+    }
+    plan = windows_setup.review_installation(request, scratch)
+    model = next(item["model"] for item in plan["models"] if item["source"] == "Ollama" and item["selected"])
+    row = next(item for item in plan["models"] if item["source"] == "Ollama" and item["model"] == model)
+    assert row["runtime_admitted"] is False
+    changed_selection = {**request, "ollama_models": [], "review_id": plan["review_id"]}
+    with pytest.raises(ValueError, match="plan changed"):
+        windows_setup.verify_review(changed_selection, scratch)
+
+    config_source = scratch / "config.toml"
+    cfg = windows_setup.setup.load_hub_config(str(config_source))
+    request["review_id"] = plan["review_id"]
+    monkeypatch.setattr(windows_setup.setup, "find_ollama_executable", lambda: "ollama")
+    monkeypatch.setattr(windows_setup.setup, "run", lambda *_args, **_kwargs: argparse.Namespace(returncode=0))
+    captured = {}
+
+    def install_managed_runtime(_args, _prepared, effective, install_dir, _choices):
+        captured["effective"] = effective
+        captured["provisioning"] = windows_setup.setup.pull_ollama_models(effective)
+        install_dir.mkdir(parents=True, exist_ok=True)
+        (install_dir / "setup-report.json").write_text(json.dumps({
+            "status": "completed", "manual_actions": [],
+            "model_provisioning": {"laya_cpu_verified": True},
+        }), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(windows_setup.setup, "install_managed_runtime", install_managed_runtime)
+    def launch_setup(command, **_kwargs):
+        assert "--non-interactive" in command
+        assert f"--ollama-model={model}" in command
+        selected_config = Path(command[command.index("--config") + 1])
+        choices_path = Path(command[command.index("--setup-choices") + 1])
+        assert json.loads(choices_path.read_text(encoding="utf-8"))["pull_ollama_models"] is True
+        setup_args = argparse.Namespace(
+            config=selected_config, setup_choices=choices_path, ollama_model=[model],
+            profile=None, interactive=None, non_interactive=True, full_reinstall=False,
+            generate_only=False, adopt_existing_hub_blocks=False,
+            skip_ollama_install=True, skip_local_nlp_preload=False,
+            **{key: None for key in (
+                "skip_model_pull", "skip_tools", "skip_token_economy", "skip_agent_config",
+                "skip_service", "skip_companion_skills", "skip_laya_runtime", "skip_ast_index",
+                "skip_performance", "skip_profiling",
+            )},
+        )
+        selected_cfg = windows_setup.setup.load_hub_config(str(selected_config))
+        code = windows_setup.setup.run_installation(
+            setup_args, selected_config, selected_cfg, Path(plan["install_dir"]),
+        )
+        return argparse.Namespace(returncode=code)
+
+    monkeypatch.setattr(windows_setup.subprocess, "run", launch_setup)
+    result = windows_setup.install(request, scratch, "a" * 40)
+    assert result["status"] == "completed"
+    effective = captured["effective"]
+    assert effective["_setup_ollama_models"] == {model}
+    provisioning = captured["provisioning"]
+    assert provisioning["requested"] == [model]
+    assert provisioning["ready"] == [model]
+
+    runtime_cfg = windows_setup.setup.load_hub_config(str(config_source))
+    assert "_setup_ollama_models" not in runtime_cfg
+    assert model not in windows_setup.setup.configured_ollama_models(runtime_cfg)
+    with pytest.raises(ValueError, match="configured models"):
+        invalid = argparse.Namespace(
+            profile="high", ollama_model=["arbitrary-unconfigured:tag"],
+            skip_model_pull=False,
+            **{key: None for key in (
+                "skip_tools", "skip_token_economy", "skip_agent_config", "skip_service",
+                "skip_companion_skills", "skip_laya_runtime", "skip_ast_index",
+                "skip_performance", "skip_profiling",
+            )},
+            persisted_setup_choices=plan["choices"],
+            persist_config_choices=True,
+        )
+        with windows_setup.setup.prepared_setup_config(invalid, config_source, cfg, Path(plan["install_dir"])):
+            pass
+
+    no_opt_in = windows_setup.review_installation({
+        **request, "choices": {"pull_ollama_models": False, "download_hf_models": False},
+        "ollama_models": [model], "install_dir": str(Path(plan["install_dir"]).parent / "no-opt"),
+    }, scratch)
+    assert not any(item["selected"] for item in no_opt_in["models"] if item["source"] == "Ollama")
+    no_opt_config = scratch / "config.toml"
+    no_opt_cfg = windows_setup.setup.load_hub_config(str(no_opt_config))
+    no_opt_args = argparse.Namespace(
+        profile="high", ollama_model=[model], skip_model_pull=False,
+        **{key: None for key in (
+            "skip_tools", "skip_token_economy", "skip_agent_config", "skip_service",
+            "skip_companion_skills", "skip_laya_runtime", "skip_ast_index",
+            "skip_performance", "skip_profiling",
+        )},
+        persisted_setup_choices=no_opt_in["choices"], persist_config_choices=True,
+    )
+    with pytest.raises(ValueError, match="explicit model download opt-in"):
+        with windows_setup.setup.prepared_setup_config(no_opt_args, no_opt_config, no_opt_cfg, Path(no_opt_in["install_dir"])):
+            pass
 
 
 @pytest.mark.parametrize("report_status", [None, "failed"])

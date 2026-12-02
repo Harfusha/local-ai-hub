@@ -5350,7 +5350,9 @@ def prepared_setup_config(
                 raise ValueError("--ollama-model cannot be combined with --skip-model-pull or disabled model downloads")
             if not ollama_setup_required(effective):
                 raise ValueError("--ollama-model requires an enabled Ollama setup route")
-            unknown = set(args.ollama_model) - set(configured_ollama_models(effective))
+            if not effective.get("features", {}).get("pull_models_during_setup", True):
+                raise ValueError("--ollama-model requires explicit model download opt-in")
+            unknown = set(args.ollama_model) - set(_configured_ollama_model_candidates(effective))
             if unknown:
                 raise ValueError(f"Ollama selection differs from the configured models: {', '.join(sorted(unknown))}")
         yield prepared, effective
@@ -5533,6 +5535,10 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
 
     with prepared_setup_config(args, config_source, original_config, install_dir) as (prepared, effective):
         apply_setup_choices(args, effective, setup_choices)
+        if getattr(args, "ollama_model", None):
+            # This marker scopes candidate access to the reviewed provisioning
+            # run. It is intentionally absent from the persisted runtime config.
+            effective["_setup_ollama_models"] = set(args.ollama_model)
         return install_managed_runtime(args, prepared, effective, install_dir, setup_choices)
 
 
