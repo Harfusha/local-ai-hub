@@ -194,6 +194,31 @@ def test_incomplete_criteria_rejected(tmp_path: Path):
     assert "criterion_2_done" in result.unsatisfied_criteria
 
 
+def test_model_self_assessment_cannot_satisfy_source_review_criterion(tmp_path: Path):
+    artifact_store = ArtifactStore(tmp_path / "artifacts")
+    proof = {
+        "kind": "work_source_review", "passed": True, "task_id": "t-self-review",
+        "owner": "owner", "repository_revision": "rev-1", "mutation_generation": 1,
+        "criteria": ["review implementation"],
+        "verification": {"passed": True, "summary": "looks complete"},
+    }
+    evidence_id = artifact_store.put_json(proof, kind="source_review")
+    receipt = VerificationReceipt.create(
+        "t-self-review", "review implementation", passed=True, evidence_id=evidence_id,
+        owner="owner", repository_revision="rev-1", mutation_generation=1,
+        evidence_type="source_review",
+    )
+
+    result = evaluate_completion_receipts(
+        "t-self-review", ["review implementation"], [receipt], owner="owner",
+        repository_revision="rev-1", mutation_generation=1, artifact_store=artifact_store,
+        required_evidence_types={"review implementation": "source_review"},
+    )
+
+    assert result.complete is False
+    assert result.unsatisfied_criteria == ("review implementation",)
+
+
 def test_receipt_artifacts_without_explicit_evidence_types_fail_closed(tmp_path: Path):
     """Structurally valid artifacts cannot satisfy criteria without a canonical evidence contract."""
     art_store = ArtifactStore(tmp_path / "artifacts")

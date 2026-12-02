@@ -1164,6 +1164,7 @@ def _receipt_evidence_matches(
     criteria = proof.get("criteria")
     return bool(
         proof.get("kind") == "work_source_review"
+        and "verification" not in proof
         and isinstance(criteria, list)
         and all(isinstance(item, str) for item in criteria)
         and receipt.criterion in criteria
@@ -1196,7 +1197,8 @@ def _receipt_inputs_unchanged(
                 or proof.get("passed") is not True or proof.get("task_id") != receipt.task_id
                 or proof.get("owner") != receipt.owner
                 or proof.get("repository_revision") != receipt.repository_revision
-                or proof.get("mutation_generation") != receipt.mutation_generation):
+                or proof.get("mutation_generation") != receipt.mutation_generation
+                or (proof_kind == "work_source_review" and "verification" in proof)):
             return False
         if command_evidence and (
             proof.get("criterion") != receipt.criterion
