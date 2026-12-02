@@ -226,8 +226,9 @@ CAPABILITY_REGISTRY = {
         # the optional cross-encoder stage.
         "operations": (("local_ai_rag", "rerank"),), "minimum_profile": "cpu",
         "backend": "reranker", "authority": "advisory_ranking",
-        "quality_gate": "none", "feature_gate": "local_reranking",
-        "unavailable_reason": "disabled_by_operator",
+        "quality_gate": "exact_snapshot_digest_host_retrieval_receipt",
+        "feature_gate": "local_reranking",
+        "unavailable_reason": "requires_exact_reranker_digest_host_and_retrieval_evidence",
     },
     "work.bounded_submission": {
         "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "high",

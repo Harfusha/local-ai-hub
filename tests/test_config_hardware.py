@@ -83,6 +83,82 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     assert features.capability_status()["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
 
 
+def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_appears(tmp_path: Path, monkeypatch):
+    import json
+    import local_ai_hub.model_capability_matrix as matrix
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+
+    host = {"profile": "high", "platform": "Windows", "os": "windows", "arch": "amd64",
+            "cpu": {"name": "Test CPU", "logical_cores": 8}, "ram": {"total_gb": 16},
+            "gpus": [], "npus": []}
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    probes = []
+
+    def detect(profile):
+        probes.append(profile)
+        return dict(host)
+
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", detect)
+    state_dir = tmp_path / "state"
+    config_path = tmp_path / "mcp.toml"
+    config_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'[server]\nstate_dir = "{state_dir.as_posix()}"\n'
+        '[hardware]\nprofile = "high"\nauto_tune = true\n'
+        '[features]\nlocal_reranking = true\n'
+        '[models]\nreranker = "cross-encoder:test"\n'
+        '[cpu_retrieval]\nreranker_max_length = 512\n'
+        '[rag]\nrerank_candidates = 16\n', encoding="utf-8",
+    )
+
+    cfg = load_mcp_config(config_path)
+    assert cfg["_hardware"].get("inventory_deferred") is True
+    assert cfg["_assist_manifest"]["capabilities"]["reranking"]["state"] == "grey"
+    assert probes == []
+    monkeypatch.setattr(mcp_server, "CFG", cfg)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet.from_config(cfg))
+
+    host_fp = matrix.host_fingerprint(host)
+    future = "2099-01-01T00:00:00Z"
+    installed = {"model": "cross-encoder:test", "model_digest": "c" * 64,
+                 "installed": True, "backend_ready": True}
+    qualification = {
+        "model": "cross-encoder:test", "model_digest": "c" * 64,
+        "receipt_id": "rerank-receipt", "suite_version": "search-v1", "dataset_hash": "d" * 64,
+        "run_id": "run-rerank-1", "evaluator_id": "reviewed-evaluator", "task_kind": "rerank",
+        "purpose": matrix.RERANKER_PURPOSE, "evaluation_id": matrix.RERANKER_EVALUATION_ID,
+        "runtime_fingerprint": "f" * 64, "language": "*", "language_coverage": ["cs", "en"],
+        "operator_reviewed": True, "reviewer_id": "reviewer", "passed": True, "critical_failures": 0,
+        "case_count": 24, "max_candidates": 16, "max_length": 512,
+        "retrieval_metrics": {"status": "measured", "k": 8,
+            "baseline": {"ndcg_at_k": .6, "reciprocal_rank": .5, "recall_at_k": .8},
+            "candidate": {"ndcg_at_k": .7, "reciprocal_rank": .6, "recall_at_k": .8}},
+        "valid_until": future,
+    }
+    host_result = {
+        "model": qualification["model"], "model_digest": qualification["model_digest"],
+        "qualification_receipt_id": qualification["receipt_id"], "task_kind": "rerank",
+        "purpose": qualification["purpose"], "evaluation_id": qualification["evaluation_id"],
+        "dataset_hash": qualification["dataset_hash"], "runtime_fingerprint": qualification["runtime_fingerprint"],
+        "max_candidates": 16, "max_length": 512, "measured": True, "backend": "torch", "device": "cpu",
+        "p95_total_ms": 800, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "host_fingerprint": host_fp, "valid_until": future,
+    }
+    (state_dir / "model-capability-evidence.json").parent.mkdir(parents=True, exist_ok=True)
+    (state_dir / "model-capability-evidence.json").write_text(json.dumps({
+        "schema_version": 2, "installed": [installed], "reranker_qualifications": [qualification],
+        "reranker_host_results": [host_result],
+    }), encoding="utf-8")
+
+    assert mcp_server._refresh_assist_capability_projection() is True
+    assert mcp_server.FEATURES.assist_manifest["capabilities"]["reranking"]["state"] == "green"
+    assert mcp_server.FEATURES.reranker_qualification is not None
+    assert probes == ["high"]
+    assert mcp_server._refresh_assist_capability_projection() is False
+    assert probes == ["high"]
+
+
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):
     from local_ai_hub import hardware
 

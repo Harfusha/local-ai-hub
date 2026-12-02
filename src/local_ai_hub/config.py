@@ -703,8 +703,61 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
 
 
 def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Resolve the tool catalog's profile without starting the Hub daemon."""
+    """Resolve MCP policy and one host snapshot without starting the Hub daemon.
+
+    MCP capability evidence is host-bound. Explicit profile selection skips the
+    normal full config probe, so capture the physical host once at MCP startup
+    while retaining the operator-selected profile and its feature gates.
+    """
     config = load_config(path, probe_hardware=False)
     if config["_hardware"]["profile"] == "auto":
         return load_config(path)
+    config["_mcp_host_snapshot_attempted"] = False
+    refresh_mcp_host_snapshot(config)
     return config
+
+
+def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
+    """Take one host snapshot once host-bound evidence is present.
+
+    This supports evidence added after MCP startup without probing on every
+    request/list refresh. The selected profile is retained; no profile tuning
+    or model selection is applied here.
+    """
+    if not isinstance(config, dict) or config.get("_mcp_host_snapshot_attempted") is True:
+        return False
+    hardware = config.get("_hardware", {})
+    if not isinstance(hardware, dict) or hardware.get("inventory_deferred") is not True:
+        config["_mcp_host_snapshot_attempted"] = True
+        return False
+    import json
+
+    evidence_path = config.get("_assist_evidence_path")
+    needs_host_identity = False
+    try:
+        evidence_file = Path(evidence_path) if isinstance(evidence_path, str) and evidence_path else None
+        if evidence_file is not None and evidence_file.is_file() and evidence_file.stat().st_size <= 1024 * 1024:
+            evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+            needs_host_identity = isinstance(evidence, dict) and any(
+                isinstance(evidence.get(key), list) and bool(evidence[key])
+                for key in ("qualifications", "reranker_qualifications")
+            )
+    except (OSError, ValueError, UnicodeError):
+        needs_host_identity = False
+    if not needs_host_identity:
+        return False
+    config["_mcp_host_snapshot_attempted"] = True
+    try:
+        from .hardware import detect_hardware
+
+        snapshot = detect_hardware(str(hardware["profile"]))
+        if not isinstance(snapshot, dict):
+            return False
+        config["_hardware"] = snapshot
+        from .model_capability_matrix import load_assist_manifest
+
+        config["_assist_manifest"] = load_assist_manifest(config)
+        return True
+    except Exception:
+        # A missing/failed host inventory must leave host-bound evidence grey.
+        return False

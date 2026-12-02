@@ -9,21 +9,25 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import math
 import os
+import platform
+import re
 import statistics
 import tempfile
 import time
 import tomllib
 from pathlib import Path
+from typing import Any
 
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 from local_ai_hub.client import HubClient
 from local_ai_hub.process_utils import canonical_workspace_id
-from local_ai_hub.reranker import Reranker
+from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 from tools.benchmark_live_search import validate_cases
 
 
@@ -183,6 +187,399 @@ def negative_candidate_summary(rows: list[dict]) -> dict:
         "lexical_cases_evaluated": len(evaluated),
         "candidate_false_positive_cases": false_positives,
         "candidate_false_positive_rate": false_positives / len(evaluated) if evaluated else None,
+    }
+
+
+def _qualification_source_pool(root: Path, cases: list[dict], *, max_file_bytes: int = 2_000_000) -> tuple[list[dict], str]:
+    """Load the bounded union of expected and source-anchored evidence files."""
+    paths = sorted({
+        Path(path).as_posix()
+        for case in cases
+        for path in (
+            *case.get("expected_paths", []),
+            *(item["path"] for item in case.get("evidence", []) if isinstance(item, dict) and type(item.get("path")) is str),
+        )
+    })
+    documents: list[dict] = []
+    manifest: list[dict] = []
+    base = root.resolve(strict=True)
+    for relative in paths:
+        target = base / relative
+        cursor = base
+        for part in Path(relative).parts:
+            cursor = cursor / part
+            if cursor.is_symlink() or (hasattr(cursor, "is_junction") and cursor.is_junction()):
+                raise ValueError(f"qualification source cannot traverse a symlink or junction: {relative}")
+        resolved = target.resolve(strict=True)
+        try:
+            resolved.relative_to(base)
+        except ValueError as exc:
+            raise ValueError(f"qualification source escapes root: {relative}") from exc
+        before = resolved.stat()
+        if not resolved.is_file():
+            raise ValueError(f"qualification source is not a file: {relative}")
+        if before.st_size > max_file_bytes:
+            raise ValueError(f"qualification source exceeds {max_file_bytes} bytes: {relative}")
+        with resolved.open("rb") as source:
+            opened = os.fstat(source.fileno())
+            identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            identity_opened = (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
+            if identity_opened != identity_before:
+                raise ValueError(f"qualification source changed before reading: {relative}")
+            payload = source.read(max_file_bytes + 1)
+            after = os.fstat(source.fileno())
+        if len(payload) > max_file_bytes:
+            raise ValueError(f"qualification source exceeds {max_file_bytes} bytes: {relative}")
+        identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+        identity_final_stat = resolved.stat()
+        identity_final = (identity_final_stat.st_dev, identity_final_stat.st_ino,
+                          identity_final_stat.st_size, identity_final_stat.st_mtime_ns)
+        if identity_after != identity_before or identity_final != identity_before:
+            raise ValueError(f"qualification source changed while reading: {relative}")
+        digest = hashlib.sha256(payload).hexdigest()
+        manifest.append({"path": relative, "bytes": len(payload), "sha256": digest})
+        text = payload.decode("utf-8", errors="replace")
+        documents.append({
+            "path": relative,
+            "text": f"PATH: {relative}\n{text[:65536]}",
+            "_source_bytes": payload,
+            "source_sha256": digest,
+            "source_bytes": len(payload),
+            "text_truncated": len(text) > 65536,
+        })
+    encoded_manifest = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return documents, hashlib.sha256(encoded_manifest.encode("utf-8")).hexdigest()
+
+
+def _qualification_case_metrics(ranked_paths: list[str], expected_paths: list[str], *, k: int = 10) -> dict:
+    if not expected_paths:
+        return {"negative_correct": not ranked_paths, "returned_candidates": len(ranked_paths)}
+    expected = set(expected_paths)
+    unique = list(dict.fromkeys(ranked_paths))
+    ranks = {path: index for index, path in enumerate(unique, 1)}
+    relevant_ranks = sorted(ranks[path] for path in expected if path in ranks)
+    first_rank = relevant_ranks[0] if relevant_ranks else None
+    dcg = sum(1 / math.log2(rank + 1) for rank in relevant_ranks if rank <= k)
+    ideal_hits = min(len(expected), k)
+    idcg = sum(1 / math.log2(rank + 1) for rank in range(1, ideal_hits + 1))
+    return {
+        "recall_at_5": sum(rank <= 5 for rank in relevant_ranks) / len(expected) if expected else None,
+        "recall_at_10": sum(rank <= 10 for rank in relevant_ranks) / len(expected) if expected else None,
+        "mrr": 1 / first_rank if first_rank else 0.0,
+        "ndcg_at_10": dcg / idcg if idcg else 0.0,
+        "first_relevant_rank": first_rank,
+    }
+
+
+def _qualification_metrics(rows: list[dict], *, ranking: str = "reranked") -> dict:
+    measured = [row for row in rows if row.get("success") is True and row.get("expected_paths")]
+    if not measured:
+        return {"measured_cases": 0, "recall_at_5": None, "recall_at_10": None,
+                "mrr": None, "ndcg_at_10": None,
+                "end_to_end_retrieval_latency_ms": latency_summary([]),
+                "latency_scope": "end_to_end_reranked_retrieval" if ranking == "reranked" else "end_to_end_baseline_retrieval"}
+    metrics = [row["metrics"][ranking] for row in measured]
+    sample_key = "reranked_retrieval_latency_ms" if ranking == "reranked" else "baseline_retrieval_latency_ms"
+    latency = [float(sample[sample_key]) for row in measured for sample in row.get("samples", [])
+               if sample.get("success") is True and type(sample.get(sample_key)) in (int, float)]
+    successful_samples = len(latency)
+    return {
+        "measured_cases": len(measured),
+        "successful_repeats": successful_samples,
+        "recall_at_5": statistics.mean(item["recall_at_5"] for item in metrics),
+        "recall_at_10": statistics.mean(item["recall_at_10"] for item in metrics),
+        "mrr": statistics.mean(item["mrr"] for item in metrics),
+        "ndcg_at_10": statistics.mean(item["ndcg_at_10"] for item in metrics),
+        "end_to_end_retrieval_latency_ms": latency_summary([{"latency_ms": value} for value in latency]),
+        "latency_scope": "end_to_end_reranked_retrieval" if ranking == "reranked" else "end_to_end_baseline_retrieval",
+    }
+
+
+def _qualification_negative_metrics(rows: list[dict], *, ranking: str) -> dict:
+    negatives = [row for row in rows if row.get("success") is True and not row.get("expected_paths")]
+    correct = [row["metrics"][ranking]["negative_correct"] for row in negatives]
+    return {
+        "measured_cases": len(negatives),
+        "correct_empty_results": sum(value is True for value in correct),
+        "false_positive_cases": sum(value is False for value in correct),
+        "false_positive_rate": sum(value is False for value in correct) / len(correct) if correct else None,
+        "criterion": "no retrieved candidates for a source-anchored negative query",
+    }
+
+
+def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = None,
+                                        repeats: int = 3, device: str = "cpu",
+                                        embedding_model_path: Path | None = None) -> dict:
+    """Measure the real RAG retrieval/rerank path over isolated local state."""
+    if type(repeats) is not int or not 1 <= repeats <= 20:
+        raise ValueError("repeats must be between 1 and 20")
+    if device != "cpu":
+        raise ValueError("offline qualification currently supports CPU only; use the GPU-aware benchmark for CUDA")
+    if embedding_model_path is None:
+        raise ValueError("offline qualification requires an explicit local embedding model directory")
+    local_embedding_path = local_embedding_model_path(embedding_model_path)
+    root = root.resolve(strict=True)
+    dataset, cases = load_benchmark_dataset(root, case_file)
+    all_cases = dataset["cases"]
+    if len(cases) < 20:
+        raise ValueError(f"offline qualification requires at least 20 positive cases; found {len(cases)}")
+    documents, source_manifest_digest = _qualification_source_pool(root, all_cases)
+    case_file_path = (case_file or CASE_FILE)
+    if not case_file_path.is_absolute():
+        case_file_path = root / case_file_path
+    case_file_digest = hashlib.sha256(case_file_path.resolve(strict=True).read_bytes()).hexdigest()
+
+    from local_ai_hub.host_identity import host_fingerprint
+
+    host_id = host_fingerprint()
+    rows: list[dict] = []
+    embedding_identity: dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="hub-reranker-qualification-") as temp_dir:
+        temp_root = Path(temp_dir)
+        state_dir = temp_root / "state"
+        corpus_root = temp_root / "corpus"
+        state_dir.mkdir()
+        corpus_root.mkdir()
+        for item in documents:
+            destination = corpus_root / item["path"]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(item["_source_bytes"])
+
+        config = {
+            "server": {"state_dir": str(state_dir)},
+            "features": {"rag": True, "reranker": True},
+            "models": {
+                "reranker": "BAAI/bge-reranker-v2-m3", "reranker_device": "cpu",
+                "reranker_backend": "torch", "allow_hf_downloads": False,
+                "embedding": str(local_embedding_path), "embedding_device": "cpu",
+                "embedding_backend": "sentence-transformers",
+            },
+            "cpu_retrieval": {
+                "reranker_batch_size": 4, "reranker_max_length": 512,
+                "embedding_batch_size": 16,
+            },
+            "rag": {"rerank_candidates": 16},
+            "cache": {"reranker": False, "embeddings": False},
+        }
+        from local_ai_hub.embeddings import EmbeddingModel
+        from local_ai_hub.rag import RAGStore
+
+        embedding_model = EmbeddingModel(config)
+        reranker = OfflineEvaluationReranker(config)
+
+        class OfflineRAGServices:
+            def __init__(self, embedder):
+                self.embeddings = embedder
+
+            def embed(self, texts, *, priority=3, query=False, **_kwargs):
+                result = self.embeddings.encode(texts, query=query, priority=priority)
+                if isinstance(result, dict) and result.get("success") is True:
+                    embedding_identity.update({
+                        key: result.get(key) for key in (
+                            "model", "model_digest", "model_revision", "backend", "device",
+                            "embedding_space_id", "embedding_dimension", "normalized",
+                        ) if result.get(key) is not None
+                    })
+                return result
+
+        rag_services = OfflineRAGServices(embedding_model)
+        rag = RAGStore(config, rag_services, reranker)
+        # Keep each measured pair uncached while both cache stores remain confined
+        # to temporary state; otherwise warm cache latency would not measure inference.
+        rag.search_flight.enabled = False
+        try:
+            loaded = reranker.prewarm() is True
+            model_digest = reranker.active_model_digest() if loaded else None
+            runtime_fingerprint = reranker.active_runtime_fingerprint() if loaded else None
+            loaded_backend = reranker.active_backend if loaded else None
+            loaded_device = reranker.active_device if loaded else None
+            identity_complete = (
+                type(model_digest) is str and re.fullmatch(r"[0-9a-f]{64}", model_digest) is not None
+                and type(runtime_fingerprint) is str
+                and re.fullmatch(r"[0-9a-f]{64}", runtime_fingerprint) is not None
+                and type(host_id) is str and re.fullmatch(r"[0-9a-f]{64}", host_id) is not None
+                and type(loaded_backend) is str and type(loaded_device) is str
+            )
+            workspace = rag.workspace_id(str(corpus_root))
+            indexed = rag.index(str(corpus_root), workspace=workspace)
+            if not isinstance(indexed, dict) or indexed.get("success") is not True:
+                raise RuntimeError(f"isolated RAG index failed: {indexed.get('error') if isinstance(indexed, dict) else 'invalid result'}")
+            embedding_identity_complete = (
+                type(embedding_identity.get("model_digest")) is str
+                and re.fullmatch(r"[0-9a-f]{64}", embedding_identity["model_digest"]) is not None
+                and type(embedding_identity.get("embedding_space_id")) is str
+                and bool(embedding_identity["embedding_space_id"])
+                and type(embedding_identity.get("backend")) is str
+                and type(embedding_identity.get("device")) is str
+            )
+            for case in all_cases:
+                sample_rows = []
+                baseline_paths: list[str] = []
+                reranked_paths: list[str] = []
+                candidate_count = 0
+                if loaded and identity_complete and embedding_identity_complete:
+                    for repeat_index in range(repeats):
+                        started = time.perf_counter()
+                        baseline_result = rag.search(
+                            case["query"], workspace=workspace, top_k=16, use_reranker=False,
+                            semantic_only=True,
+                        )
+                        baseline_elapsed_ms = (time.perf_counter() - started) * 1000
+                        started = time.perf_counter()
+                        reranked_result = rag.search(
+                            case["query"], workspace=workspace, top_k=16, use_reranker=True,
+                            semantic_only=True,
+                        )
+                        reranker_elapsed_ms = (time.perf_counter() - started) * 1000
+                        baseline_paths_now = [
+                            item["path"] for item in baseline_result.get("results", [])
+                            if isinstance(item, dict) and type(item.get("path")) is str
+                        ] if isinstance(baseline_result, dict) else []
+                        reranked_paths_now = [
+                            item["path"] for item in reranked_result.get("results", [])
+                            if isinstance(item, dict) and type(item.get("path")) is str
+                        ] if isinstance(reranked_result, dict) else []
+                        candidate_count = len(baseline_paths_now)
+                        same_candidates = (
+                            len(baseline_paths_now) == len(reranked_paths_now)
+                            and set(baseline_paths_now) == set(reranked_paths_now)
+                        )
+                        success = (
+                            isinstance(baseline_result, dict) and baseline_result.get("success") is True
+                            and isinstance(reranked_result, dict) and reranked_result.get("success") is True
+                            and (reranked_result.get("reranked") is True or not baseline_paths_now)
+                            and baseline_result.get("retrieval_mode") != "lexical_fallback"
+                            and reranked_result.get("retrieval_mode") != "lexical_fallback"
+                            and same_candidates
+                        )
+                        sample_rows.append({
+                            "repeat": repeat_index + 1,
+                            "success": success,
+                            "baseline_retrieval_latency_ms": round(baseline_elapsed_ms, 3),
+                            "reranked_retrieval_latency_ms": round(reranker_elapsed_ms, 3),
+                            "candidate_count": candidate_count,
+                            "same_candidate_set": same_candidates,
+                            "reranked": reranked_result.get("reranked") if isinstance(reranked_result, dict) else None,
+                        })
+                        if success:
+                            baseline_paths = baseline_paths_now
+                            reranked_paths = reranked_paths_now
+                        else:
+                            break
+                success = len(sample_rows) == repeats and all(row["success"] for row in sample_rows)
+                rows.append({
+                    "case_id": case["id"],
+                    "language": case.get("language"),
+                    "expected_paths": list(case["expected_paths"]),
+                    "negative": not bool(case["expected_paths"]),
+                    "candidate_count": candidate_count,
+                    "candidate_source": "isolated_local_ai_hub_rag_semantic_retrieval",
+                    "success": success,
+                    "metrics": {
+                        "baseline": _qualification_case_metrics(baseline_paths, case["expected_paths"]),
+                        "reranked": _qualification_case_metrics(reranked_paths, case["expected_paths"]),
+                    } if success else None,
+                    "baseline_paths": baseline_paths if success else [],
+                    "reranked_paths": reranked_paths if success else [],
+                    "samples": sample_rows,
+                })
+        finally:
+            reranker.close()
+            embedding_model.close()
+
+    paired_candidate_set_verified = bool(rows) and all(
+        row.get("success") is True
+        and bool(row.get("samples"))
+        and all(sample.get("success") is True and sample.get("same_candidate_set") is True
+                for sample in row["samples"])
+        for row in rows
+    )
+    baseline_aggregate = _qualification_metrics(rows, ranking="baseline")
+    reranked_aggregate = _qualification_metrics(rows, ranking="reranked")
+    negative_baseline = _qualification_negative_metrics(rows, ranking="baseline")
+    negative_reranked = _qualification_negative_metrics(rows, ranking="reranked")
+    measured_enough = reranked_aggregate["measured_cases"] >= 20
+    identity_complete = identity_complete and embedding_identity_complete
+    paired_delta = {
+        metric: (
+            reranked_aggregate[metric] - baseline_aggregate[metric]
+            if type(reranked_aggregate.get(metric)) in (int, float)
+            and type(baseline_aggregate.get(metric)) in (int, float) else None
+        )
+        for metric in ("recall_at_5", "recall_at_10", "mrr", "ndcg_at_10")
+    }
+    return {
+        "schema_version": 1,
+        "report_type": "offline_reranker_qualification_candidate",
+        "candidate_status": "pending_operator_review" if measured_enough and identity_complete else "incomplete",
+        "qualification_state": "grey",
+        "production_qualification": False,
+        "qualification_blockers": [
+            "No host qualification receipt was recorded.",
+            "The current reranker API exposes no model-scoped peak RAM/VRAM measurement; peak memory was not measured.",
+        ],
+        "operator_review": {"status": "pending", "required": True},
+        "host_receipt": None,
+        "host_receipt_status": "not_recorded",
+        "memory_measurements": {"status": "not_measured", "peak_memory_missing": True},
+        "scope": "real semantic RAG retrieval and reranking over a temporary corpus made only from the union of case expected_paths and source-anchored evidence paths; no full-repository corpus, Hub client, or production state",
+        "environment": {
+            "host_fingerprint_sha256": host_id or None,
+            "runtime_fingerprint_sha256": runtime_fingerprint if loaded else None,
+            "python_version": platform.python_version(),
+            "platform": platform.platform(),
+            "backend": loaded_backend,
+            "device": loaded_device,
+            "model": reranker.active_model_name(),
+            "loaded_snapshot_digest_sha256": model_digest,
+            "identity_complete": identity_complete,
+            "embedding_model": embedding_identity.get("model"),
+            "embedding_model_digest_sha256": embedding_identity.get("model_digest"),
+            "embedding_model_revision": embedding_identity.get("model_revision"),
+            "embedding_space_id": embedding_identity.get("embedding_space_id"),
+            "embedding_backend": embedding_identity.get("backend"),
+            "embedding_device": embedding_identity.get("device"),
+        },
+        "dataset": {
+            "case_set": dataset.get("case_set"),
+            "case_file_sha256": case_file_digest,
+            "source_manifest_sha256": source_manifest_digest,
+            "positive_cases": len(cases),
+            "total_cases_including_negatives": len(dataset.get("cases", [])),
+            "negative_cases": sum(not bool(case.get("expected_paths")) for case in dataset.get("cases", [])),
+            "minimum_measured_cases": 20,
+            "candidate_source_file_count": len(documents),
+            "candidate_source_files_sha256": source_manifest_digest,
+            "isolated_index": True,
+            "candidate_pool_policy": "union_of_expected_paths_and_source_anchored_evidence_paths",
+            "held_out_cases": 0,
+        },
+        "repeats_per_case": repeats,
+        "baseline": {
+            "status": "measured" if baseline_aggregate["measured_cases"] >= 20 else "insufficient_measured_cases",
+            "route": "local_ai_hub.rag.RAGStore.search",
+            "mode": "semantic_only",
+            "top_k": 16,
+            "state": "temporary_isolated",
+            "paired_candidate_set_verified_per_case": paired_candidate_set_verified,
+        },
+        "metrics": {
+            "status": "measured_pair" if measured_enough else "insufficient_measured_cases",
+            "baseline": baseline_aggregate,
+            "reranked": reranked_aggregate,
+            "reranker_delta": paired_delta,
+            "negative_baseline": negative_baseline,
+            "negative_reranked": negative_reranked,
+        },
+        "metric_use": "candidate evidence only; operator review and host receipt are still required",
+        "cases": rows,
+        "limitations": [
+            "Human relevance labels are source-anchored but not exhaustive.",
+            "Corpus contains only labeled expected/evidence paths; measured negatives are false-positive checks on these cases, not exhaustive relevance judgments.",
+            "No held-out cases or independent corpus split were measured; results cannot support general RAG quality claims.",
+            "Peak RAM/VRAM was not measured and is omitted.",
+            "This report does not authorize production qualification or promotion.",
+        ],
     }
 
 
@@ -404,7 +801,7 @@ def run(root: Path, config_path: Path, *, repeats: int = 3, offline_device: str 
                              "reranker_backend": "torch", "allow_hf_downloads": False},
                   "cpu_retrieval": {"reranker_batch_size": 4, "reranker_max_length": 512},
                   "cache": {"reranker": False}}
-        reranker = Reranker(config)
+        reranker = OfflineEvaluationReranker(config)
         embedding_model = None
         if model_path is not None:
             from local_ai_hub.embeddings import EmbeddingModel
@@ -600,10 +997,21 @@ if __name__ == "__main__":
                         help="Device for the optional local embedding model; CUDA requires shared Hub state_dir.")
     parser.add_argument("--cases", type=Path,
                         help="Optional existing benchmark case file; labels remain source-anchor validated.")
+    parser.add_argument("--offline-qualification-candidate", action="store_true",
+                        help="Run paired semantic retrieval/reranker evaluation in temporary local state; requires --embedding-model-dir and performs no Hub requests or downloads.")
     args = parser.parse_args()
     config_path = args.config or args.root / "config.toml"
-    print(json.dumps(run(args.root, config_path, repeats=args.repeats,
-                         offline_device=args.offline_device,
-                         embedding_model_path=args.embedding_model_dir,
-                         embedding_device=args.embedding_device,
-                         case_file=args.cases), ensure_ascii=False, indent=2))
+    if args.offline_qualification_candidate:
+        if args.offline_device != "cpu" or args.embedding_model_dir is None or args.embedding_device != "cpu":
+            parser.error("offline qualification candidate requires CPU reranking/embeddings and --embedding-model-dir")
+        report = run_offline_qualification_candidate(
+            args.root, case_file=args.cases, repeats=args.repeats,
+            embedding_model_path=args.embedding_model_dir,
+        )
+    else:
+        report = run(args.root, config_path, repeats=args.repeats,
+                     offline_device=args.offline_device,
+                     embedding_model_path=args.embedding_model_dir,
+                     embedding_device=args.embedding_device,
+                     case_file=args.cases)
+    print(json.dumps(report, ensure_ascii=False, indent=2))

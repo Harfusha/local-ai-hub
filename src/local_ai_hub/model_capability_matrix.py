@@ -14,6 +14,8 @@ from pathlib import Path
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .host_identity import host_fingerprint as host_instance_fingerprint
+
 ASSIST_KINDS = ("classify", "extract", "summarize")
 ASSIST_OUTPUT_SCHEMAS = {
     "classify": "bounded_assist.classify.v1",
@@ -22,6 +24,8 @@ ASSIST_OUTPUT_SCHEMAS = {
 }
 REPOSITORY_SEARCH_PURPOSE = "repository_search.v1"
 ASSIST_PROMPT_CONTRACT_ID = "bounded_assist.prompt.v1"
+RERANKER_PURPOSE = "rag_search.reranking.v1"
+RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
 EVIDENCE_SCHEMA_VERSION = 2
 _MIN_EVALUATED_CASES = 20
 _RECEIPT_FIELDS = ("receipt_id", "model_digest", "suite_version", "dataset_hash", "run_id", "evaluator_id")
@@ -55,7 +59,7 @@ def _identity_matches(model: Mapping[str, Any], receipt: Mapping[str, Any]) -> b
 
 
 def host_fingerprint(hardware: Mapping[str, Any]) -> str:
-    """Hash stable host hardware identity; deferred or incomplete probes stay unknown."""
+    """Bind hardware capabilities to this host, not just another identical machine."""
     cpu = hardware.get("cpu")
     ram = hardware.get("ram")
     if not isinstance(cpu, Mapping) or not isinstance(ram, Mapping):
@@ -80,7 +84,11 @@ def host_fingerprint(hardware: Mapping[str, Any]) -> str:
             result.append({name: item.get(name) for name in ("vendor", "name", "vram_mb", "backend", "kind")})
         return sorted(result, key=lambda item: json.dumps(item, sort_keys=True, default=str))
 
+    host_id = host_instance_fingerprint()
+    if not host_id:
+        return ""
     identity = {
+        "host_instance": host_id,
         "platform": platform.strip().lower(), "os": os_name.strip().lower(),
         "arch": arch.strip().lower(), "cpu": " ".join(cpu_name.casefold().split()),
         "logical_cores": _positive_int(cpu.get("logical_cores")),
@@ -88,6 +96,145 @@ def host_fingerprint(hardware: Mapping[str, Any]) -> str:
     }
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _sha256_digest(value: Any) -> bool:
+    return type(value) is str and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _reranker_metrics(record: Mapping[str, Any]) -> tuple[bool, bool]:
+    metrics = record.get("retrieval_metrics")
+    if not isinstance(metrics, Mapping) or metrics.get("status") != "measured" or metrics.get("k") != 8:
+        return False, False
+    baseline = metrics.get("baseline")
+    candidate = metrics.get("candidate")
+    if not isinstance(baseline, Mapping) or not isinstance(candidate, Mapping):
+        return False, False
+    keys = ("ndcg_at_k", "reciprocal_rank", "recall_at_k")
+    values: dict[str, tuple[float, float]] = {}
+    for key in keys:
+        left, right = baseline.get(key), candidate.get(key)
+        if (type(left) not in (int, float) or type(right) not in (int, float)
+                or not math.isfinite(float(left)) or not math.isfinite(float(right))
+                or not 0 <= float(left) <= 1 or not 0 <= float(right) <= 1):
+            return False, False
+        values[key] = (float(left), float(right))
+    return True, all(candidate_value >= baseline_value for baseline_value, candidate_value in values.values())
+
+
+def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                   qualifications: Sequence[Mapping[str, Any]],
+                   host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    cfg = config if isinstance(config, Mapping) else {}
+    features = cfg.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    models = cfg.get("models", {})
+    models = models if isinstance(models, Mapping) else {}
+    cpu_retrieval = cfg.get("cpu_retrieval", {})
+    cpu_retrieval = cpu_retrieval if isinstance(cpu_retrieval, Mapping) else {}
+    rag_config = cfg.get("rag", {})
+    rag_config = rag_config if isinstance(rag_config, Mapping) else {}
+    expected_model = models.get("reranker")
+    expected_max_length = _positive_int(cpu_retrieval.get("reranker_max_length")) or 1024
+    requested_candidates = min(64, max(16, _positive_int(rag_config.get("rerank_candidates")) or 16))
+    # RAG reranking belongs to the RAG route; the unrelated local_ai_task
+    # toggle must not revoke its independently qualified capability.
+    enabled = features.get("rag", True) is True and features.get("local_models", True) is not False
+    if features.get("local_reranking", False) is not True:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    if type(expected_model) is not str or not expected_model.strip() or not current_host:
+        return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and item.get("model") == expected_model
+        and item.get("installed") is True and item.get("backend_ready") is True
+        and _sha256_digest(item.get("model_digest"))
+    }
+    matches: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    for record in qualifications:
+        if not isinstance(record, Mapping) or record.get("task_kind") != "rerank":
+            continue
+        model_name = record.get("model")
+        model = known_models.get(model_name) if isinstance(model_name, str) else None
+        if model is None or record.get("model_digest") != model.get("model_digest"):
+            incomplete = True
+            continue
+        required_text = ("receipt_id", "suite_version", "dataset_hash", "run_id", "evaluator_id")
+        if any(type(record.get(key)) is not str or not record[key].strip() for key in required_text):
+            incomplete = True
+            continue
+        cases = record.get("case_count")
+        failures = record.get("critical_failures")
+        metrics_valid, metrics_passed = _reranker_metrics(record)
+        language_coverage = record.get("language_coverage")
+        evidence_shape_valid = (
+            record.get("purpose") == RERANKER_PURPOSE
+            and record.get("evaluation_id") == RERANKER_EVALUATION_ID
+            and record.get("language") == "*" and _sha256_digest(record.get("dataset_hash"))
+            and _sha256_digest(record.get("runtime_fingerprint"))
+            and isinstance(language_coverage, list) and bool(language_coverage)
+            and all(type(language) is str and language.strip() for language in language_coverage)
+            and len(set(language_coverage)) == len(language_coverage)
+            and record.get("operator_reviewed") is True
+            and type(record.get("reviewer_id")) is str and bool(record["reviewer_id"].strip())
+            and _fresh(record) and type(cases) is int and cases >= _MIN_EVALUATED_CASES
+            and type(failures) is int and failures >= 0 and metrics_valid
+        )
+        if not evidence_shape_valid:
+            incomplete = True
+            continue
+        if failures > 0 or record.get("passed") is False or not metrics_passed:
+            rejected = True
+            continue
+        if (record.get("passed") is not True
+                or _positive_int(record.get("max_candidates")) < requested_candidates
+                or _positive_int(record.get("max_length")) != expected_max_length):
+            incomplete = True
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == model_name
+                     and item.get("model_digest") == model.get("model_digest")
+                     and item.get("qualification_receipt_id") == record.get("receipt_id")
+                     and item.get("host_fingerprint") == current_host
+                     and item.get("task_kind") == "rerank"
+                     and item.get("purpose") == record.get("purpose")
+                     and item.get("dataset_hash") == record.get("dataset_hash")
+                     and item.get("evaluation_id") == record.get("evaluation_id")
+                     and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                     and item.get("max_candidates") == record.get("max_candidates")
+                     and item.get("max_length") == record.get("max_length")
+                     and item.get("measured") is True and _fresh(item)
+                     and type(item.get("backend")) is str and bool(item["backend"].strip())
+                     and type(item.get("device")) is str and bool(item["device"].strip())
+                     and _positive_finite(item.get("p95_total_ms")) > 0
+                     and _positive_int(item.get("peak_memory_bytes")) > 0
+                     and _positive_int(item.get("memory_budget_bytes")) > 0
+                     and _positive_int(item.get("peak_memory_bytes")) <= _positive_int(item.get("memory_budget_bytes"))), None)
+        if host is None:
+            incomplete = True
+            continue
+        matches.append({
+            "model": model_name, "model_digest": model["model_digest"],
+            "purpose": record["purpose"], "evaluation_id": record["evaluation_id"],
+            "runtime_fingerprint": record["runtime_fingerprint"],
+            "language_coverage": record["language_coverage"],
+            "receipt_id": record["receipt_id"], "dataset_hash": record["dataset_hash"],
+            "host_fingerprint": current_host, "backend": host["backend"], "device": host["device"],
+            "max_candidates": record["max_candidates"], "max_length": record["max_length"],
+            "p95_total_ms": host["p95_total_ms"],
+        })
+    if not enabled:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if matches:
+        matches.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": matches}
+    if incomplete:
+        return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence" if incomplete else "no_retrieval_qualification", "routes": []}
 
 
 def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
@@ -149,6 +296,8 @@ def resolve_assist_manifest(
     installed: Sequence[Mapping[str, Any]],
     qualifications: Sequence[Mapping[str, Any]],
     host_results: Sequence[Mapping[str, Any]],
+    reranker_qualifications: Sequence[Mapping[str, Any]] = (),
+    reranker_host_results: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Resolve the installation's eligible bounded-assistance *variants*.
 
@@ -246,11 +395,15 @@ def resolve_assist_manifest(
         cells[kind] = cell
     # Stable identity represents model/qualification/host evidence, not queue
     # pressure or a temporary residency choice.
+    reranking = _reranker_cell(
+        cfg, installed, reranker_qualifications, reranker_host_results, current_host,
+    )
     basis = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping) else
                     cfg.get("hardware", {})).get("profile", "unknown"),
         "tasks": cells,
+        "capabilities": {"reranking": reranking},
     }
     encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {
@@ -331,4 +484,8 @@ def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
         installed=evidence.get("installed", []) if isinstance(evidence.get("installed"), list) else [],
         qualifications=evidence.get("qualifications", []) if isinstance(evidence.get("qualifications"), list) else [],
         host_results=evidence.get("host_results", []) if isinstance(evidence.get("host_results"), list) else [],
+        reranker_qualifications=(evidence.get("reranker_qualifications", [])
+                                 if isinstance(evidence.get("reranker_qualifications"), list) else []),
+        reranker_host_results=(evidence.get("reranker_host_results", [])
+                               if isinstance(evidence.get("reranker_host_results"), list) else []),
     )
