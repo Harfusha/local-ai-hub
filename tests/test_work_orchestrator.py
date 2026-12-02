@@ -20,6 +20,7 @@ from local_ai_hub import http_server
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.work_orchestrator import WorkOrchestrator, _patch_changes, _patch_paths, _stable_toposort_steps
 from local_ai_hub.work_contracts import _WORK_CANCEL_EVENT, _WORK_DEADLINE
+from local_ai_hub.execution_pool import ExecutionPool
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
@@ -975,13 +976,17 @@ def test_cancel_during_edit_context_prevents_nested_retry_call(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("parallel", [1, 2])
-def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monkeypatch, parallel):
+@pytest.mark.parametrize("shared_pool", [False, True])
+def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monkeypatch, parallel, shared_pool):
     root = init_repo(tmp_path)
     services = FakeServices("")
     inspect_started = threading.Event()
     release_inspect = threading.Event()
+    observed_context = {}
 
     def blocked_query(root, query, limit=24):
+        observed_context["cancel_event"] = _WORK_CANCEL_EVENT.get()
+        observed_context["deadline"] = _WORK_DEADLINE.get()
         inspect_started.set()
         release_inspect.wait(timeout=20)
         return {"success": True, "facts": []}
@@ -989,7 +994,8 @@ def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monk
     monkeypatch.setattr(services, "deterministic_query", blocked_query)
     cfg = config(tmp_path)
     cfg["work_orchestrator"]["parallel_deterministic_steps"] = parallel
-    wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    pool = ExecutionPool(cpu_workers=1, io_workers=1, inference_workers=1) if shared_pool else None
+    wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), FakeArtifacts(), execution_pool=pool)
     try:
         submitted = wo.submit({
             "root": str(root.resolve()),
@@ -999,6 +1005,8 @@ def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monk
             "budget": {"max_seconds": 30, "max_llm_calls": 4},
         })
         assert inspect_started.wait(timeout=10)
+        assert observed_context["cancel_event"] is not None
+        assert observed_context["deadline"] is not None
         assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
         result = wait_terminal(wo, submitted["work_id"], timeout=5)
 
@@ -1006,6 +1014,8 @@ def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monk
     finally:
         release_inspect.set()
         wo.close()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
 
 
 def test_parallel_inspection_preserves_timeout_raised_by_query(tmp_path, monkeypatch):
@@ -1066,6 +1076,76 @@ def test_cancel_during_initial_context_retrieval_does_not_block_worker(tmp_path,
         assert services.delegate_calls == 0
     finally:
         release_profile.set()
+        wo.close()
+
+
+@pytest.mark.parametrize("shared_pool", [False, True])
+def test_budgeted_context_query_inherits_deadline_context(tmp_path, monkeypatch, shared_pool):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    observed = {}
+
+    def capture_context(root):
+        observed["cancel_event"] = _WORK_CANCEL_EVENT.get()
+        observed["deadline"] = _WORK_DEADLINE.get()
+        return {"success": True}
+
+    monkeypatch.setattr(services, "repo_profile", capture_context)
+    pool = ExecutionPool(cpu_workers=1, io_workers=1, inference_workers=1) if shared_pool else None
+    wo = WorkOrchestrator(
+        config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts(), execution_pool=pool,
+    )
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "plan inspection",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "plan",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "complete"
+        assert observed["cancel_event"] is not None
+        assert observed["deadline"] is not None
+    finally:
+        wo.close()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
+def test_cancel_during_review_diff_does_not_dispatch_nested_verifier(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    diff_started = threading.Event()
+    work_id_ready = threading.Event()
+    release_diff = threading.Event()
+
+    def blocked_diff(root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+        diff_started.set()
+        assert work_id_ready.wait(timeout=10)
+        release_diff.wait(timeout=20)
+        return {"success": True, "diff": ""}
+
+    monkeypatch.setattr(services, "repo_diff", blocked_diff)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "change old to new",
+            "acceptance_criteria": ["a.txt contains new"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        work_id_ready.set()
+        assert diff_started.wait(timeout=10)
+        assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
+        result = wait_terminal(wo, submitted["work_id"], timeout=5)
+
+        assert result["status"] == "cancelled"
+        assert services.verify_calls == 0
+    finally:
+        release_diff.set()
         wo.close()
 
 

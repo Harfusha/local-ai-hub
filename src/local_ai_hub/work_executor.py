@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -268,14 +269,14 @@ class WorkExecutorMixin:
                     if future.done():
                         return future.result()
                     continue
-        def context_query(fn: Any, *args: Any) -> Any:
+        def run_budgeted(fn: Any, *args: Any, **kwargs: Any) -> Any:
             assert_active()
             pool = None
             if self.execution_pool is None:
                 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="work-context")
-                future = pool.submit(fn, *args)
+                future = pool.submit(contextvars.copy_context().run, fn, *args, **kwargs)
             else:
-                future = self.execution_pool.submit("cpu", fn, *args)
+                future = self.execution_pool.submit("cpu", contextvars.copy_context().run, fn, *args, **kwargs)
             try:
                 return wait_budgeted(future)
             except BaseException:
@@ -427,7 +428,7 @@ class WorkExecutorMixin:
                     or (mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])))
                     or not bool(payload.get("permissions", {}).get("edit", True))):
                 return False
-            current=self.services.repo_diff(root_s,"HEAD",False,6500)
+            current=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
             req=("REPLAN/REPAIR this whole-task implementation after new verification evidence. Return ONLY one unified git diff, no prose. "
                  "Make the smallest corrective change; preserve already-correct work and public APIs.\n"
                  f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}\n"
@@ -456,9 +457,9 @@ class WorkExecutorMixin:
         self._set_state(work_id,"planning",{"summary":"collecting context and planning","progress":{"phase":"planning","completed":0}},attempt=attempt)
         try:
             context={
-                "profile": context_query(self.services.repo_profile, root_s),
-                "map": context_query(self.services.repo_map, root_s, 80),
-                "tests": context_query(self.services.test_matrix, root_s),
+                "profile": run_budgeted(self.services.repo_profile, root_s),
+                "map": run_budgeted(self.services.repo_map, root_s, 80),
+                "tests": run_budgeted(self.services.test_matrix, root_s),
             }
             plan=self._plan(root_s,task,payload,context); llm_calls+=1
             assert_active()
@@ -535,9 +536,11 @@ class WorkExecutorMixin:
                             max_workers=min(2, self.parallel_deterministic),
                             thread_name_prefix="work-inspect",
                         )
-                        submit_query = pool.submit
+                        submit_query = lambda fn, *args: pool.submit(contextvars.copy_context().run, fn, *args)
                     else:
-                        submit_query = lambda fn, *args: self.execution_pool.submit("cpu", fn, *args)
+                        submit_query = lambda fn, *args: self.execution_pool.submit(
+                            "cpu", contextvars.copy_context().run, fn, *args
+                        )
                     det_future = code_future = None
                     try:
                         det_future = submit_query(self.services.deterministic_query, root_s, step["task"], 24)
@@ -638,10 +641,9 @@ class WorkExecutorMixin:
                     if mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])):
                         raise RuntimeError("bounded work edit budget exhausted")
                     from .agent_context import ContextRequest
-                    fast=self.services.fast_context(ContextRequest(
+                    fast=run_budgeted(self.services.fast_context, ContextRequest(
                         task_id=step["task"], root=root_s, token_budget=2200, phase="fast",
                     ))
-                    assert_active()
                     last_error = ""
                     patch = ""
                     paths: list[str] = []
@@ -698,7 +700,7 @@ class WorkExecutorMixin:
                         run_validations(step["task"] + " after repair")
                 elif kind in {"review","integrate"}:
                     while True:
-                        diff=self.services.repo_diff(root_s,"HEAD",False,5000)
+                        diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,5000)
                         q=("Verify this integrated change against the ORIGINAL TASK and acceptance criteria. Return STRICT JSON only: "
                            '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[],"needs_agent":false,"question":""}. '
                            "Fail closed on missing validation, semantic mismatch, regression or unsupported assumption.\n"
@@ -748,7 +750,7 @@ class WorkExecutorMixin:
             while True:
                 if not budget_ok():
                     raise RuntimeError("LLM/time budget exhausted before final whole-task verification")
-                diff=self.services.repo_diff(root_s,"HEAD",False,6500)
+                diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
                 final_q=("FINAL WHOLE-TASK VERIFIER. Judge only against ORIGINAL TASK and explicit acceptance criteria. Return STRICT JSON only: "
                          '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[]}. '
                          "A mutating task cannot pass without successful validation evidence from the current mutation generation.\n"
@@ -845,8 +847,8 @@ class WorkExecutorMixin:
                                     }},
                                     requested_root=root_s, trusted_root=root_s,
                                 )
-                                source_diff = self.services.repo_diff(
-                                    root_s, "HEAD", False, 1200, path=source_path,
+                                source_diff = run_budgeted(
+                                    self.services.repo_diff, root_s, "HEAD", False, 1200, path=source_path,
                                 )
                                 if (source_context is None or source_context.get("success") is not True
                                         or source_context.get("truncated") is True
