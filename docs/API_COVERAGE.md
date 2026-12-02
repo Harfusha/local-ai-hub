@@ -407,7 +407,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action local_ai_repo | find_files | confirmed | src/local_ai_hub/generator.py | op-17f132940abe |
 | MCP action local_ai_repo | generate_dataset | confirmed | src/local_ai_hub/generator.py | op-134b45ead4bd |
 | MCP action local_ai_repo | generate_mocks | confirmed | src/local_ai_hub/generator.py | op-73bca8ccc95e |
-| MCP action local_ai_repo | generate_tests | confirmed | src/local_ai_hub/generator.py | op-1c407e4109c5 |
 | MCP action local_ai_repo | generate_tests_for_diff | confirmed | src/local_ai_hub/generator.py | op-41aaf1d08562 |
 | MCP action local_ai_repo | generate_types | confirmed | src/local_ai_hub/generator.py | op-6ceda8616f2e |
 | MCP action local_ai_repo | git_diff | confirmed | src/local_ai_hub/generator.py | op-b766ebbbf04b |
@@ -491,6 +490,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action schema gap local_ai_repo | adaptive | confirmed | src/local_ai_hub/mcp_server.py | op-8a5e7e14dbba |
 | MCP action schema gap local_ai_repo | delegate | confirmed | src/local_ai_hub/mcp_server.py | op-f4fd3aad1a27 |
 | MCP action schema gap local_ai_repo | fast | confirmed | src/local_ai_hub/mcp_server.py | op-27c91cdf402d |
+| MCP action schema gap local_ai_repo | generate_tests | confirmed | src/local_ai_hub/mcp_server.py | op-3f5070dd4d7f |
 | MCP action schema gap local_ai_repo | local_ai_repo | confirmed | src/local_ai_hub/mcp_server.py | op-4ba9ed44d182 |
 | MCP action schema gap local_ai_repo | review_diff | confirmed | src/local_ai_hub/mcp_server.py | op-cfb8fcdce2fc |
 | MCP action schema gap local_ai_repo | serena | confirmed | src/local_ai_hub/mcp_server.py | op-dcd134194c84 |

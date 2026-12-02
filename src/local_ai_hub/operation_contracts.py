@@ -1518,7 +1518,7 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             if capability_profile_available(profile, capability_minimum_profile(tool, action))
         )
         gate_attributes = {
-            "local_semantic_analysis": "local_semantic_analysis",
+            "local_semantic_analysis": "local_semantic_analysis_qualified",
             "local_vision": "local_vision_qualified",
             "local_code_generation": "local_code_generation_qualified",
             "local_automation": "local_automation_qualified",
@@ -1541,6 +1541,26 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
                 action for action in actions
                 if action != "assist" or bool(getattr(features, "assist_kinds", ()))
             )
+        semantic_actions = getattr(features, "semantic_qualified_actions", ())
+        if tool in {"local_ai_task", "local_ai_repo"}:
+            semantic_map = {
+                "local_ai_task": {
+                    "delegate": "delegate_general", "explore": "explore", "reason": "reason",
+                    "review": "review", "second_opinion": "second_opinion",
+                },
+                "local_ai_repo": {"delegate": "repo_delegate", "solve": "repo_solve"},
+            }
+            actions = tuple(
+                action for action in actions
+                if action not in semantic_map.get(tool, {})
+                or f"{tool}:{action}" in semantic_actions
+            )
+        if tool == "local_ai_repo" and "review_diff" in actions:
+            if "local_ai_repo:review_diff" not in semantic_actions:
+                actions = tuple(action for action in actions if action != "review_diff")
+        if tool == "local_ai_task" and "review_diff" in actions:
+            if "local_ai_task:review_diff" not in semantic_actions:
+                actions = tuple(action for action in actions if action != "review_diff")
     return actions
 
 

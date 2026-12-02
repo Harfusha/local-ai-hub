@@ -107,7 +107,7 @@ def test_local_task_actions_follow_hardware_tiers_and_unknown_fails_closed():
 
     assert "compress" in low
     assert {"reason", "review", "second_opinion"}.isdisjoint(low)
-    assert {"reason", "review", "second_opinion"}.issubset(balanced)
+    assert {"reason", "review", "second_opinion"}.isdisjoint(balanced)
     assert "vision" not in balanced and "vision" in high
     assert "automation" in high
     assert "scaffold" not in balanced and "scaffold" not in high
@@ -142,8 +142,9 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["search_summaries"]["available"] is False
     assert balanced["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
     assert qualified["search_summaries"]["available"] is True
-    assert balanced["semantic_analysis"]["available"] is True
-    assert balanced["semantic_analysis"]["state"] == "enabled_by_operator"
+    assert balanced["semantic_analysis"]["available"] is False
+    assert balanced["semantic_analysis"]["state"] == "grey"
+    assert balanced["semantic_analysis"]["reason"] == "semantic_evidence_unavailable"
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
     assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
@@ -158,10 +159,10 @@ def test_repository_semantic_actions_use_shared_tier_registry():
 
     assert {"investigate", "diagnose"}.issubset(low)
     assert {"delegate", "review_diff", "solve"}.isdisjoint(low)
-    assert "review_diff" in balanced
-    assert "delegate" in balanced
+    assert "review_diff" not in balanced
+    assert "delegate" not in balanced
     assert "solve" not in balanced
-    assert "solve" in high
+    assert "solve" not in high
 
 
 def test_high_profile_does_not_promote_unqualified_capabilities():

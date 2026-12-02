@@ -367,6 +367,16 @@ class ServiceDelegationMixin:
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
+        # Profile tools can execute through a separate tool-agent path that
+        # does not pass ServiceGenerationMixin's cache/inference gate.
+        from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            return {
+                "success": False, "error_code": "backend_digest_pin_unavailable",
+                "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
+                "status_code": 503, "terminal": True, "retryable": False,
+                "request_sent": False,
+            }
         profile_name = str(args.get("profile", "")).strip()
         if not self.profile_catalog.enabled:
             return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}

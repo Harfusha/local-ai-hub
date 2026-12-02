@@ -8,6 +8,8 @@ import math
 import os
 import re
 import tempfile
+import threading
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,12 @@ class ConfigError(ValueError):
 
 class RuntimeOverrideConflict(ConfigError):
     """Raised when an operator submits a stale runtime override snapshot."""
+
+
+_MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS = 300.0
+_MCP_HOST_SNAPSHOT_RETRY_SECONDS = 5.0
+_MCP_HOST_SNAPSHOT_LOCK = threading.RLock()
+_MCP_HOST_SNAPSHOT_PROBE_INFLIGHT = False
 
 
 def _expand(value: Any) -> Any:
@@ -696,6 +704,14 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     from .model_capability_matrix import capability_evidence_path, load_assist_manifest
     data["_assist_evidence_path"] = str(capability_evidence_path(data) or "")
     data["_assist_manifest"] = load_assist_manifest(data)
+    if not bool(data.get("_hardware", {}).get("inventory_deferred", False)):
+        from .model_capability_matrix import host_fingerprint
+
+        snapshot_fingerprint = host_fingerprint(data["_hardware"])
+        if snapshot_fingerprint:
+            data["_mcp_host_snapshot_at"] = time.monotonic()
+            data["_mcp_host_snapshot_fingerprint"] = snapshot_fingerprint
+            data["_mcp_host_snapshot_attempted"] = True
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)
@@ -717,47 +733,179 @@ def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any
     return config
 
 
-def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
-    """Take one host snapshot once host-bound evidence is present.
-
-    This supports evidence added after MCP startup without probing on every
-    request/list refresh. The selected profile is retained; no profile tuning
-    or model selection is applied here.
-    """
-    if not isinstance(config, dict) or config.get("_mcp_host_snapshot_attempted") is True:
-        return False
-    hardware = config.get("_hardware", {})
-    if not isinstance(hardware, dict) or hardware.get("inventory_deferred") is not True:
-        config["_mcp_host_snapshot_attempted"] = True
-        return False
+def _host_evidence_state(config: dict[str, Any]) -> tuple[bool, tuple[int, int] | None]:
     import json
 
     evidence_path = config.get("_assist_evidence_path")
-    needs_host_identity = False
+    evidence_file = Path(evidence_path) if isinstance(evidence_path, str) and evidence_path else None
+    if evidence_file is None:
+        return False, None
     try:
-        evidence_file = Path(evidence_path) if isinstance(evidence_path, str) and evidence_path else None
-        if evidence_file is not None and evidence_file.is_file() and evidence_file.stat().st_size <= 1024 * 1024:
-            evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
-            needs_host_identity = isinstance(evidence, dict) and any(
-                isinstance(evidence.get(key), list) and bool(evidence[key])
-                for key in ("qualifications", "reranker_qualifications")
+        evidence_stat = evidence_file.stat()
+        if not evidence_file.is_file() or evidence_stat.st_size > 1024 * 1024:
+            return False, None
+        evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+        needed = isinstance(evidence, dict) and any(
+            isinstance(evidence.get(key), list) and bool(evidence[key])
+            for key in (
+                "qualifications", "reranker_qualifications", "semantic_qualifications",
+                "code_generation_qualifications",
             )
+        )
+        return needed, (evidence_stat.st_mtime_ns, evidence_stat.st_size)
     except (OSError, ValueError, UnicodeError):
-        needs_host_identity = False
+        return False, None
+
+
+def _host_snapshot_probe(config: dict[str, Any], profile: str, generation: int,
+                         evidence_signature: tuple[int, int] | None) -> bool:
+    global _MCP_HOST_SNAPSHOT_PROBE_INFLIGHT
+    try:
+        from .hardware import refresh_detect_hardware
+        from .model_capability_matrix import host_fingerprint, load_assist_manifest
+
+        snapshot = refresh_detect_hardware(profile)
+        if not isinstance(snapshot, dict) or not host_fingerprint(snapshot):
+            raise RuntimeError("hardware snapshot is incomplete")
+        # Qualification is resolved from the current evidence file at probe completion.
+        manifest = load_assist_manifest({**config, "_hardware": snapshot})
+        with _MCP_HOST_SNAPSHOT_LOCK:
+            if config.get("_mcp_host_snapshot_generation", 0) != generation:
+                return False
+            config["_hardware"] = snapshot
+            config["_assist_manifest"] = manifest
+            config["_mcp_host_snapshot_at"] = time.monotonic()
+            config["_mcp_host_snapshot_fingerprint"] = host_fingerprint(snapshot)
+            config["_mcp_host_snapshot_attempted"] = True
+            config.pop("_mcp_host_snapshot_retry_after", None)
+            config.pop("_mcp_host_snapshot_retry_evidence_signature", None)
+            config.pop("_mcp_host_snapshot_expired", None)
+            return True
+    except Exception:
+        with _MCP_HOST_SNAPSHOT_LOCK:
+            if config.get("_mcp_host_snapshot_generation", 0) == generation:
+                profile_value = str(config.get("_hardware", {}).get("profile", profile))
+                config["_hardware"] = {"profile": profile_value, "inventory_deferred": True}
+                config["_mcp_host_snapshot_attempted"] = False
+                config["_mcp_host_snapshot_expired"] = True
+                config["_mcp_host_snapshot_retry_after"] = time.monotonic() + _MCP_HOST_SNAPSHOT_RETRY_SECONDS
+                config["_mcp_host_snapshot_retry_evidence_signature"] = evidence_signature
+                try:
+                    from .model_capability_matrix import load_assist_manifest
+                    config["_assist_manifest"] = load_assist_manifest(config)
+                except Exception:
+                    pass
+        return False
+    finally:
+        with _MCP_HOST_SNAPSHOT_LOCK:
+            config["_mcp_host_snapshot_probe_inflight"] = False
+            _MCP_HOST_SNAPSHOT_PROBE_INFLIGHT = False
+
+
+def refresh_mcp_host_snapshot(config: dict[str, Any], *, background: bool = False) -> bool:
+    """Refresh evidence-bound inventory; runtime callers can request a daemon probe.
+
+    Once the snapshot expires, it is invalidated before probing. Host-bound
+    capabilities remain grey until one complete, fresh inventory is installed.
+    The five-minute window bounds staleness; it does not detect hotplug instantly.
+    """
+    global _MCP_HOST_SNAPSHOT_PROBE_INFLIGHT
+    if not isinstance(config, dict):
+        return False
+    now = time.monotonic()
+    from .model_capability_matrix import host_fingerprint
+
+    raw_hardware = config.get("_hardware", {})
+    hardware = raw_hardware if isinstance(raw_hardware, dict) else {}
+    deferred = hardware.get("inventory_deferred") is True
+    snapshot_at = config.get("_mcp_host_snapshot_at")
+    current_fingerprint = ""
+    if not deferred:
+        current_fingerprint = host_fingerprint(hardware)
+    stored_fingerprint = config.get("_mcp_host_snapshot_fingerprint")
+    identity_changed = bool(stored_fingerprint and current_fingerprint
+                            and stored_fingerprint != current_fingerprint)
+    expired = (not deferred and (
+        identity_changed
+        or (type(snapshot_at) in (int, float) and now - snapshot_at >= _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS)
+        or (not current_fingerprint and type(snapshot_at) in (int, float))
+    ))
+    if not deferred and not expired:
+        if type(snapshot_at) not in (int, float):
+            config["_mcp_host_snapshot_at"] = now
+            if current_fingerprint:
+                config["_mcp_host_snapshot_fingerprint"] = current_fingerprint
+        config["_mcp_host_snapshot_attempted"] = True
+        return False
+
+    needs_host_identity, evidence_signature = _host_evidence_state(config)
     if not needs_host_identity:
         return False
-    config["_mcp_host_snapshot_attempted"] = True
-    try:
-        from .hardware import detect_hardware
-
-        snapshot = detect_hardware(str(hardware["profile"]))
-        if not isinstance(snapshot, dict):
+    with _MCP_HOST_SNAPSHOT_LOCK:
+        # Another caller may have invalidated this snapshot while evidence
+        # was read. Re-evaluate under the lock so it cannot bump the probe
+        # generation or discard the one in-flight refresh twice.
+        current_hardware = config.get("_hardware", {})
+        current_hardware = current_hardware if isinstance(current_hardware, dict) else {}
+        current_deferred = current_hardware.get("inventory_deferred") is True
+        current_at = config.get("_mcp_host_snapshot_at")
+        if current_deferred:
+            current_expired = False
+        else:
+            current_fingerprint = host_fingerprint(current_hardware)
+            current_stored_fingerprint = config.get("_mcp_host_snapshot_fingerprint")
+            current_expired = (
+                (bool(current_stored_fingerprint) and bool(current_fingerprint)
+                 and current_stored_fingerprint != current_fingerprint)
+                or (type(current_at) in (int, float)
+                    and now - current_at >= _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS)
+                or (not current_fingerprint and type(current_at) in (int, float))
+            )
+            if not current_expired:
+                if type(current_at) not in (int, float):
+                    config["_mcp_host_snapshot_at"] = now
+                    if current_fingerprint:
+                        config["_mcp_host_snapshot_fingerprint"] = current_fingerprint
+                config["_mcp_host_snapshot_attempted"] = True
+                return False
+        profile = str(current_hardware.get("profile", "auto"))
+        if current_expired:
+            # Do not project routes against expired devices while probing.
+            config["_hardware"] = {"profile": profile, "inventory_deferred": True}
+            config["_mcp_host_snapshot_attempted"] = False
+            config["_mcp_host_snapshot_expired"] = True
+            config.pop("_mcp_host_snapshot_at", None)
+            config.pop("_mcp_host_snapshot_fingerprint", None)
+            config["_assist_manifest"] = {"capabilities": {}, "tasks": {}, "available_kinds": []}
+            generation = int(config.get("_mcp_host_snapshot_generation", 0)) + 1
+            config["_mcp_host_snapshot_generation"] = generation
+        else:
+            generation = int(config.get("_mcp_host_snapshot_generation", 0))
+        retry_after = config.get("_mcp_host_snapshot_retry_after", 0.0)
+        previous_signature = config.get("_mcp_host_snapshot_retry_evidence_signature")
+        if (type(retry_after) in (int, float) and now < retry_after
+                and evidence_signature == previous_signature):
             return False
-        config["_hardware"] = snapshot
-        from .model_capability_matrix import load_assist_manifest
+        if config.get("_mcp_host_snapshot_probe_inflight") is True or _MCP_HOST_SNAPSHOT_PROBE_INFLIGHT:
+            return False
+        config["_mcp_host_snapshot_probe_inflight"] = True
+        _MCP_HOST_SNAPSHOT_PROBE_INFLIGHT = True
 
-        config["_assist_manifest"] = load_assist_manifest(config)
-        return True
-    except Exception:
-        # A missing/failed host inventory must leave host-bound evidence grey.
+    if background:
+        thread = threading.Thread(
+            target=_host_snapshot_probe,
+            args=(config, profile, generation, evidence_signature),
+            name="lah-host-snapshot-refresh", daemon=True,
+        )
+        try:
+            config["_mcp_host_snapshot_probe_thread"] = thread
+            thread.start()
+        except Exception:
+            with _MCP_HOST_SNAPSHOT_LOCK:
+                config["_mcp_host_snapshot_probe_inflight"] = False
+                config["_mcp_host_snapshot_retry_after"] = now + _MCP_HOST_SNAPSHOT_RETRY_SECONDS
+                config["_mcp_host_snapshot_retry_evidence_signature"] = evidence_signature
+                _MCP_HOST_SNAPSHOT_PROBE_INFLIGHT = False
+            return False
         return False
+    return _host_snapshot_probe(config, profile, generation, evidence_signature)

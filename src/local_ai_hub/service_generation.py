@@ -69,6 +69,24 @@ class ServiceGenerationMixin:
         )
 
         admission_action = source.split(":", 1)[0].strip().replace("-", "_")
+        # Semantic generation is gated before cache lookup, scheduler
+        # admission, or backend preparation. Current local serving APIs use
+        # mutable model tags, so a reviewed digest cannot be pinned end to end.
+        semantic_sources = {
+            "delegate", "reason", "review", "review_diff", "second_opinion",
+            "compress", "solve", "context_relevance", "semantic_critic",
+            "profile", "pipeline",
+        }
+        if admission_action in semantic_sources:
+            from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
+            if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+                return {
+                    "success": False,
+                    "error_code": "backend_digest_pin_unavailable",
+                    "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
+                    "status_code": 503, "terminal": True, "retryable": False,
+                    "request_sent": False,
+                }
         known_actions = {
             "delegate", "preprocess", "reason", "review", "review_diff", "second_opinion",
             "compress", "route", "batch", "embed", "rerank", "transcribe",

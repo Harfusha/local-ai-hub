@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from local_ai_hub.services import cache_decision_reason, enclosing_symbol_at_line, generation_cache_key, normalize_generation_cache_prompt
+from local_ai_hub.services import ServiceGenerationMixin
 
 
 def test_generation_cache_prompt_normalizes_only_line_endings():
@@ -15,6 +16,19 @@ def test_cache_decision_reason_never_relaxes_semantic_scope():
     assert cache_decision_reason("ollama", semantic_query="same question") == "semantic_not_reused"
     assert cache_decision_reason("ollama", semantic_query="") == "new_exact_key"
     assert cache_decision_reason("semantic", semantic_query="same question") == "semantic_reuse"
+
+
+def test_semantic_generation_fails_before_cache_or_inference():
+    class BareService(ServiceGenerationMixin):
+        config = {}
+
+    result = BareService()._generate(
+        "mutable-tag", "task", "system", 100, 0.1,
+        source="delegate:review", priority=5,
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert result["request_sent"] is False
 
 
 def test_exact_generation_cache_key_normalizes_system_line_endings():

@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 from functools import lru_cache
 from typing import Any
 
@@ -343,8 +344,11 @@ def choose_profile(gpus: list[dict[str, Any]], ram_gb: float, requested: str = "
     return "low" if ram >= 16 else "cpu"
 
 
+_DETECT_HARDWARE_LOCK = threading.RLock()
+
+
 @lru_cache(maxsize=4)
-def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
+def _detect_hardware_cached(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
     total, available = _memory_bytes()
     # Keep every vendor's adapters in the inventory so routing can rank an NPU,
     # discrete GPU, and iGPU together instead of losing devices after the first
@@ -401,6 +405,34 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
         "openvino_gpu_devices": openvino_gpu_devices,
         "profile": profile_name,
     }
+
+
+def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
+    """Return the cached inventory while serializing probes and refreshes."""
+    with _DETECT_HARDWARE_LOCK:
+        return _detect_hardware_cached(requested_profile, include_openvino=include_openvino)
+
+
+def refresh_detect_hardware(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
+    """Invalidate the host inventory cache and take one serialized fresh snapshot."""
+    with _DETECT_HARDWARE_LOCK:
+        _detect_hardware_cached.cache_clear()
+        return _detect_hardware_cached(requested_profile, include_openvino=include_openvino)
+
+
+# Preserve the useful cache inspection hooks exposed by the former cached API.
+def _clear_detect_hardware_cache() -> None:
+    with _DETECT_HARDWARE_LOCK:
+        _detect_hardware_cached.cache_clear()
+
+
+def _detect_hardware_cache_info() -> Any:
+    with _DETECT_HARDWARE_LOCK:
+        return _detect_hardware_cached.cache_info()
+
+
+detect_hardware.cache_clear = _clear_detect_hardware_cache  # type: ignore[attr-defined]
+detect_hardware.cache_info = _detect_hardware_cache_info  # type: ignore[attr-defined]
 
 
 PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {

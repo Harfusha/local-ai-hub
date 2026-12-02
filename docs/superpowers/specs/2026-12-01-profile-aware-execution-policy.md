@@ -1432,6 +1432,16 @@ qualified model digest. An explicit deterministic test template remains
 available; it is incomplete and requires review. This is a current limitation,
 not evidence that any code-generation model has been evaluated.
 
+Bounded assistance and semantic model steps also remain grey while the serving
+backend cannot pin and attest the evaluated digest. Deterministic direct
+answers remain available. The retained bounded-assistance execution flow is
+not enabled until the shared generation path implements that contract.
+
+MCP host inventory expires after five minutes and becomes unavailable while a
+coalesced background refresh runs. Machine identity changes invalidate it on
+the next refresh. Hardware hotplug without an identity signal may remain
+undetected until expiry; a failed or stuck probe leaves capabilities grey.
+
 Run the maintained documentation checker, direct link/anchor validation,
 focused tests and `git diff --check` on the resulting revision. Report each
 actual result and keep hardware, model-quality, desktop and end-to-end

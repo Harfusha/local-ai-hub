@@ -38,6 +38,39 @@ ASSIST_OUTPUT_SCHEMAS = {
     "extract": "bounded_assist.extract.v1",
     "summarize": "bounded_assist.summarize.v1",
 }
+SEMANTIC_PURPOSES = {
+    "reason": "semantic.reason.v1",
+    "review": "semantic.review.v1",
+    "second_opinion": "semantic.second_opinion.v1",
+    "explore": "semantic.explore.v1",
+    "compress": "semantic.compress.v1",
+    "review_diff": "semantic.review_diff.v1",
+    "repo_solve": "semantic.repo_solve.v1",
+    "repo_delegate": "semantic.repo_delegate.v1",
+    "delegate_code": "semantic.delegate.code.v1",
+    "delegate_review": "semantic.delegate.review.v1",
+    "delegate_reasoning": "semantic.delegate.reasoning.v1",
+    "delegate_general": "semantic.delegate.general.v1",
+    "context_relevance": "semantic.context_relevance.v1",
+    "critic": "semantic.critic.v1",
+    "conversation": "semantic.conversation.v1",
+    "profile_delegate": "semantic.profile_delegate.v1",
+}
+SEMANTIC_OUTPUT_SCHEMAS = {
+    action: f"{purpose.rsplit('.', 1)[0]}.output.v1"
+    for action, purpose in SEMANTIC_PURPOSES.items()
+}
+SEMANTIC_PROMPT_CONTRACTS = {
+    action: f"{purpose}.prompt.v1"
+    for action, purpose in SEMANTIC_PURPOSES.items()
+}
+SEMANTIC_TOOL_ACTIONS = {
+    "local_ai_task": {
+        "delegate": "delegate_general", "explore": "explore", "reason": "reason",
+        "review": "review", "second_opinion": "second_opinion",
+    },
+    "local_ai_repo": {"delegate": "repo_delegate", "solve": "repo_solve"},
+}
 REPOSITORY_SEARCH_PURPOSE = "repository_search.v1"
 ASSIST_PROMPT_CONTRACT_ID = "bounded_assist.prompt.v1"
 RERANKER_PURPOSE = "rag_search.reranking.v1"
@@ -45,6 +78,7 @@ RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
 EVIDENCE_SCHEMA_VERSION = 2
 _MIN_EVALUATED_CASES = 20
 _RECEIPT_FIELDS = ("receipt_id", "model_digest", "suite_version", "dataset_hash", "run_id", "evaluator_id")
+_SERVING_BACKEND_DIGEST_PIN_SUPPORTED = False
 
 
 def _positive_int(value: Any) -> int:
@@ -306,6 +340,103 @@ def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
     return True
 
 
+def _semantic_receipt_qualified(record: Mapping[str, Any], task_kind: str) -> bool:
+    purpose = SEMANTIC_PURPOSES.get(task_kind)
+    if purpose is None:
+        return False
+    return (
+        all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+        and _fresh(record)
+        and record.get("task_kind") == task_kind
+        and record.get("purpose") == purpose
+        and record.get("language") == "*"
+        and record.get("output_schema_id") == SEMANTIC_OUTPUT_SCHEMAS[task_kind]
+        and record.get("prompt_contract_id") == SEMANTIC_PROMPT_CONTRACTS[task_kind]
+        and _sha256_digest(record.get("dataset_hash"))
+        and _sha256_digest(record.get("runtime_fingerprint"))
+        and record.get("passed") is True
+        and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+        and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+        and _positive_int(record.get("max_input_tokens")) > 0
+        and _positive_int(record.get("max_output_tokens")) > 0
+        and _positive_int(record.get("max_context_tokens")) >= (
+            _positive_int(record.get("max_input_tokens")) + _positive_int(record.get("max_output_tokens"))
+        )
+    )
+
+
+def _semantic_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                   qualifications: Sequence[Mapping[str, Any]],
+                   host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    if features.get("tasks", True) is not True or features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("local_semantic_analysis") is not True:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    if not current_host:
+        return {"state": "grey", "reason": "host_identity_unavailable", "routes": []}
+
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and item.get("installed") is True
+        and item.get("backend_ready") is True and _sha256_digest(item.get("model_digest"))
+    }
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    digest_pin_blocked = False
+    for record in qualifications:
+        if not isinstance(record, Mapping):
+            continue
+        task_kind = record.get("task_kind")
+        if task_kind not in SEMANTIC_PURPOSES:
+            continue
+        model_name = record.get("model")
+        model = known_models.get(model_name) if isinstance(model_name, str) else None
+        if model is None or not _identity_matches(model, record):
+            incomplete = True
+            continue
+        if not _semantic_receipt_qualified(record, task_kind):
+            rejected |= record.get("passed") is False or record.get("critical_failures", 0) not in (0, None)
+            incomplete |= not rejected
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == model_name
+                     and item.get("task_kind") == task_kind
+                     and item.get("purpose") == record.get("purpose")
+                     and item.get("qualification_receipt_id") == record.get("receipt_id")
+                     and item.get("dataset_hash") == record.get("dataset_hash")
+                     and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                     and _measured_host_eligible(item, model, record, current_host)), None)
+        if host is None:
+            incomplete = True
+            continue
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            digest_pin_blocked = True
+            continue
+        routes.append({
+            "action": task_kind, "model": model_name, "model_digest": model["model_digest"],
+            "provider": model["provider"], "quantization": model["quantization"],
+            "purpose": record["purpose"], "language": record["language"],
+            "output_schema_id": record["output_schema_id"],
+            "prompt_contract_id": record["prompt_contract_id"],
+            "limits": {key: record[key] for key in (
+                "max_input_tokens", "max_output_tokens", "max_context_tokens",
+            )},
+            "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+            "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["purpose"], route["model"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if digest_pin_blocked:
+        return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "semantic_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_semantic_evidence" if incomplete else "no_semantic_task_evidence", "routes": []}
+
+
 def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
                           qualifications: Sequence[Mapping[str, Any]],
                           host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
@@ -400,6 +531,8 @@ def resolve_assist_manifest(
     host_results: Sequence[Mapping[str, Any]],
     code_generation_qualifications: Sequence[Mapping[str, Any]] = (),
     code_generation_host_results: Sequence[Mapping[str, Any]] = (),
+    semantic_qualifications: Sequence[Mapping[str, Any]] = (),
+    semantic_host_results: Sequence[Mapping[str, Any]] = (),
     reranker_qualifications: Sequence[Mapping[str, Any]] = (),
     reranker_host_results: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
@@ -489,7 +622,11 @@ def resolve_assist_manifest(
             cell = {"state": "red", "reason": "tasks_disabled", "routes": []}
         elif matches:
             matches.sort(key=lambda m: (float(m["p95_total_ms"]), m["model"], m["purpose"], m["language"]))
-            cell = {"state": "green", "reason": "qualified_and_measured", "routes": matches}
+            # Ollama requests still address mutable tags. Evaluation digests
+            # therefore cannot be bound to the weights used by serving.
+            cell = ({"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+                    if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED else
+                    {"state": "green", "reason": "qualified_and_measured", "routes": matches})
         elif incomplete:
             cell = {"state": "grey", "reason": "insufficient_or_stale_evidence", "routes": []}
         elif rejected:
@@ -505,12 +642,16 @@ def resolve_assist_manifest(
     code_generation = _code_generation_cell(
         cfg, installed, code_generation_qualifications, code_generation_host_results, current_host,
     )
+    semantic = _semantic_cell(
+        cfg, installed, semantic_qualifications, semantic_host_results, current_host,
+    )
     basis = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping) else
                     cfg.get("hardware", {})).get("profile", "unknown"),
         "tasks": cells,
-        "capabilities": {"reranking": reranking, "code_generation": code_generation},
+        "capabilities": {"reranking": reranking, "code_generation": code_generation,
+                         "semantic_analysis": semantic},
     }
     encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {
@@ -630,6 +771,10 @@ def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
                                  if isinstance(evidence.get("reranker_qualifications"), list) else []),
         reranker_host_results=(evidence.get("reranker_host_results", [])
                                if isinstance(evidence.get("reranker_host_results"), list) else []),
+        semantic_qualifications=(evidence.get("semantic_qualifications", [])
+                                 if isinstance(evidence.get("semantic_qualifications"), list) else []),
+        semantic_host_results=(evidence.get("semantic_host_results", [])
+                               if isinstance(evidence.get("semantic_host_results"), list) else []),
     )
 
 

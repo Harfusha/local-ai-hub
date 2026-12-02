@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from local_ai_hub.model_capability_matrix import (
-    ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, CODE_GENERATION_ACTIONS,
+    ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, CODE_GENERATION_ACTIONS, SEMANTIC_TOOL_ACTIONS,
     REPOSITORY_SEARCH_PURPOSE,
 )
 from local_ai_hub.operation_contracts import (
@@ -163,6 +163,23 @@ class FeatureSet:
             and manifest_tasks[kind].get("state") == "green"
             and bool(manifest_tasks[kind].get("routes"))
         )
+        capability_cells = self.assist_manifest.get("capabilities", {})
+        capability_cells = capability_cells if isinstance(capability_cells, dict) else {}
+        semantic_cell = capability_cells.get("semantic_analysis", {})
+        semantic_cell = semantic_cell if isinstance(semantic_cell, dict) else {}
+        semantic_routes = semantic_cell.get("routes", [])
+        self.semantic_capability = semantic_cell
+        self.semantic_qualified_actions: tuple[str, ...] = tuple(sorted({
+            f"{tool}:{public_action}"
+            for tool, actions in SEMANTIC_TOOL_ACTIONS.items()
+            for public_action, task_kind in actions.items()
+            if isinstance(semantic_routes, list) and semantic_cell.get("state") == "green"
+            and any(isinstance(route, dict) and route.get("action") == task_kind
+                    for route in semantic_routes)
+        }))
+        self.local_semantic_analysis_qualified = bool(
+            self.local_semantic_analysis and self.semantic_qualified_actions
+        )
 
         # Model names — used in descriptions and routing
         self.fast_model: str = _model_str(mdl.get("fast_code"), "qwen2.5-coder:3b")
@@ -254,13 +271,21 @@ class FeatureSet:
             minimum = capability_minimum_profile(tool, action)
             definition = capability_definition(tool, action)
             tier_ok = capability_profile_available(self.hardware_profile, minimum)
-            usable = bool(enabled and tier_ok)
+            semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
+            qualification_ok = not semantic_capability or self.local_semantic_analysis_qualified
+            usable = bool(enabled and tier_ok and qualification_ok)
             reason = None if usable else (
+                self.semantic_capability.get("reason", "semantic_evidence_unavailable")
+                if capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
+                and enabled else
                 f"requires_{minimum}_profile" if not tier_ok else "qualification_or_feature_gate_disabled"
             )
             result[capability_id] = {
                 "available": usable,
-                "state": "profile_blocked" if not tier_ok else "enabled_by_operator" if enabled else "feature_disabled",
+                "state": (self.semantic_capability.get("state", "grey")
+                          if capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
+                          and enabled and tier_ok and not qualification_ok else
+                          "profile_blocked" if not tier_ok else "enabled_by_operator" if enabled else "feature_disabled"),
                 "minimum_profile": minimum,
                 "reason": reason,
                 "backend": definition.get("backend", "local_model"),

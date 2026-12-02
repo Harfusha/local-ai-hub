@@ -1801,6 +1801,8 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
     if tool_name == "local_ai_task" and arguments.get("action") == "reason":
         monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "high")
         monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
+        monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis_qualified", True)
+        monkeypatch.setattr(local_ai_mcp.FEATURES, "semantic_qualified_actions", ("local_ai_task:reason",))
     response = asyncio.run(mcp_server.mcp.call_tool(tool_name, arguments))
 
     assert response[1]["success"] is True, response[1]

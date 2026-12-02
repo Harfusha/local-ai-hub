@@ -198,13 +198,28 @@ def test_missing_evidence_is_grey_not_inferred_from_14b_name():
     assert m["tasks"]["summarize"]["state"] == "grey"
 
 
+def test_semantic_profile_and_task_actions_remain_grey_without_evidence():
+    manifest = resolve_assist_manifest(
+        {"_hardware": {**HOST, "profile": "high"},
+         "features": {"local_semantic_analysis": True}},
+        installed=[], qualifications=[], host_results=[],
+        semantic_qualifications=[], semantic_host_results=[],
+    )
+    cell = manifest["capabilities"]["semantic_analysis"]
+    assert cell["state"] == "grey"
+    assert cell["routes"] == []
+    assert cell["reason"] == "no_semantic_task_evidence"
+
+
 def test_one_task_evaluation_does_not_promote_other_tasks():
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[perf()])
-    assert m["available_kinds"] == ["classify"]
+    assert m["available_kinds"] == []
+    assert m["tasks"]["classify"]["state"] == "grey"
+    assert m["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
     assert m["tasks"]["extract"]["state"] == "grey"
     assert m["tasks"]["summarize"]["state"] == "grey"
     assert select_assist_route(m, "classify", purpose="log_level", language="en",
-                               input_tokens=100, output_tokens=32, label_count=5) is not None
+                               input_tokens=100, output_tokens=32, label_count=5) is None
     assert select_assist_route(m, "classify", purpose="security_review", language="en",
                                input_tokens=100, output_tokens=32, label_count=5) is None
     assert select_assist_route(m, "classify", purpose="log_level", language="en",
@@ -232,12 +247,13 @@ def test_repository_search_route_requires_its_exact_assist_prompt_and_wildcard_l
         qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
         input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
     )
-    assert qualified["tasks"]["summarize"]["state"] == "green", qualified["tasks"]["summarize"]
-    assert route["prompt_contract_id"] == ASSIST_PROMPT_CONTRACT_ID
+    assert qualified["tasks"]["summarize"]["state"] == "grey", qualified["tasks"]["summarize"]
+    assert qualified["tasks"]["summarize"]["reason"] == "backend_digest_pin_unavailable"
+    assert route is None
     assert select_assist_route(
         qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="en",
         input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
-    ) is not None
+    ) is None
     assert select_assist_route(
         qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
         input_tokens=100, output_tokens=32, prompt_contract_id="other-prompt.v1",
@@ -334,7 +350,8 @@ def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
         "tasks": {"reason": {"state": "green"}},
     }))
     good = load_assist_manifest(cfg)
-    assert good["available_kinds"] == ["classify"]
+    assert good["available_kinds"] == []
+    assert good["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
     assert "reason" not in good["tasks"]
     path.write_text(json.dumps({"schema_version": 1, "installed": [],
                                 "qualifications": [], "host_results": [],
@@ -367,12 +384,9 @@ def test_generated_actions_refresh_after_evidence_changes_without_reloading_conf
         "qualifications": [receipt()], "host_results": [perf()],
     }))
     qualified = task_schema()
-    assert "assist" in qualified["properties"]["action"]["enum"]
-    assert any(
-        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
-        for rule in qualified["allOf"]
-    )
+    assert "assist" not in qualified["properties"]["action"]["enum"]
+    assert not any(rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+                   for rule in qualified["allOf"])
 
     path.write_text(json.dumps({
         "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
@@ -530,8 +544,9 @@ def test_capabilities_endpoint_projects_live_task_states(tmp_path):
                                 "qualifications": [receipt()], "host_results": [perf()]}))
     app = SimpleNamespace(config=cfg, external_tools=SimpleNamespace(status=lambda: {}))
     capability = AppRuntimeMixin.capabilities(app)["model_capabilities"]
-    assert capability["tasks"]["classify"]["state"] == "green"
-    assert capability["tasks"]["classify"]["routes"][0]["model"] == "small:1.5b"
+    assert capability["tasks"]["classify"]["state"] == "grey"
+    assert capability["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
+    assert capability["tasks"]["classify"]["routes"] == []
     assert capability["tasks"]["summarize"]["state"] == "grey"
     path.unlink()
     assert AppRuntimeMixin.capabilities(app)["model_capabilities"]["tasks"]["classify"]["state"] == "grey"
