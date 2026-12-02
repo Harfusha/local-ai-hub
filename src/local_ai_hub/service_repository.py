@@ -176,7 +176,22 @@ class ServiceRepositoryMixin:
     def _encode_qualified_embedding_bounded(
         self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
         expected_model_digest: str | None = None, cancel_event: threading.Event | None = None,
+        wait_deadline: float | None = None,
     ) -> dict[str, Any]:
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "success": False, "error_code": "embedding_cancelled",
+                "error": "qualified embedding cancellation requested",
+                "cancelled": True, "outcome_unknown": False, "retryable": False,
+                "terminal": True, "request_not_sent": True, "operation_not_started": True,
+            }
+        if wait_deadline is not None and time.monotonic() >= wait_deadline:
+            return {
+                "success": False, "error_code": "embedding_warming",
+                "error": "qualified embedding request budget exhausted",
+                "timed_out": True, "outcome_unknown": False, "retryable": True,
+                "terminal": False, "request_not_sent": True, "operation_not_started": True,
+            }
         worker_cancel = (
             _LinkedCancelEvent(threading.Event(), cancel_event.is_set if cancel_event is not None else lambda: False)
             if expected_model_digest is not None else cancel_event
@@ -220,11 +235,10 @@ class ServiceRepositoryMixin:
                 future.add_done_callback(forget_finished)
 
         bounded_wait = max(0.05, min(float(wait_timeout), _EMBEDDING_LOAD_WAIT_CAP_SECONDS))
-        wait_deadline = time.monotonic() + bounded_wait
-        while True:
-            if future.done():
-                result = future.result()
-                break
+        if wait_deadline is None:
+            wait_deadline = time.monotonic() + bounded_wait
+
+        def terminal_wait_result() -> dict[str, Any] | None:
             if cancel_event is not None and cancel_event.is_set():
                 if expected_model_digest is not None and worker_cancel is not None:
                     worker_cancel.set()
@@ -234,8 +248,7 @@ class ServiceRepositoryMixin:
                     "cancelled": True, "outcome_unknown": True, "retryable": False,
                     "terminal": False,
                 }
-            remaining = wait_deadline - time.monotonic()
-            if remaining <= 0:
+            if time.monotonic() >= wait_deadline:
                 if expected_model_digest is not None and worker_cancel is not None:
                     worker_cancel.set()
                 return {
@@ -244,8 +257,24 @@ class ServiceRepositoryMixin:
                     "timed_out": True, "outcome_unknown": True, "retryable": True,
                     "terminal": False,
                 }
+            return None
+
+        while True:
+            rejected = terminal_wait_result()
+            if rejected is not None:
+                return rejected
+            if future.done():
+                result = future.result()
+                rejected = terminal_wait_result()
+                if rejected is not None:
+                    return rejected
+                break
+            remaining = wait_deadline - time.monotonic()
             try:
                 result = future.result(timeout=min(remaining, 0.05))
+                rejected = terminal_wait_result()
+                if rejected is not None:
+                    return rejected
                 break
             except FutureTimeout:
                 continue
@@ -259,6 +288,13 @@ class ServiceRepositoryMixin:
         model = str(self.config.get("models", {}).get("embedding", "qwen3-embedding:0.6b"))
         if not texts:
             return {"success": True, "model": model, "backend": "ollama", "embeddings": []}
+        qualified_backend = backend in {"sentence-transformers", "openvino"}
+        qualified_budget = max(
+            0.05,
+            min(float(wait_timeout), _EMBEDDING_LOAD_WAIT_CAP_SECONDS)
+            if wait_timeout is not None else _EMBEDDING_LOAD_WAIT_CAP_SECONDS,
+        )
+        request_deadline = time.monotonic() + qualified_budget if qualified_backend else None
         expected_operation = "query" if query is True else "document" if query is False else None
         if _embedding_operation not in {"query", "document"} or _embedding_operation != expected_operation:
             return {
@@ -298,7 +334,23 @@ class ServiceRepositoryMixin:
                 result.pop("embeddings", None)
             return result
 
+        def request_budget_result(*, before_start: bool = False) -> dict[str, Any] | None:
+            if cancel_event is not None and cancel_event.is_set():
+                return dict(cancelled, request_not_sent=before_start, operation_not_started=before_start)
+            if request_deadline is not None and time.monotonic() >= request_deadline:
+                return {
+                    "success": False, "error_code": "embedding_warming",
+                    "error": "qualified embedding request budget exhausted",
+                    "timed_out": True, "outcome_unknown": not before_start,
+                    "retryable": True, "terminal": False,
+                    **({"request_not_sent": True, "operation_not_started": True} if before_start else {}),
+                }
+            return None
+
         def encode_uncached(batch: list[str]) -> dict[str, Any]:
+            expired = request_budget_result(before_start=True)
+            if expired is not None:
+                return expired
             if backend in {"auto", "sentence-transformers", "openvino"}:
                 encode_options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
                 if backend in {"sentence-transformers", "openvino"}:
@@ -309,6 +361,7 @@ class ServiceRepositoryMixin:
                     return reject_uncertain(self._encode_qualified_embedding_bounded(
                         batch, model=model, query=query, priority=priority, wait_timeout=bounded_wait,
                         expected_model_digest=qualification["model_digest"], cancel_event=cancel_event,
+                        wait_deadline=request_deadline,
                     ))
                 return reject_uncertain(self.embeddings.encode(batch, query=query, priority=priority, **encode_options))
             batch_size = int(self.config.get("rag", {}).get("embedding_batch_size", 12))
@@ -390,6 +443,11 @@ class ServiceRepositoryMixin:
                 "embedding_retrieval_available": False,
                 "request_not_sent": False, "terminal": True, "retryable": False,
             }
+        if output.get("success") is True:
+            budget_result = request_budget_result(before_start=False)
+            if budget_result is not None:
+                budget_result.pop("embeddings", None)
+                return budget_result
         return output
 
     def _context_evidence_current(self, value: Any) -> bool:

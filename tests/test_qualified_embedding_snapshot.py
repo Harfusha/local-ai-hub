@@ -78,9 +78,14 @@ def test_qualified_service_route_uses_bounded_worker_without_timeout_override(mo
 
     result = service.embed(["text"], query=False, _embedding_operation="document")
     assert result["success"] is True
-    assert calls == [(["text"], {"model": "embed", "query": False, "priority": 3,
-                                  "wait_timeout": 8.0, "expected_model_digest": "a" * 64,
-                                  "cancel_event": None})]
+    assert len(calls) == 1
+    call_texts, call_options = calls[0]
+    assert call_texts == ["text"]
+    wait_deadline = call_options.pop("wait_deadline")
+    assert wait_deadline == pytest.approx(time.monotonic() + 8, abs=1)
+    assert call_options == {"model": "embed", "query": False, "priority": 3,
+                            "wait_timeout": 8.0, "expected_model_digest": "a" * 64,
+                            "cancel_event": None}
 
 
 def test_openvino_timeout_uses_private_cancel_and_retains_worker_lease():
@@ -285,6 +290,74 @@ def test_parent_cancellation_returns_promptly_without_releasing_worker_lease():
         release.set()
         assert completed.wait(2)
         caller.join(2)
+
+
+def test_future_completed_after_wait_deadline_is_not_returned_as_success():
+    started, completed = threading.Event(), threading.Event()
+
+    def encode_qualified(_texts, **_kwargs):
+        started.set()
+        time.sleep(0.12)
+        completed.set()
+        return {"success": True, "embeddings": [[1.0]]}
+
+    service = object.__new__(ServiceRepositoryMixin)
+    service.embeddings = SimpleNamespace(encode_qualified=encode_qualified)
+    result = service._encode_qualified_embedding_bounded(
+        ["text"], model="embed", query=False, priority=3, wait_timeout=0.05,
+        expected_model_digest="a" * 64,
+    )
+
+    assert started.is_set()
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_warming"
+    assert result["timed_out"] is True
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is True
+    assert completed.wait(2)
+
+
+def test_embed_uses_one_budget_for_route_lookup_worker_and_final_identity(tmp_path: Path, monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    digest = "a" * 64
+    route = {"model": "local/model", "model_digest": digest,
+             "backend": "sentence-transformers", "device": "cpu"}
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "models": {"embedding": "local/model", "embedding_backend": "sentence-transformers",
+                   "embedding_device": "cpu"},
+    }
+    service = object.__new__(ServiceRepositoryMixin)
+    service.config = config
+    service.embeddings = SimpleNamespace(encode_qualified=lambda *_args, **_kwargs: pytest.fail(
+        "expired request must not start model work"
+    ))
+
+    def delayed_route(*_args, **_kwargs):
+        time.sleep(0.08)
+        return route
+
+    monkeypatch.setattr(matrix, "current_embedding_retrieval_route", delayed_route)
+    result = service.embed(["text"], query=False, wait_timeout=0.05, _embedding_operation="document")
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_warming"
+    assert result["request_not_sent"] is True
+    assert result["operation_not_started"] is True
+
+    monkeypatch.setattr(matrix, "current_embedding_retrieval_route", lambda *_args, **_kwargs: route)
+
+    def slow_bounded_result(_texts, **kwargs):
+        assert kwargs["wait_deadline"] is not None
+        time.sleep(0.08)
+        return {"success": True, **route, "embeddings": [[1.0]]}
+
+    service._encode_qualified_embedding_bounded = slow_bounded_result
+    result = service.embed(["text"], query=False, wait_timeout=0.05, _embedding_operation="document")
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_warming"
+    assert result["outcome_unknown"] is True
+    assert "embeddings" not in result
 
 
 def test_qualified_openvino_uses_snapshot_digest_and_release_lifecycle(tmp_path: Path, monkeypatch):
