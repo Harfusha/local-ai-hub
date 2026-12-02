@@ -60,6 +60,7 @@ class ServiceGenerationMixin:
         request_timeout_seconds: float | None = None,
         route: Mapping[str, Any] | None = None,
         allow_model_fallback: bool = True,
+        code_generation_prompt_contract_id: str = "",
     ) -> dict[str, Any]:
         from .operational_mode import (
             OperationalModeSnapshot,
@@ -158,6 +159,27 @@ class ServiceGenerationMixin:
         )
         if prepared.estimated_tokens + fixed_input_tokens > execution_profile.prompt_budget_tokens:
             raise ValueError("selected context cannot fit the prepared prompt and system input")
+        if admission_action in {"complete_code", "generate_tests", "scaffold", "speculative_draft"}:
+            from .model_capability_matrix import current_code_generation_route
+
+            qualification = current_code_generation_route(
+                self.config, self.runtime, admission_action, model=model,
+                input_tokens=prepared.estimated_tokens + fixed_input_tokens,
+                output_tokens=max_tokens, prompt_contract_id=code_generation_prompt_contract_id,
+            )
+            if qualification is None:
+                return {
+                    "success": False, "error_code": "code_generation_not_qualified",
+                    "error": "No current model, task, prompt, and host qualification covers this request.",
+                    "terminal": True, "retryable": False, "validated": False,
+                }
+            project_config_digest = stable_hash({
+                "project_config_digest": project_config_digest,
+                "code_generation_generation_id": qualification.get("generation_id"),
+                "receipt_id": qualification.get("receipt_id"),
+                "host_fingerprint": qualification.get("host_fingerprint"),
+            })
+            allow_model_fallback = False
         if format:
             base_payload["format"] = format
         options = dict(base_payload.get("options", {}))

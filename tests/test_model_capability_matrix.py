@@ -45,6 +45,44 @@ def perf():
             "valid_until": "2099-01-01T00:00:00Z"}
 
 
+def codegen_receipt(action="complete_code", **changes):
+    from local_ai_hub.model_capability_matrix import (
+        CODE_GENERATION_OUTPUT_SCHEMAS, CODE_GENERATION_PROMPT_CONTRACTS, CODE_GENERATION_PURPOSES,
+    )
+
+    contract_key = action + ("_tier1" if changes.pop("stage", "") == "tier1" else "")
+    return {
+        "model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama", "quantization": "Q4_K_M",
+        "receipt_id": f"{action}-receipt", "suite_version": "1", "dataset_hash": "dataset-1",
+        "run_id": "codegen-run-1", "evaluator_id": "reviewed-codegen-evaluator",
+        "task_kind": action, "purpose": CODE_GENERATION_PURPOSES[action], "language": "*",
+        "passed": True, "critical_failures": 0, "case_count": 40,
+        "max_input_tokens": 512, "max_output_tokens": 256, "max_context_tokens": 1024,
+        "output_schema_id": CODE_GENERATION_OUTPUT_SCHEMAS[action],
+        "prompt_contract_id": CODE_GENERATION_PROMPT_CONTRACTS[contract_key],
+        "valid_until": "2099-01-01T00:00:00Z", **changes,
+    }
+
+
+def codegen_perf(receipt=None, **changes):
+    from local_ai_hub.model_capability_matrix import host_fingerprint
+
+    receipt = receipt or codegen_receipt()
+    return {
+        "model": receipt["model"], "model_digest": receipt["model_digest"],
+        "provider": receipt["provider"], "quantization": receipt["quantization"],
+        "measured": True, "backend_ready": True, "device": "cpu",
+        "max_input_tokens": receipt["max_input_tokens"], "max_output_tokens": receipt["max_output_tokens"],
+        "max_context_tokens": receipt["max_context_tokens"], "p95_total_ms": 1800,
+        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "task_kind": receipt["task_kind"], "purpose": receipt["purpose"], "language": receipt["language"],
+        "qualification_receipt_id": receipt["receipt_id"],
+        "output_schema_id": receipt["output_schema_id"],
+        "prompt_contract_id": receipt["prompt_contract_id"],
+        "host_fingerprint": host_fingerprint(HOST), "valid_until": "2099-01-01T00:00:00Z", **changes,
+    }
+
+
 def reranker_config():
     return {"_hardware": {**HOST, "profile": "cpu"},
             "features": {"tasks": True, "local_reranking": True},
@@ -362,6 +400,113 @@ def test_host_and_output_schema_are_part_of_green_capability_identity():
     old_contract.pop("output_schema_id")
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[old_contract], host_results=[perf()])
     assert m["tasks"]["classify"]["state"] == "grey"
+
+
+def test_code_generation_requires_action_bound_model_and_host_receipt(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    cfg = {"_hardware": {**HOST, "profile": "high"}, "features": {"local_code_generation": True},
+           "models": {"fast_code": "small:1.5b"}}
+    receipt = codegen_receipt()
+
+    missing = matrix.resolve_assist_manifest(cfg, installed=[model()], qualifications=[], host_results=[])
+    assert missing["capabilities"]["code_generation"]["state"] == "grey"
+    assert missing["capabilities"]["code_generation"]["routes"] == []
+
+    qualified = matrix.resolve_assist_manifest(
+        cfg, installed=[model()], qualifications=[], host_results=[],
+        code_generation_qualifications=[receipt], code_generation_host_results=[codegen_perf(receipt)],
+    )
+    cell = qualified["capabilities"]["code_generation"]
+    # Current Ollama requests address mutable tags, not an immutable digest.
+    # Evaluation evidence cannot qualify a request whose actual model is unpinned.
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "backend_digest_pin_unavailable"
+    assert cell["routes"] == []
+
+
+def test_code_generation_requires_strict_local_models_boolean_and_digest_pin(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    receipt = codegen_receipt()
+    evidence = dict(
+        code_generation_qualifications=[receipt],
+        code_generation_host_results=[codegen_perf(receipt)],
+    )
+    for local_models in (0, False, None):
+        cfg = {"_hardware": {**HOST, "profile": "high"},
+               "features": {"local_code_generation": True, "local_models": local_models},
+               "models": {"fast_code": "small:1.5b"}}
+        cell = matrix.resolve_assist_manifest(
+            cfg, installed=[model()], qualifications=[], host_results=[], **evidence,
+        )["capabilities"]["code_generation"]
+        assert cell["state"] == "red"
+        assert cell["routes"] == []
+
+
+def test_generate_tests_has_its_own_receipt_and_remains_grey_without_digest_pin(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    cfg = {"_hardware": {**HOST, "profile": "high"}, "features": {"local_code_generation": True},
+           "models": {"fast_code": "small:1.5b"}}
+    receipt = codegen_receipt("generate_tests")
+    assert receipt["purpose"] == "code_generation.generate_tests.v1"
+    assert receipt["prompt_contract_id"] == "code_generation.generate_tests.unit_tests.v1"
+    assert receipt["output_schema_id"] == "code_generation.unit_test_source.v1"
+    manifest = matrix.resolve_assist_manifest(
+        cfg, installed=[model()], qualifications=[], host_results=[],
+        code_generation_qualifications=[receipt], code_generation_host_results=[codegen_perf(receipt)],
+    )
+    cell = manifest["capabilities"]["code_generation"]
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "backend_digest_pin_unavailable"
+    assert cell["routes"] == []
+
+
+def test_runtime_code_generation_route_fails_without_digest_pinned_backend(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    class TagOnlyRuntime:
+        def model_digest(self, model, *, force_refresh=False):
+            return "a" * 64
+
+    monkeypatch.setattr(matrix, "load_assist_manifest", lambda _config: {
+        "capabilities": {"code_generation": {"state": "green", "routes": [{
+            "action": "complete_code", "model": "small:1.5b", "model_digest": "a" * 64,
+            "prompt_contract_id": matrix.CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+            "limits": {"max_input_tokens": 4096, "max_output_tokens": 256,
+                       "max_context_tokens": 8192},
+            "receipt_id": "receipt", "host_fingerprint": "b" * 64,
+        }]}}
+    })
+    assert matrix.current_code_generation_route(
+        {}, TagOnlyRuntime(), "complete_code", model="small:1.5b", input_tokens=128,
+        output_tokens=80, prompt_contract_id=matrix.CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+    ) is None
+
+
+def test_code_generation_fails_closed_for_wrong_host_expiry_and_prompt_contract(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    cfg = {"_hardware": {**HOST, "profile": "high"}, "features": {"local_code_generation": True},
+           "models": {"fast_code": "small:1.5b"}}
+    receipt = codegen_receipt()
+    for bad_receipt, bad_host in (
+        ({"valid_until": "2020-01-01T00:00:00Z"}, {}),
+        ({}, {"host_fingerprint": "f" * 64}),
+        ({"prompt_contract_id": "old-prompt"}, {}),
+    ):
+        candidate = {**receipt, **bad_receipt}
+        manifest = matrix.resolve_assist_manifest(
+            cfg, installed=[model()], qualifications=[], host_results=[],
+            code_generation_qualifications=[candidate],
+            code_generation_host_results=[codegen_perf(receipt, **bad_host)],
+        )
+        assert manifest["capabilities"]["code_generation"]["state"] == "grey"
 
 
 def test_expired_or_undated_evidence_cannot_grant_green():

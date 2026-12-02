@@ -359,13 +359,15 @@ def test_code_generation_routes_forward_cancel_event(operation):
     assert result.get("cancelled") is True and result.get("success") is False
 
 
-def test_completion_interrupts_backend_without_sharing_work():
+def test_completion_refuses_before_backend_without_digest_pin():
     from types import SimpleNamespace
     from local_ai_hub.services import LocalAIServices
     event = threading.Event()
+    requests = []
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {}
     def request(endpoint, payload, should_stop, **kwargs):
+        requests.append((endpoint, payload))
         event.set()
         assert should_stop()
         return {"error": "cancelled"}
@@ -373,7 +375,9 @@ def test_completion_interrupts_backend_without_sharing_work():
     service.scheduler = SimpleNamespace(submit=lambda model, *, execute, cancel_event, **kwargs: execute())
     service.generation_cache = SimpleNamespace(get_or_compute=lambda *args: pytest.fail("shared cache"))
     result = service.complete_code({"prefix": "def example"}, cancel_event=event)
-    assert result.get("cancelled") is True and result.get("success") is False
+    assert result["error_code"] == "code_generation_not_qualified"
+    assert result["status_code"] == 403
+    assert requests == []
 
 
 def test_speculative_verification_forwards_cancel_to_command_broker(tmp_path):
@@ -687,7 +691,7 @@ def test_hub_conversation_disconnect_cancels_only_own_operation():
                 conn.close()
 
 
-@pytest.mark.parametrize("operation", ["conversation", "delegate", "reason", "review", "second_opinion", "compress", "batch", "review_diff", "delegate_repo", "scaffold", "generate_tests", "complete_code", "speculative_draft", "transcribe", "vision"])
+@pytest.mark.parametrize("operation", ["conversation", "delegate", "reason", "review", "second_opinion", "compress", "batch", "review_diff", "delegate_repo", "scaffold", "complete_code", "speculative_draft", "transcribe", "vision"])
 def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation):
     from types import SimpleNamespace
     from local_ai_hub import http_server

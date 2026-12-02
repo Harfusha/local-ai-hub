@@ -10,7 +10,8 @@ from __future__ import annotations
 from typing import Any
 
 from local_ai_hub.model_capability_matrix import (
-    ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+    ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, CODE_GENERATION_ACTIONS,
+    REPOSITORY_SEARCH_PURPOSE,
 )
 from local_ai_hub.operation_contracts import (
     HARDWARE_PROFILE_ORDER,
@@ -116,7 +117,9 @@ class FeatureSet:
             self.hardware_profile, capability_minimum_profile("local_ai_work", "submit")
         )
         self.local_semantic_analysis: bool = rollout_feature_enabled(clean_cfg, "local_semantic_analysis")
-        self.local_code_generation_qualified: bool = rollout_feature_enabled(clean_cfg, "local_code_generation")
+        self.local_code_generation_opt_in: bool = rollout_feature_enabled(clean_cfg, "local_code_generation")
+        self.local_code_generation_qualified: bool = False
+        self.code_generation_qualified_actions: tuple[str, ...] = ()
         self.local_automation_qualified: bool = rollout_feature_enabled(clean_cfg, "local_automation")
         self.local_vision_qualified: bool = rollout_feature_enabled(clean_cfg, "local_vision") and self.vision
         self.local_reranking_opt_in: bool = rollout_feature_enabled(clean_cfg, "local_reranking")
@@ -172,6 +175,13 @@ class FeatureSet:
         self.reranker_model: str = _model_str(mdl.get("reranker"), "BAAI/bge-reranker-v2-m3")
         manifest_capabilities = self.assist_manifest.get("capabilities", {})
         manifest_capabilities = manifest_capabilities if isinstance(manifest_capabilities, dict) else {}
+        code_generation_cell = manifest_capabilities.get("code_generation", {})
+        code_generation_routes = code_generation_cell.get("routes", []) if isinstance(code_generation_cell, dict) else []
+        self.code_generation_qualified_actions = tuple(sorted({
+            route["action"] for route in code_generation_routes
+            if isinstance(route, dict) and route.get("action") in CODE_GENERATION_ACTIONS
+        })) if self.local_code_generation_opt_in and isinstance(code_generation_routes, list) else ()
+        self.local_code_generation_qualified = bool(self.code_generation_qualified_actions)
         reranking_cell = manifest_capabilities.get("reranking", {})
         self.reranking_capability = reranking_cell if isinstance(reranking_cell, dict) else self.reranking_capability
         reranking_routes = self.reranking_capability.get("routes", [])
@@ -285,6 +295,14 @@ class FeatureSet:
                 available=False, state="unqualified",
                 reason="no_qualified_repository_search_summary_route",
             )
+        codegen = result["code_generation"]
+        codegen["qualified"] = bool(self.code_generation_qualified_actions)
+        codegen["eligible_actions"] = list(self.code_generation_qualified_actions)
+        if not self.code_generation_qualified_actions and self.local_code_generation_opt_in:
+            codegen.update(available=False, state="unqualified", reason="no_qualified_code_generation_route")
+        elif self.code_generation_qualified_actions:
+            codegen.update(state="qualified" if codegen["available"] else codegen["state"],
+                           reason=None if codegen["available"] else codegen["reason"])
         result["bounded_assistance"] = {
             "available": bool(self.tasks and self.assist_kinds),
             "state": "qualified" if self.tasks and self.assist_kinds else "unqualified",

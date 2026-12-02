@@ -94,6 +94,21 @@ def test_repository_search_defaults_by_query_and_allows_explicit_hybrid(monkeypa
     assert [request["search_mode"] for request in requests] == ["hybrid", "lexical", "hybrid"]
 
 
+def test_repo_generate_tests_is_not_callable_without_codegen_receipt(monkeypatch) -> None:
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "code_generation_qualified_actions", ())
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_code_generation_qualified", False)
+    calls = []
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    result = local_ai_mcp.local_ai_repo(
+        action="generate_tests", root=str(ROOT), query="calculate_total", path="totals.py",
+    )
+
+    assert result["success"] is False
+    assert "Unknown local_ai_repo action 'generate_tests'" in result["error"]
+    assert calls == []
+
+
 def test_low_profile_rejects_direct_local_work_submit(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "work_orchestrator", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_tier", False)

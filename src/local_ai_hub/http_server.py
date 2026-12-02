@@ -687,11 +687,16 @@ def _http_hardware_capability_error(
         "/api/delegate/batch": ("local_ai_task", "batch"),
         "/api/task/vision": ("local_ai_task", "vision"),
         "/api/complete": ("local_ai_task", "complete_code"),
+        "/api/generate_tests": ("local_ai_repo", "generate_tests"),
         "/api/task/scaffold": ("local_ai_task", "scaffold"),
         "/api/task/speculative_draft": ("local_ai_task", "speculative_draft"),
         "/api/task/automation": ("local_ai_task", "automation"),
     }
     capability = action_by_path.get(path)
+    if path == "/api/generate_tests" and isinstance(payload, Mapping) and (
+        payload.get("template_only") is True or payload.get("deterministic") is True
+    ):
+        capability = None
     if path == "/api/async-jobs" and isinstance(payload, Mapping):
         action = payload.get("action", "submit")
         if action == "submit":
@@ -744,6 +749,15 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if required_feature == "local_code_generation":
+        code_generation = FeatureSet.from_config(dict(config or {}))
+        if capability[1] not in code_generation.code_generation_qualified_actions:
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "code_generation_not_qualified",
+                "error": f"{capability[1]} has no current model, task, and host qualification",
+                "terminal": True, "retryable": False,
+            }
     return None
 
 

@@ -301,6 +301,19 @@ def complete_code(
 
     # Standard Qwen FIM prompt template
     prompt = f"<|fim_prefix|>{prefix[-3000:]}<|fim_suffix|>{suffix[:1500]}<|fim_middle|>"
+    from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
+
+    qualification = current_code_generation_route(
+        services.config, services.runtime, "complete_code", model=model,
+        input_tokens=estimate_tokens(prompt), output_tokens=max_tokens,
+        prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+    )
+    if qualification is None:
+        return {
+            "success": False, "status_code": 403, "error_code": "code_generation_not_qualified",
+            "error": "No current model, task, prompt, and host qualification covers this completion.",
+            "terminal": True, "retryable": False, "validated": False,
+        }
     payload = {
         "model": model,
         "prompt": prompt,
@@ -312,7 +325,12 @@ def complete_code(
             "stop": ["<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>", "<|endoftext|>", "<|file_separator|>"],
         },
     }
-    cache_key = stable_hash({"complete_code": True, "model": model, "prompt": prompt, "max_tokens": max_tokens})
+    cache_key = stable_hash({
+        "complete_code": True, "model": model, "prompt": prompt, "max_tokens": max_tokens,
+        "qualification_generation_id": qualification.get("generation_id"),
+        "qualification_receipt_id": qualification.get("receipt_id"),
+        "host_fingerprint": qualification.get("host_fingerprint"),
+    })
     def compute() -> dict[str, Any]:
         def execute() -> dict[str, Any]:
             trace_observer = observer()
@@ -516,8 +534,14 @@ def generate_tests(
                 model = str(route["model"])
         except Exception:
             laya_model_route = None
-    res = services._generate(model, prompt, "You are an expert test engineer.", 1500, 0.2, source="generate_tests",
-                             **({"cancel_event": cancel_event} if cancel_event is not None else {}))
+    from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS
+
+    res = services._generate(
+        model, prompt, "You are an expert test engineer.", 1500, 0.2, source="generate_tests",
+        priority=5,
+        code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["generate_tests"],
+        **({"cancel_event": cancel_event} if cancel_event is not None else {}),
+    )
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled"}
     if not res.get("success"):

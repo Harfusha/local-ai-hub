@@ -514,7 +514,14 @@ class TestMcpSchemasGeneration:
 
         assert "compress" in low and "reason" not in low and "review" not in low
         assert "reason" in balanced and "review" in balanced and "vision" not in balanced
-        assert {"vision", "scaffold", "complete_code", "automation"}.issubset(high)
+        assert "vision" in high and "automation" in high
+        assert {"scaffold", "complete_code", "speculative_draft"}.isdisjoint(high)
+
+        repo_high = generate_mcp_tool_schemas({
+            "hardware": {"profile": "high"},
+            "features": {"local_code_generation": True},
+        })["local_ai_repo"]["parameters"]["properties"]["action"]["enum"]
+        assert "generate_tests" not in repo_high
 
         schemas_trimmed = generate_mcp_tool_schemas({
             "hardware": {"profile": "high"},
