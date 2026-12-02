@@ -299,6 +299,7 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     from local_ai_hub import http_server
     from local_ai_hub.app import LocalAIApp
     from local_ai_hub.client import HubClient
+    from capability_evidence_support import execution_manifest_for_task_actions
 
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
@@ -322,6 +323,8 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    manifest = execution_manifest_for_task_actions(("second_opinion",))
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", manifest)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
     complexities = []
