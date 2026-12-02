@@ -67,7 +67,7 @@ def test_one_task_evaluation_does_not_promote_other_tasks():
 def test_nonmatching_model_digest_cannot_grant_green():
     bad = {**receipt(), "model_digest": "b" * 64}
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[bad], host_results=[perf()])
-    assert m["tasks"]["classify"]["state"] == "red"
+    assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_missing_host_measurement_keeps_candidate_grey():
@@ -78,13 +78,22 @@ def test_missing_host_measurement_keeps_candidate_grey():
 def test_unknown_backend_state_is_not_green():
     m = resolve_assist_manifest(config(), installed=[{**model(), "backend_ready": None}],
                                 qualifications=[receipt()], host_results=[perf()])
-    assert m["tasks"]["classify"]["state"] == "red"
+    assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_qualified_model_requires_evaluation_scope_and_passed_cases():
     weak = {**receipt(), "case_count": 2}
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[weak], host_results=[perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
+
+
+def test_reviewed_failed_evaluation_is_red_but_expired_evidence_is_grey():
+    failed = {**receipt(), "passed": False}
+    m = resolve_assist_manifest(config(), installed=[model()], qualifications=[failed], host_results=[perf()])
     assert m["tasks"]["classify"]["state"] == "red"
+    expired = {**failed, "valid_until": "2020-01-01T00:00:00Z"}
+    m = resolve_assist_manifest(config(), installed=[model()], qualifications=[expired], host_results=[perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_profile_does_not_forge_task_capability_and_manifest_is_stable():
@@ -124,6 +133,42 @@ def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
     assert invalidated["tasks"]["classify"]["state"] == "grey"
 
 
+def test_generated_actions_refresh_after_evidence_changes_without_reloading_config(tmp_path):
+    import json
+    from local_ai_hub.generator import generate_mcp_tool_schemas
+    from local_ai_hub.model_capability_matrix import load_assist_manifest
+
+    cfg = {**config("cpu"), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    cfg["_assist_evidence_path"] = str(path)
+    cfg["_assist_manifest"] = load_assist_manifest(cfg)
+
+    def task_schema():
+        return generate_mcp_tool_schemas(cfg)["local_ai_task"]["parameters"]
+
+    path.write_text(json.dumps({
+        "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
+    }))
+    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+
+    path.write_text(json.dumps({
+        "schema_version": 2, "installed": [model()],
+        "qualifications": [receipt()], "host_results": [perf()],
+    }))
+    qualified = task_schema()
+    assert "assist" in qualified["properties"]["action"]["enum"]
+    assert any(
+        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
+        for rule in qualified["allOf"]
+    )
+
+    path.write_text(json.dumps({
+        "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
+    }))
+    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+
+
 def test_invalid_or_oversized_snapshot_does_not_promote_models(tmp_path):
     from local_ai_hub.model_capability_matrix import load_assist_manifest
 
@@ -143,7 +188,7 @@ def test_host_and_output_schema_are_part_of_green_capability_identity():
     old_contract = {**receipt()}
     old_contract.pop("output_schema_id")
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[old_contract], host_results=[perf()])
-    assert m["tasks"]["classify"]["state"] == "red"
+    assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_expired_or_undated_evidence_cannot_grant_green():

@@ -168,10 +168,15 @@ def resolve_assist_manifest(
             model_name = record.get("model")
             model = known_models.get(model_name) if isinstance(model_name, str) else None
             if model is None or not _identity_matches(model, record):
-                rejected = True
+                incomplete = True
                 continue
             if not _receipt_qualified(record, kind):
-                rejected = True
+                if (record.get("passed") is False or _positive_int(record.get("critical_failures")) > 0) and _receipt_qualified(
+                    {**record, "passed": True, "critical_failures": 0}, kind
+                ):
+                    rejected = True
+                else:
+                    incomplete = True
                 continue
             context = _positive_int(model.get("max_context_tokens"))
             need = _positive_int(record["max_input_tokens"]) + _positive_int(record["max_output_tokens"])
@@ -179,7 +184,7 @@ def resolve_assist_manifest(
                 rejected = True
                 continue
             if model.get("backend_ready") is not True or model.get("installed") is not True:
-                rejected = True
+                incomplete = True
                 continue
             matched_host = next(
                 (h for h in host_results if isinstance(h, Mapping) and
@@ -197,12 +202,12 @@ def resolve_assist_manifest(
             if kind == "classify":
                 limits["max_labels"] = _positive_int(record.get("max_labels"))
                 if not limits["max_labels"]:
-                    rejected = True
+                    incomplete = True
                     continue
             if kind == "extract":
                 limits["max_fields"] = _positive_int(record.get("max_fields"))
                 if not limits["max_fields"]:
-                    rejected = True
+                    incomplete = True
                     continue
             matches.append({
                 "model": model_name, "model_digest": model["model_digest"],
@@ -219,7 +224,7 @@ def resolve_assist_manifest(
             matches.sort(key=lambda m: (float(m["p95_total_ms"]), m["model"], m["purpose"], m["language"]))
             cell = {"state": "green", "reason": "qualified_and_measured", "routes": matches}
         elif incomplete:
-            cell = {"state": "grey", "reason": "host_measurement_missing", "routes": []}
+            cell = {"state": "grey", "reason": "insufficient_or_stale_evidence", "routes": []}
         elif rejected:
             cell = {"state": "red", "reason": "identity_or_qualification_failed", "routes": []}
         else:

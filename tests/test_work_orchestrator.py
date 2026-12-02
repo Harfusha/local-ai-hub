@@ -974,7 +974,8 @@ def test_cancel_during_edit_context_prevents_nested_retry_call(tmp_path, monkeyp
         wo.close()
 
 
-def test_cancel_during_parallel_inspection_does_not_wait_for_nested_future(tmp_path, monkeypatch):
+@pytest.mark.parametrize("parallel", [1, 2])
+def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monkeypatch, parallel):
     root = init_repo(tmp_path)
     services = FakeServices("")
     inspect_started = threading.Event()
@@ -986,7 +987,9 @@ def test_cancel_during_parallel_inspection_does_not_wait_for_nested_future(tmp_p
         return {"success": True, "facts": []}
 
     monkeypatch.setattr(services, "deterministic_query", blocked_query)
-    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    cfg = config(tmp_path)
+    cfg["work_orchestrator"]["parallel_deterministic_steps"] = parallel
+    wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
     try:
         submitted = wo.submit({
             "root": str(root.resolve()),

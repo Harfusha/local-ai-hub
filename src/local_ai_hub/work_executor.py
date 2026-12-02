@@ -506,34 +506,33 @@ class WorkExecutorMixin:
                 kind=step["kind"]; outcome={"id":step["id"],"kind":kind,"task":step["task"],"success":True}
                 active_outcome = outcome
                 if kind == "inspect":
-                    if self.parallel_deterministic > 1:
-                        if self.execution_pool is None:
-                            pool = ThreadPoolExecutor(max_workers=min(2, self.parallel_deterministic), thread_name_prefix="work-inspect")
-                            det_future = code_future = None
-                            try:
-                                det_future = pool.submit(self.services.deterministic_query, root_s, step["task"], 24)
-                                code_future = pool.submit(self.services.code_query, root_s, step["task"], 20)
-                                det, code = inspect_result(det_future), inspect_result(code_future)
-                            except BaseException:
-                                if det_future is not None:
-                                    det_future.cancel()
-                                if code_future is not None:
-                                    code_future.cancel()
-                                raise
-                            finally:
-                                pool.shutdown(wait=False, cancel_futures=True)
-                        else:
-                            det_future = self.execution_pool.submit("cpu", self.services.deterministic_query, root_s, step["task"], 24)
-                            code_future = self.execution_pool.submit("cpu", self.services.code_query, root_s, step["task"], 20)
-                            try:
-                                det, code = inspect_result(det_future), inspect_result(code_future)
-                            except BaseException:
-                                det_future.cancel()
-                                code_future.cancel()
-                                raise
+                    pool = None
+                    if self.execution_pool is None:
+                        pool = ThreadPoolExecutor(
+                            max_workers=min(2, self.parallel_deterministic),
+                            thread_name_prefix="work-inspect",
+                        )
+                        submit_query = pool.submit
                     else:
-                        det = self.services.deterministic_query(root_s, step["task"], 24)
-                        code = self.services.code_query(root_s, step["task"], 20)
+                        submit_query = lambda fn, *args: self.execution_pool.submit("cpu", fn, *args)
+                    det_future = code_future = None
+                    try:
+                        det_future = submit_query(self.services.deterministic_query, root_s, step["task"], 24)
+                        if self.parallel_deterministic > 1:
+                            code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
+                        det = inspect_result(det_future)
+                        if code_future is None:
+                            code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
+                        code = inspect_result(code_future)
+                    except BaseException:
+                        if det_future is not None:
+                            det_future.cancel()
+                        if code_future is not None:
+                            code_future.cancel()
+                        raise
+                    finally:
+                        if pool is not None:
+                            pool.shutdown(wait=False, cancel_futures=True)
                     outcome["evidence"] = {"deterministic": det, "code": code}
                     outcome["generation"] = mutation_generation
                     if mode == "bounded":
