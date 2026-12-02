@@ -134,7 +134,7 @@ def test_resolve_project_context_caches_until_config_changes(tmp_path: Path, mon
     state_dir.mkdir()
     root = tmp_path / "repo"
     root.mkdir()
-    (root / ".git").mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True)
     (root / ".local-ai.toml").write_text('project_type = "python"\n', encoding="utf-8")
 
     invalidate_project_context_cache()

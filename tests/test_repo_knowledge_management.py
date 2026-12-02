@@ -210,7 +210,7 @@ def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
         store._require_local_journal_ignored()
 
 
-def test_checkout_generation_preserves_git_identity_with_two_probes(tmp_path, monkeypatch):
+def test_checkout_generation_preserves_git_identity(tmp_path, monkeypatch):
     import shutil
 
     import pytest
@@ -255,11 +255,11 @@ def test_checkout_generation_preserves_git_identity_with_two_probes(tmp_path, mo
     check(linked, revision, "")
 
     git(repo, "tag", "main")
-    check(repo, revision, git(repo, "symbolic-ref", "--quiet", "--short", "HEAD"))
+    check(repo, revision, "main")
     git(repo, "config", "core.warnAmbiguousRefs", "false")
     git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
     git(repo, "symbolic-ref", "refs/tags/HEAD", "refs/heads/main")
-    check(repo, revision, "unborn")
+    check(repo, "unborn", "unborn")
 
     git(repo, "config", "core.bare", "true")
     with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):

@@ -126,8 +126,11 @@ def test_http_get_agent_state_blackboard_forwards_board_and_section(
     assert request.get_method() == "GET"
     assert url == f"{base_url}/api/agent-state/blackboard?board_id=task-31&task_id=task-31&section=plan&root={quote(str(tmp_path))}"
     assert status == 200
-    assert calls == [("task-31", "plan")]
+    from local_ai_hub.agent_blackboard import scoped_board_id
+
+    assert calls == [(scoped_board_id("task", tmp_path, "task-31"), "plan")]
     assert result["success"] is True
+    assert result["board_id"] == "task-31"
     assert result["content"] == "value"
 
 

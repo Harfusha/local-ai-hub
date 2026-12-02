@@ -8,7 +8,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from local_ai_hub.cache import SQLiteCache, TieredCache
+from local_ai_hub import __version__
+from local_ai_hub.cache import SQLiteCache, TieredCache, stable_hash
 from local_ai_hub.services import LocalAIServices
 
 
@@ -101,7 +102,8 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
     model = test_services.config["models"]["embedding"]
 
     known_vectors = {
-        test_services._embedding_key(f"item_{i}", backend=backend, model=model, query=False): [float(i)] * 128
+        stable_hash({"kind": "embedding", "backend": backend, "model": model, "query": False,
+                     "text": f"item_{i}", "app_version": __version__}): [float(i)] * 128
         for i in range(10)
     }
     cache.set_many(known_vectors)
@@ -138,26 +140,23 @@ def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
     assert res["embeddings"][3] != res["embeddings"][6]
 
 
-def test_query_flag_and_model_separation(test_services: LocalAIServices):
-    text = "Machine learning representations"
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
+def test_query_and_document_requests_reach_the_provenance_aware_embedding_model(test_services: LocalAIServices):
+    test_services.config["models"]["embedding_backend"] = "sentence-transformers"
+    test_services.embeddings = MagicMock()
+    test_services.embeddings.encode.return_value = {"success": True, "embeddings": [[1.0]]}
+    test_services.embedding_cache.get_many = MagicMock()
+    test_services.embedding_cache.set_many = MagicMock()
 
-    key_doc = test_services._embedding_key(text, backend=backend, model=model, query=False)
-    key_query = test_services._embedding_key(text, backend=backend, model=model, query=True)
-    key_other_model = test_services._embedding_key(text, backend=backend, model="other-embed-model", query=False)
+    for query in (False, True):
+        assert test_services.embed(["same text"], query=query)["success"] is True
+    assert [call.kwargs["query"] for call in test_services.embeddings.encode.call_args_list] == [False, True]
+    test_services.embedding_cache.get_many.assert_not_called()
+    test_services.embedding_cache.set_many.assert_not_called()
 
-    assert key_doc != key_query, "Document and query keys must not collide"
-    assert key_doc != key_other_model, "Different models must not collide"
 
-
-def test_corrupted_l2_entry_self_heals_as_miss(test_services: LocalAIServices, tmp_path: Path):
+def test_corrupted_l2_entry_self_heals_as_miss(test_services: LocalAIServices):
     cache = test_services.embedding_cache
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
-
-    text = "Corrupt entry test text"
-    key = test_services._embedding_key(text, backend=backend, model=model, query=False)
+    key = "corrupt-cache-entry"
 
     with cache.l2._lock, closing(cache.l2._connect()) as con:
         con.execute(
@@ -166,7 +165,7 @@ def test_corrupted_l2_entry_self_heals_as_miss(test_services: LocalAIServices, t
         )
         con.commit()
 
-    res = test_services.embed([text])
-    assert res["success"] is True
-    assert len(res["embeddings"]) == 1
-    assert len(res["embeddings"][0]) == 128
+    assert cache.get_many([key]) == {}
+    with cache.l2._lock, closing(cache.l2._connect()) as con:
+        assert con.execute("SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
+                           (cache.l2.namespace, key)).fetchone() is None

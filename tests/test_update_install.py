@@ -810,6 +810,31 @@ def test_update_migrates_both_configs_only_after_stop_and_restores_them_with_run
         assert (venv / "runtime.txt").read_text() == "new"
 
 
+@pytest.mark.parametrize("grace, expected_timeout", [(120, 160.0), (180, 220.0), (999, 340.0)])
+@pytest.mark.parametrize("restoring", [False, True])
+def test_service_start_allows_configured_cold_start(tmp_path, monkeypatch, grace, expected_timeout, restoring):
+    (tmp_path / "config.toml").write_text(f"[headless]\nstartup_grace_seconds = {grace}\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(update_install, "run", lambda command, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(update_install, "_wait_for_rebind", lambda *_args, **_kwargs: None)
+
+    class Client:
+        def __init__(self, *, config_path, auto_start):
+            assert config_path != str(tmp_path / "config.toml")
+            assert auto_start is False
+
+        def get(self, route, **kwargs):
+            return {"ready": True, "version": "8.2.1"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(update_install, "HubClient", Client)
+    update_install.start_service(tmp_path, tmp_path / "python", "8.2.1", restoring=restoring)
+    assert calls[0]["timeout"] == expected_timeout
+    assert calls[0]["env"]["LOCAL_AI_CONFIG"] == str(tmp_path / "config.toml")
+
+
 @pytest.mark.parametrize("ready", [True, False])
 def test_service_recovery_probes_migrated_copy_without_rewriting_original_config(
     tmp_path, monkeypatch, ready,

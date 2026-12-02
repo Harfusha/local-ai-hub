@@ -117,10 +117,10 @@ def test_page_joins_registered_root_and_keeps_stable_workspace_ids(workspace_han
     assert registered["root"].endswith("registered-project")
     assert registered["project"] == "registered-project"
     assert registered["root_available"] is False
-    assert "workspace" not in registered
+    assert registered["workspace"] == workspace_handler.registered_workspace
     unregistered = next(item for item in response["workspaces"] if item["chunks"] == 1 and "root" not in item)
     assert unregistered["registration_status"] == "unregistered"
-    assert "workspace" not in unregistered
+    assert unregistered["workspace"] in {"a", "b", "c"}
 
 
 def test_page_marks_registry_failure_unknown(

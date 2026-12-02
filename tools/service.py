@@ -25,6 +25,7 @@ from local_ai_hub.process_utils import (
     terminate_owned_process,
 )
 from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.startup_timing import startup_wait_seconds
 
 ROOT_CONFIG = ROOT / "config.toml"
 CFG = load_config(os.environ.get("LOCAL_AI_CONFIG") or (str(ROOT_CONFIG) if ROOT_CONFIG.is_file() else None))
@@ -414,12 +415,7 @@ def native_start() -> None:
 
 
 def _startup_wait_seconds() -> float:
-    """Allow the supervisor's cold-start grace plus time for readiness checks."""
-    try:
-        grace = float(CFG.get("headless", {}).get("startup_grace_seconds", 120.0))
-    except (TypeError, ValueError, OverflowError):
-        grace = 120.0
-    return min(330.0, max(12.0, grace + 30.0))
+    return startup_wait_seconds(CFG)
 
 
 def wait_for_hub(timeout: float | None = None) -> bool:

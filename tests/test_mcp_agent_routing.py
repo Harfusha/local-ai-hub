@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import importlib
 import os
+import subprocess
 import sys
 from concurrent.futures import CancelledError
 from pathlib import Path
@@ -723,6 +724,15 @@ def test_async_task_submit_contract_uses_task_context_without_async_alias() -> N
 
 
 def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, monkeypatch) -> None:
+    if os.environ.get("LAH_MCP_SCHEMA_CHILD") != "1":
+        env = os.environ.copy()
+        env["LAH_MCP_SCHEMA_CHILD"] = "1"
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "--no-cache", "-q", f"{__file__}::test_live_mcp_catalog_uses_feature_specific_batch_schema"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=90,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return
     original_config = os.environ.get("LOCAL_AI_CONFIG")
     original_features = local_ai_mcp.FEATURES
     disabled_config = tmp_path / "disabled.toml"

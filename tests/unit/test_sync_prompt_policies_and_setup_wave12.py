@@ -16,12 +16,10 @@ from sync_prompt_policies import check_prompt_policies
 
 
 def test_setup_expand_null_bytes() -> None:
-    # Null bytes or invalid values in expand
-    res = expand("~/.local\x00ai")
-    assert res == ROOT
-
-    res_none = expand(None)  # type: ignore[arg-type]
-    assert res_none == ROOT
+    with pytest.raises(ValueError, match="without null bytes"):
+        expand("~/.local\x00ai")
+    with pytest.raises(ValueError, match="nonempty paths"):
+        expand(None)  # type: ignore[arg-type]
 
 
 def test_setup_persistent_modes() -> None:

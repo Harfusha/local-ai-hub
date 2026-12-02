@@ -1607,11 +1607,11 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     list_calls = []
     count_calls = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False):
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False, observed_scope):
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
-            "repo_root": repo_root, "include_counts": include_counts,
+            "repo_root": repo_root, "include_counts": include_counts, "scope_root": observed_scope.root,
         })
         return http_server.TaskPage(total_count=0, active_count=0)
 
@@ -1645,7 +1645,7 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
-        "repo_root": canonical_root, "include_counts": True,
+        "repo_root": canonical_root, "include_counts": True, "scope_root": canonical_root,
     }]
     assert count_calls == [
         None,

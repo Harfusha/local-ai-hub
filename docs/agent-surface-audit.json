@@ -1020,6 +1020,21 @@
         "action_literals": []
       }
     },
+    "GET /api/preprocess/projects": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "The operator reads preprocessing status across registered projects without starting or mutating a job.",
+      "response_policy": "Preserve the project inventory and progress, state, failure and incomplete metadata from the unscoped preprocessor status producer.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_admin_get",
+        "literal_response_fields": [],
+        "response_producers": [
+          "app.preprocessor.status"
+        ],
+        "action_literals": []
+      }
+    },
     "GET /api/preprocess/status": {
       "decision": "retain",
       "role": "readiness_or_control",

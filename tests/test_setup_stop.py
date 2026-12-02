@@ -134,7 +134,7 @@ def test_non_null_listener_blocks_payload_replacement(stop_fixture, listener):
 @pytest.mark.parametrize("output", [
     None, "", "stopped", "{", "[]", "null", '{"stopped":true}',
     "diagnostic output\n" + json.dumps(stopped_without_manager()),
-    b"\xff", " " * (64 * 1024) + json.dumps(stopped_without_manager()),
+    b"\xff", pytest.param(" " * (64 * 1024) + json.dumps(stopped_without_manager()), id="oversized"),
 ])
 def test_unknown_malformed_or_oversized_stop_output_is_rejected(stop_fixture, output):
     invoke, _calls, _install = stop_fixture

@@ -23,6 +23,7 @@ from local_ai_hub.client import HubClient  # noqa: E402
 from local_ai_hub.config import load_config  # noqa: E402
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from local_ai_hub.state_lifecycle import read_state_version  # noqa: E402
+from local_ai_hub.startup_timing import startup_wait_seconds  # noqa: E402
 from tools.auto_update import installed_version, managed_target  # noqa: E402
 from tools.prepare_release import version_parts  # noqa: E402
 from tools.setup import run, venv_python, verify_source_revision  # noqa: E402
@@ -117,12 +118,13 @@ def start_service(install: Path, python: Path, version: str, *, restoring: bool 
     # The restored runtime needs its original config bytes. The updater's newer
     # client can inspect a migrated copy without rewriting that previous schema.
     with _prepared_update_config(install) as probe_config:
+        active_config = load_config(probe_config, probe_hardware=False)
         if os.name == "posix":
             # An older listener may leave TIME_WAIT sockets that disallow rebinding.
             # When restoring, assume the previous runtime needs an exclusive bind.
-            port = int(load_config(probe_config, probe_hardware=False)["server"]["port"])
+            port = int(active_config["server"]["port"])
             _wait_for_rebind(port, reuse_address=not restoring)
-        run([str(python), str(install / "tools/service.py"), "start"], timeout=75,
+        run([str(python), str(install / "tools/service.py"), "start"], timeout=startup_wait_seconds(active_config) + 10.0,
             env={**os.environ, "LOCAL_AI_CONFIG": str(config)})
         with closing(HubClient(config_path=str(probe_config), auto_start=False)) as client:
             ready = client.get("/ready", timeout=5, requires_heavy_work=False)

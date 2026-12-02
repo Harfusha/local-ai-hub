@@ -10,9 +10,11 @@
 - Preview configuration migrations without rewriting the running installation, publish base and runtime settings together, validate installation/data paths before changes, and retain Automatic hardware selection and configured download permissions during repair.
 - Expose configuration, component choices, headless/desktop and selected-model options consistently in both bootstrap scripts, preserve quoted paths, and find a Python interpreter with working environment/bootstrap modules.
 - Give the Windows setup wizard durable full logs with export during setup, clear repair results, version-aware service readiness, an independent Laya choice, and a fresh review before retrying. Distinguish failed selected components from ordinary client activation steps.
+- Allow update activation and recovery enough time for the configured service startup grace.
+- Preserve same-size OpenCode workspace edits when exporting a patch, and verify Git checkout identity without confusing an unborn branch with a tag named `HEAD`.
 - Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
 - Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
-- Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.
+- Preserve project identity during Git lookup failures.
 - Reuse a single source snapshot when rebuilding the task list.
 - Keep plan review visible while scrolling and preserve task context when verification is loading or fails.
 

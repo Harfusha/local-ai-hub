@@ -311,8 +311,8 @@ def export_workspace_patch(snapshot: GitWorkspaceSnapshot) -> bytes:
             raise WorkspaceSnapshotError("managed workspace directory identity changed")
         git_dir = Path(snapshot.host_metadata.name) / "git"
         index = temp_root / "index"
-        shutil.copyfile(git_dir / "index", index)
         env.update({"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(workspace), "GIT_INDEX_FILE": str(index)})
+        _git(workspace, "read-tree", snapshot.baseline_commit, env=env)
         paths = _git_workspace_project_paths(workspace, env)
         if len(paths) > snapshot.max_files:
             raise WorkspaceSnapshotError("managed workspace file count exceeds the configured limit")

@@ -2,11 +2,12 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from mcp import types
 
 import mcp_stdio_catalog_support as support
 
 
-def _transport(monkeypatch, *, exit_code=0, list_error=False):
+def _transport(monkeypatch, *, exit_code=0, list_error=False, paginated=False):
     calls = []
     child = SimpleNamespace(returncode=None)
 
@@ -42,11 +43,14 @@ def _transport(monkeypatch, *, exit_code=0, list_error=False):
             assert notification.root.method == "notifications/initialized"
             calls.append("initialized")
 
-        async def list_tools(self):
+        async def list_tools(self, cursor=None):
             calls.append("tools/list")
             if list_error:
                 raise RuntimeError("catalog unavailable")
-            return SimpleNamespace(model_dump=lambda **_kwargs: {"tools": []})
+            if paginated:
+                tool = types.Tool(name="second" if cursor else "first", inputSchema={"type": "object"})
+                return types.ListToolsResult(tools=[tool], nextCursor=None if cursor else "next")
+            return types.ListToolsResult(tools=[])
 
     monkeypatch.setattr(support.stdio, "_create_platform_compatible_process", spawn)
     monkeypatch.setattr(support, "stdio_client", client)
@@ -74,6 +78,14 @@ def test_catalog_retains_successful_process_exit_requirement(tmp_path, monkeypat
     _transport(monkeypatch, exit_code=1)
     with pytest.raises(AssertionError):
         _catalog(tmp_path)
+
+
+def test_catalog_collects_all_pages_before_closing_stdin(tmp_path, monkeypatch):
+    calls = _transport(monkeypatch, paginated=True)
+    _, catalog = _catalog(tmp_path)
+    assert [tool["name"] for tool in catalog["tools"]] == ["first", "second"]
+    assert "nextCursor" not in catalog
+    assert calls == ["spawn", "initialize", "initialized", "tools/list", "tools/list", "eof"]
 
 
 def test_catalog_failure_still_closes_transport(tmp_path, monkeypatch):

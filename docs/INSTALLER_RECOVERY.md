@@ -64,6 +64,8 @@ Replace the default installation/interpreter paths with the resolved ones. The t
 
 The updater verifies release metadata, exact source commit, wheel and smoke receipt before activation. It stages dependencies, locks the installation, stops its service, migrates a working state copy, swaps the payload and checks readiness. Keep enough free disk space for staged code/environment/state. Configuration and unrelated agent entries are preserved; a disabled service stays disabled.
 
+Activation and recovery allow the configured service startup grace plus the readiness margin. A service that does not become ready at the expected version still fails the update.
+
 The desktop's **Updates** flow reviews a concrete version/revision and schedules the update as a separate user task. Its status file is `auto-update-desktop.json`; ordinary scheduled/CLI results use `auto-update-report.json`. A service update and a desktop asset update have separate results.
 
 To schedule an authorized maintenance window, run the same `--apply` command under the owning user with absolute paths. Use Task Scheduler on Windows, a systemd user timer on Linux, or a LaunchAgent on macOS. Do not schedule concurrent overlapping update attempts. No schedule is created by reading this guide.

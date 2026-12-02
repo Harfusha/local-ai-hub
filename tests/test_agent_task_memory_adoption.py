@@ -27,7 +27,7 @@ if _agent_tasks_source:
     sys.modules["local_ai_hub.agent_tasks"] = _agent_tasks_module
     _agent_tasks_spec.loader.exec_module(_agent_tasks_module)
 
-from local_ai_hub.agent_blackboard import BlackboardStore
+from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
 from local_ai_hub.agent_context import ContextCompiler, ContextRequest
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
@@ -1178,6 +1178,11 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
         author="shared-agent",
         idempotency_key="unscoped-blackboard-claim",
     )
+    task_id = "blackboard-memory-scope"
+    board.update(
+        scoped_board_id("task", root_a, task_id), "claims", "Scoped collaboration note",
+        author="shared-agent", idempotency_key="scoped-blackboard-claim",
+    )
     compiler = ContextCompiler(
         tasks.state_store,
         memory_store=memory,
@@ -1185,7 +1190,6 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
         config={"context": {"preloads": {"memory_kinds": [MemoryKind.FACT.value]}}},
     )
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler)
-    task_id = "blackboard-memory-scope"
     context = ScopeContext(
         repository_id=context_a.repository_id, branch="main", task_id=task_id,
     )
@@ -1219,6 +1223,8 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
         for item in compiled.elements
         if item.source_kind == "memory_record"
     }
+    assert "Scoped collaboration note" in blackboard_element.content
+    assert "Foreign repository fact" not in blackboard_element.content
     assert blackboard_element.confidence < 0.5
     assert "unverified shared collaboration note" in blackboard_element.content.lower()
     assert blackboard_element.provenance["trust_level"] == "unverified"
