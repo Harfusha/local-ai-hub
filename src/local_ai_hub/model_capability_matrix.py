@@ -20,6 +20,8 @@ ASSIST_OUTPUT_SCHEMAS = {
     "extract": "bounded_assist.extract.v1",
     "summarize": "bounded_assist.summarize.v1",
 }
+REPOSITORY_SEARCH_PURPOSE = "repository_search.v1"
+ASSIST_PROMPT_CONTRACT_ID = "bounded_assist.prompt.v1"
 EVIDENCE_SCHEMA_VERSION = 2
 _MIN_EVALUATED_CASES = 20
 _RECEIPT_FIELDS = ("receipt_id", "model_digest", "suite_version", "dataset_hash", "run_id", "evaluator_id")
@@ -184,6 +186,10 @@ def resolve_assist_manifest(
                 else:
                     incomplete = True
                 continue
+            if (kind == "summarize" and record.get("purpose") == REPOSITORY_SEARCH_PURPOSE
+                    and record.get("prompt_contract_id") != ASSIST_PROMPT_CONTRACT_ID):
+                incomplete = True
+                continue
             context = _positive_int(model.get("max_context_tokens"))
             need = _positive_int(record["max_input_tokens"]) + _positive_int(record["max_output_tokens"])
             if context < need or context < _positive_int(record["max_context_tokens"]):
@@ -194,7 +200,9 @@ def resolve_assist_manifest(
                 continue
             matched_host = next(
                 (h for h in host_results if isinstance(h, Mapping) and
-                 h.get("model") == model_name and _measured_host_eligible(h, model, record, current_host)),
+                 h.get("model") == model_name and _measured_host_eligible(h, model, record, current_host)
+                 and not (kind == "summarize" and record.get("purpose") == REPOSITORY_SEARCH_PURPOSE
+                          and h.get("prompt_contract_id") != ASSIST_PROMPT_CONTRACT_ID)),
                 None,
             )
             if matched_host is None:
@@ -220,6 +228,8 @@ def resolve_assist_manifest(
                 "provider": model["provider"], "quantization": model["quantization"],
                 "purpose": record["purpose"], "language": record["language"],
                 "output_schema_id": record["output_schema_id"],
+                **({"prompt_contract_id": record["prompt_contract_id"]}
+                   if isinstance(record.get("prompt_contract_id"), str) else {}),
                 "limits": limits, "receipt_id": record["receipt_id"],
                 "host_fingerprint": current_host,
                 "device": matched_host["device"], "p95_total_ms": matched_host["p95_total_ms"],
@@ -255,7 +265,7 @@ def resolve_assist_manifest(
 def select_assist_route(
     manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str,
     input_tokens: int, output_tokens: int, variant: str = "", label_count: int = 0,
-    field_count: int = 0,
+    field_count: int = 0, prompt_contract_id: str = "",
 ) -> dict[str, Any] | None:
     """Enforce the complete qualified task envelope, not only an action name."""
     tasks = manifest.get("tasks", {})
@@ -273,6 +283,8 @@ def select_assist_route(
         if not isinstance(limits, Mapping):
             continue
         if route.get("purpose") != purpose or route.get("language") not in (language, "*"):
+            continue
+        if prompt_contract_id and route.get("prompt_contract_id") != prompt_contract_id:
             continue
         if variant and route.get("model") != variant:
             continue

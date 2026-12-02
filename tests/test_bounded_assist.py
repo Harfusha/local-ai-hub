@@ -151,3 +151,35 @@ def test_invalid_qualification_fails_closed_before_inference():
     result = service.assist(request())
     assert result["error_code"] == "assist_invalid_qualification"
     assert service.calls == []
+
+
+def test_repository_search_uses_wildcard_language_and_exact_prompt_contract():
+    from local_ai_hub.model_capability_matrix import (
+        ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
+    )
+
+    route = {
+        **ROUTE, "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+        "output_schema_id": "bounded_assist.summarize.v1",
+        "limits": {"max_input_tokens": 4000, "max_output_tokens": 256, "max_context_tokens": 4096},
+    }
+    manifest = {"tasks": {"summarize": {"state": "green", "routes": [route]}}}
+    service = Fake(output={"summary": "The search found a stable parser.", "spans": ["def parse(value):"]}, manifest=manifest)
+    result = service.assist({
+        "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
+        "language": "*", "text": "Source src/parser.py:1-3\ndef parse(value):", "max_tokens": 128,
+    })
+
+    assert result["success"] is True
+    assert service.calls[0][0][0] == "small:1.5b"
+
+    wrong_prompt = {"tasks": {"summarize": {"state": "green", "routes": [{
+        **route, "prompt_contract_id": "other-prompt.v1",
+    }]}}}
+    rejected = Fake(output={"summary": "Not qualified.", "spans": ["text"]}, manifest=wrong_prompt)
+    assert rejected.assist({
+        "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
+        "language": "*", "text": "text", "max_tokens": 128,
+    })["error_code"] == "assist_not_qualified"
+    assert rejected.calls == []

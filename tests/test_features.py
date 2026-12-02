@@ -56,16 +56,30 @@ def test_hardware_capabilities_use_detected_effective_profile():
     assert "submit" in fs.supported_work_actions()
 
 
-def test_search_summary_capability_starts_at_balanced():
-    low = FeatureSet({"features": {"search_summaries": True}, "hardware": {"profile": "low"}})
+def test_search_summary_capability_requires_exact_route_on_every_profile():
+    from local_ai_hub.operation_contracts import HARDWARE_PROFILE_ORDER
+    from local_ai_hub.model_capability_matrix import (
+        ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+    )
+
     balanced = FeatureSet({"features": {"search_summaries": True}, "hardware": {"profile": "balanced"}})
+    qualified = FeatureSet({
+        "features": {"search_summaries": True}, "hardware": {"profile": "balanced"},
+        "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
+            "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+            "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+            "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+        }]}}},
+    })
     opt_out = FeatureSet({"hardware": {"profile": "balanced"}})
 
-    assert low.search_summaries is False
-    assert balanced.search_summaries is True
+    assert balanced.search_summaries is False
+    assert balanced.capability_status()["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
     assert opt_out.search_summaries is False
-    assert not any("summarize_results" in line for line in low.specialized_trigger_lines())
-    assert any("summarize_results" in line for line in balanced.specialized_trigger_lines())
+    assert all(FeatureSet({
+        "features": {"search_summaries": True}, "hardware": {"profile": profile},
+        "_assist_manifest": qualified.assist_manifest,
+    }).search_summaries for profile in HARDWARE_PROFILE_ORDER)
 
 
 def test_task_async_job_controls_require_known_job_id_and_use_status_for_readiness():
@@ -101,17 +115,32 @@ def test_local_task_actions_follow_hardware_tiers_and_unknown_fails_closed():
 
 
 def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
+    from local_ai_hub.model_capability_matrix import (
+        ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+    )
+
     low = FeatureSet({"features": {"search_summaries": True}, "hardware": {"profile": "low"}}).capability_status()
     balanced = FeatureSet({"features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}).capability_status()
+    qualified = FeatureSet({
+        "features": {"search_summaries": True, "local_semantic_analysis": True},
+        "hardware": {"profile": "balanced"},
+        "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
+            "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+            "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+            "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+        }]}}},
+    }).capability_status()
     high = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": "high"}}).capability_status()
 
     assert low["search_summaries"]["available"] is False
-    assert low["search_summaries"]["minimum_profile"] == "balanced"
-    assert low["search_summaries"]["reason"] == "requires_balanced_profile"
-    assert low["search_summaries"]["state"] == "profile_blocked"
+    assert low["search_summaries"]["minimum_profile"] == "cpu"
+    assert low["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
+    assert low["search_summaries"]["state"] == "unqualified"
     assert low["search_summaries"]["authority"] == "advisory"
-    assert low["search_summaries"]["quality_gate"] == "not_qualified_by_default"
-    assert balanced["search_summaries"]["available"] is True
+    assert low["search_summaries"]["quality_gate"] == "repository_search_assist_receipt_and_source_span_validation"
+    assert balanced["search_summaries"]["available"] is False
+    assert balanced["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
+    assert qualified["search_summaries"]["available"] is True
     assert balanced["semantic_analysis"]["available"] is True
     assert balanced["semantic_analysis"]["state"] == "enabled_by_operator"
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
@@ -298,8 +327,19 @@ class TestBuildGlobalPolicy:
         assert 'local_ai_work(action="submit"' in high
 
     def test_search_summary_guidance_is_profile_aware(self):
+        from local_ai_hub.model_capability_matrix import (
+            ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+        )
+
         low = generate_global_policy({"hardware": {"profile": "low"}})
-        balanced = generate_global_policy({"features": {"search_summaries": True}, "hardware": {"profile": "balanced"}})
+        balanced = generate_global_policy({
+            "features": {"search_summaries": True}, "hardware": {"profile": "balanced"},
+            "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
+                "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+                "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+                "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+            }]}}},
+        })
 
         assert "summarize_results" not in low
         assert "summarize_results" in balanced

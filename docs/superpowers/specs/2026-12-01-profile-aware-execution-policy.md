@@ -1169,6 +1169,13 @@ qualification receipt and context envelope. Measurements for a different task
 or a smaller context cannot qualify the route. Older incomplete evidence stays
 unknown until it is replaced by a matching measurement.
 
+Optional repository search summaries use the bounded-assistance summary
+contract with purpose `repository_search.v1`, a matching prompt contract and
+explicit wildcard-language qualification. Search remains usable without the
+summary. The summary is advisory; its source coverage records omissions and
+truncation, and ambiguous source spans reject the summary. Qualification and
+host measurements still require actual evidence; no default model is certified.
+
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
 | 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, evidence needs, typed leaves, a small set of recipes and a shared budget | Decisions preserve scope and quality, reuse valid leaves and choose between direct and composed work rather than mandatory stage chains |

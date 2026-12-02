@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from local_ai_hub.model_capability_matrix import (
+    ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
     host_fingerprint, resolve_assist_manifest, select_assist_route,
 )
 
@@ -64,6 +65,44 @@ def test_one_task_evaluation_does_not_promote_other_tasks():
                                input_tokens=1000, output_tokens=32, label_count=5) is None
     assert select_assist_route(m, "classify", purpose="log_level", language="en",
                                input_tokens=100, output_tokens=32, label_count=9) is None
+
+
+def test_repository_search_route_requires_its_exact_assist_prompt_and_wildcard_language():
+    repository_receipt = {
+        **receipt(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+        "output_schema_id": "bounded_assist.summarize.v1",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+    }
+    repository_measurement = {
+        **perf(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+        "output_schema_id": "bounded_assist.summarize.v1",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+    }
+    qualified = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[repository_receipt],
+        host_results=[repository_measurement],
+    )
+    route = select_assist_route(
+        qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
+        input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
+    )
+    assert qualified["tasks"]["summarize"]["state"] == "green", qualified["tasks"]["summarize"]
+    assert route["prompt_contract_id"] == ASSIST_PROMPT_CONTRACT_ID
+    assert select_assist_route(
+        qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="en",
+        input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
+    ) is not None
+    assert select_assist_route(
+        qualified, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
+        input_tokens=100, output_tokens=32, prompt_contract_id="other-prompt.v1",
+    ) is None
+
+    missing_prompt = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[{k: v for k, v in repository_receipt.items()
+                                                        if k != "prompt_contract_id"}],
+        host_results=[repository_measurement],
+    )
+    assert missing_prompt["tasks"]["summarize"]["state"] == "grey"
 
 
 def test_nonmatching_model_digest_cannot_grant_green():

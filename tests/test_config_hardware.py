@@ -79,7 +79,8 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
 
     features = FeatureSet.from_config(cfg)
     assert {"reason", "review", "second_opinion"} <= set(features.supported_task_actions())
-    assert features.capability_status()["search_summaries"]["available"] is True
+    assert features.capability_status()["search_summaries"]["available"] is False
+    assert features.capability_status()["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
 
 
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):

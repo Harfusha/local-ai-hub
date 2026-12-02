@@ -8,7 +8,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from .budget import estimate_tokens
-from .model_capability_matrix import ASSIST_KINDS, load_assist_manifest, select_assist_route
+from .model_capability_matrix import (
+    ASSIST_KINDS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
+    load_assist_manifest, select_assist_route,
+)
 
 _ALLOWED_FIELDS = frozenset({
     "task_kind", "purpose", "text", "labels", "fields", "language",
@@ -105,8 +108,8 @@ class ServiceBoundedAssistMixin:
             return _error("invalid_assist_kind", "task_kind must be classify, extract or summarize")
         if type(purpose) is not str or not re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose):
             return _error("invalid_assist_purpose", "purpose must name a specific qualified task")
-        if type(language) is not str or not re.fullmatch(r"[a-z]{2,8}", language):
-            return _error("invalid_assist_language", "language must be a language code")
+        if type(language) is not str or not (language == "*" or re.fullmatch(r"[a-z]{2,8}", language)):
+            return _error("invalid_assist_language", "language must be a language code or an explicit wildcard")
         if type(text) is not str or not 1 <= len(text) <= 8192 or not text.strip():
             return _error("invalid_assist_text", "text must contain 1-8192 characters")
         if type(model) is not str or len(model) > 128:
@@ -159,6 +162,7 @@ class ServiceBoundedAssistMixin:
             manifest, kind, purpose=purpose, language=language, input_tokens=input_tokens,
             output_tokens=max_tokens, variant=model, label_count=len(labels),
             field_count=len(fields),
+            prompt_contract_id=(ASSIST_PROMPT_CONTRACT_ID if purpose == REPOSITORY_SEARCH_PURPOSE else ""),
         )
         if route is None:
             return _error("assist_not_qualified",
@@ -199,7 +203,7 @@ class ServiceBoundedAssistMixin:
         qualification_scope = hashlib.sha256(json.dumps(
             [route["model_digest"], route["provider"], route["quantization"],
              route["receipt_id"], route.get("host_fingerprint"), route.get("output_schema_id"),
-             kind, purpose, language, route["limits"]],
+             route.get("prompt_contract_id"), kind, purpose, language, route["limits"]],
             sort_keys=True, ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
         generation = self._generate(
