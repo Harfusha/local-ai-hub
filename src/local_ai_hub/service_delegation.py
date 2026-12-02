@@ -592,6 +592,7 @@ class ServiceDelegationMixin:
     def speculative_draft(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Return a bounded advisory draft with accurately scoped verification."""
         from .execution_admission import capability_rejection, installed_policy
+        from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
 
         reject_retired_tenancy_fields(args)
         installed = installed_policy(self.config)
@@ -643,7 +644,15 @@ class ServiceDelegationMixin:
                     context,
                 )
                 if laya_model_route is not None:
-                    fast_model = str(route["model"])
+                    suggested_model = str(route["model"])
+                    if suggested_model == fast_model or current_code_generation_route(
+                        self.config, self.runtime, "speculative_draft", model=suggested_model,
+                        input_tokens=0, output_tokens=1,
+                        prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft"],
+                    ):
+                        fast_model = suggested_model
+                    else:
+                        laya_model_route = None
             except Exception:
                 laya_model_route = None
 
@@ -666,6 +675,7 @@ class ServiceDelegationMixin:
                 float(args.get("temperature", 0.1)),
                 source="speculative-draft:tier1",
                 priority=5,
+                code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier1"],
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
             if unresolved(draft_res):
@@ -688,6 +698,7 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft:tier3",
                     priority=5,
+                    code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier3"],
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
                 cascade_layers.append(fast_model)
@@ -709,6 +720,7 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft",
                     priority=5,
+                    code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft"],
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
         else:
@@ -944,6 +956,8 @@ class ServiceDelegationMixin:
 
     def task_scaffold(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Generate boilerplate code, DTOs, interfaces, or unit test scaffolds using local model."""
+        from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS
+
         reject_retired_tenancy_fields(args)
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
@@ -981,6 +995,7 @@ class ServiceDelegationMixin:
             float(args.get("temperature", 0.1)),
             source="scaffold",
             priority=5,
+            code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["scaffold"],
             route={"model_override": bool(args.get("model"))},
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )

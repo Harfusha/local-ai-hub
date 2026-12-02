@@ -110,7 +110,8 @@ def test_local_task_actions_follow_hardware_tiers_and_unknown_fails_closed():
     assert {"reason", "review", "second_opinion"}.issubset(balanced)
     assert "vision" not in balanced and "vision" in high
     assert "automation" in high
-    assert "scaffold" not in balanced and "scaffold" in high
+    assert "scaffold" not in balanced and "scaffold" not in high
+    assert "complete_code" not in high and "speculative_draft" not in high
     assert unknown.hardware_profile == "low"
 
 

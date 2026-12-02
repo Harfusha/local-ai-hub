@@ -279,7 +279,7 @@ CAPABILITY_REGISTRY = {
         "unavailable_reason": "requires_high_profile_and_vision_role_qualification",
     },
     "task.code_generation": {
-        "operations": tuple(("local_ai_task", action) for action in (
+        "operations": (("local_ai_repo", "generate_tests"),) + tuple(("local_ai_task", action) for action in (
             "complete_code", "scaffold", "speculative_draft", "speculative_lint"
         )), "minimum_profile": "medium", "backend": "local_model", "authority": "proposal",
         "quality_gate": "task_specific_evaluation", "feature_gate": "local_code_generation",
@@ -1773,6 +1773,14 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
         qualification = getattr(features, "operation_qualified", None)
         if callable(qualification):
             actions = tuple(action for action in actions if qualification(tool, action))
+
+        if tool in {"local_ai_task", "local_ai_repo"}:
+            codegen_actions = getattr(features, "code_generation_qualified_actions", ())
+            actions = tuple(
+                action for action in actions
+                if capability_feature_gate(tool, action) != "local_code_generation"
+                or action in codegen_actions
+            )
         if tool == "local_ai_task":
             actions = tuple(
                 action for action in actions

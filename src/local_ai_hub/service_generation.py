@@ -74,6 +74,7 @@ class ServiceGenerationMixin:
         allow_model_fallback: bool = True,
         raw: bool = False,
         stop: list[str] | None = None,
+        code_generation_prompt_contract_id: str = "",
     ) -> dict[str, Any]:
         if type(raw) is not bool or (stop is not None and (not isinstance(stop, list) or len(stop) > 16
                                     or any(type(value) is not str or not 1 <= len(value) <= 256 for value in stop))):
@@ -99,6 +100,26 @@ class ServiceGenerationMixin:
         }
         if admission_action not in known_actions:
             admission_action = "delegate"
+        if admission_action in {"complete_code", "generate_tests", "scaffold", "speculative_draft"}:
+            from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
+
+            contract_id = code_generation_prompt_contract_id
+            if not contract_id:
+                suffix = source.rsplit(":", 1)[-1]
+                key = admission_action + ("_" + suffix if suffix in {"tier1", "tier3"} else "")
+                contract_id = CODE_GENERATION_PROMPT_CONTRACTS.get(key, "")
+            qualified = current_code_generation_route(
+                self.config, self.runtime, admission_action, model=model,
+                input_tokens=estimate_tokens(prompt) + estimate_tokens(system),
+                output_tokens=max(1, int(max_tokens)), prompt_contract_id=contract_id,
+            )
+            if qualified is None:
+                return {
+                    "success": False, "error_code": "code_generation_not_qualified",
+                    "error": "No current model, task, prompt, and host qualification covers this request.",
+                    "terminal": True, "retryable": False, "validated": False,
+                    "operation_not_started": True,
+                }
         state_dir = self.config.get("server", {}).get("state_dir")
         if state_dir:
             try:
