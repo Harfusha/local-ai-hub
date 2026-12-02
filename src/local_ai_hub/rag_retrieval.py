@@ -651,14 +651,29 @@ class RAGRetrievalMixin:
                             or int(reranker_qualification.get("max_length", 0)) != int(getattr(self.reranker, "max_length", 0))
                         ):
                             raise ValueError("reranker qualification envelope does not cover this request")
-                        rr = self.reranker.rerank(
-                            query,
-                            [c["text"] for c in candidates],
-                            top_k=top_k,
-                            priority=priority,
-                            allow_cpu_fallback=allow_cpu_fallback,
-                            qualification=(reranker_qualification if isinstance(reranker_qualification, dict) else None),
-                        )
+                        rerank_options = {
+                            "top_k": top_k,
+                            "priority": priority,
+                            "allow_cpu_fallback": allow_cpu_fallback,
+                            "qualification": (
+                                reranker_qualification if isinstance(reranker_qualification, dict) else None
+                            ),
+                        }
+                        if cancel_event is not None:
+                            rerank_options["cancel_event"] = cancel_event
+                        rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
+                        if cancel_event is not None and cancel_event.is_set():
+                            return {
+                                "success": False, "cancelled": True, "terminal": True,
+                                "retryable": False, "error": "search cancelled while waiting for reranker",
+                                "results": [], "reranked": False,
+                            }
+                        if rr.get("cancelled") is True:
+                            return {
+                                "success": False, "cancelled": True, "terminal": True,
+                                "retryable": False, "error": rr.get("error") or "search cancelled",
+                                "results": [], "reranked": False,
+                            }
                         if rr.get("success"):
                             ordered: list[dict[str, Any]] = []
                             for item in rr["results"]:
