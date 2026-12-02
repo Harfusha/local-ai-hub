@@ -115,6 +115,7 @@ from local_ai_hub.operation_contracts import (
     operation_contract,
     operation_actions,
     operation_enabled as operation_enabled,
+    operation_parameters_schema,
     operation_tool_output_schema,
     operation_tool_input_schema,
     validate_operation_arguments,  # noqa: F401
@@ -1318,6 +1319,7 @@ __all__ = [
     'operation_actions',
     'operation_contract',
     'operation_enabled',
+    'operation_parameters_schema',
     'operation_tool_input_schema',
     'operation_tool_output_schema',
     'operational_mode_gate_error',

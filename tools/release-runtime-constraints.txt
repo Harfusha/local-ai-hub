@@ -30,6 +30,7 @@ mcp==1.30.0
 mdurl==0.1.2
 packaging==26.3
 pillow==12.3.0
+psutil==7.0.0
 pycparser==3.0
 pycryptodomex==3.24.2
 pydantic==2.13.4

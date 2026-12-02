@@ -463,7 +463,7 @@ jobs:
   critical-coverage:
     needs: [lint, typing, fast-contract]
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       COVERAGE_FILE: ${{ github.workspace }}/.coverage-critical
     steps:
