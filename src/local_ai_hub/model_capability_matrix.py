@@ -96,7 +96,7 @@ def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
     return (
         _fresh(receipt) and receipt.get("passed") is True
         and _positive_int(receipt.get("case_count")) >= _MIN_EVALUATED_CASES
-        and receipt.get("critical_failures") == 0
+        and type(receipt.get("critical_failures")) is int and receipt["critical_failures"] == 0
         and _positive_int(receipt.get("max_input_tokens")) > 0
         and _positive_int(receipt.get("max_output_tokens")) > 0
         and _positive_int(receipt.get("max_context_tokens")) > 0
@@ -182,7 +182,8 @@ def resolve_assist_manifest(
                 incomplete = True
                 continue
             if not _receipt_qualified(record, kind):
-                if (record.get("passed") is False or _positive_int(record.get("critical_failures")) > 0) and _receipt_qualified(
+                if (type(record.get("critical_failures")) is int and record["critical_failures"] >= 0
+                    and (record.get("passed") is False or record["critical_failures"] > 0)) and _receipt_qualified(
                     {**record, "passed": True, "critical_failures": 0}, kind
                 ):
                     rejected = True

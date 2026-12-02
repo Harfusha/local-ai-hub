@@ -134,6 +134,14 @@ def test_unknown_prompt_contract_is_not_qualified_for_any_assistance_kind():
     assert m["tasks"]["classify"]["state"] == "grey"
 
 
+def test_boolean_critical_failure_count_cannot_grant_green():
+    for passed in (True, False):
+        m = resolve_assist_manifest(config(), installed=[model()],
+                                    qualifications=[{**receipt(), "passed": passed, "critical_failures": False}],
+                                    host_results=[perf()])
+        assert m["tasks"]["classify"]["state"] == "grey"
+
+
 def test_unknown_backend_state_is_not_green():
     m = resolve_assist_manifest(config(), installed=[{**model(), "backend_ready": None}],
                                 qualifications=[receipt()], host_results=[perf()])
