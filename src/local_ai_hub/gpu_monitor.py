@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -25,6 +26,8 @@ _WINDOWS_CACHE: dict[str, Any] = {}
 _WINDOWS_CACHE_TIME = 0.0
 _WINDOWS_LOCK = threading.Lock()
 _WINDOWS_REFRESHING = False
+_CPU_COUNTER_LOCK = threading.Lock()
+_CPU_COUNTER_BASELINES: dict[str, tuple[int, ...]] = {}
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -44,6 +47,128 @@ def _bounded_percent(value: Any) -> float | None:
         return round(min(100.0, max(0.0, number)), 1)
     except (TypeError, ValueError):
         return None
+
+
+def _linux_cpu_counters() -> tuple[int, ...] | None:
+    """Return aggregate busy/total and source state counters from bounded proc read."""
+    try:
+        with open("/proc/stat", "rb") as source:
+            line = source.readline(4096)
+    except OSError:
+        return None
+    if not line or len(line) >= 4096:
+        return None
+    try:
+        fields = line.decode("ascii").split()
+        if not fields or fields[0] != "cpu" or len(fields) < 5:
+            return None
+        values = [int(value) for value in fields[1:9]]
+        if len(values) < 4 or any(value < 0 for value in values):
+            return None
+        # user/nice/system/idle/iowait/irq/softirq/steal; guest fields are
+        # excluded because Linux already includes them in user/nice.
+        values.extend([0] * (8 - len(values)))
+        total = sum(values)
+        idle = values[3] + values[4]
+        return (total - idle, total, *values) if total > 0 else None
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _macos_cpu_counters() -> tuple[int, ...] | None:
+    """Read cumulative aggregate processor states through the bounded Mach API."""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        natural = ctypes.c_uint32
+        processor_count = natural()
+        info = ctypes.POINTER(natural)()
+        info_count = natural()
+        lib.mach_host_self.restype = natural
+        lib.host_processor_info.argtypes = [
+            natural, ctypes.c_int, ctypes.POINTER(natural),
+            ctypes.POINTER(ctypes.POINTER(natural)), ctypes.POINTER(natural),
+        ]
+        lib.host_processor_info.restype = ctypes.c_int
+        result = lib.host_processor_info(
+            lib.mach_host_self(), 2, ctypes.byref(processor_count),
+            ctypes.byref(info), ctypes.byref(info_count),
+        )
+        if result != 0 or not info or not 0 < processor_count.value <= 4096:
+            return None
+        states_per_cpu = 4  # CPU_STATE_USER, SYSTEM, IDLE, NICE
+        expected = processor_count.value * states_per_cpu
+        if info_count.value != expected:
+            return None
+        states = [int(info[index]) for index in range(expected)]
+        return _aggregate_macos_cpu_states(states, processor_count.value)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    finally:
+        address = ctypes.cast(info, ctypes.c_void_p).value if "info" in locals() and info else None
+        count = info_count.value if "info_count" in locals() else 0
+        if address and count and "lib" in locals():
+            _deallocate_macos_cpu_buffer(lib, address, count, natural)
+
+
+def _macos_task_self_port(lib: Any) -> int:
+    return ctypes.c_uint.in_dll(lib, "mach_task_self_").value
+
+
+def _deallocate_macos_cpu_buffer(lib: Any, address: int, count: int, natural: Any) -> None:
+    try:
+        task = _macos_task_self_port(lib)
+        lib.vm_deallocate.argtypes = [natural, ctypes.c_void_p, ctypes.c_uint64]
+        result = lib.vm_deallocate(task, ctypes.c_void_p(address), count * ctypes.sizeof(natural))
+        if result != 0:
+            _LOGGER.debug("Mach CPU counter buffer release returned %s", result)
+    except (AttributeError, OSError, TypeError):
+        _LOGGER.debug("Mach CPU counter buffer release failed")
+
+
+def _aggregate_macos_cpu_states(states: list[int], processor_count: int) -> tuple[int, ...] | None:
+    states_per_cpu = 4
+    if (not isinstance(processor_count, int) or isinstance(processor_count, bool)
+            or not 0 < processor_count <= 4096 or len(states) != processor_count * states_per_cpu
+            or any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in states)):
+        return None
+    user = sum(states[0::states_per_cpu])
+    system = sum(states[1::states_per_cpu])
+    idle = sum(states[2::states_per_cpu])
+    nice = sum(states[3::states_per_cpu])
+    total = user + system + idle + nice
+    return (user + system + nice, total, *states) if total > 0 else None
+
+
+def _cpu_counters(platform: str) -> tuple[int, ...] | None:
+    if platform.startswith("linux"):
+        return _linux_cpu_counters()
+    if platform == "darwin":
+        return _macos_cpu_counters()
+    return None
+
+
+def _cpu_delta_percent(platform: str, counters: tuple[int, ...] | None) -> float | None:
+    """Return utilization only for valid positive deltas; rebase after resets."""
+    if (not isinstance(counters, tuple) or len(counters) < 2
+            or any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in counters)):
+        return None
+    busy, total = counters[:2]
+    if busy > total or total <= 0:
+        return None
+    with _CPU_COUNTER_LOCK:
+        previous = _CPU_COUNTER_BASELINES.get(platform)
+        _CPU_COUNTER_BASELINES[platform] = counters
+    if previous is None:
+        return None
+    if len(previous) != len(counters):
+        return None
+    previous_busy, previous_total = previous[:2]
+    busy_delta, total_delta = busy - previous_busy, total - previous_total
+    state_deltas = (current - old for current, old in zip(counters[2:], previous[2:]))
+    if (busy_delta < 0 or total_delta <= 0 or busy_delta > total_delta
+            or any(delta < 0 for delta in state_deltas)):
+        return None
+    return _bounded_percent(100.0 * busy_delta / total_delta)
 
 
 def _refresh_windows_sample() -> None:
@@ -494,5 +619,12 @@ def get_host_resource_telemetry() -> dict[str, Any]:
             result.update({
                 "host_cpu_utilization_pct": cpu,
                 "host_cpu_sample_timestamp": float(timestamp),
+            })
+    elif sys.platform.startswith("linux") or sys.platform == "darwin":
+        cpu = _cpu_delta_percent(sys.platform, _cpu_counters(sys.platform))
+        if cpu is not None:
+            result.update({
+                "host_cpu_utilization_pct": cpu,
+                "host_cpu_sample_timestamp": time.time(),
             })
     return result
