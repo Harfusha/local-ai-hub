@@ -266,6 +266,17 @@ def _service_manager_stop_result(backend: str, returncode: int) -> dict[str, obj
         "reason": reason,
     }
 
+
+def _windows_probe_hresult(exit_status: int) -> str | None:
+    if exit_status == 124 or exit_status in {0, 1, 2, 3}:
+        return None
+    if 0x80000000 <= exit_status <= 0xFFFFFFFF:
+        return f"0x{exit_status:08X}"
+    if -(2**31) <= exit_status < 0:
+        return f"0x{exit_status & 0xFFFFFFFF:08X}"
+    return None
+
+
 def _windows_service_manager() -> tuple[str, int]:
     """Identify the registration that starts this checkout's default config."""
     default_config = ROOT_CONFIG if ROOT_CONFIG.is_file() else Path.home() / ".local-ai-hub" / "config.toml"
@@ -282,6 +293,11 @@ def _windows_service_manager() -> tuple[str, int]:
     startup_command = f'"{PYWIN}" "{entrypoint}"'
     script = "\n".join([
         "$ErrorActionPreference = 'Stop'",
+        "function Get-ProbeFailureHresult($exception) {",
+        "  $current = $exception; $hr = $null",
+        "  while ($null -ne $current) { $hr = [int]$current.HResult; $current = $current.InnerException }",
+        "  return $hr",
+        "}",
         "try {",
         "  $scheduler = New-Object -ComObject Schedule.Service",
         "  $scheduler.Connect()",
@@ -293,7 +309,11 @@ def _windows_service_manager() -> tuple[str, int]:
         "      if ($errorObject.HResult -eq -2147024894) { $missing = $true }",
         "      $errorObject = $errorObject.InnerException",
         "    }",
-        "    if (-not $missing) { exit 1 }",
+        "    if (-not $missing) {",
+        "      $probeHresult = Get-ProbeFailureHresult $_.Exception",
+        "      if ($null -ne $probeHresult -and $probeHresult -lt 0) { exit $probeHresult }",
+        "      exit 1",
+        "    }",
         "  }",
         "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
         "    $action = $task.Definition.Actions.Item(1)",
@@ -307,7 +327,11 @@ def _windows_service_manager() -> tuple[str, int]:
         "-Name LocalAIHubSupervisor -ErrorAction SilentlyContinue",
         f"  if ($command -ieq {ps_quote(startup_command)}) {{ exit 2 }}",
         "  exit 3",
-        "} catch { exit 1 }",
+        "} catch {",
+        "  $probeHresult = Get-ProbeFailureHresult $_.Exception",
+        "  if ($null -ne $probeHresult -and $probeHresult -lt 0) { exit $probeHresult }",
+        "  exit 1",
+        "}",
     ])
     returncode = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script]).returncode
     if returncode == 2:
@@ -575,6 +599,10 @@ def uninstall() -> dict[str, Any]:
             for _ in range(3):
                 backend, returncode = _windows_service_manager()
                 if not checked(returncode, "service_registration_probe"):
+                    result["service_registration_probe"] = {
+                        "exit_status": returncode,
+                        "hresult": _windows_probe_hresult(returncode),
+                    }
                     return result
                 if backend == "detached":
                     break
