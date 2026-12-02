@@ -1972,6 +1972,12 @@ def operation_tool_input_schema(
     schema = operation_parameters_schema(tool, features)
     schema["additionalProperties"] = False
     if compact:
+        # Compact clients omit conditional schemas; keep assist's qualified
+        # task-kind fence on its only field consumer.
+        if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
+            kinds = list(getattr(features, "assist_kinds", ()))
+            if kinds and "task_kind" in schema.get("properties", {}):
+                schema["properties"]["task_kind"]["enum"] = kinds
         # Dispatch still validates action-specific arguments against the full contract.
         schema.pop("allOf", None)
         constraints = []
@@ -2027,10 +2033,6 @@ def operation_tool_input_schema(
             then["required"] = list(dict.fromkeys((selector, *required)))
         if tool == "local_ai_task" and action == "review":
             then.setdefault("properties", {}).setdefault("code", {})["minLength"] = 1
-        if tool == "local_ai_task" and action == "assist" and features is not None:
-            then.setdefault("properties", {}).setdefault("task_kind", {})["enum"] = list(
-                getattr(features, "assist_kinds", ())
-            )
         if tool == "local_ai_work" and action == "submit":
             then.setdefault("required", []).append("mode")
             then.setdefault("properties", {})["mode"] = {"type": "string", "enum": ["bounded"]}
@@ -2556,6 +2558,14 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
     enabled = {
         name for name in requirements if _requirements_met(features, (name,))
     }
+    if tool == "local_ai_task":
+        manifest = getattr(features, "assist_manifest", {})
+        if isinstance(manifest, dict) and isinstance(manifest.get("generation_id"), str):
+            enabled.add(f"__assist_generation__:{manifest['generation_id']}")
+        enabled.update(
+            f"__assist_kind__:{kind}"
+            for kind in getattr(features, "assist_kinds", ())
+        )
     if has_profile_gates:
         enabled.add(f"__hardware_profile__:{getattr(features, 'hardware_profile', 'cpu')}")
     return operation_actions(tool, features), tuple(sorted(enabled))
@@ -2920,6 +2930,20 @@ def _cached_operation_parameters_schema(
             },
             "then": {"properties": {"record": deepcopy(_NEGATIVE_KNOWLEDGE_RECORD_SCHEMA)}},
         })
+    if tool == "local_ai_task" and "assist" in available_actions:
+        task_kinds = properties.get("task_kind", {}).get("enum", ())
+        qualified_kinds = [
+            kind for kind in task_kinds
+            if f"__assist_kind__:{kind}" in enabled_requirements
+        ]
+        if qualified_kinds:
+            parameters.setdefault("allOf", []).append({
+                "if": {
+                    "properties": {selector_field: {"const": "assist"}},
+                    "required": [selector_field],
+                },
+                "then": {"properties": {"task_kind": {"enum": qualified_kinds}}},
+            })
     return parameters
 
 

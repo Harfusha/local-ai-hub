@@ -87,11 +87,13 @@ class TieredOllamaRuntime:
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
 
-    def model_digest(self, model: str) -> str | None:
+    def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
         """Read identity from the serving tier without initiating a handoff."""
         _, runtime, _ = self._runtime_for_model(model)
         reader = getattr(runtime, "model_digest", None)
-        return reader(model) if callable(reader) else None
+        if not callable(reader):
+            return None
+        return reader(model, force_refresh=True) if force_refresh else reader(model)
 
     def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
         _, runtime, _ = self._runtime_for_model(model)

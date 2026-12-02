@@ -7,7 +7,8 @@ import pytest
 
 from capability_evidence_support import config, evidence, identity, model, perf, receipt
 from local_ai_hub.model_capability_matrix import (
-    EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
+    ASSIST_OUTPUT_SCHEMAS, EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
+    host_fingerprint,
     load_assist_manifest, load_execution_manifest, resolve_assist_manifest,
     resolve_execution_manifest, select_assist_route, select_task_route,
 )
@@ -178,6 +179,47 @@ def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
     assert load_assist_manifest(cfg)["available_kinds"] == []
 
 
+def test_generated_assist_actions_refresh_after_evidence_changes(tmp_path):
+    from local_ai_hub.generator import generate_mcp_tool_schemas
+
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    cfg["_assist_evidence_path"] = str(path)
+    cfg["_assist_manifest"] = load_assist_manifest(cfg)
+
+    def task_schema():
+        return generate_mcp_tool_schemas(cfg)["local_ai_task"]["parameters"]
+
+    path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
+    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+    path.write_text(json.dumps(evidence()))
+    qualified = task_schema()
+    assert "assist" in qualified["properties"]["action"]["enum"]
+    assert any(
+        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
+        for rule in qualified["allOf"]
+    )
+    path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
+    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+
+
+def test_capabilities_endpoint_projects_live_task_states(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.app import AppRuntimeMixin
+
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text(json.dumps(evidence()))
+    app = SimpleNamespace(config=cfg, external_tools=SimpleNamespace(status=lambda: {}))
+    capability = AppRuntimeMixin.capabilities(app)["model_capabilities"]
+    assert capability["tasks"]["classify"]["state"] == "green"
+    assert capability["tasks"]["classify"]["routes"][0]["model"] == "small:1.5b"
+    assert capability["tasks"]["summarize"]["state"] == "grey"
+    path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
+    assert AppRuntimeMixin.capabilities(app)["model_capabilities"]["tasks"]["classify"]["state"] == "grey"
+
+
 def test_schema_one_or_malformed_snapshot_never_auto_upgrades(tmp_path):
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
     path = tmp_path / "model-capability-evidence.json"
@@ -207,6 +249,37 @@ def test_execution_identity_and_language_are_not_wildcards():
     assert select_task_route(result, "classify", purpose="log_level", input_tokens=100,
                              output_tokens=64, label_count=2,
                              execution={**identity(), "template_digest": "wrong"}) is None
+
+
+def test_current_full_identity_does_not_require_retired_output_schema_field():
+    qualification = receipt()
+    assert "output_schema_id" not in qualification
+    assert all(qualification.get(key) for key in EXECUTION_IDENTITY_FIELDS)
+    assert choose(resolve(receipts=[qualification])) is not None
+
+
+def test_assist_schema_and_host_fingerprint_bind_routes_fail_closed():
+    hardware = {
+        "platform": "Windows", "os": "windows", "arch": "amd64",
+        "cpu": {"name": "Test CPU", "logical_cores": 8}, "ram": {"total_gb": 16},
+        "gpus": [], "npus": [], "profile": "cpu",
+    }
+    cfg = {**config(), "_hardware": hardware}
+    fingerprint = host_fingerprint(hardware)
+    qualification = {**receipt(), "output_schema_id": ASSIST_OUTPUT_SCHEMAS["classify"]}
+    measurement = {**perf(), "host_fingerprint": fingerprint}
+    route = choose(resolve(cfg=cfg, receipts=[qualification], measurements=[measurement]))
+    assert route is not None
+    assert route["host_fingerprint"] == fingerprint
+    assert route["output_schema_id"] == ASSIST_OUTPUT_SCHEMAS["classify"]
+
+    wrong_schema = {**qualification, "output_schema_id": "bounded_assist.extract.v1"}
+    assert choose(resolve(cfg=cfg, receipts=[wrong_schema], measurements=[measurement])) is None
+    foreign_host = {**measurement, "host_fingerprint": "0" * 64}
+    assert choose(resolve(cfg=cfg, receipts=[qualification], measurements=[foreign_host])) is None
+    changed_identity = {**model(), "template_digest": "wrong"}
+    assert choose(resolve(cfg=cfg, models=[changed_identity], receipts=[qualification],
+                         measurements=[measurement])) is None
 
 
 def test_only_assist_projection_uses_assist_kinds_but_preserves_shared_generation():

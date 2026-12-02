@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ import sys
 import threading
 import time as _real_time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -94,7 +95,7 @@ class WorkExecutorMixin:
         deadline_token = None
         monitor_stop = None
         cancellation_monitor = None
-        if payload.get("mode") == "bounded":
+        if payload.get("mode") in {"bounded", "execute", "plan", "plan_only", "dry_run"}:
             cancel_event = threading.Event()
             deadline_at = time.monotonic() + budget_seconds
             with self._lock:
@@ -249,12 +250,41 @@ class WorkExecutorMixin:
         def budget_ok() -> bool:
             return time.monotonic() < deadline_at and llm_calls<int(budget["max_llm_calls"])
         def assert_active() -> None:
-            if mode != "bounded":
-                return
-            if self._cancelled(work_id):
-                raise InterruptedError("work order cancelled")
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
+            cancel_event = _WORK_CANCEL_EVENT.get()
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("work order cancelled")
+            if self._cancelled(work_id):
+                raise InterruptedError("work order cancelled")
+        def wait_budgeted(future: Any) -> Any:
+            while True:
+                assert_active()
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("work time budget exhausted waiting for nested work")
+                try:
+                    return future.result(timeout=min(0.1, remaining))
+                except FutureTimeoutError:
+                    if future.done():
+                        return future.result()
+                    continue
+        def run_budgeted(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            assert_active()
+            pool = None
+            if self.execution_pool is None:
+                pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="work-context")
+                future = pool.submit(contextvars.copy_context().run, fn, *args, **kwargs)
+            else:
+                future = self.execution_pool.submit("cpu", contextvars.copy_context().run, fn, *args, **kwargs)
+            try:
+                return wait_budgeted(future)
+            except BaseException:
+                future.cancel()
+                raise
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
         def validation_commands() -> list[str]:
             if mode == "bounded":
                 return approved_commands
@@ -398,7 +428,7 @@ class WorkExecutorMixin:
                     or (mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])))
                     or not bool(payload.get("permissions", {}).get("edit", True))):
                 return False
-            current=self.services.repo_diff(root_s,"HEAD",False,6500)
+            current=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
             req=("REPLAN/REPAIR this whole-task implementation after new verification evidence. Return ONLY one unified git diff, no prose. "
                  "Make the smallest corrective change; preserve already-correct work and public APIs.\n"
                  f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}\n"
@@ -426,13 +456,17 @@ class WorkExecutorMixin:
             return
         self._set_state(work_id,"planning",{"summary":"collecting context and planning","progress":{"phase":"planning","completed":0}},attempt=attempt)
         try:
-            context={"profile":self.services.repo_profile(root_s),"map":self.services.repo_map(root_s,80),"tests":self.services.test_matrix(root_s)}
+            context={
+                "profile": run_budgeted(self.services.repo_profile, root_s),
+                "map": run_budgeted(self.services.repo_map, root_s, 80),
+                "tests": run_budgeted(self.services.test_matrix, root_s),
+            }
             plan=self._plan(root_s,task,payload,context); llm_calls+=1
             assert_active()
         except Exception as exc:
             # Planning precedes mutation. Only finalize directly when durable
             # state also confirms there is no journal or unresolved task barrier.
-            cancelled = mode == "bounded" and self._cancelled(work_id)
+            cancelled = self._cancelled(work_id)
             if (cancelled
                     and self._load_journal(work_id) == [] and not unresolved_task_barrier()):
                 if not self._set_terminal_if_active(work_id, "cancelled", {"summary": "cancelled during planning"}, attempt=attempt):
@@ -496,19 +530,35 @@ class WorkExecutorMixin:
                 kind=step["kind"]; outcome={"id":step["id"],"kind":kind,"task":step["task"],"success":True}
                 active_outcome = outcome
                 if kind == "inspect":
-                    if self.parallel_deterministic > 1:
-                        if self.execution_pool is None:
-                            with ThreadPoolExecutor(max_workers=min(2, self.parallel_deterministic), thread_name_prefix="work-inspect") as pool:
-                                det_future = pool.submit(self.services.deterministic_query, root_s, step["task"], 24)
-                                code_future = pool.submit(self.services.code_query, root_s, step["task"], 20)
-                                det, code = det_future.result(), code_future.result()
-                        else:
-                            det_future = self.execution_pool.submit("cpu", self.services.deterministic_query, root_s, step["task"], 24)
-                            code_future = self.execution_pool.submit("cpu", self.services.code_query, root_s, step["task"], 20)
-                            det, code = det_future.result(), code_future.result()
+                    pool = None
+                    if self.execution_pool is None:
+                        pool = ThreadPoolExecutor(
+                            max_workers=min(2, self.parallel_deterministic),
+                            thread_name_prefix="work-inspect",
+                        )
+                        submit_query = lambda fn, *args: pool.submit(contextvars.copy_context().run, fn, *args)
                     else:
-                        det = self.services.deterministic_query(root_s, step["task"], 24)
-                        code = self.services.code_query(root_s, step["task"], 20)
+                        submit_query = lambda fn, *args: self.execution_pool.submit(
+                            "cpu", contextvars.copy_context().run, fn, *args
+                        )
+                    det_future = code_future = None
+                    try:
+                        det_future = submit_query(self.services.deterministic_query, root_s, step["task"], 24)
+                        if self.parallel_deterministic > 1:
+                            code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
+                        det = wait_budgeted(det_future)
+                        if code_future is None:
+                            code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
+                        code = wait_budgeted(code_future)
+                    except BaseException:
+                        if det_future is not None:
+                            det_future.cancel()
+                        if code_future is not None:
+                            code_future.cancel()
+                        raise
+                    finally:
+                        if pool is not None:
+                            pool.shutdown(wait=False, cancel_futures=True)
                     outcome["evidence"] = {"deterministic": det, "code": code}
                     outcome["generation"] = mutation_generation
                     if mode == "bounded":
@@ -591,7 +641,7 @@ class WorkExecutorMixin:
                     if mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])):
                         raise RuntimeError("bounded work edit budget exhausted")
                     from .agent_context import ContextRequest
-                    fast=self.services.fast_context(ContextRequest(
+                    fast=run_budgeted(self.services.fast_context, ContextRequest(
                         task_id=step["task"], root=root_s, token_budget=2200, phase="fast",
                     ))
                     last_error = ""
@@ -608,6 +658,7 @@ class WorkExecutorMixin:
                         if mode == "bounded":
                             req += f"\nALLOWED FILES (do not edit any others):\n{json_dumps(allowed_paths)}"
                         patch_complexity = "auto" if retry_index == 0 else "heavy"
+                        assert_active()
                         res=self._ask(root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code"); llm_calls+=1
                         if mode == "bounded":
                             outcome.setdefault("model_observations", []).append(_work_model_observation(res))
@@ -649,7 +700,7 @@ class WorkExecutorMixin:
                         run_validations(step["task"] + " after repair")
                 elif kind in {"review","integrate"}:
                     while True:
-                        diff=self.services.repo_diff(root_s,"HEAD",False,5000)
+                        diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,5000)
                         q=("Verify this integrated change against the ORIGINAL TASK and acceptance criteria. Return STRICT JSON only: "
                            '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[],"needs_agent":false,"question":""}. '
                            "Fail closed on missing validation, semantic mismatch, regression or unsupported assumption.\n"
@@ -699,7 +750,7 @@ class WorkExecutorMixin:
             while True:
                 if not budget_ok():
                     raise RuntimeError("LLM/time budget exhausted before final whole-task verification")
-                diff=self.services.repo_diff(root_s,"HEAD",False,6500)
+                diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
                 final_q=("FINAL WHOLE-TASK VERIFIER. Judge only against ORIGINAL TASK and explicit acceptance criteria. Return STRICT JSON only: "
                          '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[]}. '
                          "A mutating task cannot pass without successful validation evidence from the current mutation generation.\n"
@@ -796,8 +847,8 @@ class WorkExecutorMixin:
                                     }},
                                     requested_root=root_s, trusted_root=root_s,
                                 )
-                                source_diff = self.services.repo_diff(
-                                    root_s, "HEAD", False, 1200, path=source_path,
+                                source_diff = run_budgeted(
+                                    self.services.repo_diff, root_s, "HEAD", False, 1200, path=source_path,
                                 )
                                 if (source_context is None or source_context.get("success") is not True
                                         or source_context.get("truncated") is True

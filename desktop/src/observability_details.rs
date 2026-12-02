@@ -29,6 +29,16 @@ fn number(value: &Value) -> String {
         .map_or_else(|| "Unknown".into(), |n| n.to_string())
 }
 
+fn task_capability_status(ui: &egui::Ui, state: Option<&str>) -> (&'static str, egui::Color32) {
+    match state {
+        Some("green") => ("Eligible", theme::status_color(ui, Some(true))),
+        Some("amber") => ("Conditional", ui.visuals().warn_fg_color),
+        Some("red") => ("Unavailable", ui.visuals().error_fg_color),
+        Some("grey") | None => ("Unknown", theme::muted(ui)),
+        Some(_) => ("Unknown", theme::muted(ui)),
+    }
+}
+
 fn repair_count(data: &Value, key: &str) -> String {
     let sources: &[&str] = match key {
         "observed_routes_7d" | "error_groups_total" => &["telemetry_available"],
@@ -1038,6 +1048,56 @@ impl Desktop {
                 }
             });
         }
+        if let Some(manifest) = data["model_capabilities"].as_object() {
+            theme::card(ui).show(ui, |ui| {
+                theme::section_heading(
+                    ui,
+                    "Model task capability",
+                    "Qualification states and bounded routes from the current Hub manifest.",
+                );
+                if let Some(generation_id) = manifest.get("generation_id") {
+                    ui.small(format!("Generation ID · {}", text(generation_id)));
+                }
+                let Some(tasks) = manifest.get("tasks").and_then(Value::as_object) else {
+                    theme::empty_state(
+                        ui,
+                        "Task states unavailable",
+                        "The manifest did not return task capability entries.",
+                    );
+                    return;
+                };
+                for (task, capability) in tasks {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(title(task));
+                        let (label, color) =
+                            task_capability_status(ui, capability["state"].as_str());
+                        theme::badge(ui, label, color);
+                    });
+                    let reason = text(&capability["reason"]);
+                    if reason != "Not reported" && !reason.is_empty() {
+                        ui.small(reason);
+                    }
+                    if let Some(routes) = capability["routes"].as_array() {
+                        for route in routes {
+                            ui.label(format!(
+                                "{} · {} · {} · {}",
+                                text(&route["model"]),
+                                text(&route["purpose"]),
+                                text(&route["language"]),
+                                text(&route["limits"]),
+                            ));
+                        }
+                    }
+                }
+            });
+        } else {
+            theme::empty_state(
+                ui,
+                "Model task capability unavailable",
+                "The Hub did not return a task qualification manifest; no model-task status is inferred.",
+            );
+        }
     }
 
     fn workflow_usage(&self, ui: &mut egui::Ui, data: &Value) {
@@ -1961,6 +2021,76 @@ mod tests {
                     "{view}: {content} must be painted without clipping at {size:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn capability_view_renders_reported_task_states_and_qualified_route_limits() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut status_labels = Vec::new();
+        let _ = crate::run_ui_frame(&ctx, input(egui::vec2(1000.0, 1000.0), vec![]), |ui| {
+            for state in [
+                Some("green"),
+                Some("amber"),
+                Some("red"),
+                Some("grey"),
+                None,
+            ] {
+                status_labels.push(task_capability_status(ui, state).0);
+            }
+        });
+        assert_eq!(
+            status_labels,
+            [
+                "Eligible",
+                "Conditional",
+                "Unavailable",
+                "Unknown",
+                "Unknown"
+            ]
+        );
+        let mut app = app(
+            "Capabilities",
+            json!({
+                "features":{"tasks":true},
+                "model_capabilities":{"generation_id":"generation-1","tasks":{
+                    "classify":{"state":"green","reason":null,"routes":[
+                        {"model":"model-a","purpose":"classification","language":"en","limits":"up to 256 tokens"}]},
+                    "extract":{"state":"amber","reason":"restricted evidence scope","routes":[]},
+                    "summarize":{"state":"grey","reason":"qualification evidence missing","routes":[]}
+                }}
+            }),
+        );
+        let data = app.snapshot.clone().unwrap();
+        let size = egui::vec2(1000.0, 1000.0);
+        let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| {
+            app.capability_cards(ui, &ctx, &data);
+        });
+        let rendered = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for expected in [
+            "Model task capability",
+            "Eligible",
+            "model-a",
+            "up to 256 tokens",
+            "Conditional",
+            "restricted evidence scope",
+            "Unknown",
+            "qualification evidence missing",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "missing {expected}: {rendered}"
+            );
         }
     }
 

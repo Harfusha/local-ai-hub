@@ -500,5 +500,9 @@ class FeatureSet:
 
     @classmethod
     def from_config(cls, cfg: dict[str, Any]) -> "FeatureSet":
-        """Construct from a merged hub config dict."""
+        """Construct from merged config with current bounded-assist evidence."""
+        if isinstance(cfg, dict) and cfg.get("_assist_evidence_path"):
+            from .model_capability_matrix import load_assist_manifest
+
+            cfg = {**cfg, "_assist_manifest": load_assist_manifest(cfg)}
         return cls(cfg)

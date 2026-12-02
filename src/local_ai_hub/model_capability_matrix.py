@@ -20,7 +20,13 @@ from .model_quality import quality_floor_failures
 from .operation_contracts import CAPABILITY_REGISTRY
 
 SCHEMA_VERSION = 2
+EVIDENCE_SCHEMA_VERSION = SCHEMA_VERSION
 ASSIST_KINDS = ("classify", "extract", "summarize")
+ASSIST_OUTPUT_SCHEMAS = {
+    "classify": "bounded_assist.classify.v1",
+    "extract": "bounded_assist.extract.v1",
+    "summarize": "bounded_assist.summarize.v1",
+}
 AUXILIARY_KINDS = ("embedding", "reranking", "laya_advice")
 _AUXILIARY_COUNT = {"embedding": "items", "reranking": "candidates", "laya_advice": "payload_bytes"}
 # These are projections of the existing operation registry, not another router.
@@ -92,6 +98,39 @@ def execution_identity(record: Mapping[str, Any]) -> dict[str, str] | None:
     return {key: record[key] for key in EXECUTION_IDENTITY_FIELDS}
 
 
+def host_fingerprint(hardware: Mapping[str, Any]) -> str:
+    """Hash stable host hardware identity; deferred or incomplete probes stay unknown."""
+    cpu = hardware.get("cpu")
+    ram = hardware.get("ram")
+    if not isinstance(cpu, Mapping) or not isinstance(ram, Mapping):
+        return ""
+    cpu_name = cpu.get("name")
+    ram_gb = ram.get("total_gb")
+    platform_name, os_name, arch = (hardware.get(key) for key in ("platform", "os", "arch"))
+    if (any(type(value) is not str or not value.strip() for value in (platform_name, os_name, arch, cpu_name))
+            or type(ram_gb) not in (int, float) or not math.isfinite(float(ram_gb)) or ram_gb <= 0):
+        return ""
+
+    def devices(key: str) -> list[dict[str, Any]]:
+        raw = hardware.get(key)
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+            return []
+        result = []
+        for item in raw:
+            if isinstance(item, Mapping):
+                result.append({name: item.get(name) for name in ("vendor", "name", "vram_mb", "backend", "kind")})
+        return sorted(result, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+
+    identity = {
+        "platform": platform_name.strip().lower(), "os": os_name.strip().lower(),
+        "arch": arch.strip().lower(), "cpu": " ".join(cpu_name.casefold().split()),
+        "logical_cores": _positive_int(cpu.get("logical_cores")),
+        "ram_total_gb": round(float(ram_gb), 1), "gpus": devices("gpus"), "npus": devices("npus"),
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def execution_settings_parameters(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Expose material settings while keeping context/output envelope separate."""
     options = payload.get("options", {})
@@ -154,6 +193,9 @@ def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
         return "task_quality_failed"
     if execution_identity(receipt) is None or any(not _text(receipt.get(k)) for k in _RECEIPT_FIELDS):
         return "qualification_identity_incomplete"
+    expected_schema = ASSIST_OUTPUT_SCHEMAS.get(str(receipt.get("task_kind")))
+    if "output_schema_id" in receipt and expected_schema and receipt.get("output_schema_id") != expected_schema:
+        return "output_schema_mismatch"
     if not _not_expired(receipt):
         return "qualification_expired"
     if receipt.get("evaluation_kind") != "held_out" or receipt.get("operator_reviewed") is not True:
@@ -274,8 +316,13 @@ def effective_context_envelope(
     return limits
 
 
-def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str) -> str | None:
+def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str,
+                 host_fingerprint_id: str = "") -> str | None:
     if not _identity_matches(model, host) or host.get("host_id") != host_id:
+        return "host_identity_mismatch"
+    if "host_fingerprint" in host and (
+        not host_fingerprint_id or host.get("host_fingerprint") != host_fingerprint_id
+    ):
         return "host_identity_mismatch"
     if host.get("device_kind") not in {"cpu", "gpu", "unified", "npu"}:
         return "host_device_kind_unknown"
@@ -336,6 +383,9 @@ def resolve_execution_manifest(
     features = features if isinstance(features, Mapping) else {}
     enabled = features.get("tasks", True) is True and features.get("local_models", True) is True
     host_id = current_host_identity(cfg)
+    hardware = cfg.get("_hardware", cfg.get("hardware", {}))
+    hardware = hardware if isinstance(hardware, Mapping) else {}
+    hardware_fingerprint = host_fingerprint(hardware)
     inventory, receipts, measurements = map(_safe_records, (installed, qualifications, host_results))
     revoked_ids = {row.get("receipt_id") for row in receipts
                    if row.get("revoked") is True and _text(row.get("receipt_id"))}
@@ -370,7 +420,7 @@ def resolve_execution_manifest(
                 diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "backend_incompatible_or_disabled"})
                 continue
             matching = [host for host in measurements if host.get("model") == model.get("model")
-                        and _host_reason(host, model, host_id) is None]
+                        and _host_reason(host, model, host_id, hardware_fingerprint) is None]
             admitted = False
             for host in matching:
                 limits = effective_context_envelope(cfg, model, record, host)
@@ -388,6 +438,8 @@ def resolve_execution_manifest(
                                              "dataset_hash": record["dataset_hash"], "kind": kind,
                                              "purpose": record["purpose"], "language": record["language"],
                                              "domain": record["domain"], "modality": record["modality"],
+                                             "host_fingerprint": hardware_fingerprint or host_id,
+                                             "output_schema_id": record.get("output_schema_id"),
                                              "limits": limits})
                 p95 = float(host["p95_total_ms"])
                 cold_load = _positive_finite(host.get("cold_load_p95_ms"))
@@ -397,6 +449,8 @@ def resolve_execution_manifest(
                     "model": model["model"], **identity, "task_kind": kind,
                     "purpose": record["purpose"], "language": record["language"],
                     "domain": record["domain"], "modality": record["modality"],
+                    "host_fingerprint": hardware_fingerprint or host_id,
+                    "output_schema_id": record.get("output_schema_id"),
                     "limits": limits, "receipt_id": record["receipt_id"],
                     "dataset_hash": record["dataset_hash"], "suite_version": record["suite_version"],
                     "evidence_artifact_id": record["evidence_artifact_id"],
@@ -447,8 +501,6 @@ def resolve_execution_manifest(
         cells[kind] = {"state": state, "reason": reason, "routes": routes,
                        "quality": "qualified" if quality_eligible else "unqualified" if blocked else "unknown",
                        "diagnostics": sorted(diagnostics, key=lambda row: (row["receipt_id"], row["reason"]))}
-    hardware = cfg.get("_hardware", cfg.get("hardware", {}))
-    hardware = hardware if isinstance(hardware, Mapping) else {}
     result = {"schema_version": SCHEMA_VERSION, "profile": hardware.get("profile", "unknown"),
               "host_id": host_id, "tasks": cells,
               "available_kinds": [kind for kind in TASK_KINDS if cells[kind]["state"] == "green"]}

@@ -72,6 +72,7 @@ revision using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/
 | [Archived guide snapshots](history/) | Dated source/evidence history; follow the maintained guides above for current usage. |
 | [Audits](audits/) and dated `AUDIT_*` documents | Findings at their recorded revisions; recheck before asserting that an issue is still open or fixed. |
 | [Specifications](superpowers/specs/) and [implementation plans](superpowers/plans/) | Design intent and acceptance criteria. A proposed feature is not proof of runtime support. |
+| [Profile-aware execution strategy](superpowers/specs/2026-12-01-profile-aware-execution-policy.md) | Proposed task recipes, qualified model capabilities, installation-aware generation, inference reuse and resource scheduling across hardware profiles; planning only. |
 | [Reports](superpowers/reports/) and [handoffs](handoffs/) | Historical results and next actions; not current agent instructions. |
 | [Historical completion ledger](FINAL_COMPLETION_PLAN.md) | Preserved dated evidence, not a second live task board. |
 | [Tracked project plans](../.local-ai-hub/plans/) | Durable project work state, maintained through the supported planner interface. |

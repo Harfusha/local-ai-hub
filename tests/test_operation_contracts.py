@@ -300,6 +300,31 @@ def _config(*, enabled: bool = True) -> dict:
     }
 
 
+def _qualified_assist_manifest(generation: str, kind: str, model: str) -> dict[str, Any]:
+    from capability_evidence_support import evidence
+    from local_ai_hub.model_capability_matrix import resolve_execution_manifest
+
+    records = evidence()
+    for section in ("installed", "qualifications", "host_results"):
+        records[section][0]["model"] = model
+    qualification = records["qualifications"][0]
+    qualification.update(
+        task_kind=kind,
+        purpose="local_ai_task.assist",
+        receipt_id=f"{generation}-receipt",
+        dataset_hash=f"{generation}-dataset",
+        run_id=generation,
+    )
+    if kind == "extract":
+        qualification["max_fields"] = 2
+    return resolve_execution_manifest(
+        {"_capability_host_id": "test-host", "_hardware": {"profile": "cpu"}},
+        installed=records["installed"],
+        qualifications=[qualification],
+        host_results=records["host_results"],
+    )
+
+
 def test_artifact_registry_drives_feature_actions_and_generated_schema():
     config = _config()
     actions = list(operation_actions(TOOL))
@@ -1256,7 +1281,8 @@ def test_action_metadata_exposes_consistent_input_and_output_schemas():
         actions = operation_actions(tool, features)
 
         assert list(metadata["actions"]) == list(actions)
-        assert list(generated["x-operation-contract"]["actions"]) == list(metadata["actions"])
+        generated_actions = generated["x-operation-contract"]["actions"]
+        assert list(generated_actions) == list(actions)
         for action in actions:
             action_metadata = metadata["actions"][action]
             input_schema = operation_input_schema(tool, action, features)
@@ -1272,7 +1298,8 @@ def test_action_metadata_exposes_consistent_input_and_output_schemas():
             assert output_schema["type"] == "object"
             assert output_schema["additionalProperties"] is True
             assert output_schema["title"] == f"{tool}.{action} result"
-            assert generated["x-operation-contract"]["actions"][action] == action_metadata
+            if action in generated_actions:
+                assert generated_actions[action] == action_metadata
 
 
 def test_artifact_list_schema_rejects_fields_used_only_by_get_and_slice():
@@ -1454,6 +1481,46 @@ def test_semantic_task_actions_use_canonical_inputs():
     assert validate_operation_arguments(
         "local_ai_task", "review", {"action": "review", "code": "print('ok')"},
     ) is None
+
+
+def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
+    config = _config()
+    config["features"]["tasks"] = True
+    config["_assist_manifest"] = _qualified_assist_manifest("compact", "classify", "model-a")
+    features = FeatureSet.from_config(config)
+
+    schema = operation_tool_input_schema("local_ai_task", features, compact=True)
+
+    assert "assist" in schema["properties"]["action"]["enum"]
+    assert schema["properties"]["task_kind"]["enum"] == ["classify"]
+
+    config["_assist_manifest"]["tasks"]["classify"] = {"state": "grey", "routes": []}
+    no_qualified_kinds = FeatureSet.from_config(config)
+    unavailable = operation_tool_input_schema("local_ai_task", no_qualified_kinds, compact=True)
+    assert "assist" not in unavailable["properties"]["action"]["enum"]
+
+
+def test_generated_assist_schema_tracks_capability_generation_after_cache_hit():
+    from local_ai_hub.operation_contracts import _cached_operation_parameters_schema
+
+    config = _config()
+    config["features"]["tasks"] = True
+
+    def activate(generation_id, kind, model):
+        config["_assist_manifest"] = _qualified_assist_manifest(generation_id, kind, model)
+        parameters = generate_mcp_tool_schemas(config)["local_ai_task"]["parameters"]
+        gate = next(
+            rule for rule in parameters["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+            and "task_kind" in rule.get("then", {}).get("properties", {})
+        )
+        return gate["then"]["properties"]["task_kind"]["enum"]
+
+    misses = _cached_operation_parameters_schema.cache_info().misses
+    assert activate("assist-generation-test-a", "classify", "model-a") == ["classify"]
+    assert activate("assist-generation-test-b", "classify", "model-b") == ["classify"]
+    assert activate("assist-generation-test-c", "extract", "model-c") == ["extract"]
+    assert _cached_operation_parameters_schema.cache_info().misses >= misses + 3
 
 
 def test_repo_schema_rejects_file_and_symbol_aliases():
