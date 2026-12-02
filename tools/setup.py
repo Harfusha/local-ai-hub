@@ -365,6 +365,12 @@ def _add_runtime_site_packages(python: Path) -> None:
         sys.path.insert(0, resolved)
 
 
+def _has_existing_project_migration_state(state_dir: Path) -> bool:
+    return any((state_dir / name).is_file() for name in (
+        "agent_state.sqlite", "agent_state.sqlite3", "agent_project_projection.sqlite",
+    ))
+
+
 def copy_install_tree(
     install_dir: Path, config_source: Path, *,
     before_commit: Callable[[], tuple[bool, str]] | None = None,
@@ -388,12 +394,17 @@ def copy_install_tree(
     return success
 
 
-def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_backup: bool = True) -> dict[str, Any]:
+def migrate_release_state(
+    state_dir: Path, *, config: dict[str, Any], create_backup: bool = True,
+    migrate_project_state: bool = True,
+) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
-    has_project = project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
+    has_project = migrate_project_state and (
+        project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
+    )
 
     def migrate_project(staged_state: Path) -> None:
         nonlocal project_migration
@@ -408,7 +419,7 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_bac
     if project_migration is not None:
         result["project_state_migration"] = project_migration
     try:
-        if state_dir.is_dir():
+        if migrate_project_state and state_dir.is_dir():
             from tools.agent_state_migration import migrate_project_projection_ownership_on_update
 
             result["project_projection_ownership_migration"] = (
@@ -5604,13 +5615,23 @@ def install_managed_runtime(
             core_runtime_error = exc
             return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"
         install_phase(args, "Migrating existing Hub data")
+        original_sys_path = sys.path.copy()
         try:
-            migration_result = migrate_release_state(state_dir, config=cfg)
+            migrate_project_state = _has_existing_project_migration_state(state_dir)
+            if migrate_project_state:
+                # prepare() moved the prior venv into recovery before building
+                # the candidate; project migration dependencies come from it.
+                _add_runtime_site_packages(venv_python(runtime_transaction.backup))
+            migration_result = migrate_release_state(
+                state_dir, config=cfg, migrate_project_state=migrate_project_state,
+            )
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))
         except (Exception, KeyboardInterrupt) as exc:
             migration_error = exc
             return False, str(exc) or type(exc).__name__
+        finally:
+            sys.path[:] = original_sys_path
 
     def restore_runtime_before_rollback() -> tuple[bool, str]:
         if (
