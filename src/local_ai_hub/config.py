@@ -242,6 +242,15 @@ def validate_config(data: dict[str, Any]) -> None:
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
         raise ConfigError("server.port must be an integer between 1 and 65535")
     _number(server, "request_timeout_seconds", minimum=1, maximum=86400)
+    if "execution_budget" in data:
+        from .request_budget import ExecutionBudget
+        configured_budget = data["execution_budget"]
+        if not isinstance(configured_budget, dict) or set(configured_budget) - {"limits"}:
+            raise ConfigError("[execution_budget] accepts only the limits table")
+        try:
+            ExecutionBudget.from_request(data)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     _number(server, "request_body_timeout_seconds", minimum=1, maximum=3600)
     _number(server, "max_concurrent_requests", minimum=4, maximum=4096)
     _number(server, "overload_wait_seconds", minimum=0, maximum=10)
@@ -693,6 +702,13 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     data = _expand(deep_merge(deep_merge(defaults, user), runtime))
     validate_config(data)
     data["_hardware"] = detected
+    # One reviewed installation projection drives discovery and live admission.
+    # Merely naming a model or enabling a rollout flag never qualifies a task.
+    from .model_capability_matrix import capability_evidence_path, load_execution_manifest
+    data["_capability_evidence_path"] = str(capability_evidence_path(data) or "")
+    data["_execution_manifest"] = load_execution_manifest(data)
+    data["_assist_evidence_path"] = data["_capability_evidence_path"]
+    data["_assist_manifest"] = data["_execution_manifest"]
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)

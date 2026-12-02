@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import contextvars
 import json
 import threading
 import time
@@ -63,6 +64,9 @@ class IdleGPUWorker:
         self._lease = False
         self._stop_unconfirmed = False
         self._cpu_lease = False
+        self._cpu_capacity_lease: str | None = None
+        self._cpu_capacity_owner = f"background-cpu:{id(self)}"
+        self._cpu_stop_unconfirmed = False
         self._cpu_retry_after = 0.0
         self._cpu_retry_interval = self.start_failure_retry_initial
         self._last_error: str | None = None
@@ -111,6 +115,8 @@ class IdleGPUWorker:
         cpu_ollama["keep_alive"] = str(self.cfg.get("cpu_keep_alive", "10m"))
         cpu_ollama["request_attempts"] = 1
         cpu_ollama["llm_library"] = "cpu"
+        self._cpu_threads = max(1, int(cpu_ollama.get("num_threads", 1)))
+        cpu_ollama["num_threads"] = self._cpu_threads
         cpu_profile = cpu_config.setdefault("model_execution", {}).setdefault("background", {})
         cpu_context = max(4096, int(self.cfg.get("cpu_context_tokens", cpu_profile.get("background_context_tokens", 16384))))
         cpu_profile.update({
@@ -342,10 +348,35 @@ class IdleGPUWorker:
         return self.scheduler.foreground_idle_seconds() >= self._idle_grace()
 
     def _defer_cpu_session(self, reason: str) -> None:
+        if getattr(self, "_cpu_capacity_lease", None):
+            self._stop_and_release_cpu()
         with self._lock:
             self._last_error = reason
-            self._cpu_lease = False
+            if not getattr(self, "_cpu_capacity_lease", None):
+                self._cpu_lease = False
             self._cpu_retry_after = time.monotonic() + self._cpu_retry_interval
+
+    def _stop_and_release_cpu(self) -> bool:
+        """Keep the scheduler's RAM/thread reservation until stop is confirmed."""
+        try:
+            stopped = self.cpu_runtime.stop_managed_server() is True
+        except Exception:
+            stopped = False
+        with self._lock:
+            if not stopped:
+                self._cpu_stop_unconfirmed = True
+                self._last_error = "background CPU stop unconfirmed; capacity reservation retained"
+                return False
+            lease_id = getattr(self, "_cpu_capacity_lease", None)
+            if lease_id:
+                release = getattr(self.scheduler, "release_background_cpu", None)
+                if not callable(release) or release(lease_id, self._cpu_capacity_owner) is not True:
+                    self._last_error = "background CPU capacity release unconfirmed"
+                    return False
+            self._cpu_capacity_lease = None
+            self._cpu_lease = False
+            self._cpu_stop_unconfirmed = False
+            return True
 
     def _acquire_cpu_session(self) -> bool:
         """Start the serial CPU fallback without reserving the foreground GPU."""
@@ -354,6 +385,38 @@ class IdleGPUWorker:
         with self._setup_lock:
             if time.monotonic() < self._cpu_retry_after:
                 return False
+            if getattr(self, "_cpu_stop_unconfirmed", False) and not self._stop_and_release_cpu():
+                self._cpu_retry_after = time.monotonic() + self._cpu_retry_interval
+                return False
+            from .execution_admission import admit_generation, installed_policy
+            installation = getattr(self, "config", {})
+            if installed_policy(installation):
+                task = getattr(self, "_cpu_pending_task", None)
+                if not isinstance(task, dict):
+                    self._defer_cpu_session("qualified CPU workload is unavailable")
+                    return False
+                admission = admit_generation(
+                    installation, self.cpu_runtime, model=self.model,
+                    prompt=str(task.get("prompt", "")), system=str(task.get("system", "")),
+                    max_tokens=max(32, int(task.get("max_tokens", 320))),
+                    source=str(task.get("source", "preprocess:file-card")),
+                    route={"task_kind": "preprocess", "purpose": "file_card", "language": "en",
+                           "domain": "code", "modality": "text", "device_kind": "cpu"},
+                )
+                qualification = admission.get("qualification", {})
+                peak = qualification.get("performance", {}).get("peak_memory_bytes")
+                acquire = getattr(self.scheduler, "acquire_background_cpu", None)
+                if admission.get("success") is not True or type(peak) is not int or peak <= 0 or not callable(acquire):
+                    self._defer_cpu_session("qualified CPU memory envelope is unavailable")
+                    return False
+                reservation = acquire(
+                    self._cpu_capacity_owner, peak, cpu_threads=self._cpu_threads,
+                    allow_during_foreground=self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is True,
+                )
+                if reservation.get("state") != "accepted":
+                    self._defer_cpu_session(f"CPU capacity unavailable: {reservation.get('reason', 'unknown')}")
+                    return False
+                self._cpu_capacity_lease = reservation["lease_id"]
             try:
                 online = self.cpu_runtime.is_online()
                 if online and not self.cpu_runtime.managed_profile_status().get("managed"):
@@ -383,7 +446,7 @@ class IdleGPUWorker:
             row = next((x for x in details if str(x.get("name", "")) == self.model), None)
             if row is None or int(row.get("vram_bytes", 0) or 0) > 0:
                 self._defer_cpu_session("background CPU fallback unexpectedly used VRAM")
-                self.cpu_runtime.stop_managed_server()
+                self._stop_and_release_cpu()
                 return False
             with self._lock:
                 self._cpu_lease = True
@@ -466,10 +529,29 @@ class IdleGPUWorker:
         preemptible: bool = True,
         preprocessing: bool = False,
     ) -> dict[str, Any]:
+        from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
+        budget = current_execution_budget() or task.get("_execution_budget")
+        if not isinstance(budget, ExecutionBudget):
+            budget = ExecutionBudget.from_request(self.config)
+        try:
+            with execution_budget_scope(budget):
+                return self._generate_one_admitted(
+                    task, runtime=runtime, policy=policy, config=config,
+                    preemptible=preemptible, preprocessing=preprocessing,
+                )
+        except BudgetExceededError as exc:
+            return exc.result()
+
+    def _generate_one_admitted(
+        self, task: dict[str, Any], *, runtime: OllamaRuntime | None = None,
+        policy: ModelExecutionPolicy | None = None, config: dict[str, Any] | None = None,
+        preemptible: bool = True, preprocessing: bool = False,
+    ) -> dict[str, Any]:
         runtime = runtime or self.runtime
         policy = policy or self.policy
         config = config or self._bg_config
-        if preemptible and self._foreground_requested():
+        cpu_during_foreground = self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is True
+        if (preemptible or not cpu_during_foreground) and self._foreground_requested():
             return {"success": False, "preempted": True, "error": "foreground work pending"}
         prompt = str(task.get("prompt", ""))
         system = str(task.get("system", ""))
@@ -489,6 +571,9 @@ class IdleGPUWorker:
         if prompt_budget < 64:
             return {"success": False, "error": "context cannot fit the system prompt, output schema and request prompt"}
         prepared = fit_text(prompt, prompt_budget)
+        if prepared.truncated:
+            return {"success": False, "incomplete": True, "error": "background input exceeds its admitted context",
+                    "error_code": "context_budget_exceeded", "terminal": True, "retryable": False}
         payload, profile = policy.apply_payload(
             self.model,
             {
@@ -508,6 +593,8 @@ class IdleGPUWorker:
         )
         if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
             return {"success": False, "error": "selected context cannot fit the prepared prompt and system input"}
+        if not preemptible:
+            payload.setdefault("options", {}).update(num_gpu=0, num_thread=getattr(self, "_cpu_threads", 1))
         # Executor jobs can sit queued across a gaming/maintenance transition.
         try:
             from .operational_mode import load_operational_mode, preprocessing_mode_ready
@@ -517,10 +604,55 @@ class IdleGPUWorker:
                 return {"success": False, "preempted": True, "error_code": "operational_mode_paused", "error": "background inference start blocked by operational mode"}
         except Exception:
             return {"success": False, "preempted": True, "error_code": "operational_mode_unavailable", "error": "background inference start blocked because operational mode is unavailable"}
-        response = runtime.request_interruptible(
-            "/api/generate", payload,
-            self._foreground_requested if preemptible else (lambda: False), timeout=self.request_timeout,
-        )
+        from .execution_admission import admit_generation, generation_boundary, installed_policy, measured_usage
+        generation_route = {"task_kind": "preprocess", "purpose": "file_card", "language": "en",
+                            "domain": "code", "modality": "text", "device_kind": "gpu" if preemptible else "cpu"}
+        generation_source = str(task.get("source", "preprocess:file-card"))
+        if installed_policy(self.config):
+            admission = admit_generation(
+                self.config, runtime, model=self.model, prompt=prepared.text, system=system,
+                max_tokens=max_tokens, source=generation_source,
+                route=generation_route,
+                payload=payload, check_backend=True,
+            )
+            if admission.get("success") is not True:
+                return admission
+        from .monotonic_deadline import current_deadline
+        deadline = current_deadline()
+        if deadline is not None:
+            from .request_budget import current_execution_budget
+            current_execution_budget().check("background model handoff")
+        from .async_jobs import capture_job_cancellation
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+        caller_cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
+        job_cancel = capture_job_cancellation()
+
+        def stop() -> bool:
+            return bool(
+                ((preemptible or not cpu_during_foreground) and self._foreground_requested())
+                or (caller_cancel is not None and caller_cancel.is_set())
+                or (job_cancel is not None and job_cancel())
+            )
+        from .request_budget import current_execution_budget
+        budget = current_execution_budget()
+        ticket = budget.reserve(self.model, prepared.estimated_tokens + fixed_input_tokens + 32, max_tokens) if budget is not None else None
+        with generation_boundary(self.config, generation_source, generation_route):
+            response = runtime.request_interruptible(
+                "/api/generate", payload,
+                stop, timeout=min(self.request_timeout, deadline.remaining_seconds) if deadline is not None else self.request_timeout,
+                **({"deadline": deadline.deadline} if deadline is not None else {}),
+            )
+        if ticket is not None:
+            uncertain = any(response.get(key) for key in (
+                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+            ))
+            ticket.complete(
+                input_tokens=measured_usage(response, "prompt_eval_count"), output_tokens=measured_usage(response, "eval_count"),
+                confirmed=(response.get("done") is True or response.get("_lah_backend_completed") is True) and not uncertain and not response.get("_lah_retry_count"),
+            )
+        if any(response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
+            return {**response, "success": False, "terminal": not response.get("in_progress") and response.get("terminal") is not False,
+                    "retryable": False, "_cacheable": False}
         if (preemptible and self._foreground_requested()) or response.get("preempted"):
             return {"success": False, "preempted": True, "error": "background request preempted by foreground work"}
         if "error" in response:
@@ -582,6 +714,24 @@ class IdleGPUWorker:
         all_results: list[dict[str, Any]] = []
         batch_start = 0
         while batch_start < len(tasks):
+            from .execution_admission import admit_generation, installed_policy
+            if installed_policy(getattr(self, "config", {})):
+                # Qualify the queued product before starting a sidecar or
+                # acquiring its GPU lease. Final packed settings and the live
+                # model digest are checked again at the actual handoff.
+                task = tasks[batch_start]
+                admission = admit_generation(
+                    self.config, self.runtime, model=self.model,
+                    prompt=str(task.get("prompt", "")), system=str(task.get("system", "")),
+                    max_tokens=max(32, int(task.get("max_tokens", 320))),
+                    source=str(task.get("source", "preprocess:file-card")),
+                    route={"task_kind": "preprocess", "purpose": "file_card", "language": "en",
+                           "domain": "code", "modality": "text"},
+                )
+                if admission.get("success") is not True:
+                    all_results.append(admission)
+                    batch_start += 1
+                    continue
             # Fence profile replacement against session acquisition and batch
             # accounting. The active count includes queued executor work.
             with self._setup_lock:
@@ -607,10 +757,13 @@ class IdleGPUWorker:
                 if not using_gpu and self._cpu_slot.acquire(blocking=False):
                     cpu_slot_acquired = True
                     try:
+                        self._cpu_pending_task = tasks[batch_start]
                         using_cpu = self._acquire_cpu_session()
                     except BaseException:
                         self._cpu_slot.release()
                         raise
+                    finally:
+                        self._cpu_pending_task = None
                     if not using_cpu:
                         self._cpu_slot.release()
                         cpu_slot_acquired = False
@@ -633,7 +786,7 @@ class IdleGPUWorker:
             try:
                 futures = {
                     self._executor.submit(
-                        self._generate_one,
+                        contextvars.copy_context().run, self._generate_one,
                         task,
                         runtime=self.runtime if using_gpu else self.cpu_runtime,
                         policy=self.policy if using_gpu else self.cpu_policy,
@@ -663,6 +816,10 @@ class IdleGPUWorker:
                 self._schedule_idle_release()
             if using_gpu and self._foreground_requested():
                 self.preempt_foreground()
+            if (using_cpu and self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is not True
+                    and self._foreground_requested()):
+                with self._setup_lock:
+                    self._stop_and_release_cpu()
             all_results.extend([r or {"success": False, "error": "background worker returned no result"} for r in results])
         return all_results
 
@@ -697,6 +854,9 @@ class IdleGPUWorker:
                 "endpoint": self.cpu_endpoint,
                 "parallel": self.cpu_parallel,
                 "server_online": bool(self._cpu_lease and self.cpu_runtime.is_online()),
+                "capacity_reserved": bool(getattr(self, "_cpu_capacity_lease", None)),
+                "cleanup_unconfirmed": bool(getattr(self, "_cpu_stop_unconfirmed", False)),
+                "cpu_threads": getattr(self, "_cpu_threads", 1),
             },
             "lease": lease,
             "active": active,
@@ -717,8 +877,6 @@ class IdleGPUWorker:
             self._cancel_idle_release_locked()
             self._stop_and_release_gpu()
         try:
-            self.cpu_runtime.stop_managed_server()
+            self._stop_and_release_cpu()
         finally:
             self._executor.shutdown(wait=False, cancel_futures=True)
-            with self._lock:
-                self._cpu_lease = False

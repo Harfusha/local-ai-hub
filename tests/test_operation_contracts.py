@@ -674,8 +674,9 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
     for tool, selector in expected_selectors.items():
         contract = OPERATION_CONTRACTS[tool]
         schema = schemas[tool]
+        available = operation_actions(tool, FeatureSet(config))
         assert schema["x-operation-contract"]["actions"] == operation_metadata(tool, FeatureSet(config))["actions"]
-        assert schema["parameters"]["properties"][selector]["enum"] == list(contract["actions"])
+        assert schema["parameters"]["properties"][selector]["enum"] == list(available)
 
 
 @pytest.mark.parametrize(
@@ -1622,6 +1623,10 @@ def test_aggregate_telemetry_is_not_a_status_tool_action():
 def _stub_registered_mcp_tool(monkeypatch, tool_name: str, value: Any):
     import local_ai_hub.mcp_server as mcp_server
 
+    if tool_name == "local_ai_task":
+        # A fake transport exercises the portable catalog, not real installed
+        # capability admission (covered by the installed-discovery tests).
+        monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     calls: list[dict[str, Any]] = []
     manager = mcp_server.mcp._tool_manager
     registered_tool = manager._tools.get(tool_name)

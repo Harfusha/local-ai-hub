@@ -25,6 +25,20 @@ def clock(monkeypatch):
     return clock
 
 
+@pytest.fixture
+def qualified_boundary(monkeypatch):
+    """Isolate deadline/recovery tests from externally reviewed model evidence.
+
+    The real fail-closed qualification owner is covered with schema2 evidence
+    and live revocation in test_execution_admission; these fakes have no model.
+    """
+    def admit(_config, _runtime, *, model, **_kwargs):
+        return {"success": True, "strategy": {"strategy": "test_boundary"},
+                "qualification": {"qualification_id": "test-only", "model_digest": "a" * 64,
+                                  "provider": "test", "device": "test", "model": model, "p95_total_ms": 1}}
+    monkeypatch.setattr("local_ai_hub.service_generation.admit_generation", admit)
+
+
 def make_pipeline(tmp_path, clock, *, timeout=2.0):
     config = {
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": timeout},
@@ -150,15 +164,16 @@ def test_unresolved_stage_never_falls_back_or_claims_success_before_deadline(tmp
     assert plain_calls == []
 
 
-def test_cached_stages_receive_fresh_request_budget_without_new_inference(tmp_path, clock):
+def test_tool_stages_reassess_each_request_with_fresh_deadline(tmp_path, clock):
     pipeline, calls = make_pipeline(tmp_path, clock, timeout=10)
     assert solve(pipeline, tmp_path)["success"] is True
     assert len(calls) == 3
     clock.now += 100
     result = solve(pipeline, tmp_path)
     assert result["success"] is True
-    assert len(calls) == 3
-    assert result["canonical"]["worker"]["cache_hit"] is True
+    assert len(calls) == 6
+    assert result["canonical"]["worker"]["cache_hit"] is False
+    assert calls[3][1] == pytest.approx(10)
 
 
 def test_nested_request_cannot_reset_parent_deadline(tmp_path, clock):
@@ -260,7 +275,7 @@ def test_direct_exact_answer_still_uses_no_model(tmp_path, clock):
     assert calls == []
 
 
-def test_real_generation_handoff_reuses_parent_deadline(tmp_path, clock):
+def test_real_generation_handoff_reuses_parent_deadline(tmp_path, clock, qualified_boundary):
     seen = []
 
     class Runtime:
@@ -392,7 +407,7 @@ def test_direct_tool_agent_preserves_unresolved_recovery_state(tmp_path, source,
     ({"_lah_repetition_loop_detected": True}, True, 0),
 ])
 def test_real_generation_keeps_unresolved_state_without_fallback_or_cache_write(
-    tmp_path, clock, boundary, state, terminal, elapsed,
+    tmp_path, clock, qualified_boundary, boundary, state, terminal, elapsed,
 ):
     requested, fallback = "qwen2.5-coder:7b", "qwen2.5-coder:14b"
     recovery = {

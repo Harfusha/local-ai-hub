@@ -12,6 +12,9 @@ import time
 import uuid
 from concurrent.futures import Future
 from contextvars import ContextVar
+from .request_budget import (
+    BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope,
+)
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -56,6 +59,7 @@ class AsyncJobManager:
     INFERENCE_ADMISSION_ACTIONS = INFERENCE_ACTIONS | DIRECT_INFERENCE_ACTIONS
     TERMINAL_STATES = frozenset({"done", "failed", "cancelled", "expired", "outcome_unknown"})
     REQUEST_ID_SUPPLIED_MARKER = "_async_request_id_supplied"
+    EXECUTION_BUDGET_STATE = "_execution_budget_state"
     RETIRED_TENANT_FIELDS = frozenset({"tenant", "tenant_id", "tenant_key", "tenant_scope"})
     TASK_VALIDATION_MAX_DEPTH = 16
     TASK_VALIDATION_MAX_ITEMS = 4096
@@ -72,6 +76,7 @@ class AsyncJobManager:
         telemetry: Any | None = None,
         execution_pool: Any | None = None,
     ):
+        self.config = config
         cfg = config.get("async_jobs", {})
         self.enabled = bool(cfg.get("enabled", True))
         self.max_pending = max(1, int(cfg.get("max_pending", 64)))
@@ -240,7 +245,7 @@ class AsyncJobManager:
             "task", "context", "candidate", "complexity", "max_tokens", "tasks", "task_id", "root", "cwd", "paths", "command",
             "repository_id", "session_id", "clone_id", "worktree_id", "branch",
             "instructions", "base", "staged", "mode", "diff", "diff_tokens", "consensus", "_async_job", "request_id",
-            "workspace",
+            "workspace", "execution_budget",
         }
         return {key: payload[key] for key in allowed if key in payload}
 
@@ -1128,6 +1133,11 @@ class AsyncJobManager:
 
     def submit(self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
+        return self._submit(action, payload, dispatch_delay_seconds=dispatch_delay_seconds)
+
+    def _submit(self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0,
+                preserved_budget: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Only a server-owned retry may carry previously consumed allowance."""
         if self._shutdown.is_set():
             return {"success": False, "error": "async job manager is closed", "terminal": True, "retryable": False}
         if not self.enabled:
@@ -1149,6 +1159,25 @@ class AsyncJobManager:
             clean["request_id"] = uuid.uuid4().hex
         stored_payload = dict(clean)
         stored_payload[self.REQUEST_ID_SUPPLIED_MARKER] = bool(caller_request_id)
+        try:
+            requested_budget = ExecutionBudget.from_request(self.config, clean)
+            parent = current_execution_budget()
+            budget = (
+                ExecutionBudget.from_snapshot(preserved_budget) if preserved_budget is not None
+                else ExecutionBudget.from_snapshot(parent.snapshot()) if parent is not None
+                else requested_budget
+            )
+            if parent is not None or preserved_budget is not None:
+                # Preserve the admitted allowance while respecting any current
+                # operator reduction.  Restoring never adds time or tokens.
+                budget.narrow(requested_budget.limits)
+            budget.check("async submission")
+        except BudgetExceededError as exc:
+            return exc.result()
+        except (TypeError, ValueError) as exc:
+            return {"success": False, "error": str(exc), "error_code": "invalid_execution_budget",
+                    "terminal": True, "retryable": False}
+        stored_payload[self.EXECUTION_BUDGET_STATE] = budget.snapshot()
         encoded = json_dumps(stored_payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > 2_000_000:
             return {"success": False, "error": "async task payload exceeds 2MB", "terminal": True, "retryable": False}
@@ -1485,7 +1514,7 @@ class AsyncJobManager:
             payload = {
                 key: value
                 for key, value in stored_payload.items()
-                if key != self.REQUEST_ID_SUPPLIED_MARKER
+                if key not in {self.REQUEST_ID_SUPPLIED_MARKER, self.EXECUTION_BUDGET_STATE}
                 and (key != "request_id" or bool(request_id))
             }
             task_id = str(row["task_id"] or "") if "task_id" in row.keys() else ""
@@ -1505,7 +1534,25 @@ class AsyncJobManager:
         cancel_token = _JOB_CANCELLED.set(self._cancellation_callback(job_id, int(row["attempts"]) + 1))
         attempt_token = _JOB_ATTEMPT.set((job_id, int(row["attempts"]) + 1))
         try:
-            result = self._invoke_executor_if_allowed(job_id, action, payload)
+            snapshot = stored_payload.get(self.EXECUTION_BUDGET_STATE)
+            if snapshot is None:
+                # A queued job from before request-budget persistence can keep
+                # its original creation deadline.  A previously attempted job
+                # has unknown spent allowance and cannot be safely replayed.
+                if int(row["attempts"]) != 0:
+                    raise BudgetExceededError("persisted_allowance_unknown")
+                snapshot = ExecutionBudget.from_request(
+                    self.config, payload, started_at=float(row["created_at"]),
+                ).snapshot()
+            budget = ExecutionBudget.from_snapshot(
+                snapshot, persist=self._budget_persistence_callback(job_id, int(row["attempts"]) + 1),
+            )
+            current_limits = ExecutionBudget.from_request(self.config, payload).limits
+            budget.narrow(current_limits)
+            with execution_budget_scope(budget, independent=True):
+                result = self._invoke_executor_if_allowed(job_id, action, payload)
+            if isinstance(result, dict):
+                result = {**result, "execution_budget": budget.snapshot()}
             if isinstance(result, dict) and result.get("success") is True:
                 report_job_progress(99.0, "finalizing")
             if not isinstance(result, dict):
@@ -1514,6 +1561,8 @@ class AsyncJobManager:
                     "error": "async executor returned a non-object result",
                     "retryable": False,
                 }
+        except BudgetExceededError as exc:
+            result = exc.result()
         except QueueFullError as exc:
             if action in {"review", "review_diff"} and exc.retryable:
                 result = {
@@ -1871,6 +1920,26 @@ class AsyncJobManager:
                 }
             return self.executor(action, payload)
 
+    def _budget_persistence_callback(self, job_id: str, attempt: int) -> Callable[[dict[str, Any]], None]:
+        def persist(snapshot: dict[str, Any]) -> None:
+            with self._lock, closing(self._connect()) as con:
+                with write_transaction(con, rollback_label="async execution budget", max_duration_seconds=2.0):
+                    row = con.execute(
+                        "SELECT payload_json FROM async_jobs WHERE job_id=? AND state='running' AND attempts=? AND cancel_requested=0",
+                        (job_id, attempt),
+                    ).fetchone()
+                    if row is None:
+                        raise BudgetExceededError("async_attempt_lost_or_cancelled")
+                    payload = json.loads(str(row[0]))
+                    payload[self.EXECUTION_BUDGET_STATE] = snapshot
+                    updated = con.execute(
+                        "UPDATE async_jobs SET payload_json=? WHERE job_id=? AND state='running' AND attempts=? AND cancel_requested=0",
+                        (json_dumps(payload, ensure_ascii=False, separators=(",", ":")), job_id, attempt),
+                    ).rowcount
+                    if updated != 1:
+                        raise BudgetExceededError("async_attempt_lost_or_cancelled")
+        return persist
+
     def retry(self, job_id: str, root: str, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
         if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:
@@ -1909,7 +1978,10 @@ class AsyncJobManager:
         payload.pop("request_id", None)
         payload.pop(self.REQUEST_ID_SUPPLIED_MARKER, None)
         payload["request_id"] = uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub:async-retry:{job_id}").hex
-        result = self.submit(action, payload)
+        snapshot = payload.pop(self.EXECUTION_BUDGET_STATE, None)
+        if not isinstance(snapshot, dict):
+            return BudgetExceededError("persisted_allowance_unknown").result()
+        result = self._submit(action, payload, preserved_budget=snapshot)
         if result.get("success") is True:
             return {**result, "retried_from_job_id": job_id}
         return result

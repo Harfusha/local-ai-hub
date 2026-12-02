@@ -73,6 +73,17 @@ def test_sqlite_batch_pruning_preserves_capacity_and_newest_entries(tmp_path: Pa
     assert retained == {"middle": 2, "newest": 3}
 
 
+def test_sqlite_single_write_pruning_keeps_newest_entries_in_small_cache(tmp_path: Path, monkeypatch) -> None:
+    cache = SQLiteCache(tmp_path / "small-single.sqlite", "small", max_entries=2)
+    monkeypatch.setattr(cache_module.time, "time", lambda: 100.0)
+    items = {f"item-{index}": index for index in range(cache._prune_every_writes)}
+
+    for key, value in items.items():
+        cache.set(key, value)
+
+    assert cache.get_many(list(items)) == dict(list(items.items())[-2:])
+
+
 def test_sqlite_set_many_rolls_back_partial_executemany_failure(tmp_path: Path) -> None:
     cache = SQLiteCache(tmp_path / "atomic.sqlite", "atomic", max_entries=10)
 

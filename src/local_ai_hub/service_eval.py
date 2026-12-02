@@ -17,6 +17,8 @@ from . import process_utils
 from .state_paths import configured_state_dir
 from .repository_scope import reject_retired_tenancy_fields
 from .scheduler import SchedulerTimeoutError
+from .execution_admission import explicit_evaluation_request, installed_policy
+from .monotonic_deadline import current_deadline
 
 
 def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -208,6 +210,8 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             }
 
             def execute_case() -> dict[str, Any]:
+                if installed_policy(services.config):
+                    return explicit_evaluation_request(services.runtime, request_payload)
                 return services.runtime.request("/api/generate", request_payload)
 
             scheduler = getattr(services, "scheduler", None)
@@ -215,6 +219,7 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             if callable(scheduler_submit):
                 response = scheduler_submit(
                     requested_model, source="eval_suite", execute=execute_case, priority=2,
+                    **({"wait_timeout": current_deadline().remaining_seconds} if current_deadline() is not None else {}),
                 )
             else:
                 llama_config = getattr(services, "config", {}).get("llama_cpp", {})

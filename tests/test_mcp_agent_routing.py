@@ -25,6 +25,9 @@ def isolated_profile_catalog(monkeypatch):
     config = {key: value for key, value in local_ai_mcp.CFG.items() if key not in {"_defaults_path", "_config_path", "_runtime_override_path"}}
     config["debug_traces"] = {"enabled": True}
     monkeypatch.setattr(local_ai_mcp, "CFG", config)
+    # These are transport/catalog tests with stubbed providers. Installed
+    # qualification admission is covered separately with schema-v2 evidence.
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
     # Routing tests must not inherit a developer's disabled installed profiles or backend.
     monkeypatch.setattr(local_ai_mcp, 'PROFILE_CATALOG', local_ai_mcp.OllamaSubagentCatalog({}))
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
@@ -680,7 +683,7 @@ def test_public_action_parameters_are_explicit_literals() -> None:
         "local_ai_rag": {"index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram"},
             "local_ai_coord": {"claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release", "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_complete", "task_fail", "ask", "answer", "memory_record", "memory_get", "memory_find", "memory_delete", "memory_promote", "context_compile", "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision", "laya_decision", "blackboard_update", "blackboard_get", "blackboard_delete", "blackboard_merge", "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease", "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "task_sync", "wait_for_event", "semaphore_acquire", "semaphore_release", "semaphore_status", "session_briefing"},
     }
-    expected["local_ai_task"].update({"browser", "automation", "candidate_advance"})
+    expected["local_ai_task"].update({"browser", "automation", "candidate_advance", "assist"})
     expected["local_ai_coord"].update({
         "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
         "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
@@ -906,12 +909,14 @@ def test_repo_surface_does_not_advertise_or_route_codegraph() -> None:
     assert "graph" not in operation_actions("local_ai_repo")
 
 
-def test_mcp_descriptions_state_required_semantic_second_pass() -> None:
+def test_mcp_descriptions_require_qualification_and_need_before_optional_semantics() -> None:
     descriptions = local_ai_mcp._desc_task() + local_ai_mcp._desc_repo()
     normalized = descriptions.lower()
 
-    assert "required semantic second pass" in normalized
-    assert "for each independent non-trivial" in normalized
+    assert "semantic assistance is optional" in normalized
+    assert "exact work uses zero model calls" in normalized
+    assert "independent review requires a fresh assessment" in normalized
+    assert "required semantic second pass" not in normalized
     assert "output is advisory" in normalized
     assert "local_ai_task" in descriptions
 
@@ -1090,8 +1095,10 @@ def test_enabled_descriptions_preserve_local_routing_contract(monkeypatch, lean)
     normalized = descriptions.lower()
 
     assert "local_ai_task" in descriptions
-    assert "required semantic second pass" in normalized
-    assert "for each independent non-trivial" in normalized
+    assert "semantic assistance is optional" in normalized
+    assert "exact work uses zero model calls" in normalized
+    assert "independent review requires a fresh assessment" in normalized
+    assert "required semantic second pass" not in normalized
     assert "output is advisory" in normalized
 
 
@@ -1105,8 +1112,10 @@ def test_status_disabled_descriptions_omit_unavailable_bypass_tool(monkeypatch, 
     descriptions = local_ai_mcp._desc_task() + local_ai_mcp._desc_repo()
     normalized = descriptions.lower()
 
-    assert "required semantic second pass" in normalized
-    assert "for each independent non-trivial" in normalized
+    assert "semantic assistance is optional" in normalized
+    assert "exact work uses zero model calls" in normalized
+    assert "independent review requires a fresh assessment" in normalized
+    assert "required semantic second pass" not in normalized
     assert "output is advisory" in normalized
     assert "local_ai_status" not in descriptions
 

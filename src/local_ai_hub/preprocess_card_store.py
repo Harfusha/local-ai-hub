@@ -97,23 +97,39 @@ class PreprocessCardStoreMixin:
             "model": bg_model,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
             "schema": services_module.CARD_SCHEMA,
+            "pipeline_version": self._file_card_pipeline_version(),
         })
 
     def _file_card_fallbacks(self, model: str) -> tuple[str, ...]:
         graph = self._role_graph()
         if not graph.fallback_enabled:
             return ()
-        if model == graph.primary_model:
-            return graph.fallback_models
-        fallback_models = getattr(getattr(self, "services", None), "_fallback_models", None)
-        configured = fallback_models(model) if callable(fallback_models) else ()
-        if not isinstance(configured, (list, tuple)):
-            return ()
-        return tuple(c for c in configured if isinstance(c, str) and c and c != model)
+        return tuple(candidate for candidate in graph.fallback_models if candidate != model)
 
     def _file_card_pipeline_version(self) -> str:
         from . import preprocess as services_module
         graph = self._role_graph()
+        from .execution_admission import installed_policy
+        qualification: dict[str, Any] = {"mode": "portable"}
+        if installed_policy(self.config):
+            from .model_capability_matrix import load_execution_manifest
+            manifest = load_execution_manifest(self.config)
+            cell = manifest.get("tasks", {}).get("preprocess", {})
+            models = {graph.primary_model, *graph.fallback_models}
+            # Scope cache invalidation to the actual semantic product, its
+            # qualification and exact execution variants. A qualification for
+            # an unrelated task does not invalidate deterministic/file leaves.
+            identity_fields = (
+                "model", "model_digest", "provider", "quantization", "runtime_version", "device",
+                "prompt_contract", "recipe_version", "execution_settings_hash", "receipt_id", "qualification_id",
+                "purpose", "language", "domain", "modality", "limits",
+            )
+            qualification = {
+                "schema_version": manifest.get("schema_version"), "state": cell.get("state"),
+                "routes": [{key: route.get(key) for key in identity_fields} for route in cell.get("routes", ())
+                           if route.get("model") in models and route.get("purpose") == "file_card"
+                           and route.get("domain") == "code" and route.get("language") == "en"],
+            }
         return services_module.stable_hash({
             "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
@@ -130,6 +146,7 @@ class PreprocessCardStoreMixin:
             "max_lines": int(self.cfg.get("file_card_max_lines", 900)),
             "max_chars": int(self.cfg.get("file_card_max_chars", 18000)),
             "evidence_policy": "source_quote_required",
+            "qualified_preprocessing": qualification,
         })
 
     def _reusable_file_card(self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False) -> bool:

@@ -1010,6 +1010,22 @@ graph_weight = 0.65
 evidence_weight_per_item = 0.045
 max_evidence_confidence = 0.35
 
+[execution_budget.limits]
+# Operator ceilings for an entire request, including nested tools, retries,
+# model switches and auxiliary inference. Automatic interactive defaults are
+# smaller and selected from the effective hardware profile. Async does not
+# increase an allowance. A caller may request an explicit budget within these
+# ceilings; response-budget tokens only control serialization, not execution.
+timeout_seconds = 300
+max_model_calls = 32
+max_input_tokens_per_call = 65536
+max_input_tokens = 262144
+max_output_tokens = 32768
+max_retries = 4
+max_model_switches = 4
+max_auxiliary_calls = 64
+max_auxiliary_input_tokens = 262144
+
 [learning]
 # Stores only short task/query metadata, never source contents or conversations.
 enabled = true

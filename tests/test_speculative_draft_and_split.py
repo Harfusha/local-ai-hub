@@ -172,6 +172,7 @@ def test_speculative_draft_service(tmp_path: Path) -> None:
         deterministic=None,
     )
     services._generate = MagicMock(return_value={
+        "success": True,
         "response": "def calculate():\n    return 42\n",
         "duration_ms": 120.0,
     })
@@ -217,13 +218,15 @@ def test_speculative_draft_service(tmp_path: Path) -> None:
     )
     assert verified["verification"]["tests_passed"] is True
     assert verified["verification"]["test_summary"] == "tests passed"
-    assert verified["validated"] is True
+    assert verified["validated"] is False
+    assert verified["verification"]["tests_scope"] == "unchanged_repository"
+    assert verified["verification"]["draft_applied"] is False
 
 
 def test_speculative_draft_failures_never_run_or_claim_validation(tmp_path: Path) -> None:
     cases = (
         ({"success": False, "error": "provider unavailable"}, False, False),
-        ({"response": "def answer(:\n    return 42\n"}, True, False),
+        ({"success": True, "response": "def answer(:\n    return 42\n"}, True, False),
     )
     for index, (generation, expected_success, expected_syntax_valid) in enumerate(cases):
         case_root = tmp_path / str(index)
@@ -278,6 +281,7 @@ def test_speculative_draft_broker_rejects_unpermitted_validation(tmp_path: Path)
     broker = CommandBroker(config)
     services.commands = broker
     services._generate = MagicMock(return_value={
+        "success": True,
         "response": "def calculate():\n    return 42\n",
         "duration_ms": 20.0,
     })
@@ -302,7 +306,7 @@ def test_speculative_draft_broker_rejects_unpermitted_validation(tmp_path: Path)
     assert broker.blocked == 1
 
 
-def test_speculative_draft_cascade_execution(tmp_path: Path) -> None:
+def test_installed_speculative_draft_does_not_infer_cascade_from_configuration(tmp_path: Path) -> None:
     config = {
         "server": {"state_dir": str(tmp_path)},
         "models": {
@@ -325,8 +329,8 @@ def test_speculative_draft_cascade_execution(tmp_path: Path) -> None:
     def fake_generate(model, prompt, system, max_tokens, temp, **kwargs):
         calls.append((model, prompt))
         if model == "qwen2.5-coder:0.5b":
-            return {"response": "def draft_calc():\n    return 10\n", "duration_ms": 15.0}
-        return {"response": "def calculate():\n    return 42\n", "duration_ms": 50.0}
+            return {"success": True, "text": "def draft_calc():\n    return 10\n", "duration_ms": 15.0}
+        return {"success": True, "text": "def calculate():\n    return 42\n", "duration_ms": 50.0}
 
     services._generate = fake_generate
 
@@ -341,11 +345,6 @@ def test_speculative_draft_cascade_execution(tmp_path: Path) -> None:
     assert result["success"] is True
     assert result["model"] == "qwen2.5-coder:7b"
     assert result["draft"] == "def calculate():\n    return 42"
-    assert result["cascade"] == ["qwen2.5-coder:0.5b", "qwen2.5-coder:7b"]
-    assert result["draft_model"] == "qwen2.5-coder:0.5b"
-    assert result["target_model"] == "qwen2.5-coder:7b"
-    assert len(calls) == 2
-    assert calls[0][0] == "qwen2.5-coder:0.5b"
-    assert calls[1][0] == "qwen2.5-coder:7b"
-    assert "CANDIDATE DRAFT CODE" in calls[1][1]
+    assert "cascade" not in result
+    assert len(calls) == 1 and calls[0][0] == "qwen2.5-coder:7b"
 

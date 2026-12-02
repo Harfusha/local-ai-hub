@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import stat
 import sys
@@ -137,8 +138,17 @@ def prepare_whisper_model(
     allow_downloads: object = False,
     device: object = "cpu",
     cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
 ) -> WhisperModelPolicy:
     """Validate model/device and require an official-hash cache hit by default."""
+    from .monotonic_deadline import current_deadline
+
+    inherited = current_deadline()
+    if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
+        raise ValueError("Whisper verification deadline must be finite")
+    hash_deadline = min(time.monotonic() + _HASH_DEADLINE_SECONDS,
+                        deadline if deadline is not None else float("inf"),
+                        inherited.deadline if inherited is not None else float("inf"))
     if model not in MODEL_SHA256:
         return WhisperModelPolicy(
             False, model, "", reason="unsupported_model", error="Unsupported Whisper model name."
@@ -219,7 +229,7 @@ def prepare_whisper_model(
         actual = _sha256_file(
             candidate,
             cancel_event=cancel_event,
-            deadline=time.monotonic() + _HASH_DEADLINE_SECONDS,
+            deadline=hash_deadline,
             expected_info=info,
         )
     except InterruptedError:

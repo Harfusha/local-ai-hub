@@ -56,8 +56,6 @@ from local_ai_hub.operation_contracts import (
     operation_metadata,
     operation_parameters_schema,
 )
-from local_ai_hub.prompt_contracts import capability_for
-
 
 def _reasoning_tier_label(cfg: dict[str, Any], fs: FeatureSet) -> str:
     models = cfg.get("models", {})
@@ -77,18 +75,14 @@ def _model_capability_guidance(cfg: dict[str, Any]) -> str:
         if not model or model in seen:
             continue
         seen.add(model)
-        capability = capability_for(model, role="vision" if role == "vision" else "")
-        if not capability.can:
-            parts.append(f"`{model}`: no declared task capabilities; model-specific evaluation is required")
-            continue
-        parts.append(f"`{model}`: {', '.join(capability.can[:4])}; not {', '.join(capability.cannot[:3])}")
+        parts.append(f"`{model}` (configured for {role}; task competence and host readiness unverified)")
     if not parts:
         return ""
-    return " Model capability contract: " + " | ".join(parts) + "."
+    return " Configured model roles, not task qualifications: " + " | ".join(parts) + ". Do not promote an operation without applicable evaluation and installed-backend evidence."
 
 
 _SEMANTIC_TASK_ACTION_ORDER = (
-    "delegate", "explore", "reason", "review", "second_opinion", "compress"
+    "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
 )
 _SEMANTIC_TASK_ACTION_GUIDANCE = {
     "delegate": 'For a bounded implementation or test suggestion (not execution), call `local_ai_task(action="delegate", task="...")`.',
@@ -96,6 +90,7 @@ _SEMANTIC_TASK_ACTION_GUIDANCE = {
     "reason": 'For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`.',
     "review": 'After material edits or an audit, call `local_ai_task(action="review", code="...", task="Report actionable defects only.")`.',
     "second_opinion": 'For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence.',
+    "assist": 'For a qualified bounded purpose, use `local_ai_task(action="assist")` with the published task kind, purpose, language and bounded input; unsupported purposes abstain.',
     "compress": 'For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`.',
 }
 
@@ -117,9 +112,9 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
         else " No semantic task action is advertised at this profile; do not guess or call hidden actions."
     )
     return (
-        "Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action for every independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask before finalizing or handing off. For material code changes, review after edits; for causal diagnosis/design, reason after evidence. Do not call once per mechanical command or repeat unchanged input. "
+        "Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence. Call an exposed `local_ai_task` action only when its specific output is needed, qualified for the task and worth the measured cost. Choose a suitable direct strong route for connected reasoning instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
         + (f"This profile advertises `local_ai_task(action={selector})`. " if selector else "No semantic task action is advertised at this profile. ")
-        + "Skip only for trivial or purely deterministic/exact work, administrative/permission/mutation-only work, sensitive input that cannot be sent, an unavailable action, or a concrete backend/authorization/quality gate failure; state the concrete gate when an otherwise suitable call is skipped. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits."
+        + "Skip when exact evidence already satisfies the requested output, when model qualification or capacity is unknown, or when the cost outweighs expected benefit. State the concrete gate when an otherwise suitable call is unavailable. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits."
         + actionable_guidance
         + " Actions unavailable under this profile are omitted."
     )
@@ -321,7 +316,6 @@ def context_economy_contract(cfg: dict[str, Any] | None = None) -> str:
 def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     """Generate a dynamic SKILL.md reflecting only enabled tools and models."""
     fs = FeatureSet.from_config(cfg)
-    reasoning_tier = _reasoning_tier_label(cfg, fs)
 
     trigger_map = _trigger_map_lines(fs)
     trigger_lines = "\n".join(trigger_map) if trigger_map else "- (all Hub tools currently disabled in configuration)"
@@ -362,15 +356,10 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         "- **Native subagents:** use the host's advertised tools only for independent bounded implementation or explicit user requests; never delegate audits or relay work.",
     ]
     if fs.tasks and fs.has_any_model():
-        model_config = cfg.get("models", {}) if isinstance(cfg.get("models", {}), dict) else {}
-        reasoning_tier = f"`{fs.reasoning_model}`" if "reasoning" in model_config else "the configured hardest-reasoning tier"
-        tiering_bullets.append(
-            f"- **Tiered local models:** `{fs.background_model}` for preprocessing, `{fs.fast_model}` for quick/simple requests, "
-            f"`{fs.general_model}` for ordinary tasks, `{fs.smart_model}` for more involved work, and {reasoning_tier} for the hardest or highest-risk reasoning."
-        )
+        tiering_bullets.append("- **Local model selection:** use the qualified task routes in the active capability manifest. Role names, parameter counts and hardware tiers do not establish competence.")
         tiering_bullets.append(
             "- **Local model routing:** follow the active profile and user overrides, preserve the configured preprocessing provider, and verify installed model availability. Measured task quality and risk govern autonomy. Whisper transcription uses CPU by default; when GPU-only execution is required, set `[transcription].enabled=false` until a GPU-admitted route exists. "
-            "Run deterministic/indexed Hub actions first for exact facts, symbols, diff and tests. Use `local_ai_task` for semantic generation, reasoning, review, independent second opinions and semantic compression."
+            "Run deterministic/indexed Hub actions first for exact facts, symbols, diff and tests. Optional model work must fit an exposed qualified task envelope."
         )
     if fs.rag:
         tiering_bullets.append(
@@ -461,13 +450,13 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         r_idx += 1
     if fs.tasks and fs.has_any_model():
         semantic_actions = set(fs.supported_task_actions()) & {
-            "delegate", "explore", "reason", "review", "second_opinion", "compress"
+            "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         }
         selector = "|".join(f'"{action}"' for action in (
-            "delegate", "explore", "reason", "review", "second_opinion", "compress"
+            "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         ) if action in semantic_actions)
         if selector:
-            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — {_semantic_handoff_contract(fs)} Use `{fs.fast_model}` only for quick/simple requests, `{fs.general_model}` for ordinary tasks, `{fs.smart_model}` for more involved work, and {reasoning_tier} for the hardest reasoning. Deterministic/indexed tools remain for exact facts, symbols, diff and tests. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
+            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — {_semantic_handoff_contract(fs)} Deterministic/indexed tools remain for exact facts, symbols, diff and tests. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
         r_idx += 1
     if fs.artifacts:
         routing_lines.append(f'{r_idx}. `local_ai_artifact` — exact evidence/artifact slices only.')
@@ -1309,7 +1298,7 @@ def generate_antigravity_skill_policy() -> str:
         ANTIGRAVITY_POLICY_BEGIN,
         "## Antigravity automatic skill activation",
         "",
-        "At the start of each conversation, load the applicable Superpowers workflow when installed (`~/.gemini/skills/using-superpowers/SKILL.md` in the default setup). For coding and repository tasks, load the installed or bundled `local-ai-orchestrator` skill (`~/.gemini/skills/local-ai-orchestrator/SKILL.md` in the default setup) and use available Local AI Hub MCP tools. If Antigravity shows the server tools under `Lazy`, invoke them through `call_mcp_tool(ServerName=\"local-ai-hub_local-ai\", ToolName=\"local_ai_repo\", Arguments={\"action\":\"search\",\"query\":\"<task-specific query>\",\"root\":\"<absolute workspace root>\"})`; replace the tool and arguments with the matching live-schema operation. This plugin-scoped name combines plugin ID `local-ai-hub` and server key `local-ai`. Do this before repository reads or shell exploration for every non-trivial repository task. Do not assume `force_all_tools_eager` changes Antigravity behavior. Call applicable endpoints from the main agent; native subagents do not replace Hub retrieval, artifact, or coordination calls. For exact source after locating it, use `local_ai_artifact`; use `local_ai_coord` for durable task/verification state, memory, or shared edits; use `local_ai_rag` when indexed retrieval cannot answer. After deterministic/indexed evidence, call one matching exposed `local_ai_task` semantic action for every independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask before finalizing or handing off; review material changes after edits. Use action-specific inputs from the live schema (`reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`). Skip only for trivial/deterministic work, sensitive input that cannot be safely minimized, unavailable actions, or a concrete authorization/backend/quality gate; state that gate. Output is advisory and cannot replace deterministic facts, tests, permissions, approval, or model capability limits. Consider `local_ai_work` only for explicitly requested closed delegation that passes quality and permission checks. Keep tests/builds on the host-native command tool. When installed, read `~/.gemini/skills/caveman/SKILL.md` and use its ultra mode while preserving technical facts and clarity. For substantial multi-step work, read `~/.gemini/skills/plan-led-work/SKILL.md`: use the available specification workflow (Superpowers when installed); use Local AI Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing` for resumption, and the receipt gate for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. If the user says `normal mode` or `stop caveman`, stop Caveman style for the rest of the conversation unless they explicitly re-enable it.",
+        "At the start of each conversation, load the applicable Superpowers workflow when installed (`~/.gemini/skills/using-superpowers/SKILL.md` in the default setup). For coding and repository tasks, load the installed or bundled `local-ai-orchestrator` skill (`~/.gemini/skills/local-ai-orchestrator/SKILL.md` in the default setup) and use available Local AI Hub MCP tools. If Antigravity shows the server tools under `Lazy`, invoke them through `call_mcp_tool(ServerName=\"local-ai-hub_local-ai\", ToolName=\"local_ai_repo\", Arguments={\"action\":\"search\",\"query\":\"<task-specific query>\",\"root\":\"<absolute workspace root>\"})`; replace the tool and arguments with the matching live-schema operation. This plugin-scoped name combines plugin ID `local-ai-hub` and server key `local-ai`. Do this before repository reads or shell exploration for every non-trivial repository task. Do not assume `force_all_tools_eager` changes Antigravity behavior. Call applicable endpoints from the main agent; native subagents do not replace Hub retrieval, artifact, or coordination calls. For exact source after locating it, use `local_ai_artifact`; use `local_ai_coord` for durable task/verification state, memory, or shared edits; use `local_ai_rag` when indexed retrieval cannot answer. After deterministic/indexed evidence, use a qualified semantic action only when the requested output still needs it and its measured benefit fits the remaining budget. Exact complete answers require no model second pass. Use action-specific inputs from the live schema (`reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`). Skip only for trivial/deterministic work, sensitive input that cannot be safely minimized, unavailable actions, or a concrete authorization/backend/quality gate; state that gate. Output is advisory and cannot replace deterministic facts, tests, permissions, approval, or model capability limits. Consider `local_ai_work` only for explicitly requested closed delegation that passes quality and permission checks. Keep tests/builds on the host-native command tool. When installed, read `~/.gemini/skills/caveman/SKILL.md` and use its ultra mode while preserving technical facts and clarity. For substantial multi-step work, read `~/.gemini/skills/plan-led-work/SKILL.md`: use the available specification workflow (Superpowers when installed); use Local AI Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing` for resumption, and the receipt gate for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. If the user says `normal mode` or `stop caveman`, stop Caveman style for the rest of the conversation unless they explicitly re-enable it.",
         "If any required skill or the Hub is unavailable, report the precise limitation and use the allowed fallback; do not claim activation from installation alone.",
         ANTIGRAVITY_POLICY_END,
     ))
@@ -1352,7 +1341,6 @@ def _apply_response_budget_schema(schemas: dict[str, dict[str, Any]], cfg: dict[
 def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Generate compact JSON tool schemas for all enabled tools."""
     fs = FeatureSet.from_config(cfg)
-    reasoning_tier = _reasoning_tier_label(cfg, fs)
     local_semantic_enabled = fs.tasks and fs.has_any_model()
     schemas: dict[str, dict[str, Any]] = {}
 
@@ -1383,7 +1371,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         task_actions = fs.supported_task_actions()
         schemas["local_ai_task"] = {
             "name": "local_ai_task",
-            "description": f"Tiered bounded local-model operations using {fs.fast_model} for quick work, {fs.general_model} for ordinary work, {fs.smart_model} for involved work, and {reasoning_tier} for hardest work; use deterministic/indexed tools for exact facts, symbols, diff and tests. {_semantic_handoff_contract(fs)}" + _actions_note(task_actions),
+            "description": f"Qualified bounded local-model operations within the published task and model envelopes; use deterministic/indexed tools for exact facts, symbols, diff and tests. {_semantic_handoff_contract(fs)}" + _actions_note(task_actions),
             "parameters": operation_parameters_schema("local_ai_task", fs),
         }
 
@@ -1470,95 +1458,94 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
     ])
     return "\n".join(lines) + "\n"
 
+def generate_codex_plugin_policy() -> str:
+    """Portable integration hints; live installed capabilities remain controlling."""
+    return """<!-- BEGIN LOCAL AI HUB CODEX INSTRUCTIONS -->
+## Codex Local AI Hub Integration
+
+Load the bundled `local-ai-orchestrator` skill and prioritize connected `local-ai` MCP tools for repository exploration, AST code index, and coordination. The live schema determines available actions; a bundle does not prove a connected server:
+- Reuse fresh evidence or call the exposed `local_ai_repo` `code_index`, `search` or `context` action before broad discovery. If no matching Hub action exists, use the authorized native tool directly; after a called action fails, follow the orchestrator's terminal/non-retryable fallback contract.
+- Read bounded source with `local_ai_artifact(action="source", root=ABS_ROOT, path=REL_PATH, line_start=N, line_end=M)`; use `slice` with a returned `artifact_id` for stored output. Avoid full-file dumps over 80 lines.
+- Use semantic assistance only when the live task/model envelope is qualified and its specific output is needed. Exact evidence that satisfies the requested output requires no model pass, including in quality mode. Prefer one suitable direct pass; do not add scouting, refinement or a critic from a profile label. Independent review requires its own assessment and cannot reuse a previous generation.
+- Use action-specific fields from the live schema: `reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`. Semantic output is advisory; it cannot replace exact evidence, deterministic validation, permission checks, approval, or quality gates.
+- Use `local_ai_task(action="delegate")` only for bounded advisory suggestions; native subagent management remains Codex-owned and does not replace main-agent Hub calls.
+- Record durable task progress through exposed coordinator actions. New tasks require a versioned `slo_profile.verified_execution` graph with explicit evidence types; checkpoints and summaries are not verification receipts.
+- For task start, checkpoints, review, handoff, recovery, and commit preparation, inspect GCI through `local_ai_repo(action="split_changes")`; pass known `task_id`, refresh with delta revisions, and use exact artifact details.
+- Task overlap and ownership declarations are advisory. For a Hub-managed Git sequence, follow Changes preview, exact per-tree verification, explicit publication approval, and journal recovery. Native Git work follows the user's authorization and repository publication gates; this plugin adds no separate approval gate. A passing check does not authorize a push.
+- Use `changed_paths`; reject runtime aliases and old-contract fallback. One-time update migration is sole compatibility path.
+<!-- END LOCAL AI HUB CODEX INSTRUCTIONS -->
+"""
+
+
 def write_all_generated(
     cfg: dict[str, Any],
     target_root: Path | str,
     hub_python: Path | None = None,
     serena: Path | None = None,
 ) -> dict[str, list[str]]:
-    """Generate all skill, instruction, MCP manifest, and schema files into target_root."""
-    target_root = Path(target_root).resolve()
-    python_bin = hub_python or Path(target_root / ".venv" / ("Scripts/python.exe" if Path(target_root / ".venv" / "Scripts").exists() else "bin/python"))
+    """Render and validate a coherent generation before replacing managed files."""
+    from .generated_assets import publish_generation
+    import hashlib
 
-    results: dict[str, list[str]] = {
-        "skill": [],
-        "instructions": [],
-        "mcp": [],
-        "schemas": [],
-    }
+    target_root = Path(target_root).absolute()
+    python_bin = hub_python or target_root / ".venv" / (
+        "Scripts/python.exe" if (target_root / ".venv" / "Scripts").exists() else "bin/python"
+    )
+    fs = FeatureSet.from_config(cfg)
+    results: dict[str, list[str]] = {"skill": [], "instructions": [], "mcp": [], "schemas": []}
+    assets: dict[str, bytes] = {}
 
-    # 1. Skill & References
-    skill_dir = target_root / "skills" / "local-ai-orchestrator"
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    skill_path = skill_dir / "SKILL.md"
-    skill_path.write_text(generate_skill_markdown(cfg).rstrip() + "\n", encoding="utf-8")
-    results["skill"].append(str(skill_path))
+    def add(group: str, name: str, content: str) -> None:
+        assets[name] = (content.rstrip() + "\n").encode("utf-8")
+        results[group].append(str(target_root / name))
 
-    refs_dir = skill_dir / "references"
-    refs_dir.mkdir(parents=True, exist_ok=True)
+    orchestrator = generate_skill_markdown(cfg)
     references = generate_skill_references(cfg)
-    for ref_name, ref_content in references.items():
-        ref_path = refs_dir / ref_name
-        ref_path.write_text(ref_content.rstrip() + "\n", encoding="utf-8")
-        results["skill"].append(str(ref_path))
-
-    tok_skill_dir = target_root / "skills" / "token-economizer"
-    tok_skill_dir.mkdir(parents=True, exist_ok=True)
-    tok_skill_path = tok_skill_dir / "SKILL.md"
-    tok_skill_path.write_text(TOKEN_ECONOMIZER_SKILL_MD, encoding="utf-8", newline="\n")
-    results["skill"].append(str(tok_skill_path))
-
-    # 2. Generated agent policy
-    gen_dir = target_root / "generated"
-    gen_dir.mkdir(parents=True, exist_ok=True)
-    p1 = generate_global_policy(cfg)
-    p2 = generate_token_economy_policy(cfg)
-    total_rule_bytes = len((p1 + "\n\n" + p2).encode("utf-8"))
+    add("skill", "skills/local-ai-orchestrator/SKILL.md", orchestrator)
+    for name, content in references.items():
+        add("skill", "skills/local-ai-orchestrator/references/" + name, content)
+    add("skill", "skills/token-economizer/SKILL.md", TOKEN_ECONOMIZER_SKILL_MD)
+    policy = generate_global_policy(cfg)
+    token_policy = generate_token_economy_policy(cfg)
+    total_rule_bytes = len((policy + "\n\n" + token_policy).encode("utf-8"))
     if total_rule_bytes > 23900:
-        raise ValueError(
-            f"Generated policies exceed Antigravity 24KB rule cap ({total_rule_bytes} > 23,900 bytes). "
-            "Antigravity will silently truncate rule files larger than 24,000 bytes. Condense policy text."
-        )
+        raise ValueError(f"Generated policies exceed Antigravity 24KB rule cap ({total_rule_bytes} > 23,900 bytes).")
+    add("instructions", "generated/agent-policy.md", policy)
+    add("instructions", "generated/token-economy-policy.md", token_policy)
+    add("instructions", "generated/instructions.md", generate_antigravity_instructions(cfg))
+    generic = generate_mcp_configs(cfg, target_root, python_bin, serena, "generic")
+    vscode = generate_mcp_configs(cfg, target_root, python_bin, serena, "copilot")
+    add("mcp", "generated/mcp-servers.json", json_dumps({"mcpServers": generic}))
+    add("mcp", "generated/vscode-mcp.json", json_dumps({"servers": {k: {"type": "stdio", **v} for k, v in vscode.items()}}))
+    for name, schema in generate_mcp_tool_schemas(cfg).items():
+        schema["x-capability-generation"] = fs.capability_generation
+        add("schemas", f"generated/schemas/{name}.json", json_dumps(schema))
 
-    policy_path = gen_dir / "agent-policy.md"
-    policy_path.write_text(p1 + "\n", encoding="utf-8")
-    results["instructions"].append(str(policy_path))
-
-    tok_policy_path = gen_dir / "token-economy-policy.md"
-    tok_policy_path.write_text(p2 + "\n", encoding="utf-8")
-    results["instructions"].append(str(tok_policy_path))
-
-    # 3. Generated MCP manifests
-    generic_mcp = generate_mcp_configs(cfg, target_root, python_bin, serena, "generic")
-    vscode_mcp = generate_mcp_configs(cfg, target_root, python_bin, serena, "copilot")
-    mcp_servers_path = gen_dir / "mcp-servers.json"
-    mcp_servers_path.write_text(json_dumps({"mcpServers": generic_mcp}) + "\n", encoding="utf-8")
-    results["mcp"].append(str(mcp_servers_path))
-
-    vscode_mcp_path = gen_dir / "vscode-mcp.json"
-    vscode_mcp_path.write_text(json_dumps({"servers": {k: {"type": "stdio", **v} for k, v in vscode_mcp.items()}}) + "\n", encoding="utf-8")
-    results["mcp"].append(str(vscode_mcp_path))
-
-    # 4. Generated JSON tool schemas
-    schemas_dir = gen_dir / "schemas"
-    schemas_dir.mkdir(parents=True, exist_ok=True)
-    # Clean old schemas first
-    for old_file in schemas_dir.glob("*.json"):
-        try:
-            old_file.unlink()
-        except OSError:
-            pass
-    tool_schemas = generate_mcp_tool_schemas(cfg)
-    for tool_name, schema in tool_schemas.items():
-        tool_file = schemas_dir / f"{tool_name}.json"
-        tool_file.write_text(json_dumps(schema) + "\n", encoding="utf-8")
-        results["schemas"].append(str(tool_file))
-
-    # 5. Generated Antigravity MCP instructions
-    instructions_path = gen_dir / "instructions.md"
-    instructions_path.write_text(generate_antigravity_instructions(cfg) + "\n", encoding="utf-8")
-    results["instructions"].append(str(instructions_path))
-
+    # Installed plugin payloads receive the same filtered generation. Portable
+    # repository snapshots are generated separately from explicit defaults.
+    if fs.execution_manifest is not None:
+        for provider in ("antigravity", "claude", "codex", "copilot", "cursor", "devin", "gemini"):
+            plugin = f"plugins/{provider}/local-ai-hub"
+            if not (target_root / plugin).is_dir():
+                continue
+            add("skill", f"{plugin}/skills/local-ai-orchestrator/SKILL.md", orchestrator)
+            for name, content in references.items():
+                add("skill", f"{plugin}/skills/local-ai-orchestrator/references/{name}", content)
+            add("skill", f"{plugin}/skills/token-economizer/SKILL.md", TOKEN_ECONOMIZER_SKILL_MD)
+            for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "rules/AGENTS.md"):
+                if (target_root / plugin / name).is_file():
+                    add("instructions", f"{plugin}/{name}", policy)
+            files = {name[len(plugin) + 1:]: hashlib.sha256(content).hexdigest()
+                     for name, content in sorted(assets.items()) if name.startswith(plugin + "/")}
+            marker_basis = {"schema_version": 1, "capability_generation": fs.capability_generation,
+                            "generator_contract": 2, "files": files}
+            marker = json_dumps({**marker_basis, "content_id": hashlib.sha256(
+                json_dumps(marker_basis, sort_keys=True).encode("utf-8")).hexdigest()})
+            add("instructions", f"{plugin}/capability-generation.json", marker)
+        add("schemas", "generated/execution-capabilities.json", json_dumps(fs.execution_manifest))
+    published = publish_generation(target_root, assets, capability_generation=fs.capability_generation)
+    results["generation"] = [published["generation_id"]]
+    results["activation"] = ["published_pending_provider_reload"]
     return results
 
 

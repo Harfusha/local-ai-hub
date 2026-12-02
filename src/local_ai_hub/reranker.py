@@ -13,6 +13,12 @@ from .priority_gate import CooperativePriorityGate
 from .accelerators import automatic_embedding_candidates, openvino_cache_dir, openvino_device_candidates
 from .state_paths import configured_state_dir
 from .model_lifecycle import acquire_locks, load_model, release_model, uses_torch_cuda
+from .execution_admission import installed_policy, request_budgeted
+from .request_budget import BudgetExceededError, current_execution_budget
+from .auxiliary_execution import (
+    AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call, auxiliary_identity,
+    auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget, run_auxiliary_shared,
+)
 
 
 def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
@@ -73,6 +79,7 @@ class Reranker:
         )
         self._cache_hits = 0
         self._computed = 0
+        self._execution_local = threading.local()
 
     def set_training_collector(self, collector: Any) -> None:
         self.training_collector = collector
@@ -121,6 +128,7 @@ class Reranker:
         return stable_hash({
             "execution": self._execution_identity(),
             "allow_cpu_fallback": allow_cpu_fallback,
+            "qualification": getattr(getattr(self, "_execution_local", None), "qualification_id", ""),
         })
 
     def _candidate_specs(self) -> list[tuple[str, str]]:
@@ -355,7 +363,7 @@ class Reranker:
             if self._model is None:
                 continue
             try:
-                with self._cpu_gate.slot(priority):
+                with self._cpu_gate.slot(priority, timeout=auxiliary_timeout(120.0)):
                     with self._predict_lock:
                         model = self._model
                         if model is None:
@@ -377,9 +385,19 @@ class Reranker:
                                     "truncation": True,
                                 }
                             }
-                        scores = model.predict(predict_pairs, show_progress_bar=False, **predict_kwargs)
+                        payload = self._prediction_payload(pairs)
+                        self._admit_pairs(pairs)
+                        with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=self._reranking_input_tokens(payload)):
+                            scores = model.predict(predict_pairs, show_progress_bar=False, **predict_kwargs)
                         return scores[:len(pairs)] if is_openvino_npu else scores
+            except (AuxiliaryAdmissionError, BudgetExceededError):
+                raise
             except Exception as exc:
+                if current_execution_budget() is not None:
+                    raise AuxiliaryAdmissionError({"success": False, "results": [], "error": str(exc),
+                        "error_code": "reranker_backend_failed", "terminal": True, "retryable": False,
+                        "cleanup_unconfirmed": "cleanup unconfirmed" in str(exc),
+                        "outcome_unknown": "cleanup unconfirmed" in str(exc)}) from exc
                 failed = self.active_device or self.backend
                 self._load_error = f"{self.active_backend or self.backend}/{failed} inference failed: {exc}"
                 self._load_error_time = time.time()
@@ -448,7 +466,67 @@ class Reranker:
         except (OSError, ValueError):
             return False
 
+    def _prediction_payload(self, pairs: list[tuple[str, str]]) -> dict[str, Any]:
+        npu = self.active_backend == "openvino" and str(self.active_device or "").upper().startswith("NPU")
+        padded = pairs
+        if npu and pairs and len(pairs) % self.batch_size:
+            padded = pairs + [pairs[-1]] * (self.batch_size - len(pairs) % self.batch_size)
+        return {"input": padded, "options": {"batch_size": self.batch_size,
+            "max_length": self.max_length, "padding": "max_length" if npu else "longest",
+            "truncation": True}}
+
+    def _admit_pairs(self, pairs: list[tuple[str, str]]) -> dict[str, Any]:
+        payload = self._prediction_payload(pairs)
+        execution = auxiliary_identity(model_digest=self._loaded_model_revision(),
+            provider=self.active_backend or self.backend, device=str(self.active_device or self.device),
+            payload=payload, contract="reranking-v1")
+        decision = admit_auxiliary(self.config, kind="reranking", model=self.model_name,
+            purpose="relevance", payload=payload, execution=execution,
+            input_tokens=self._reranking_input_tokens(payload), resource_counts={"candidates": len(payload["input"])})
+        self._execution_local.qualification_id = decision["qualification"].get("qualification_id", "")
+        return decision
+
+    def _reranking_input_tokens(self, payload: dict[str, Any]) -> int:
+        if installed_policy(self.config):
+            return auxiliary_model_tokens(self._model, payload["input"], max_length=self.max_length)
+        return auxiliary_tokens(payload["input"])
+
+    @request_budgeted
     def rerank(
+        self, query: str, documents: list[str], top_k: int | None = None,
+        priority: int = 3, allow_cpu_fallback: bool | None = None,
+    ) -> dict[str, Any]:
+        if current_execution_budget() is None or not self.enabled or not documents:
+            return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback)
+        try:
+            auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
+            if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False):
+                return {"success": False, "results": [], "error": self._load_error or "reranker disabled"}
+            clean_query = str(query or "").replace("\x00", "").strip()
+            clean_docs = [str(document or "").replace("\x00", "") for document in documents if document is not None]
+            if top_k is not None:
+                top_k = _safe_int(top_k, len(clean_docs), 1)
+            pairs = [(clean_query, document) for document in clean_docs]
+            batches = [pairs[start:start + 2] for start in range(0, len(pairs), 2)]
+            for batch in batches:
+                self._admit_pairs(batch)
+            cached = self._rerank_uncached(clean_query, clean_docs, top_k=top_k, priority=priority,
+                allow_cpu_fallback=allow_cpu_fallback is not False, cache_only=True)
+            if isinstance(cached, dict):
+                check_auxiliary_budget("cached reranking")
+                return cached
+            key = stable_hash({"execution": self._execution_identity(), "query": clean_query,
+                "documents": clean_docs, "top_k": top_k, "allow_cpu_fallback": allow_cpu_fallback,
+                "qualification": getattr(self._execution_local, "qualification_id", "")})
+            return run_auxiliary_shared(self.flight_group, key,
+                lambda: self._rerank_owned(clean_query, clean_docs, top_k, priority, allow_cpu_fallback),
+                model=self.model_name, kind="rerank",
+                batch_input_tokens=[self._reranking_input_tokens(self._prediction_payload(batch)) for batch in batches],
+                drain_event=lambda: getattr(self._model, "cleanup_event", None))
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            return {**error.result(), "results": []}
+
+    def _rerank_owned(
         self,
         query: str,
         documents: list[str],
@@ -529,9 +607,20 @@ class Reranker:
                 allow_cpu_fallback=allow_cpu_fallback,
             )
             return result
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            result = {**error.result(), "results": []}
+            return result
         finally:
-            if isinstance(reservation, tuple) and not (lease_lost is not None and lease_lost.is_set()):
+            uncertain = isinstance(result, dict) and any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+            if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
+            elif isinstance(reservation, tuple) and uncertain:
+                drained = getattr(self._model, "cleanup_event", None)
+                if isinstance(drained, threading.Event):
+                    def release_after_drain() -> None:
+                        drained.wait()
+                        self._release_gpu_reservation(reservation)
+                    threading.Thread(target=release_after_drain, name="reranker-gpu-drain", daemon=True).start()
 
     def _rerank_without_admission(
         self,
@@ -627,7 +716,8 @@ class Reranker:
         top_k: int | None = None,
         priority: int = 3,
         allow_cpu_fallback: bool = True,
-    ) -> dict[str, Any]:
+        *, cache_only: bool = False,
+    ) -> dict[str, Any] | None:
 
         # OpenVINO may compile successfully for NPU and then reject a real input
         # shape at predict time.  Keep each logical ranking on exactly one
@@ -636,6 +726,9 @@ class Reranker:
         # writing GPU results into NPU cache keys.
         max_restarts = max(1, len(self._candidate_specs()) + 1)
         for _restart in range(max_restarts):
+            if installed_policy(self.config):
+                for start in range(0, len(documents), 2):
+                    self._admit_pairs([(query, document) for document in documents[start:start + 2]])
             execution_identity = self._execution_identity()
             cache_identity = self._cache_identity(allow_cpu_fallback=allow_cpu_fallback)
             use_cache = self.cache_enabled and cache_identity is not None
@@ -678,6 +771,8 @@ class Reranker:
             pending_writes: list[tuple[str, float]] = []
             switched = False
             if missing_pairs:
+                if cache_only:
+                    return None
                 micro_batch_size = 2
                 for start in range(0, len(missing_pairs), micro_batch_size):
                     stop = min(len(missing_pairs), start + micro_batch_size)

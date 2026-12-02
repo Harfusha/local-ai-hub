@@ -78,8 +78,10 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     from local_ai_hub.features import FeatureSet
 
     features = FeatureSet.from_config(cfg)
-    assert {"reason", "review", "second_opinion"} <= set(features.supported_task_actions())
-    assert features.capability_status()["search_summaries"]["available"] is True
+    # Explicit feature intent survives without being promoted to task evidence.
+    assert not {"reason", "review", "second_opinion"} & set(features.supported_task_actions())
+    assert features.capability_status()["search_summaries"]["available"] is False
+    assert features.capability_status()["search_summaries"]["state"] == "unqualified"
 
 
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):

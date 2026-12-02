@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .execution_admission import request_budgeted
+
 from .services import (
     Any as Any,
     Path as Path,
@@ -410,6 +412,7 @@ class ServiceDelegationMixin:
             int(args.get("max_tokens", 0) or profile.max_tokens),
             profile.temperature,
             source=f"profile:{profile.name}", priority=int(args.get("priority", 5)),
+            route={"model_override": True},
             semantic_query=task,
             semantic_context_fingerprint=stable_hash(context + candidate),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
@@ -587,8 +590,25 @@ class ServiceDelegationMixin:
         return result
 
     def speculative_draft(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
-        """Draft code using fast model and verify against affected tests."""
+        """Return a bounded advisory draft with accurately scoped verification."""
+        from .execution_admission import capability_rejection, installed_policy
+
         reject_retired_tenancy_fields(args)
+        installed = installed_policy(self.config)
+        for flag in ("use_cascade", "smart_review", "verify_tests"):
+            if flag in args and type(args[flag]) is not bool:
+                return {"success": False, "error_code": "invalid_request", "error": f"{flag} must be a boolean",
+                        "terminal": True, "retryable": False}
+        if installed and args.get("use_cascade") is True:
+            return capability_rejection("Speculative cascade has no qualified end-to-end recipe with an admitted final synthesis budget; use direct-v1.")
+
+        def unresolved(result: Any) -> bool:
+            return not isinstance(result, dict) or result.get("success") is not True or any(
+                key in result and result[key] is not False for key in (
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "preempted", "partial", "output_truncated"))
+
+        direct_options = {"allow_model_fallback": False, "route": {"task_kind": "code_generation", "purpose": "local_ai_task.speculative_draft",
+            "language": "en", "domain": "code", "recipe_version": "direct-v1"}} if installed else {}
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
         aliases = {"prompt", "path", "cwd"} & args.keys()
@@ -608,10 +628,10 @@ class ServiceDelegationMixin:
         models_cfg = self.config.get("models", {}) if isinstance(self.config.get("models"), dict) else {}
         fast_model = str(models_cfg.get("fast_code", "qwen2.5-coder:3b"))
         draft_model = str(args.get("draft_model") or models_cfg.get("draft_code", "")).strip()
-        use_cascade = bool(args.get("use_cascade", bool(draft_model and draft_model != fast_model)))
+        use_cascade = args.get("use_cascade", bool(not installed and draft_model and draft_model != fast_model))
         cascade_layers: list[str] = []
         laya_model_route = None
-        if not use_cascade and not str(args.get("draft_model", "")).strip() and root.strip():
+        if not installed and not use_cascade and not str(args.get("draft_model", "")).strip() and root.strip():
             try:
                 route = self.router.classify(task, context, "code", "fast")
                 route["complexity"] = "fast"
@@ -648,6 +668,8 @@ class ServiceDelegationMixin:
                 priority=5,
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
+            if unresolved(draft_res):
+                return {**draft_res, "success": False, "draft": "", "validated": False}
             candidate_val = draft_res.get("text") or draft_res.get("response") or ""
             candidate_code = candidate_val.strip() if isinstance(candidate_val, str) else ""
 
@@ -707,17 +729,14 @@ class ServiceDelegationMixin:
                 float(args.get("temperature", 0.1)),
                 source="speculative-draft",
                 priority=5,
+                **direct_options,
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
-        if cancel_event is not None and cancel_event.is_set():
-            return {"success": False, "cancelled": True, "reason": "cancelled"}
-        if gen_result.get("cancelled") is True:
-            return gen_result
-
-        draft_value = gen_result.get("text") or gen_result.get("response") or ""
-        draft_code = draft_value.strip() if isinstance(draft_value, str) else ""
-        if gen_result.get("success") is False:
+        if unresolved(gen_result):
+            if not isinstance(gen_result, dict):
+                gen_result = {"error": "Draft generation returned an invalid result.", "error_code": "invalid_provider_response"}
             return {
+                **gen_result,
                 "success": False,
                 "model": gen_result.get("model", fast_model),
                 "draft": "",
@@ -725,6 +744,10 @@ class ServiceDelegationMixin:
                 "validated": False,
                 "error": str(gen_result.get("error") or "Draft generation failed."),
             }
+        if cancel_event is not None and cancel_event.is_set():
+            return {**gen_result, "success": False, "cancelled": True, "reason": "cancelled", "validated": False}
+        draft_value = gen_result.get("text") or gen_result.get("response") or ""
+        draft_code = draft_value.strip() if isinstance(draft_value, str) else ""
         if not draft_code:
             return {
                 "success": False,
@@ -762,6 +785,11 @@ class ServiceDelegationMixin:
                 )
                 verification["tests_passed"] = bool(cmd_res.get("success"))
                 verification["test_summary"] = cmd_res.get("summary", "")
+                verification["tests_scope"] = "unchanged_repository"
+                verification["draft_applied"] = False
+                if unresolved(cmd_res):
+                    if any(cmd_res.get(flag) for flag in ("cancelled", "timed_out", "outcome_unknown", "cleanup_unconfirmed", "in_progress")):
+                        return {**cmd_res, "success": False, "draft": draft_code, "verification": verification, "validated": False}
 
         if bool(args.get("smart_review", False)):
             if cancel_event is not None and cancel_event.is_set():
@@ -774,29 +802,51 @@ class ServiceDelegationMixin:
                 "You are an expert code reviewer. Return only valid JSON.",
                 512,
                 0.1,
-                source="speculative-review",
+                source="review:speculative",
                 priority=6,
+                **({"allow_model_fallback": False, "use_cache": False} if installed else {}),
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
+            if unresolved(review_res):
+                if not isinstance(review_res, dict):
+                    review_res = {"error": "Draft review returned an invalid result.", "error_code": "invalid_provider_response"}
+                return {**review_res, "success": False, "draft": draft_code, "verification": verification, "validated": False}
             if cancel_event is not None and cancel_event.is_set():
-                return {"success": False, "cancelled": True, "reason": "cancelled"}
-            if review_res.get("cancelled") is True:
-                return review_res
+                return {**review_res, "success": False, "cancelled": True, "reason": "cancelled", "draft": draft_code,
+                        "verification": verification, "validated": False}
             review_text = review_res.get("text") or review_res.get("response") or ""
+            import json
+            try:
+                parsed_review = json.loads(review_text)
+                if (type(parsed_review) is not dict or set(parsed_review) != {"approved", "confidence", "summary"}
+                        or type(parsed_review.get("approved")) is not bool
+                        or type(parsed_review.get("confidence")) not in (int, float)
+                        or not math.isfinite(parsed_review["confidence"]) or not 0 <= parsed_review["confidence"] <= 1
+                        or not isinstance(parsed_review.get("summary"), str)):
+                    raise ValueError("invalid review schema")
+            except (ValueError, TypeError):
+                return {"success": False, "draft": draft_code, "validated": False, "verification": verification,
+                    "error_code": "invalid_review_output", "error": "Draft review did not return its strict JSON contract.",
+                    "terminal": True, "retryable": False}
+            actual_review_model = review_res.get("model", smart_model)
             verification["smart_review"] = {
-                "model": smart_model,
+                "model": actual_review_model,
                 "response": review_text,
-                "approved": "true" in review_text.lower(),
+                **parsed_review,
+                "assessment": "same_model_refinement" if actual_review_model == gen_result.get("model", fast_model) else "separate_model_advisory",
+                "independent_evidence": False,
             }
 
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
         res: dict[str, Any] = {
             "success": True,
-            "model": fast_model,
+            "model": gen_result.get("model", fast_model),
             "draft": draft_code,
             "verification": verification,
-            "validated": bool(verification.get("tests_passed")) and verification["syntax_valid"],
+            # Commands above inspect the original tree. The proposed draft was
+            # never applied to an isolated tree, so those tests cannot verify it.
+            "validated": False,
             "duration_ms": gen_result.get("duration_ms", 0),
         }
         if cascade_layers:
@@ -910,7 +960,7 @@ class ServiceDelegationMixin:
         if not spec:
             return {"success": False, "error": "prompt is required"}
 
-        fast_model = str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
+        fast_model = str(args.get("model") or self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
         prompt = (
             f"You are a fast code scaffolder. Generate clean, idiomatic {language} code implementing the following specification:\n\n"
             f"SPECIFICATION:\n{spec}\n\n"
@@ -931,6 +981,7 @@ class ServiceDelegationMixin:
             float(args.get("temperature", 0.1)),
             source="scaffold",
             priority=5,
+            route={"model_override": bool(args.get("model"))},
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if cancel_event is not None and cancel_event.is_set():
@@ -988,6 +1039,7 @@ class ServiceDelegationMixin:
             model_policy=self.model_policy,
             repo_tools=self.repo_tools,
             max_output_tokens=self._VISION_MAX_OUTPUT_TOKENS,
+            scheduler=getattr(self, "scheduler", None),
         ).run(args, cancel_event=cancel_event)
 
     def transcribe(
@@ -999,8 +1051,11 @@ class ServiceDelegationMixin:
         from .service_transcription import transcribe
         return transcribe(self, args, cancel_event=cancel_event)
 
+    @request_budgeted
     def benchmark(self) -> dict[str, Any]:
         """Manual tiny benchmark used to seed the adaptive runtime cost model."""
+        from .execution_admission import installed_policy
+
         models=[]
         for key in ("fast_code","heavy_code","reasoning","general"):
             model=str(self.config.get("models",{}).get(key,"") or "")
@@ -1008,6 +1063,22 @@ class ServiceDelegationMixin:
         results=[]
         for model in models:
             started=time.perf_counter()
+            if installed_policy(self.config):
+                # Ordinary benchmark requests use the same qualified boundary
+                # as every other runtime call. Explicit qualification runs have
+                # their separate finite adapter and operator-controlled suite.
+                raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
+                    source="benchmark", priority=2, allow_model_fallback=False, use_cache=False)
+                accepted = raw.get("success") is True and not any(raw.get(flag) for flag in (
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))
+                results.append({"model": raw.get("model", model), "success": accepted,
+                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+                    **{key: raw[key] for key in ("error", "error_code", "terminal", "retryable", "outcome_unknown",
+                        "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget") if key in raw}})
+                if not accepted:
+                    return {**raw, "success": False, "results": results,
+                            "autotune": self.tuner.stats() if self.tuner is not None else {"enabled": False}}
+                continue
             def run(m=model):
                 payload, _profile = self.model_policy.apply_payload(
                     m, {"model":m,"prompt":"Reply exactly: OK","stream":False,"keep_alive":self.config.get("ollama",{}).get("keep_alive","-1"),"options":{"num_predict":8,"temperature":0}},

@@ -3,7 +3,9 @@
 This is a source map of inference and model-adjacent surfaces. It is not an
 installed-model inventory or a hardware qualification. For current profile
 thresholds, defaults and route targets, use [Model capabilities](MODEL_CAPABILITIES.md).
-The connected MCP schema and effective configuration control availability.
+The connected MCP schema projects the canonical qualification manifest.
+[Qualified execution](EXECUTION_POLICY.md) describes exact task/host identities,
+request budgets and the distinction between evidence and live resource admission.
 
 ## Surface ownership
 

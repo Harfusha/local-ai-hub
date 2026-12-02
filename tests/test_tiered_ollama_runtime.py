@@ -465,3 +465,43 @@ def test_unload_managed_models_does_not_trust_empty_cache_when_status_fails(tmp_
 
     assert result["success"] is False
     assert "status unavailable" in result["error"]
+
+
+def test_evict_if_needed_shares_bounded_deadline_with_peer_and_target(tmp_path: Path):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = FakeRuntime()
+    smart = FakeRuntime([{"name": "qwen3.5:9b", "backend": "ollama", "endpoint_url": "http://smart"}])
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    controls = []
+    unload = smart.unload_inventory_model
+
+    def unload_peer(row, **kwargs):
+        controls.append(("peer", kwargs["deadline"]))
+        return unload(row, **kwargs)
+
+    def evict_target(model):
+        controls.append(("target", current_deadline().deadline))
+        assert model == "qwen2.5-coder:7b"
+        return True
+
+    smart.unload_inventory_model = unload_peer
+    fast.evict_if_needed = evict_target
+    limit = time.monotonic() + 0.5
+    with deadline_scope(MonotonicDeadline(deadline=limit)):
+        assert runtime.evict_if_needed("qwen2.5-coder:7b") is True
+    assert controls == [("peer", limit), ("target", limit)]
+    assert smart.loaded == [] and runtime._handoff_count == 0
+
+
+def test_evict_if_needed_does_not_mutate_after_inherited_deadline(tmp_path: Path):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = FakeRuntime()
+    smart = FakeRuntime([{"name": "qwen3.5:9b"}])
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    with deadline_scope(MonotonicDeadline(deadline=time.monotonic() - 1)):
+        assert runtime.evict_if_needed("qwen2.5-coder:7b") is False
+    assert fast.events == [] and smart.events == [] and smart.loaded == [{"name": "qwen3.5:9b"}]

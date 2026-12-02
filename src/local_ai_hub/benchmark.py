@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import model_quality
+from .execution_admission import explicit_evaluation_request, installed_policy, request_budgeted
+from .monotonic_deadline import current_deadline
 
 
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
@@ -716,6 +718,7 @@ class HardwareBenchmarkRunner:
         report["receipt_id"] = receipt_id.strip()
         return report
 
+    @request_budgeted
     def run(
         self,
         model: str = "",
@@ -897,7 +900,7 @@ class HardwareBenchmarkRunner:
                         target=sample_vram_loop, name="hardware-benchmark-vram-sampler", daemon=True,
                     )
                     sampler_thread.start()
-                if callable(getattr(self.runtime, "generate_stream", None)):
+                if callable(getattr(self.runtime, "generate_stream", None)) and not installed_policy(self.config):
                     streaming = True
                     # Keep reasoning work out of this short hardware measurement.
                     for chunk in self.runtime.generate_stream(
@@ -971,17 +974,17 @@ class HardwareBenchmarkRunner:
                             if first_token_time is None:
                                 first_token_time = time.perf_counter()
 
-                    result = self.runtime.request_stream(
-                        "/api/generate",
-                        {
+                    request_payload = {
                             "model": target_model,
                             "prompt": prompt,
                             "stream": True,
                             "think": False,
                             "options": generation_options,
-                        },
-                        record_stream_chunk,
-                    )
+                        }
+                    if installed_policy(self.config):
+                        result = explicit_evaluation_request(self.runtime, request_payload, on_delta=record_stream_chunk)
+                    else:
+                        result = self.runtime.request_stream("/api/generate", request_payload, record_stream_chunk)
                     if not isinstance(result, dict):
                         return {"success": False, "error": "benchmark stream runtime returned a non-object response"}
                     recovery = result.get("context_recovery")
@@ -1091,6 +1094,9 @@ class HardwareBenchmarkRunner:
                     wait_timeout = min(wait_timeout, max(0.05, float(scheduler_limit)))
             except (TypeError, ValueError, OverflowError):
                 wait_timeout = 30.0
+            deadline = current_deadline()
+            if deadline is not None:
+                wait_timeout = min(wait_timeout, deadline.remaining_seconds)
             try:
                 scheduled = scheduler_submit(
                     target_model, source="benchmark", execute=execute_generation, priority=2,

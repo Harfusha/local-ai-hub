@@ -270,6 +270,7 @@ from . import service_generation as _service_generation
 from .service_generation import ServiceGenerationMixin
 from . import service_delegation as _service_delegation
 from .service_delegation import ServiceDelegationMixin
+from .service_bounded_assist import ServiceBoundedAssistMixin
 from . import service_repository as _service_repository
 from .service_repository import ServiceRepositoryMixin
 from . import service_coordination as _service_coordination
@@ -281,7 +282,7 @@ from .service_review import ServiceReviewMixin
 from . import service_commands as _service_commands
 from .service_commands import ServiceCommandMixin
 
-class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
+class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
     commands: Any = None
     task_store: Any = None
     verification_store: Any = None
@@ -329,6 +330,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
         deterministic: Any | None = None,
         external_tools: Any | None = None,
     ):
+        from .model_capability_matrix import capability_evidence_path, load_execution_manifest
+        config["_capability_evidence_path"] = str(capability_evidence_path(config) or "")
+        config["_execution_manifest"] = load_execution_manifest(config)
         self.config = config
         self.runtime = runtime
         self.scheduler = scheduler
@@ -766,6 +770,11 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
         return {}
 
     def _resident_optimize(self, route: dict[str, Any], task_type_override: str, complexity_override: str) -> dict[str, Any]:
+        if "_execution_manifest" in self.config or "_capability_evidence_path" in self.config:
+            # Scoped preference needs the final prompt/settings/envelope, which
+            # is available only at generation admission. Name-only history is
+            # diagnostic and cannot change an installed task's execution route.
+            return route
         cfg = self.config.get("routing", {})
         if (not cfg.get("prefer_resident_model", True)
                 or complexity_override == "heavy" or route.get("model_override") is True):
@@ -1092,6 +1101,19 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
 
 
 
+
+
+from .execution_admission import request_budgeted as _request_budgeted
+
+# These public request owners cover HTTP, MCP, SDK and internal entrypoints.
+# Nested composition retains one ledger; status/cancel/recovery stays unbudgeted.
+for _budgeted_method in (
+    "delegate", "delegate_profile", "review", "reason", "second_opinion", "assist",
+    "speculative_draft", "task_scaffold", "review_diff", "compress", "complete_code",
+    "generate_tests", "delegate_repo", "solve_repo", "route_context", "vision", "transcribe",
+    "batch_delegate", "continue_conversation",
+):
+    setattr(LocalAIServices, _budgeted_method, _request_budgeted(getattr(LocalAIServices, _budgeted_method)))
 
 
 class _ServicesModuleProxy(types.ModuleType):

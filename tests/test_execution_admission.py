@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from capability_evidence_support import config, evidence
+from local_ai_hub.execution_admission import admit_generation, admit_transport, generation_boundary
+from local_ai_hub.model_capability_matrix import execution_settings_identity
+from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+
+
+@pytest.fixture
+def qualified(tmp_path):
+    cfg = config()
+    cfg["server"] = {"state_dir": str(tmp_path)}
+    path = tmp_path / "model-capability-evidence.json"
+    cfg["_capability_evidence_path"] = str(path)
+    payload = {"model": "small:1.5b", "prompt": "ERROR disk full", "system": "Classify the log.",
+               "think": False, "options": {"num_predict": 128, "num_ctx": 4096, "temperature": 0.0}}
+    record = evidence()
+    for key in ("installed", "qualifications", "host_results"):
+        record[key][0]["execution_settings_hash"] = execution_settings_identity(payload)
+        record[key][0]["prompt_contract"] = hashlib.sha256(payload["system"].encode()).hexdigest()
+    path.write_text(json.dumps(record))
+    route = {"task_kind": "classify", "purpose": "log_level", "label_count": 2}
+    runtime = SimpleNamespace(model_digest=lambda _: "a" * 64,
+                              execution_identity=lambda *_args, **_kwargs: {**record["installed"][0], "device_kind": "cpu"})
+    return cfg, path, payload, record, route, runtime
+
+
+def admit(qualified, *, check_backend=True):
+    cfg, _, payload, _, route, runtime = qualified
+    return admit_generation(cfg, runtime, model=payload["model"], prompt=payload["prompt"],
+                            system=payload["system"], max_tokens=payload["options"]["num_predict"],
+                            source="assist:classify", route=route, payload=payload, check_backend=check_backend)
+
+
+def test_qualified_exact_envelope_is_admitted(qualified):
+    result = admit(qualified)
+    assert result["success"] is True
+    assert result["strategy"]["strategy"] == "bounded_specialist"
+    assert result["strategy"]["coverage"]["complete"] is False
+
+
+def test_live_revocation_beats_cached_manifest(qualified):
+    cfg, path, _, record, _, _ = qualified
+    cfg["_execution_manifest"] = admit(qualified)
+    record["qualifications"][0]["revoked"] = True
+    path.write_text(json.dumps(record))
+    assert admit(qualified)["error_code"] == "model_task_not_qualified"
+
+
+def test_model_tag_digest_alone_cannot_prove_backend_placement_or_template(qualified):
+    del qualified[-1].execution_identity
+    assert admit(qualified)["error_code"] == "model_task_not_qualified"
+
+
+@pytest.mark.parametrize("field,value", [("temperature", 0.9), ("num_ctx", 32768), ("num_ctx", 128), ("num_predict", 512)])
+def test_actual_settings_context_and_output_must_match_measured_envelope(qualified, field, value):
+    qualified[2]["options"][field] = value
+    assert admit(qualified)["error_code"] == "model_task_not_qualified"
+
+
+def test_backend_artifact_or_template_change_cannot_reuse_old_evidence(qualified):
+    runtime = qualified[-1]
+    runtime.model_digest = lambda _: "f" * 64
+    assert admit(qualified)["success"] is False
+    runtime.model_digest = lambda _: "a" * 64
+    runtime.execution_identity = lambda *_, **__: {**qualified[3]["installed"][0], "template_digest": "f" * 64}
+    assert admit(qualified)["success"] is False
+
+
+def test_tool_schema_is_part_of_real_input_budget(qualified):
+    qualified[2]["tools"] = [{"description": "long definition " * 4000}]
+    # Tool schemas are identity-bearing too. Even a matching receipt must not
+    # authorize input that exceeds the observed context and input bounds.
+    _, path, payload, record, _, _ = qualified
+    for key in ("installed", "qualifications", "host_results"):
+        record[key][0]["execution_settings_hash"] = execution_settings_identity(payload)
+    path.write_text(json.dumps(record))
+    assert admit(qualified)["success"] is False
+
+
+def test_measured_total_must_fit_remaining_request_budget(qualified):
+    budget = ExecutionBudget.from_request(qualified[0], {"execution_budget": {"timeout_seconds": 0.2}})
+    with execution_budget_scope(budget):
+        assert admit(qualified)["success"] is False
+
+
+def test_transport_rechecks_provider_and_revocation_on_every_attempt(qualified):
+    cfg, path, payload, record, route, runtime = qualified
+    with generation_boundary(cfg, "assist:classify", route):
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+        wrong = admit_transport(runtime, "/api/generate", payload, provider="llama.cpp-cpu")
+        assert wrong["operation_not_started"] is True
+        updated = deepcopy(record)
+        updated["qualifications"][0]["revoked"] = True
+        path.write_text(json.dumps(updated))
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama")["success"] is False

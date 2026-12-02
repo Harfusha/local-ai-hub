@@ -125,6 +125,8 @@ def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypa
         assert model.config._commit_hash == "b" * 40
         if kind == "embedding":
             assert model.max_seq_length == 64
+            assert model.prompts == {"query": "q"}
+            assert model.default_prompt_name is None
             assert model.encode(["hello"], normalize_embeddings=True) == [[5.0, 1.0]]
         else:
             assert model.predict([["query", "document"]]) == [0.5]

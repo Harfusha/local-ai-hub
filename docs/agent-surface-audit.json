@@ -5389,6 +5389,51 @@
         ]
       }
     },
+    "MCP local_ai_task.assist": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Synchronous supplied-text classification, extraction or summarization is an explicit bounded task. Installed discovery and argument validation require a current qualified task/purpose/language/model envelope; repository, agent-loop and asynchronous scope are rejected.",
+      "response_policy": "Retain the validated result and source spans, qualification identity/scope, complete=false for abstention or missing fields, coverage and lossless repair metadata. Partial extraction retains independently valid literal fields while success remains false. Preserve admission, execution-budget, cancellation and unresolved-backend errors, operation-started state and recovery handles through projection; advisory output does not authorize tools or edits. Internal diagnostics follow the common field policy.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      },
+      "review_provenance": {
+        "date": "2026-12-02",
+        "review_kind": "checked_out_source_and_synthetic_contract_validation",
+        "base_revision": "612a7373380657b9ca83c208f392ebf2dbf67525",
+        "source_state": "Reviewed the working tree, including uncommitted implementation changes; base_revision alone is not the reviewed source tree.",
+        "reviewed_sources": [
+          "src/local_ai_hub/service_bounded_assist.py",
+          "src/local_ai_hub/operation_contracts.py",
+          "src/local_ai_hub/mcp_tools_task.py",
+          "src/local_ai_hub/http_route_registry.py",
+          "src/local_ai_hub/http_api_post.py",
+          "src/local_ai_hub/mcp_response_compact.py",
+          "src/local_ai_hub/mcp_instrumentation.py",
+          "src/local_ai_hub/projection.py",
+          "src/local_ai_hub/agent_diagnostics.py"
+        ],
+        "validation": {
+          "command": "python -m pytest --no-cache -q tests/test_bounded_assist.py tests/test_mcp_execution_budget_contract.py tests/test_agent_response_noise.py",
+          "result": "99 passed; synthetic contract and projection tests, not live model qualification.",
+          "projection_probe": "Read-only HTTP/MCP projection probe preserved all 13 fields of a partial extraction result and all 9 fields of an unresolved backend result."
+        },
+        "limitations": "Source response-policy review only; no live task ID, approval receipt, installed-runtime result, model-quality claim or hardware acceptance is asserted."
+      }
+    },
     "MCP local_ai_task.automation": {
       "decision": "retain",
       "role": "agent",
@@ -6494,6 +6539,46 @@
           "self._handle_post_artifact_list"
         ],
         "action_literals": []
+      }
+    },
+    "POST /api/assist": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Direct HTTP access to the same supplied-text bounded-assist owner is necessary for SDK/MCP callers. The service independently validates the closed request shape, current qualification and complete input/output envelope; it cannot rely on cached MCP discovery.",
+      "response_policy": "Return the advisory validated result, exact qualification identity and explicit completeness/coverage. Preserve abstention, retained valid extraction fields and zero-inference repair descriptions without promoting incomplete or failed work. The cancellable handler forwards cancellation, _send maps failed service results to their HTTP error status, and project_agent_response retains actionable budget/admission/error/retry/unknown-outcome recovery state while removing disabled diagnostics.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_assist_1",
+        "literal_response_fields": [],
+        "response_producers": [
+          "_invoke_cancellable_request",
+          "local:result",
+          "service_method"
+        ],
+        "action_literals": []
+      },
+      "review_provenance": {
+        "date": "2026-12-02",
+        "review_kind": "checked_out_source_and_synthetic_contract_validation",
+        "base_revision": "612a7373380657b9ca83c208f392ebf2dbf67525",
+        "source_state": "Reviewed the working tree, including uncommitted implementation changes; base_revision alone is not the reviewed source tree.",
+        "reviewed_sources": [
+          "src/local_ai_hub/service_bounded_assist.py",
+          "src/local_ai_hub/operation_contracts.py",
+          "src/local_ai_hub/mcp_tools_task.py",
+          "src/local_ai_hub/http_route_registry.py",
+          "src/local_ai_hub/http_api_post.py",
+          "src/local_ai_hub/mcp_response_compact.py",
+          "src/local_ai_hub/mcp_instrumentation.py",
+          "src/local_ai_hub/projection.py",
+          "src/local_ai_hub/agent_diagnostics.py"
+        ],
+        "validation": {
+          "command": "python -m pytest --no-cache -q tests/test_bounded_assist.py tests/test_mcp_execution_budget_contract.py tests/test_agent_response_noise.py",
+          "result": "99 passed; synthetic contract and projection tests, not live model qualification.",
+          "projection_probe": "Read-only HTTP/MCP projection probe preserved all 13 fields of a partial extraction result and all 9 fields of an unresolved backend result."
+        },
+        "limitations": "Source response-policy review only; no live task ID, approval receipt, installed-runtime result, model-quality claim or hardware acceptance is asserted."
       }
     },
     "POST /api/async-jobs": {

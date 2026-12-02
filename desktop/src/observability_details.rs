@@ -429,6 +429,90 @@ fn distribution(ui: &mut egui::Ui, heading: &str, rows: &Value, label_key: &str)
     });
 }
 
+/// Configuration flags never stand in for the backend's qualified task rows.
+fn execution_tasks(data: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let manifest = &data["execution_capabilities"];
+    if manifest["schema_version"].as_u64() != Some(2)
+        || manifest["generation_id"].as_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    if let Some(advertised) = data["capability_generation"].as_str() {
+        if Some(advertised) != manifest["generation_id"].as_str() {
+            return None;
+        }
+    }
+    manifest["tasks"].as_object()
+}
+
+fn capability_state(cell: &Value) -> (&'static str, &'static str) {
+    match cell["state"].as_str() {
+        Some("green")
+            if cell["routes"]
+                .as_array()
+                .is_some_and(|routes| !routes.is_empty()) =>
+        {
+            ("green", "Eligible")
+        }
+        Some("amber") => ("amber", "Conditional"),
+        Some("red") => ("red", "Unavailable"),
+        _ => ("grey", "Unknown"),
+    }
+}
+
+fn capability_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
+    match state {
+        "green" => theme::status_color(ui, Some(true)),
+        "amber" => ui.visuals().warn_fg_color,
+        "red" => ui.visuals().error_fg_color,
+        _ => theme::muted(ui),
+    }
+}
+
+fn capability_reason(cell: &Value) -> String {
+    if cell["state"] == "green" && capability_state(cell).0 == "grey" {
+        return "No eligible execution route was reported. Refresh the capability snapshot.".into();
+    }
+    match cell["reason"].as_str() {
+        Some("qualified_and_measured") => "Task qualification and host measurements match.".into(),
+        Some("compatible_host_envelope_missing") => {
+            "Task evidence is qualified; compatible host measurements are missing.".into()
+        }
+        Some("qualification_or_installation_unavailable") => {
+            "Qualification or an installation prerequisite is unavailable.".into()
+        }
+        Some("tasks_disabled") => "Local model tasks are disabled by configuration.".into(),
+        Some("insufficient_task_evidence") => {
+            "Current task qualification is missing or insufficient.".into()
+        }
+        Some(reason) => title(reason),
+        None => "The source did not report an eligibility reason.".into(),
+    }
+}
+
+fn capability_envelope(route: &Value) -> String {
+    let limits = &route["limits"];
+    let mut parts = vec![
+        format!("Input ≤ {} tokens", number(&limits["max_input_tokens"])),
+        format!("Output ≤ {} tokens", number(&limits["max_output_tokens"])),
+        format!("Context ≤ {} tokens", number(&limits["max_context_tokens"])),
+    ];
+    for (field, label) in [
+        ("max_labels", "labels"),
+        ("max_fields", "fields"),
+        ("max_images", "images"),
+        ("max_audio_seconds", "audio seconds"),
+        ("max_items", "items"),
+        ("max_candidates", "candidates"),
+        ("max_payload_bytes", "payload bytes"),
+    ] {
+        if let Some(limit) = limits[field].as_u64() {
+            parts.push(format!("≤ {limit} {label}"));
+        }
+    }
+    parts.join(" · ")
+}
+
 fn feature_destination(key: &str) -> Option<&'static str> {
     match key {
         "status" => Some("Runtime health"),
@@ -775,87 +859,177 @@ impl Desktop {
     }
 
     fn capability_cards(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, data: &Value) {
-        let Some(features) = data["features"].as_object() else {
-            theme::empty_state(
-                ui,
-                "Feature catalog unavailable",
-                "The source did not return the configured feature list.",
-            );
-            return;
-        };
-        let enabled_count = features.values().filter(|value| **value == true).count();
-        ui.horizontal_wrapped(|ui| {
-            theme::badge(
-                ui,
-                &format!("{} enabled · {} reported", enabled_count, features.len()),
-                theme::accent(ui),
-            );
-            ui.small(format!("Hub {}", text(&data["version"])));
-        });
-        ui.small(
-            "Configuration availability. Open a workspace to inspect its current runtime health.",
-        );
-        let columns = if ui.available_width() >= 800.0 {
-            3
-        } else if ui.available_width() >= 400.0 {
-            2
-        } else {
-            1
-        };
-        let rows: Vec<_> = features.iter().collect();
+        let manifest = &data["execution_capabilities"];
+        let tasks = execution_tasks(data);
         let mut open = None;
-        for row in rows.chunks(columns) {
-            ui.columns(row.len(), |columns| {
-                for (ui, (key, value)) in columns.iter_mut().zip(row) {
-                    theme::card(ui).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.strong(title(key));
-                        let state = value.as_bool();
-                        theme::badge(
-                            ui,
-                            match state {
-                                Some(true) => "Enabled",
-                                Some(false) => "Disabled",
-                                None => "Unknown",
-                            },
-                            theme::status_color(ui, state),
-                        );
-                        if let Some(target) = feature_destination(key) {
-                            if ui
-                                .add_enabled(
-                                    self.can_navigate(),
-                                    egui::Button::new(format!("Open {}", view_label(target))),
-                                )
-                                .clicked()
-                            {
-                                open = Some(target);
-                            }
-                        } else {
-                            ui.small("Capability reported by the Hub.");
-                        }
-                    });
+        if let Some(tasks) = tasks {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Qualified local tasks");
+                theme::badge(
+                    ui,
+                    &format!("{} profile", text(&manifest["profile"])),
+                    theme::accent(ui),
+                );
+                ui.small(format!("Hub {}", text(&data["version"])));
+            });
+            ui.small("Eligibility uses task evidence and host measurements. Resource admission is checked for each request.");
+            ui.horizontal_wrapped(|ui| {
+                ui.small("Capability generation");
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text(&manifest["generation_id"]))
+                            .monospace()
+                            .size(10.0),
+                    )
+                    .truncate()
+                    .selectable(true),
+                )
+                .on_hover_text(text(&manifest["generation_id"]));
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (state, label) in [
+                    ("green", "eligible"),
+                    ("amber", "conditional"),
+                    ("red", "unavailable"),
+                    ("grey", "unknown"),
+                ] {
+                    let count = tasks
+                        .values()
+                        .filter(|cell| capability_state(cell).0 == state)
+                        .count();
+                    theme::badge(ui, &format!("{count} {label}"), capability_color(ui, state));
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
+            let columns = if ui.available_width() >= 900.0 {
+                3
+            } else if ui.available_width() >= 520.0 {
+                2
+            } else {
+                1
+            };
+            let mut rows: Vec<_> = tasks.iter().collect();
+            rows.sort_by_key(|(kind, cell)| {
+                (
+                    match capability_state(cell).0 {
+                        "green" => 0,
+                        "amber" => 1,
+                        "red" => 2,
+                        _ => 3,
+                    },
+                    *kind,
+                )
+            });
+            for row in rows.chunks(columns) {
+                ui.columns(row.len(), |columns| {
+                    for (ui, (kind, cell)) in columns.iter_mut().zip(row) {
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(title(kind));
+                                let (state, label) = capability_state(cell);
+                                theme::badge(ui, label, capability_color(ui, state));
+                            });
+                            ui.add(egui::Label::new(capability_reason(cell)).wrap());
+                            ui.small(format!("Task evidence: {}", text(&cell["quality"])));
+                            if let Some(routes) = cell["routes"].as_array() {
+                                for (index, route) in routes.iter().take(8).enumerate() {
+                                    ui.separator();
+                                    ui.add(egui::Label::new(egui::RichText::new(text(&route["model"])).strong()).wrap());
+                                    ui.add(egui::Label::new(format!("Purpose: {}", text(&route["purpose"]))).wrap());
+                                    ui.small(format!("{} · {} · {}", text(&route["language"]), text(&route["domain"]), text(&route["modality"])));
+                                    ui.add(egui::Label::new(capability_envelope(route)).wrap());
+                                    ui.small(format!("{} · {} · {}", text(&route["provider"]), text(&route["device_kind"]), text(&route["device"])));
+                                    egui::CollapsingHeader::new("Qualification evidence")
+                                        .id_salt(("capability-evidence", *kind, index))
+                                        .show(ui, |ui| {
+                                            for field in ["receipt_id", "model_digest"] {
+                                                ui.add(egui::Label::new(format!("{}: {}", title(field), text(&route[field]))).wrap().selectable(true));
+                                            }
+                                            if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
+                                                ui.small(format!("Host p95 estimate: {p95:.0} ms; current queue and reservations are checked at admission."));
+                                            }
+                                            evidence(ui, &route["limits"]);
+                                        });
+                                }
+                            }
+                            if cell["routes_truncated"] == true {
+                                ui.small("Additional qualified routes were omitted from this bounded snapshot.");
+                            }
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+            }
+        } else {
+            theme::empty_state(ui, "Task qualification unavailable", "Refresh to obtain one current capability generation. Configured model names and switches do not establish task competence.");
         }
+
+        let configured = |ui: &mut egui::Ui| {
+            ui.small("Configuration availability. These switches control access; task eligibility is reported separately above.");
+            let Some(features) = data["features"].as_object() else {
+                ui.small("Configured tool switches were not reported.");
+                return;
+            };
+            let columns = if ui.available_width() >= 800.0 {
+                3
+            } else if ui.available_width() >= 400.0 {
+                2
+            } else {
+                1
+            };
+            let rows: Vec<_> = features.iter().collect();
+            for row in rows.chunks(columns) {
+                ui.columns(row.len(), |columns| {
+                    for (ui, (key, value)) in columns.iter_mut().zip(row) {
+                        theme::card(ui).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.strong(title(key));
+                            let label = match value.as_bool() {
+                                Some(true) => "Configured on",
+                                Some(false) => "Configured off",
+                                None => "Configuration unknown",
+                            };
+                            theme::badge(ui, label, theme::muted(ui));
+                            if let Some(target) = feature_destination(key) {
+                                if ui
+                                    .add_enabled(
+                                        self.can_navigate(),
+                                        egui::Button::new(format!("Open {}", view_label(target))),
+                                    )
+                                    .clicked()
+                                {
+                                    open = Some(target);
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            if let Some(models) = data["models"].as_object() {
+                ui.strong("Configured model preferences");
+                for (name, value) in models {
+                    ui.add(
+                        egui::Label::new(format!(
+                            "{} · {}",
+                            title(name),
+                            if value.as_str() == Some("") {
+                                "Not configured".into()
+                            } else {
+                                text(value)
+                            }
+                        ))
+                        .wrap(),
+                    );
+                }
+            }
+        };
+        egui::CollapsingHeader::new("Configured tool switches")
+            .default_open(tasks.is_none())
+            .show(ui, configured);
         if let Some(target) = open {
             self.open_observability_target(ctx, target);
-        }
-        if let Some(models) = data["models"].as_object() {
-            theme::card(ui).show(ui, |ui| {
-                ui.strong("Capability models");
-                for (name, value) in models {
-                    ui.label(format!(
-                        "{} · {}",
-                        title(name),
-                        if value.as_str() == Some("") {
-                            "Not configured".into()
-                        } else {
-                            text(value)
-                        }
-                    ));
-                }
-            });
         }
         if let Some(items) = data["token_saving"].as_array() {
             egui::CollapsingHeader::new("How the Hub reduces repeated work").show(ui, |ui| {
@@ -1472,6 +1646,102 @@ mod tests {
             egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
             egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
         )
+    }
+
+    #[test]
+    fn task_capability_snapshot_requires_one_current_generation() {
+        let mut data = json!({
+            "features":{"tasks":true},
+            "models":{"reasoning":"unknown:14b"}
+        });
+        assert!(execution_tasks(&data).is_none());
+        data["execution_capabilities"] =
+            json!({"schema_version":2,"generation_id":"generation-a","tasks":{}});
+        assert!(execution_tasks(&data).is_some());
+        data["capability_generation"] = json!("generation-b");
+        assert!(execution_tasks(&data).is_none());
+        data["capability_generation"] = json!("generation-a");
+        assert!(execution_tasks(&data).is_some());
+        data["execution_capabilities"]["schema_version"] = json!(true);
+        assert!(execution_tasks(&data).is_none());
+    }
+
+    #[test]
+    fn semaphore_states_do_not_infer_eligibility_from_configuration_or_names() {
+        assert_eq!(
+            capability_state(&json!({"enabled":true,"model":"unknown:14b"})),
+            ("grey", "Unknown")
+        );
+        assert_eq!(
+            capability_state(&json!({"state":"green","routes":[]})),
+            ("grey", "Unknown")
+        );
+        assert_eq!(
+            capability_state(&json!({"state":"green","routes":[{"model":"tiny"}]})),
+            ("green", "Eligible")
+        );
+        assert_eq!(
+            capability_state(&json!({"state":"amber","quality":"qualified"})),
+            ("amber", "Conditional")
+        );
+        assert_eq!(
+            capability_state(&json!({"state":"red"})),
+            ("red", "Unavailable")
+        );
+        assert_eq!(
+            capability_state(&json!({"state":"future-state"})),
+            ("grey", "Unknown")
+        );
+        assert!(capability_reason(&json!({"state":"green","routes":[]}))
+            .contains("No eligible execution route"));
+    }
+
+    #[test]
+    fn route_limits_keep_actual_context_zero_generation_and_unknown_fields_distinct() {
+        let route = json!({"limits":{"max_input_tokens":512,"max_output_tokens":0,
+            "max_context_tokens":512,"max_items":4}});
+        let rendered = capability_envelope(&route);
+        assert!(rendered.contains("Input ≤ 512 tokens"));
+        assert!(rendered.contains("Output ≤ 0 tokens"));
+        assert!(rendered.contains("≤ 4 items"));
+        assert!(!rendered.contains("131072"));
+        assert!(capability_envelope(&json!({"limits":{}})).contains("Unknown"));
+    }
+
+    #[test]
+    fn capability_workspace_exposes_qualified_scope_and_generation() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let data = json!({"version":"test","features":{"tasks":true},"capability_generation":"generation-a",
+            "execution_capabilities":{"schema_version":2,"generation_id":"generation-a","profile":"cpu",
+                "tasks":{"classify":{"state":"green","quality":"qualified","reason":"qualified_and_measured",
+                    "routes":[{"model":"tiny-specialist","purpose":"log_level","language":"en","domain":"general",
+                        "modality":"text","provider":"ollama","device_kind":"cpu","device":"test CPU",
+                        "receipt_id":"reviewed-cases","limits":{"max_input_tokens":2048,"max_output_tokens":256,
+                            "max_context_tokens":4096,"max_labels":4}}]},
+                    "semantic_analysis":{"state":"grey","quality":"unknown","reason":"insufficient_task_evidence","routes":[]}}}});
+        let mut app = app("Capabilities", data);
+        let size = egui::vec2(1000.0, 900.0);
+        let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        let content = painted(&output);
+        for expected in [
+            "Qualified local tasks",
+            "generation-a",
+            "1 eligible",
+            "1 unknown",
+            "tiny-specialist",
+            "Purpose: log_level",
+            "Input ≤ 2048 tokens",
+            "Current task qualification is missing",
+        ] {
+            assert!(
+                content.contains(expected),
+                "missing capability evidence: {expected} in {content}"
+            );
+        }
+        assert!(!content.contains("Capability models"));
+        assert!(!content.contains("Configured on"));
     }
 
     #[test]

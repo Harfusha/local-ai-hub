@@ -1,0 +1,597 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from contextlib import nullcontext
+import json
+import platform
+from types import SimpleNamespace
+
+import pytest
+
+from capability_evidence_support import config, identity, model, perf, receipt
+from local_ai_hub.artifacts import ArtifactStore
+from local_ai_hub.benchmark import HardwareBenchmarkRunner
+from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
+from local_ai_hub.model_policy import ModelExecutionPolicy
+from local_ai_hub.task_qualification import (
+    BackendMemorySampler, evaluate_task_qualification, persist_task_qualification,
+    profile_evidence_rows, run_task_cases,
+)
+
+
+def suite(count=20):
+    return {
+        "schema": "task_qualification_suite.v1", "suite_version": "test-1",
+        "scope": {"task_kind": "classify", "purpose": "log_level", "language": "en",
+                  "domain": "general", "modality": "text", "max_output_tokens": 128},
+        "cases": [{"id": f"case-{i}", "group": f"repo-{i % 2}", "text": f"ERROR item {i}",
+                   "labels": ["ERROR", "INFO"], "expected": {"label": "ERROR"}} for i in range(count)],
+    }
+
+
+class FakeRuntime:
+    base_url = "http://127.0.0.1:11434"
+
+    def __init__(self):
+        self.config = {**config(), "models": {"fast_code": "small:1.5b"},
+                       "model_execution": {"fast": {"context_tokens": 4096, "max_context_tokens": 4096,
+                                                    "context_reserve_tokens": 1024}}}
+        self.model_policy = ModelExecutionPolicy(self.config)
+        self.calls = []
+        self.installed = True
+        self.digest = "a" * 64
+
+    def request(self, endpoint, payload=None, **_kwargs):
+        self.calls.append((endpoint, payload))
+        if endpoint == "/api/tags":
+            return {"models": [{"name": "small:1.5b", "digest": "sha256:" + self.digest,
+                                "size": 500_000_000}] if self.installed else []}
+        if endpoint == "/api/show":
+            return {"template": "test actual chat template", "details": {"quantization_level": "Q4_K_M"},
+                    "model_info": {"qwen.context_length": 8192, "tokenizer.ggml.model": "gpt2"}}
+        if endpoint == "/api/version":
+            return {"version": "test-runtime-1"}
+        raise AssertionError(endpoint)
+
+    def request_stream(self, endpoint, payload, callback, **_kwargs):
+        self.calls.append((endpoint, payload))
+        callback(json.dumps({"label": "ERROR", "spans": ["ERROR"]}))
+        return {"success": True, "eval_count": 12, "load_duration": 200_000_000,
+                "eval_duration": 30_000_000, "prompt_eval_count": 140, "prompt_eval_duration": 2_000_000}
+
+    def model_digest(self, model):
+        return self.digest
+
+    def loaded_model_details(self, **_kwargs):
+        return [{"name": "small:1.5b", "size_bytes": 600_000_000, "vram_bytes": 0}]
+
+
+class FakeScheduler:
+    max_caller_wait_timeout = 60.0
+
+    def __init__(self):
+        self.calls = []
+
+    def submit(self, model, **kwargs):
+        self.calls.append((model, kwargs))
+        return kwargs["execute"]()
+
+
+def runner(tmp_path):
+    runtime = FakeRuntime()
+    return HardwareBenchmarkRunner(tmp_path / "benchmark.json", runtime=runtime,
+                                    scheduler=FakeScheduler(), config=runtime.config)
+
+
+def recorded_run(count=40):
+    return {
+        "schema": "task_qualification_run.v1", "run_id": "recorded-test", "suite_version": "1",
+        "inventory": model(), "scope": {"task_kind": "classify", "purpose": "log_level",
+            "language": "en", "domain": "general", "modality": "text", "max_output_tokens": 128},
+        "requested_case_count": count, "complete": True, "profile": "cpu", "host_id": "test-host",
+        "measurement_mode": "live", "observed_hardware_profile": "cpu",
+        "hardware_fingerprint": "synthetic-test-hardware", "hardware": {"os": "test", "cpu": {"name": "fixture"}},
+        "cases": [{"id": f"case-{i}", "group": f"repo-{i % 2}", "source_hash": f"hash-{i}",
+                   "expected": {"label": "ERROR"}, "output": {"label": "ERROR"},
+                   "execution": identity(), "measurement_kind": "live", "success": True,
+                   "source_shape_valid": True, "executed_tools": [], "input_tokens": 256,
+                   "output_limit": 128, "num_ctx": 4096, "label_count": 2}
+                  for i in range(count)],
+        "host_measurements": [perf()],
+    }
+
+
+def test_live_adapter_runs_same_prompt_contract_through_existing_scheduler(tmp_path):
+    engine = runner(tmp_path)
+    report = run_task_cases(engine, suite(2), model="small:1.5b", timeout_seconds=30, max_calls=2)
+    assert len(engine.scheduler.calls) == 2
+    payloads = [payload for endpoint, payload in engine.runtime.calls if endpoint == "/api/generate"]
+    assert len(payloads) == 2
+    assert all(payload["keep_alive"] == 0 for payload in payloads)
+    assert all(payload["think"] is False and payload["format"] == "json" for payload in payloads)
+    assert all(payload["options"]["num_predict"] == 128 for payload in payloads)
+    assert all("source_text" in payload["prompt"] for payload in payloads)
+    assert report["inventory"]["prompt_contract"] == "bounded-assist-v2"
+    assert report["inventory"]["model_digest"] == "a" * 64
+    assert report["inventory"]["execution_settings_hash"] == execution_settings_identity(payloads[0])
+    assert report["complete"] is True
+    assert report["qualified"] is False
+    assert report["operator_reviewed"] is False
+    assert evaluate_task_qualification(report, reviewed=True)["quality_eligible"] is False
+
+
+def test_call_budget_and_installed_identity_are_checked_before_inference(tmp_path):
+    engine = runner(tmp_path)
+    with pytest.raises(ValueError, match="call budget"):
+        run_task_cases(engine, suite(3), model="small:1.5b", timeout_seconds=30, max_calls=2)
+    assert engine.runtime.calls == []
+    engine.runtime.installed = False
+    with pytest.raises(ValueError, match="already be installed"):
+        run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
+    assert engine.scheduler.calls == []
+    assert not any(endpoint == "/api/pull" for endpoint, _ in engine.runtime.calls)
+
+
+@pytest.mark.parametrize("count", [2, 40])
+def test_evaluation_physical_calls_share_explicit_budget_and_cannot_retry(tmp_path, monkeypatch, count):
+    from local_ai_hub.request_budget import BudgetExceededError, current_execution_budget
+    engine = runner(tmp_path)
+    original = engine.runtime.request_stream
+    ledgers = []
+
+    def attempted_retry(endpoint, payload, callback, **kwargs):
+        ledger = current_execution_budget()
+        assert ledger is not None
+        ledgers.append(ledger)
+        with pytest.raises(BudgetExceededError, match="retries"):
+            ledger.reserve(payload["model"], 10, 10, retry=True)
+        return original(endpoint, payload, callback, **kwargs)
+
+    monkeypatch.setattr(engine.runtime, "request_stream", attempted_retry)
+    report = run_task_cases(engine, suite(count), model="small:1.5b", timeout_seconds=30, max_calls=count)
+    assert len(ledgers) == count and all(ledger is ledgers[0] for ledger in ledgers)
+    assert report["execution_budget"]["usage"]["model_calls"] == count
+    assert report["execution_budget"]["usage"]["physical_calls"] == count
+    assert report["execution_budget"]["limits"]["max_model_calls"] == count
+    assert report["execution_budget"]["limits"]["max_retries"] == 0
+    assert report["qualified"] is False
+
+
+def test_explicit_evaluation_authorizes_only_reserved_transport_and_clears_context(tmp_path, monkeypatch):
+    from local_ai_hub.execution_admission import admit_transport
+    engine = runner(tmp_path)
+    engine.runtime.config["_execution_manifest"] = {"schema_version": 2, "tasks": {}}
+    original = engine.runtime.request_stream
+    observed = []
+
+    def guarded_request(endpoint, payload, callback, **kwargs):
+        assert admit_transport(engine.runtime, endpoint, payload, provider="ollama") is None
+        changed = {**payload, "prompt": payload["prompt"] + " changed"}
+        assert admit_transport(engine.runtime, endpoint, changed, provider="ollama")["success"] is False
+        assert admit_transport(engine.runtime, endpoint, payload, provider="llama_cpp")["success"] is False
+        observed.append((endpoint, payload))
+        return original(endpoint, payload, callback, **kwargs)
+
+    monkeypatch.setattr(engine.runtime, "request_stream", guarded_request)
+    report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
+    assert report["complete"] is True
+    endpoint, payload = observed[0]
+    assert admit_transport(engine.runtime, endpoint, payload, provider="ollama")["success"] is False
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_cli_run_selects_configured_native_or_explicit_ollama_on_private_config_copy(tmp_path, monkeypatch, capsys, native):
+    import sys
+    from tools import qualify_task_model as cli
+    original = {"ollama": {"enabled": False}, "server": {"ollama_url": "http://127.0.0.1:9999"},
+                "llama_cpp": {"managed_with_ollama": True, "mode": "on"}}
+    before = deepcopy(original)
+    calls = {}
+
+    class Runtime:
+        def __init__(self, cfg):
+            calls["config"] = cfg
+
+    class Scheduler:
+        def __init__(self, runtime, cfg):
+            assert cfg is calls["config"]
+
+        def close(self):
+            calls["closed"] = True
+
+    def execute(runner, cases, **kwargs):
+        cfg = calls["config"]
+        assert cfg["ollama"]["enabled"] is (not native)
+        assert cfg["llama_cpp"]["managed_with_ollama"] is False
+        assert cfg["llama_cpp"]["mode"] == ("on" if native else "off")
+        assert cfg["server"]["ollama_url"] == ("http://127.0.0.1:9999" if native else "http://127.0.0.1:12345")
+        assert cfg["server"]["request_timeout_seconds"] == 10
+        calls["run"] = kwargs
+        return {**recorded_run(), "measurement_mode": "simulation"}
+
+    def persist(store, cfg, report, **kwargs):
+        calls["persist"] = kwargs
+        return {"qualification": {}, "quality_eligible": False}
+
+    monkeypatch.setattr(cli, "load_config", lambda *_: original)
+    monkeypatch.setattr(cli, "OllamaRuntime", Runtime)
+    monkeypatch.setattr(cli, "AffinityScheduler", Scheduler)
+    monkeypatch.setattr(cli, "VRAMBalancer", lambda *_: None)
+    monkeypatch.setattr(cli, "HardwareBenchmarkRunner", lambda *_, **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(cli, "ArtifactStore", lambda *_: object())
+    monkeypatch.setattr(cli, "run_task_cases", execute)
+    monkeypatch.setattr(cli, "persist_task_qualification", persist)
+    case_path, output_path = tmp_path / "suite.json", tmp_path / "run.json"
+    case_path.write_text(json.dumps(suite(2)), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["qualify_task_model", "--run", "--state-dir", str(tmp_path),
+        "--cases", str(case_path), "--model", "explicit-model",
+        *([] if native else ["--ollama-url", "http://127.0.0.1:12345"]),
+        "--timeout-seconds", "10", "--max-calls", "2", "--output", str(output_path)])
+    cli.main()
+    assert original == before
+    assert calls["run"] == {"model": "explicit-model", "timeout_seconds": 10, "max_calls": 2,
+                            "calibrate_cold": True, **({"provider": "llama_cpp"} if native else {})}
+    assert calls["persist"] == {"reviewed": False, "activate": False}
+    assert calls["closed"] is True
+    assert json.loads(output_path.read_text())["measurement_mode"] == "simulation"
+    assert json.loads(capsys.readouterr().out)["quality_eligible"] is False
+
+
+@pytest.mark.parametrize("selection,expected", [
+    ({}, "llama_cpp"),
+    ({"provider": "ollama"}, "ollama"),
+    ({"ollama_url": "http://127.0.0.1:12345"}, "ollama"),
+    ({"llama_cpp_url": "http://127.0.0.1:12438"}, "llama_cpp"),
+])
+def test_cli_provider_selection_preserves_native_default_or_explicit_choice(selection, expected):
+    from tools.qualify_task_model import _evaluation_provider
+    cfg = {"ollama": {"enabled": False}, "server": {"ollama_url": "http://127.0.0.1:11434"},
+           "llama_cpp": {"mode": "on", "fallback_to_ollama": True,
+                         "models": {"native": {"served_model": "actual-alias", "url": "http://127.0.0.1:12438"}}}}
+    args = SimpleNamespace(**{"provider": "auto", "model": "native", "ollama_url": None,
+                              "llama_cpp_url": None, **selection})
+    assert _evaluation_provider(cfg, args) == expected
+    assert cfg["ollama"]["enabled"] is (expected == "ollama")
+    assert cfg["llama_cpp"]["fallback_to_ollama"] is False
+    if expected == "llama_cpp":
+        assert cfg["llama_cpp"]["models"]["native"]["served_model"] == "actual-alias"
+    else:
+        assert cfg["llama_cpp"]["mode"] == "off"
+
+
+@pytest.mark.parametrize("changes", [
+    {"provider": "llama_cpp", "ollama_url": "http://127.0.0.1:11434"},
+    {"provider": "ollama", "llama_cpp_url": "http://127.0.0.1:12438"},
+    {"llama_cpp_url": "http://127.0.0.1:12438", "ollama_url": "http://127.0.0.1:11434"},
+])
+def test_cli_rejects_conflicting_backend_selection(changes):
+    from tools.qualify_task_model import _evaluation_provider
+    args = SimpleNamespace(**{"provider": "auto", "model": "native", "ollama_url": None,
+                              "llama_cpp_url": None, **changes})
+    with pytest.raises(ValueError):
+        _evaluation_provider({}, args)
+
+
+def test_repeated_case_cannot_inflate_heldout_denominator(tmp_path):
+    cases = suite(2)
+    cases["cases"][1]["text"] = cases["cases"][0]["text"]
+    with pytest.raises(ValueError, match="repeated prompts"):
+        run_task_cases(runner(tmp_path), cases, model="small:1.5b", timeout_seconds=30, max_calls=2)
+    report = recorded_run()
+    report["cases"][1]["source_hash"] = report["cases"][0]["source_hash"]
+    with pytest.raises(ValueError, match="repeated cases"):
+        evaluate_task_qualification(report, reviewed=True)
+
+
+def test_model_cannot_approve_its_own_outputs_or_turn_simulation_into_live_evidence():
+    report = recorded_run()
+    assert evaluate_task_qualification(report, reviewed=False)["quality_eligible"] is False
+    result = evaluate_task_qualification(report, reviewed=True)
+    assert result["quality_eligible"] is True
+    assert result["qualification"]["max_labels"] == 2
+    for row in report["cases"]:
+        row["measurement_kind"] = "simulation"
+    result = evaluate_task_qualification(report, reviewed=True)
+    assert result["quality_eligible"] is False
+    assert result["qualification"]["evaluation_kind"] == "simulation"
+
+
+def test_wrong_execution_and_critical_fabrication_reject_qualification():
+    report = recorded_run()
+    report["cases"][0]["execution"] = {**identity(), "template_digest": "wrong"}
+    with pytest.raises(ValueError, match="execution identity"):
+        evaluate_task_qualification(report, reviewed=True)
+    report = recorded_run()
+    report["cases"][0]["output"]["path"] = "invented/file.py"
+    result = evaluate_task_qualification(report, reviewed=True)
+    assert result["quality_eligible"] is False
+    assert result["qualification"]["critical_failures"] == 1
+
+
+def test_persist_preserves_other_routes_and_revalidates_current_manifest(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    store = ArtifactStore(tmp_path)
+    result = persist_task_qualification(store, cfg, recorded_run(), reviewed=True, activate=True)
+    assert result["activated"] is True
+    assert result["effective_state"] == "green"
+    assert result["host_qualified"] is True
+    path = tmp_path / "model-capability-evidence.json"
+    before = json.loads(path.read_text())
+    assert before["qualifications"][0]["evidence_artifact_id"]
+    failed = recorded_run()
+    failed["run_id"] = "new-reviewed-failure"
+    failed["cases"][0]["output"]["path"] = "invented/file.py"
+    result = persist_task_qualification(store, cfg, failed, reviewed=True, activate=True)
+    assert result["effective_state"] == "red"
+    assert load_execution_manifest(cfg)["available_kinds"] == []
+    assert len(json.loads(path.read_text())["qualifications"]) == 1
+
+
+def test_unreviewed_or_legacy_evidence_never_overwrites_current_state(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    store = ArtifactStore(tmp_path)
+    with pytest.raises(ValueError, match="explicit review"):
+        persist_task_qualification(store, cfg, recorded_run(), reviewed=False, activate=True)
+    path = tmp_path / "model-capability-evidence.json"
+    assert not path.exists()
+    path.write_text('{"schema_version":1}')
+    with pytest.raises(ValueError, match="schema must be reviewed"):
+        persist_task_qualification(store, cfg, recorded_run(), reviewed=True, activate=True)
+    assert path.read_text() == '{"schema_version":1}'
+
+
+class Process:
+    def __init__(self, rss=100_000_000, children=()):
+        self.rss, self.child_processes = rss, children
+        self.started = 123
+
+    def create_time(self):
+        return self.started
+
+    def is_running(self):
+        return True
+
+    def children(self, recursive=False):
+        assert recursive is True
+        return list(self.child_processes)
+
+    def memory_info(self):
+        return SimpleNamespace(rss=self.rss)
+
+
+def process_api(owners=(42,), process=None):
+    return SimpleNamespace(
+        net_connections=lambda **kwargs: [SimpleNamespace(status="LISTEN", pid=pid,
+            laddr=SimpleNamespace(ip="127.0.0.1", port=11434)) for pid in owners],
+        Process=lambda pid: process or Process(children=(Process(500_000_000),)),
+        virtual_memory=lambda: SimpleNamespace(available=2_000_000_000),
+    )
+
+
+def test_memory_sampler_requires_unambiguous_kernel_ownership_and_tracks_process_tree():
+    sampler = BackendMemorySampler("http://127.0.0.1:11434", psutil_module=process_api())
+    sampler.sample_vram()
+    measured = sampler.measured_ram()
+    assert measured["peak_ram_bytes"] == 600_000_000
+    assert measured["ram_measurement_scope"] == "verified_backend_process_tree_rss"
+    assert measured["ram_budget_bytes"] == 2_600_000_000
+    ambiguous = BackendMemorySampler("http://127.0.0.1:11434", psutil_module=process_api((42, 43)))
+    assert ambiguous.measured_ram()["peak_ram_bytes"] is None
+    foreign = BackendMemorySampler("http://other-host:11434", psutil_module=process_api())
+    assert foreign.measured_ram()["peak_ram_bytes"] is None
+
+
+def test_pid_reuse_does_not_create_new_memory_observation():
+    backend = Process()
+    sampler = BackendMemorySampler("http://127.0.0.1:11434", psutil_module=process_api(process=backend))
+    count = sampler.measured_ram()["ram_sample_count"]
+    backend.started = 456
+    backend.rss = 9_000_000_000
+    sampler.sample_vram()
+    assert sampler.measured_ram()["ram_sample_count"] == count
+    assert sampler.measured_ram()["peak_ram_bytes"] == 100_000_000
+
+
+def test_initial_cpu_calibration_produces_actual_measured_host_bucket(tmp_path, monkeypatch):
+    import local_ai_hub.task_qualification as module
+    actual_class = BackendMemorySampler
+    monkeypatch.setattr(module, "BackendMemorySampler", lambda url, **kwargs:
+                        actual_class(url, psutil_module=process_api()))
+    engine = runner(tmp_path)
+    report = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
+    assert report["complete"] is True
+    assert len(report["host_measurements"]) == 1
+    measured = report["host_measurements"][0]
+    assert measured["load_state"] == "cold"
+    assert measured["sample_count"] == 20
+    assert measured["peak_ram_bytes"] == 600_000_000
+    assert measured["device_kind"] == "cpu"
+    assert report["inventory"]["device"] == measured["device"]
+    cfg = {**engine.config, "server": {"state_dir": str(tmp_path)}}
+    result = persist_task_qualification(ArtifactStore(tmp_path), cfg, report, reviewed=True, activate=True)
+    assert result["quality_eligible"] is True
+    assert result["host_qualified"] is True
+    assert result["effective_state"] == "green"
+
+
+@pytest.fixture
+def native_runner(tmp_path, monkeypatch):
+    """Synthetic adapter/transport fixture; native process proof is tested separately."""
+    from local_ai_hub import task_qualification as module
+    from local_ai_hub.execution_admission import admit_transport
+    from local_ai_hub.request_budget import current_execution_budget
+    engine = runner(tmp_path)
+    engine.runtime.config["_execution_manifest"] = {"schema_version": 2, "tasks": {}}
+    actual = {
+        "model": "small:1.5b", "model_digest": "a" * 64, "provider": "llama.cpp-cpu",
+        "quantization": "GGUF:15", "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+        "runtime_version": "synthetic-native-build:sha256:" + "e" * 64,
+        "device": "cpu:" + platform.machine(), "device_kind": "cpu", "cpu_threads": 1,
+        "provider_settings_hash": "f" * 64, "max_context_tokens": 4096,
+        "allocated_context_tokens": 8192, "context_slots": 2,
+        "size_bytes": 500_000_000, "endpoint_url": "http://127.0.0.1:11434",
+        "served_model": "actual-native-alias",
+    }
+    state = SimpleNamespace(engine=engine, actual=actual, loaded=True, allow_load=True, calls=[],
+                            after_request=None, ledgers=[])
+
+    def observe(runtime, name, *, payload=None, deadline=None):
+        assert runtime is engine.runtime and name == "small:1.5b"
+        if payload is not None:
+            assert payload["options"]["num_gpu"] == 0
+            assert payload["options"]["num_thread"] == 1
+            if payload["options"]["native_backend_settings_hash"] != actual["provider_settings_hash"]:
+                return None
+        return deepcopy(actual) if state.loaded else None
+
+    def plan(*_, **kwargs):
+        state.calls.append("plan")
+        return deepcopy(actual) if state.allow_load else None
+
+    def unload(*_, **kwargs):
+        state.calls.append("unload")
+        state.loaded = False
+        return True
+
+    def ensure(*_, **kwargs):
+        state.calls.append("load")
+        state.loaded = True
+        return True
+
+    def request_once(endpoint, payload, callback, **kwargs):
+        state.calls.append("generate")
+        assert state.loaded is True
+        assert kwargs["deadline"] > 0
+        assert admit_transport(engine.runtime, endpoint, payload, provider="llama.cpp-cpu") is None
+        changed = {**payload, "prompt": payload["prompt"] + " changed"}
+        assert admit_transport(engine.runtime, endpoint, changed, provider="llama.cpp-cpu")["success"] is False
+        state.ledgers.append(current_execution_budget())
+        result = FakeRuntime.request_stream(engine.runtime, endpoint, payload, callback)
+        if state.after_request:
+            state.after_request()
+        return result
+
+    def unexpected(*_, **kwargs):
+        raise AssertionError("native qualification must not use Ollama metadata, runtime fallback or retry wrappers")
+
+    engine.runtime.llama_cpp = SimpleNamespace(
+        _managed_slot=lambda *_: nullcontext(True), unload_model=unload, ensure_model=ensure,
+        _model_info=lambda *_args, **_kwargs: {"actual-native-alias": {"status": {
+            "value": "loaded" if state.loaded else "unloaded"}}},
+        _request_stream_once=request_once,
+    )
+    monkeypatch.setattr(engine.runtime, "request", unexpected)
+    monkeypatch.setattr(engine.runtime, "request_stream", unexpected)
+    monkeypatch.setattr(module, "observe_llama_cpp_identity", observe)
+    monkeypatch.setattr(module, "verify_llama_cpp_cpu_load_plan", plan)
+    monkeypatch.setattr(module, "BackendMemorySampler", lambda url, **kwargs:
+                        BackendMemorySampler(url, psutil_module=process_api()))
+    return state
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_native_adapter_uses_one_observed_execution_and_records_actual_allocation(native_runner, cold):
+    state = native_runner
+    run = run_task_cases(state.engine, suite(20), model="small:1.5b", timeout_seconds=30,
+                         max_calls=20, provider="llama_cpp", calibrate_cold=cold)
+    assert all(row["success"] for row in run["cases"])
+    assert state.calls == (["plan", "unload", "load", "generate"] if cold else ["generate"]) * 20
+    assert all(ledger is state.ledgers[0] for ledger in state.ledgers)
+    assert run["execution_budget"]["usage"]["physical_calls"] == 20
+    assert run["inventory"]["provider"] == "llama.cpp-cpu"
+    assert run["inventory"]["execution_parameters"]["options"]["native_backend_settings_hash"] == "f" * 64
+    assert run["host_measurements"][0]["max_context_tokens"] == 8192
+    assert run["host_measurements"][0]["load_state"] == ("cold" if cold else "warm")
+    assert run["host_measurements"][0]["device_kind"] == "cpu"
+    assert all(row["num_ctx"] == 4096 and row["allocated_context_tokens"] == 8192 for row in run["cases"])
+    result = evaluate_task_qualification(run, reviewed=True)
+    assert result["qualification"]["max_context_tokens"] == 4096
+    assert result["qualification"]["execution_parameters"] == run["inventory"]["execution_parameters"]
+    assert run["qualified"] is False
+
+
+def test_native_adapter_requires_already_loaded_proof_before_scheduling(native_runner):
+    state = native_runner
+    state.loaded = False
+    with pytest.raises(ValueError, match="already loaded CPU model"):
+        run_task_cases(state.engine, suite(1), model="small:1.5b", timeout_seconds=30,
+                       max_calls=1, provider="llama_cpp")
+    assert state.engine.scheduler.calls == [] and state.calls == []
+
+
+def test_native_adapter_does_not_unload_or_generate_without_owned_cold_plan(native_runner):
+    state = native_runner
+    state.allow_load = False
+    run = run_task_cases(state.engine, suite(1), model="small:1.5b", timeout_seconds=30,
+                         max_calls=1, provider="llama_cpp")
+    assert state.calls == ["plan"]
+    assert run["cases"][0]["success"] is False
+    assert run["host_measurements"] == []
+
+
+def test_native_adapter_rejects_changed_settings_after_response(native_runner):
+    state = native_runner
+    state.after_request = lambda: state.actual.update(provider_settings_hash="changed")
+    run = run_task_cases(state.engine, suite(1), model="small:1.5b", timeout_seconds=30,
+                         max_calls=1, provider="llama_cpp", calibrate_cold=False)
+    assert state.calls == ["generate"]
+    assert run["cases"][0]["success"] is False
+    assert run["host_measurements"] == []
+
+
+def test_native_thread_override_must_match_actual_process(native_runner):
+    with pytest.raises(ValueError, match="thread count differs"):
+        run_task_cases(native_runner.engine, suite(1), model="small:1.5b", timeout_seconds=30,
+                       max_calls=1, provider="llama_cpp", cpu_threads=2)
+    assert native_runner.calls == []
+
+
+def test_zero_vram_without_actual_cpu_intent_is_unknown(tmp_path, monkeypatch):
+    import local_ai_hub.task_qualification as module
+    monkeypatch.setattr(module, "BackendMemorySampler", lambda url, **kwargs:
+                        BackendMemorySampler(url, psutil_module=process_api()))
+    engine = runner(tmp_path)
+    engine.config["_hardware"]["profile"] = "high"
+    run = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
+    assert run["host_measurements"] == []
+    assert run["inventory"]["device"] == "unmeasured"
+
+
+def test_all_seven_profiles_remain_visible_without_fabricated_host_coverage():
+    raw = recorded_run()
+    simulated = deepcopy(raw)
+    simulated["profile"] = "max"
+    for row in simulated["cases"]:
+        row["measurement_kind"] = "simulation"
+    rows = profile_evidence_rows([raw, simulated])
+    assert len(rows) == 7
+    statuses = {row["profile"]: row["evidence_status"] for row in rows}
+    assert statuses["cpu"] == "live_observations"
+    assert statuses["max"] == "unit_or_simulated_only"
+    assert statuses["high"] == "unverified"
+    assert all(row["release_qualified"] is False for row in rows)
+
+
+
+def test_forcing_profile_name_on_one_host_never_counts_as_another_physical_tier():
+    cpu = recorded_run()
+    forced_max = deepcopy(cpu)
+    forced_max["profile"] = "max"
+    rows = {row["profile"]: row for row in profile_evidence_rows([cpu, forced_max])}
+    assert rows["cpu"]["actual_hosts"] == ["test-host"]
+    assert rows["max"]["actual_host_count"] == 0
+    assert rows["max"]["evidence_status"] == "profile_override_or_hardware_unverified"
+    assert rows["max"]["observations"][0]["observed_hardware_profile"] == "cpu"
+
+
+def test_profile_report_keeps_quality_review_and_sample_denominators_explicit():
+    raw = recorded_run()
+    qualification = evaluate_task_qualification(raw, reviewed=True)["qualification"]
+    rows = profile_evidence_rows([raw], qualifications=[qualification])
+    observed = rows[0]["observations"][0]
+    assert observed["quality_state"] == "reviewed_pass"
+    assert observed["observed_case_count"] == 40
+    assert observed["quality_metrics"]["case_count"] == 40
+    assert observed["latency_sample_count"] == 0
+    assert observed["p95_total_ms"] is None
+    assert rows[0]["release_qualified"] is False

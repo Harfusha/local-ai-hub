@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import logging
+from .execution_admission import (admit_generation, generation_boundary, installed_policy,
+                                 measured_usage, model_input_tokens, request_budgeted)
+from .request_budget import current_execution_budget
+from .monotonic_deadline import MonotonicDeadline, deadline_scope
+from .scheduler import SchedulerCancelledError, SchedulerTimeoutError
 
 logger = logging.getLogger(__name__)
 
@@ -336,7 +341,7 @@ class ServiceCommandMixin:
                     "additionalProperties": False,
                 },
                 "options": {"num_predict": 320},
-            }, "hub", "local_ai_task", diagnostic_timeout_seconds=20)
+            }, source="proxy:diagnostic", diagnostic_timeout_seconds=20)
             raw_text = str(res.get("response", "")).strip()
             parsed = json.loads(raw_text)
             diagnosis = str(parsed.get("diagnosis", "")).strip()[:600] if isinstance(parsed, dict) else ""
@@ -380,6 +385,80 @@ class ServiceCommandMixin:
             return min(60.0, max(1.0, float(diagnostic_timeout_seconds)))
         return max(1.0, float(config.get("server", {}).get("request_timeout_seconds", 300)))
 
+    def _qualified_proxy_request(self, endpoint: str, payload: dict[str, Any], *, source: str,
+                                 timeout: float, cancel_event: threading.Event | None) -> dict[str, Any]:
+        """Admit the complete mutable proxy request without reusing tool state."""
+        budget = current_execution_budget()
+        if budget is None:
+            return {"success": False, "error": "Proxy execution requires a request budget",
+                    "error_code": "invalid_execution_budget", "terminal": True, "retryable": False,
+                    "operation_not_started": True}
+        if payload.get("images") or any(isinstance(message, dict) and message.get("images")
+                                        for message in payload.get("messages", []) or []):
+            return {"success": False, "error": "Image requests require the qualified vision action",
+                    "error_code": "model_task_not_qualified", "terminal": True, "retryable": False,
+                    "operation_not_started": True}
+        model = str(payload.get("model", ""))
+        system = str(payload.get("system", ""))
+        if isinstance(payload.get("messages"), list):
+            system = "\n".join(str(row.get("content", "")) for row in payload["messages"]
+                               if isinstance(row, dict) and row.get("role") == "system")
+        output = payload.get("options", {}).get("num_predict")
+        if type(output) is not int or output < 1:
+            return {"success": False, "error": "A proxy inference needs a finite positive num_predict limit",
+                    "error_code": "invalid_execution_budget", "terminal": True, "retryable": False,
+                    "operation_not_started": True}
+        route = {"task_kind": "semantic_analysis", "purpose": "local_ai_task.delegate",
+                 "recipe_version": "bounded-tool-loop-v1" if payload.get("tools") else "direct-v1"}
+        with deadline_scope(MonotonicDeadline.from_timeout(timeout)) as deadline:
+            admitted = admit_generation(self.config, self.runtime, model=model, prompt=str(payload.get("prompt", "")),
+                                        system=system, max_tokens=output, source=source, route=route, payload=payload)
+            if not admitted.get("success"):
+                return admitted
+
+            def execute():
+                fresh = admit_generation(self.config, self.runtime, model=model, prompt=str(payload.get("prompt", "")),
+                                         system=system, max_tokens=output, source=source, route=route,
+                                         payload=payload, check_backend=True)
+                if not fresh.get("success"):
+                    return fresh
+                ticket = budget.reserve(model, model_input_tokens(payload), output)
+                with generation_boundary(self.config, source, route):
+                    result = self.runtime.request_interruptible(
+                        endpoint, payload, should_stop=lambda: bool(
+                            (cancel_event is not None and cancel_event.is_set()) or current_job_should_stop()),
+                        timeout=deadline.remaining_seconds, deadline=deadline.deadline)
+                ticket.complete(input_tokens=measured_usage(result, "prompt_eval_count"),
+                                output_tokens=measured_usage(result, "eval_count"),
+                                confirmed=result.get("done") is True and not result.get("_lah_retry_count") and not any(
+                                    result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")))
+                return result
+            try:
+                qualified = admitted["qualification"]
+                resource = {}
+                if qualified.get("device_kind") == "cpu":
+                    resource["execution_resource"] = {
+                        **{key: qualified[key] for key in ("device_kind", "provider", "model", "qualification_id",
+                                                          "model_digest", "device", "runtime_version", "execution_settings_hash")},
+                        "required_memory_bytes": qualified.get("performance", {}).get("peak_memory_bytes"),
+                        "cpu_threads": payload.get("options", {}).get("num_thread"), "payload": payload,
+                    }
+                result = self.scheduler.submit(model, source=source, execute=execute,
+                                               wait_timeout=deadline.remaining_seconds, cancel_event=cancel_event, **resource)
+            except (SchedulerTimeoutError, SchedulerCancelledError) as error:
+                pending = not error.job.done.is_set()
+                return {"success": False, "error": str(error), "error_code": error.error_code,
+                        "scheduler_job_id": error.job.id, "scheduler_state": error.state,
+                        "outcome_unknown": pending, "in_progress": pending, "cleanup_unconfirmed": pending,
+                        "terminal": not pending, "retryable": False,
+                        "cancelled": isinstance(error, SchedulerCancelledError)}
+            if any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
+                result = {**result, "success": False, "retryable": False,
+                          "terminal": not result.get("in_progress") and result.get("terminal") is not False}
+            return {**result, "_local_ai_cache": {"hit": False, "coalesced": False, "reason": "request_specific_proxy"},
+                    "qualification_id": admitted["qualification"]["qualification_id"]}
+
+    @request_budgeted
     def proxy_request(
         self,
         endpoint: str,
@@ -392,6 +471,12 @@ class ServiceCommandMixin:
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(payload)
+        if cancel_event is None:
+            from .client import CURRENT_REQUEST_CANCEL_EVENT
+            cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "terminal": True, "retryable": False,
+                    "operation_not_started": True}
         if payload.get("stream") is True:
             return {"success": False, "error": "streaming is intentionally disabled through the affinity queue"}
         explicit_model = str(payload.get("model") or "").strip()
@@ -464,6 +549,9 @@ class ServiceCommandMixin:
                 preserve_explicit_think=True,
                 vram_free_mb=vram_free,
             )
+            if installed_policy(self.config):
+                return self._qualified_proxy_request(endpoint, clean, source=source,
+                                                     timeout=request_timeout, cancel_event=cancel_event)
             # Pre-flight context compaction & ceiling clamp
             if proxy_profile is not None and input_tokens > proxy_profile.prompt_budget_tokens:
                 budget = proxy_profile.prompt_budget_tokens
@@ -826,14 +914,17 @@ class ServiceCommandMixin:
 
         return {"success": True, "timestamp": time.time(), "checks": checks}
 
+    @request_budgeted
     def eval_suite(self, payload: dict[str, Any]) -> dict[str, Any]:
         from .service_eval import eval_suite
         return eval_suite(self, payload)
 
+    @request_budgeted
     def prompt_eval(self, payload: dict[str, Any]) -> dict[str, Any]:
         from .service_eval import prompt_eval
         return prompt_eval(self, payload)
 
+    @request_budgeted
     def eval_drift(self, payload: dict[str, Any]) -> dict[str, Any]:
         from .service_eval import eval_drift
         return eval_drift(self, payload)

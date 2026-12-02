@@ -117,7 +117,7 @@ def test_hook_configuration_failure_or_disabled_coord_keeps_exact_guidance(monke
 
 def test_unknown_models_are_described_without_invented_capabilities():
     policy = generate_skill_markdown({"models": {"fast_code": "custom-72b"}})
-    assert "`custom-72b`: no declared task capabilities" in policy
+    assert "`custom-72b` (configured for fast_code; task competence and host readiness unverified)" in policy
 
 
 def test_disabled_laya_is_not_promoted_in_generated_provider_instructions():

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextvars
+import copy
 import hashlib
+import json
 import logging
 import math
 import os
@@ -24,6 +26,78 @@ from .trace_context import observer
 _INVALID_EXTERNAL_RESERVATION = "invalid"
 _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS = 5.0
 _EXTERNAL_GPU_RESERVATION_FILENAME = "external-gpu-reservation"
+
+
+class _ExecutionTiming:
+    """One physical callback's measured preparation, wait and concurrency."""
+
+    def __init__(self, job: Job, concurrency: int) -> None:
+        self._lock = threading.Lock()
+        self._value = {
+            "job_id": job.id, "model": job.model,
+            "queue_ms": max(0.0, (job.started_at - job.created_at) * 1000 - job.preparation_ms),
+            "preparation_ms": job.preparation_ms, "load_state": job.execution_load_state,
+            "concurrency": concurrency,
+        }
+
+    def observe_concurrency(self, concurrency: int) -> None:
+        with self._lock:
+            self._value["concurrency"] = max(self._value["concurrency"], concurrency)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._value)
+
+
+_CURRENT_EXECUTION_TIMING: contextvars.ContextVar[_ExecutionTiming | None] = contextvars.ContextVar(
+    "local_ai_scheduler_execution_timing", default=None,
+)
+
+
+def current_execution_timing() -> dict[str, Any] | None:
+    """Read scheduler-owned timing only inside its actual execute callback.
+
+    Queue time excludes preparation attributed to this physical job. A successful
+    queued preparation is charged once to the first dispatched job; later jobs
+    and completed prewarms use verified warm residency. Concurrency is the maximum
+    number of overlapping physical callbacks observed so far, so read again when
+    recording the completed physical observation.
+    """
+    timing = _CURRENT_EXECUTION_TIMING.get()
+    return timing.snapshot() if timing is not None else None
+
+
+def _cpu_time_counters() -> tuple[float, float] | None:
+    """Read actual cumulative busy/idle counters without loading an accelerator."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+            if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+                return None
+            def value(item: Any) -> float:
+                return float((item.dwHighDateTime << 32) | item.dwLowDateTime)
+            return value(kernel) + value(user), value(idle)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+    try:
+        with open("/proc/stat", encoding="ascii") as stream:
+            row = stream.readline().split()
+        if row and row[0] == "cpu" and len(row) >= 5:
+            # Guest times are already included in user/nice; avoid counting them
+            # twice. I/O wait is idle capacity, not useful model CPU execution.
+            values = [float(value) for value in row[1:9]]
+            return sum(values), values[3] + (values[4] if len(values) > 4 else 0.0)
+    except (OSError, ValueError):
+        pass
+    try:
+        import psutil
+        counters = psutil.cpu_times()
+        total = sum(counters) - float(getattr(counters, "guest", 0)) - float(getattr(counters, "guest_nice", 0))
+        return total, float(counters.idle) + float(getattr(counters, "iowait", 0))
+    except (ImportError, OSError, AttributeError, ValueError):
+        return None
 
 
 def _external_gpu_reservation_path(config: Mapping[str, Any]) -> Path:
@@ -152,11 +226,19 @@ class Job:
     admission: dict[str, Any] = field(default_factory=dict)
     cancel_event: threading.Event | None = None
     deadline: float | None = None
+    estimated_service_ms: float | None = None
+    estimated_load_ms: float | None = None
+    execution_scope: str = ""
+    execution_resource: dict[str, Any] | None = None
+    cpu_outcome_unknown: bool = False
     fairness_wait_ms: float = 0.0
     fairness_checked_at: float | None = None
     capacity_retry_at: float = 0.0
     model_switch_receipt: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
+    preparation_ms: float = 0.0
+    execution_load_state: str = "unknown"
+    execution_timing: _ExecutionTiming | None = None
 
 
 class QueueFullError(RuntimeError):
@@ -209,6 +291,7 @@ class SchedulerTimeoutError(TimeoutError):
     """
 
     def __init__(self, job: Job, state: str, wait_timeout: float, *, wait_reason: str | None = None):
+        self.job = job
         self.job_id = job.id
         self.state = state
         self.wait_timeout = max(0.0, float(wait_timeout))
@@ -311,6 +394,8 @@ class AffinityScheduler:
         self._pending: list[Job] = []
         self._job_id = 0
         self._active_model: str | None = None
+        self._verified_resident_model: str | None = None
+        self._pending_preparation_timing: dict[str, Any] | None = None
         self._active_since = 0.0
         self._active_dispatched = 0
         self._inflight = 0
@@ -327,6 +412,13 @@ class AffinityScheduler:
         self._model_blocked_until: dict[str, float] = {}
         self._model_last_error: dict[str, str] = {}
         self._model_vram_bytes: dict[str, int] = {}
+        self._background_cpu_leases: dict[str, dict[str, Any]] = {}
+        self._cpu_model_leases: dict[str, dict[str, Any]] = {}
+        self._active_execution_resource: dict[str, Any] | None = None
+        self._preparing_execution_resource: dict[str, Any] | None = None
+        self._cpu_sample_lock = threading.Lock()
+        self._cpu_sample_previous: tuple[float, float, float] | None = None
+        self._cpu_sample_usage: tuple[float, float] | None = None
         self._running = True
         self._last_foreground_activity = time.monotonic()
         self._foreground_generation = 0
@@ -426,6 +518,7 @@ class AffinityScheduler:
                         # port guard even when a matching runner already exists.
                         continue
                     self._active_model = name
+                    self._verified_resident_model = name
                     self._active_since = time.monotonic()
                     break
         except Exception:
@@ -749,12 +842,14 @@ class AffinityScheduler:
         resource = self._resource_status()
         pressure = str(resource.get("pressure_level", "nominal") or "nominal").lower()
         if resource.get("available") is not True:
+            from .execution_admission import installed_policy
+
             hardware = self.config.get("_hardware", {})
             requested_hardware = self.config.get("hardware", {})
             detected_profile = hardware.get("profile") if isinstance(hardware, dict) else None
             requested_profile = requested_hardware.get("profile") if isinstance(requested_hardware, dict) else None
             profile = detected_profile if isinstance(detected_profile, str) and detected_profile.lower() != "auto" else requested_profile
-            if not isinstance(profile, str) or profile.lower() != "cpu":
+            if installed_policy(self.config) or not isinstance(profile, str) or profile.lower() != "cpu":
                 return {
                     "state": "rejected",
                     "reason": "vram_telemetry_unavailable",
@@ -967,11 +1062,21 @@ class AffinityScheduler:
         background: bool,
         cancel_event: threading.Event | None = None,
         deadline: float | None = None,
+        estimated_service_ms: float | None = None,
+        estimated_load_ms: float | None = None,
+        execution_scope: str = "",
+        execution_resource: dict[str, Any] | None = None,
     ) -> Job:
-        self._external_gpu_reserved()
-        if self._internal_gpu_uncertain:
+        if execution_resource is None:
+            self._external_gpu_reserved()
+        if execution_resource is None and self._internal_gpu_uncertain:
             raise QueueFullError("previous GPU inference outcome is unknown; reservation retained",
                                  reason="gpu_outcome_unknown", admission={"state": "rejected", "retryable": False})
+        if execution_resource is None and any(record.get("outcome_unknown")
+                                              for record in getattr(self, "_cpu_model_leases", {}).values()):
+            raise QueueFullError("CPU backend cleanup is unconfirmed; model switching is blocked",
+                                 reason="cpu_outcome_unknown", retryable=False,
+                                 admission={"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False})
         now = time.monotonic()
         blocked_until = self._model_blocked_until.get(model, 0.0)
         if blocked_until > now:
@@ -982,7 +1087,8 @@ class AffinityScheduler:
         if blocked_until:
             self._model_blocked_until.pop(model, None)
             self._model_last_error.pop(model, None)
-        admission = self._admission(background=background, model=model)
+        admission = (self._cpu_execution_admission(execution_resource)
+                     if execution_resource is not None else self._admission(background=background, model=model))
         if admission["state"] == "rejected":
             self._stats["queue_rejections"] += 1
             reason = str(admission.get("reason", "resource_pressure"))
@@ -999,6 +1105,9 @@ class AffinityScheduler:
             id=self._job_id, model=model, source=source, priority=priority, execute=execute,
             background=background, trace_id=trace_id, admission=admission,
             cancel_event=cancel_event, deadline=deadline,
+            estimated_service_ms=estimated_service_ms, estimated_load_ms=estimated_load_ms,
+            execution_scope=execution_scope,
+            execution_resource=execution_resource,
         )
         self._pending.append(job)
         if trace_observer is not None and trace_id:
@@ -1022,6 +1131,10 @@ class AffinityScheduler:
         wait_timeout: float | None = None,
         background: bool = False,
         cancel_event: threading.Event | None = None,
+        estimated_service_ms: float | None = None,
+        estimated_load_ms: float | None = None,
+        execution_scope: str = "",
+        execution_resource: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(model, str) or not model or "\x00" in model:
             raise ValueError("invalid_model")
@@ -1029,6 +1142,21 @@ class AffinityScheduler:
             raise ValueError("invalid_source")
         if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 9:
             raise ValueError("priority must be an integer between 0 and 9")
+        for metric_name, value in (("estimated_service_ms", estimated_service_ms), ("estimated_load_ms", estimated_load_ms)):
+            try:
+                invalid = value is not None and (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value)) or value < 0
+                    or (metric_name == "estimated_service_ms" and value == 0)
+                )
+            except OverflowError:
+                invalid = True
+            if invalid:
+                raise ValueError(f"{metric_name} must be a finite nonnegative measurement")
+        if (not isinstance(execution_scope, str) or len(execution_scope) > 256 or "\0" in execution_scope
+                or ((estimated_service_ms is not None or estimated_load_ms is not None) and not execution_scope.strip())):
+            raise ValueError("timing estimates require an exact execution_scope")
+        execution_resource = self._validated_execution_resource(model, execution_resource)
         if wait_timeout is not None:
             if isinstance(wait_timeout, bool) or not isinstance(wait_timeout, (int, float)):
                 raise ValueError("wait_timeout must be finite and positive")
@@ -1057,9 +1185,12 @@ class AffinityScheduler:
                 job = self._queue_job_locked(
                     model, source=source, execute=execute, priority=priority,
                     background=background, cancel_event=cancel_event, deadline=request_deadline,
+                    estimated_service_ms=estimated_service_ms, estimated_load_ms=estimated_load_ms,
+                    execution_scope=execution_scope,
+                    execution_resource=execution_resource,
                 )
             except QueueFullError as exc:
-                if exc.reason == "gpu_outcome_unknown":
+                if exc.reason in {"gpu_outcome_unknown", "cpu_outcome_unknown"}:
                     return {"success": False, "error": str(exc), "error_code": exc.reason,
                             "outcome_unknown": True, "retryable": False}
                 raise
@@ -1069,7 +1200,8 @@ class AffinityScheduler:
                 # user request arriving and the foreground model beginning to load.
                 self._last_foreground_activity = time.monotonic()
                 self._foreground_generation += 1
-                if self._foreground_preempt_hook is not None and not self._foreground_preempting:
+                if (execution_resource is None and self._foreground_preempt_hook is not None
+                        and not self._foreground_preempting):
                     preempt_hook = self._foreground_preempt_hook
                     self._foreground_preempting = True
                     self._background_gpu_lease = True
@@ -1091,7 +1223,7 @@ class AffinityScheduler:
                     self._cond.notify_all()
         else:
             with self._cond:
-                if not background and not self._foreground_preempting:
+                if not background and execution_resource is None and not self._foreground_preempting:
                     self._background_gpu_lease = False
                 self._cond.notify_all()
 
@@ -1161,7 +1293,7 @@ class AffinityScheduler:
                 "_lah_scheduler_fairness_wait_ms": round(job.fairness_wait_ms, 1),
                 "_lah_scheduler_background": job.background,
             }
-            if job.gpu_outcome_unknown:
+            if job.gpu_outcome_unknown or job.cpu_outcome_unknown:
                 result.update(outcome_unknown=True, terminal=True, retryable=False)
             if job.model_switch_receipt is not None:
                 result["_lah_scheduler_model_switch"] = dict(job.model_switch_receipt)
@@ -1414,6 +1546,14 @@ class AffinityScheduler:
         return bool(snapshot["reservation"] is not None or snapshot["leases"])
 
     def _claim_job_capacity(self, job: Job) -> bool:
+        if job.execution_resource is not None:
+            admission = self._claim_cpu_execution(job.execution_resource)
+            job.admission = {key: value for key, value in admission.items() if key != "payload"}
+            job.capacity_retry_at = 0.0 if admission.get("state") == "accepted" else time.monotonic() + 1.0
+            return admission.get("state") == "accepted"
+        if any(record.get("outcome_unknown") for record in getattr(self, "_cpu_model_leases", {}).values()):
+            job.admission = {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False}
+            return False
         store = getattr(self, "_external_gpu_store", None)
         if store is None or not self._capacity_sharing_active():
             job.capacity_retry_at = 0.0
@@ -1871,6 +2011,266 @@ class AffinityScheduler:
             grace = self.background_switch_grace if require_switch_idle else self.background_idle_grace
             return now - self._last_foreground_activity >= grace
 
+    def _cpu_resource_status(self) -> dict[str, Any]:
+        provider = getattr(self.runtime, "cpu_resource_status", None)
+        if callable(provider):
+            try:
+                result = provider()
+                return result if isinstance(result, dict) else {}
+            except Exception:
+                return {}
+        # GPU free-memory readings cannot stand in for system RAM or CPU load.
+        # Native counters need two recent samples before they establish capacity.
+        from .hardware import _memory_bytes
+        now = time.monotonic()
+        counters = _cpu_time_counters()
+        if counters is None:
+            return {}
+        with self._cpu_sample_lock:
+            previous = self._cpu_sample_previous
+            if previous is None or now - previous[0] > 5.0:
+                self._cpu_sample_previous = (now, counters[0], counters[1])
+                self._cpu_sample_usage = None
+                return {}
+            if now - previous[0] >= 0.05:
+                self._cpu_sample_previous = (now, counters[0], counters[1])
+                total_delta, idle_delta = counters[0] - previous[1], counters[1] - previous[2]
+                if total_delta <= 0 or idle_delta < 0 or idle_delta > total_delta:
+                    self._cpu_sample_usage = None
+                    return {}
+                self._cpu_sample_usage = (now, 100.0 * (1.0 - idle_delta / total_delta))
+            sampled = self._cpu_sample_usage
+        if sampled is None:
+            return {}
+        total_memory, available_memory = _memory_bytes()
+        # Container limits are shared system RAM constraints too. Never advertise
+        # the physical host's free RAM when a smaller cgroup allowance applies.
+        try:
+            maximum = Path("/sys/fs/cgroup/memory.max").read_text(encoding="ascii").strip()
+            current = Path("/sys/fs/cgroup/memory.current").read_text(encoding="ascii").strip()
+            if maximum.isdigit() and current.isdigit():
+                total_memory = min(total_memory, int(maximum))
+                available_memory = min(available_memory, max(0, int(maximum) - int(current)))
+        except OSError:
+            pass
+        cores = os.cpu_count() or 0
+        try:
+            cores = min(cores, len(os.sched_getaffinity(0)))
+        except (AttributeError, OSError):
+            pass
+        return {
+            "available": True, "sample_age_seconds": max(0.0, time.monotonic() - sampled[0]), "telemetry_stale": False,
+            "cpu_usage_percent": sampled[1],
+            "logical_cores": cores, "memory_total_bytes": total_memory,
+            "memory_available_bytes": available_memory,
+        }
+
+    @staticmethod
+    def _cpu_execution_key(resource: Mapping[str, Any] | None) -> str:
+        if resource is None:
+            return ""
+        identity = {key: resource[key] for key in (
+            "model", "provider", "qualification_id", "model_digest", "device", "runtime_version",
+            "execution_settings_hash", "required_memory_bytes", "cpu_threads",
+        )}
+        identity["context_tokens"] = resource["payload"]["options"]["num_ctx"]
+        return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def _validated_execution_resource(self, model: str, value: Any) -> dict[str, Any] | None:
+        """Accept only an explicit current CPU route, never a model/profile guess."""
+        if value is None:
+            return None
+        from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+
+        required = ("model", "provider", "qualification_id", "model_digest", "device", "runtime_version",
+                    "execution_settings_hash")
+        if (not isinstance(value, Mapping) or value.get("device_kind") != "cpu"
+                or value.get("provider") not in {"ollama", "llama.cpp-cpu"}
+                or value.get("model") != model
+                or any(not isinstance(value.get(key), str) or not 0 < len(value[key]) <= 256 or "\0" in value[key]
+                       for key in required)
+                or not self._cpu_request_valid(value.get("required_memory_bytes"), value.get("cpu_threads"), True)):
+            raise ValueError("invalid exact CPU execution resource")
+        payload = value.get("payload")
+        options = payload.get("options") if isinstance(payload, Mapping) else None
+        if (not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
+                or type(options.get("num_thread")) is not int or options["num_thread"] != value["cpu_threads"]
+                or execution_settings_identity(payload) != value["execution_settings_hash"]):
+            raise ValueError("CPU payload differs from its exact qualified resource")
+        manifest = load_execution_manifest(self.config)
+        route = next((route for cell in manifest.get("tasks", {}).values() if cell.get("state") == "green"
+                      for route in cell.get("routes", ()) if route.get("device_kind") == "cpu"
+                      and all(route.get(key) == value[key] for key in required)), None)
+        performance = route.get("performance", {}) if route else {}
+        if (route is None or type(performance.get("peak_memory_bytes")) is not int
+                or value["required_memory_bytes"] < performance["peak_memory_bytes"]
+                or value["required_memory_bytes"] > performance.get("memory_budget_bytes", 0)):
+            raise QueueFullError("CPU execution has no current measured qualification",
+                                 reason="cpu_execution_unqualified", retryable=False,
+                                 admission={"state": "rejected", "reason": "cpu_execution_unqualified",
+                                            "retryable": False, "operation_not_started": True})
+        limits = route.get("limits", {})
+        if (type(options.get("num_ctx")) is not int or not 0 < options["num_ctx"] <= limits.get("max_context_tokens", 0)
+                or type(options.get("num_predict")) is not int
+                or not 0 < options["num_predict"] <= limits.get("max_output_tokens", 0)):
+            raise ValueError("CPU payload exceeds its measured context or output envelope")
+        return {**{key: value[key] for key in required}, "device_kind": "cpu",
+                "required_memory_bytes": value["required_memory_bytes"], "cpu_threads": value["cpu_threads"],
+                "payload": copy.deepcopy(dict(payload))}
+
+    def _cpu_execution_admission(self, resource: dict[str, Any]) -> dict[str, Any]:
+        from .operational_mode import load_operational_mode, operational_mode_gate_error
+
+        mode = load_operational_mode(configured_state_dir(self.config))
+        if operational_mode_gate_error(mode, "model_execution") is not None:
+            return {"state": "rejected", "reason": "operational_mode_blocked", "retryable": True, "device": "cpu"}
+        key = self._cpu_execution_key(resource)
+        records = getattr(self, "_cpu_model_leases", {})
+        if any(record.get("outcome_unknown") and record.get("provider") == resource["provider"] for record in records.values()):
+            return {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False, "device": "cpu"}
+        existing = records.get(key)
+        return self._background_cpu_admission_locked(
+            self._cpu_resource_status(), required_memory_bytes=0 if existing else resource["required_memory_bytes"],
+            cpu_threads=resource["cpu_threads"], allow_during_foreground=True,
+            exclude_owner=existing["owner"] if existing else None,
+        )
+
+    def _claim_cpu_execution(self, resource: dict[str, Any]) -> dict[str, Any]:
+        with self._cond:
+            admission = self._cpu_execution_admission(resource)
+            if admission["state"] != "accepted":
+                return admission
+            key = self._cpu_execution_key(resource)
+            owner = "scheduler-cpu:" + key
+            admitted = self.acquire_background_cpu(owner, resource["required_memory_bytes"], resource["cpu_threads"], True)
+            if admitted["state"] != "accepted":
+                return admitted
+            existing = self._cpu_model_leases.get(key, {})
+            self._cpu_model_leases[key] = {
+                "model": resource["model"], "lease_id": admitted["lease_id"], "owner": owner,
+                "provider": resource["provider"],
+                "prepared": existing.get("prepared", False), "outcome_unknown": existing.get("outcome_unknown", False),
+            }
+            return {**admitted, **resource, "state": "accepted"}
+
+    def _release_cpu_model_leases_locked(self, model: str) -> None:
+        """The caller must have confirmed absence through the existing inventory owner."""
+        for key, record in list(getattr(self, "_cpu_model_leases", {}).items()):
+            if record["model"] == model and self.release_background_cpu(record["lease_id"], record["owner"]):
+                self._cpu_model_leases.pop(key)
+
+    @staticmethod
+    def _cpu_request_valid(required_memory_bytes: Any, cpu_threads: Any, allow_during_foreground: Any) -> bool:
+        return bool(
+            type(required_memory_bytes) is int and 0 < required_memory_bytes <= 2**60
+            and type(cpu_threads) is int and 1 <= cpu_threads <= 1024
+            and type(allow_during_foreground) is bool
+        )
+
+    def _background_cpu_admission_locked(
+        self, resource: Mapping[str, Any], *, required_memory_bytes: int, cpu_threads: int,
+        allow_during_foreground: bool, exclude_owner: str | None = None,
+    ) -> dict[str, Any]:
+        denied = {"state": "rejected", "retryable": True, "device": "cpu"}
+        age, usage = resource.get("sample_age_seconds"), resource.get("cpu_usage_percent")
+        total, available = resource.get("memory_total_bytes"), resource.get("memory_available_bytes")
+        cores = resource.get("logical_cores")
+        if (resource.get("available") is not True or resource.get("telemetry_stale", False) is not False
+                or isinstance(age, bool) or not isinstance(age, (int, float)) or not math.isfinite(age) or not 0 <= age <= 5
+                or isinstance(usage, bool) or not isinstance(usage, (int, float)) or not math.isfinite(usage) or not 0 <= usage <= 100
+                or type(total) is not int or type(available) is not int or not 0 <= available <= total or total <= 0
+                or type(cores) is not int or cores < 1):
+            return {**denied, "reason": "cpu_memory_telemetry_unavailable"}
+        now = time.monotonic()
+        foreground_ready = any(not job.background and job.capacity_retry_at <= now for job in self._pending)
+        foreground_busy = self._inflight - self._inflight_background > 0 or foreground_ready or self._switching
+        if not allow_during_foreground and (
+            foreground_busy or now - self._last_foreground_activity < self.background_idle_grace
+        ):
+            return {**denied, "reason": "foreground_priority"}
+        leases = [lease for lease in self._background_cpu_leases.values() if lease["owner"] != exclude_owner]
+        reserved_memory = sum(lease["required_memory_bytes"] for lease in leases)
+        reserved_threads = sum(lease["cpu_threads"] for lease in leases)
+        memory_headroom = max(256 * 1024**2, int(total * 0.1))
+        measured = {
+            "cpu_usage_percent": float(usage), "memory_total_bytes": total,
+            "memory_available_bytes": available, "reserved_memory_bytes": reserved_memory,
+            "required_memory_bytes": required_memory_bytes, "memory_headroom_bytes": memory_headroom,
+            "logical_cores": cores, "reserved_cpu_threads": reserved_threads, "cpu_threads": cpu_threads,
+        }
+        if usage >= 80.0 or cpu_threads + reserved_threads > max(1, math.floor(cores * (1.0 - usage / 100.0))):
+            return {**denied, **measured, "reason": "cpu_pressure"}
+        if required_memory_bytes + reserved_memory + memory_headroom > available:
+            return {**denied, **measured, "reason": "system_memory_pressure"}
+        return {"state": "accepted", "reason": "cpu_capacity_available", "retryable": False,
+                "device": "cpu", **measured}
+
+    def background_cpu_admission(
+        self, *, required_memory_bytes: int, cpu_threads: int = 1, allow_during_foreground: bool = False,
+    ) -> dict[str, Any]:
+        """Admit a bounded CPU phase using fresh shared RAM and CPU measurements.
+
+        Qualification and operating-mode permission belong to the caller. An
+        external GPU lease alone does not deny permitted CPU-only work; actual
+        shared memory, CPU pressure and local foreground intent still apply.
+        """
+        if not self._cpu_request_valid(required_memory_bytes, cpu_threads, allow_during_foreground):
+            return {"state": "rejected", "reason": "cpu_resource_request_invalid", "retryable": False}
+        resource = self._cpu_resource_status()
+        with self._cond:
+            return self._background_cpu_admission_locked(
+                resource, required_memory_bytes=required_memory_bytes, cpu_threads=cpu_threads,
+                allow_during_foreground=allow_during_foreground,
+            )
+
+    def acquire_background_cpu(
+        self, owner: str, required_memory_bytes: int, cpu_threads: int = 1, allow_during_foreground: bool = False,
+    ) -> dict[str, Any]:
+        """Reserve capacity for one CPU session until its backend confirms stop."""
+        if (not isinstance(owner, str) or not 1 <= len(owner) <= 256 or "\0" in owner
+                or not self._cpu_request_valid(required_memory_bytes, cpu_threads, allow_during_foreground)):
+            return {"state": "rejected", "reason": "cpu_resource_request_invalid", "retryable": False}
+        resource = self._cpu_resource_status()
+        with self._cond:
+            existing = next((lease for lease in self._background_cpu_leases.values() if lease["owner"] == owner), None)
+            if existing is not None:
+                if existing["required_memory_bytes"] != required_memory_bytes or existing["cpu_threads"] != cpu_threads:
+                    return {"state": "rejected", "reason": "cpu_lease_conflict", "retryable": False}
+                # The session's peak RAM was already reserved; current telemetry
+                # includes its resident memory. Recheck CPU/foreground/headroom,
+                # without charging those same weights a second time.
+                admitted = self._background_cpu_admission_locked(
+                    resource, required_memory_bytes=0, cpu_threads=cpu_threads,
+                    allow_during_foreground=allow_during_foreground, exclude_owner=owner,
+                )
+                if admitted["state"] != "accepted":
+                    return {**admitted, "lease_retained": True, "lease_id": existing["lease_id"]}
+                return {**admitted, "reason": "existing_cpu_lease", **existing}
+            admitted = self._background_cpu_admission_locked(
+                resource, required_memory_bytes=required_memory_bytes, cpu_threads=cpu_threads,
+                allow_during_foreground=allow_during_foreground,
+            )
+            if admitted["state"] != "accepted":
+                return admitted
+            if len(self._background_cpu_leases) >= 32:
+                return {"state": "rejected", "reason": "cpu_session_capacity", "retryable": True}
+            lease = {"lease_id": secrets.token_hex(16), "owner": owner,
+                     "required_memory_bytes": required_memory_bytes, "cpu_threads": cpu_threads}
+            self._background_cpu_leases[lease["lease_id"]] = lease
+            return {**admitted, **lease}
+
+    def release_background_cpu(self, lease_id: str, owner: str) -> bool:
+        """Release only the caller's lease, after its CPU backend stop/drain acknowledgement."""
+        if not isinstance(lease_id, str) or not isinstance(owner, str):
+            return False
+        with self._cond:
+            lease = self._background_cpu_leases.get(lease_id)
+            if lease is None or lease["owner"] != owner:
+                return False
+            self._background_cpu_leases.pop(lease_id)
+            self._cond.notify_all()
+            return True
+
     def foreground_generation(self) -> int:
         with self._cond:
             return self._foreground_generation
@@ -1891,15 +2291,18 @@ class AffinityScheduler:
 
     def _claim_idle_unload(self, now: float) -> str | None:
         """Caller holds _cond; reserve residency before releasing that lock."""
+        cpu_only = getattr(self, "_active_execution_resource", None) is not None
         if (not self._running or self.idle_timeout_seconds <= 0 or self._switching
-                or self._pending or self._inflight or self._background_gpu_lease or self._external_gpu_reserved()
-                or self._capacity_sharing_active()
+                or self._pending or self._inflight
+                or (not cpu_only and (self._background_gpu_lease or self._external_gpu_reserved()
+                                     or self._capacity_sharing_active()))
                 or not self._active_model or self._idle_owned_model != self._active_model
                 or now - self._last_model_activity < self.idle_timeout_seconds):
             return None
-        if not self._claim_internal_gpu():
+        if not cpu_only and not self._claim_internal_gpu():
             return None
         self._switching = True
+        self._preparing_execution_resource = self._active_execution_resource if cpu_only else None
         self._idle_unload_state = "releasing"
         return self._active_model
 
@@ -1955,12 +2358,28 @@ class AffinityScheduler:
                     else "request_accepted" if released
                     else "unconfirmed"
                 )
+                if inventory_verified:
+                    self._release_cpu_model_leases_locked(model)
+                self._active_execution_resource = None
                 counter = "idle_unloads" if released else "idle_unload_failures"
                 self._stats[counter] = int(self._stats.get(counter, 0)) + 1
                 self._switching = False
+                self._preparing_execution_resource = None
                 if not self._inflight and not self._background_gpu_lease:
                     self._release_internal_gpu()
                 self._cond.notify_all()
+
+    def _activate_job_locked(self, job: Job) -> None:
+        self._pending.remove(job)
+        job.dispatched_at = time.monotonic()
+        self._assign_execution_timing_locked(job)
+        self._inflight += 1
+        self._inflight_jobs[job.id] = job
+        if job.background:
+            self._inflight_background += 1
+            self._stats["background_dispatched"] += 1
+        self._active_dispatched += 1
+        self._stats["affinity_dispatches"] += 1
 
     def _dispatch_loop(self) -> None:
         pending_initial_inventory: set[str] | None = None
@@ -1971,6 +2390,7 @@ class AffinityScheduler:
             target_switch: str | None = None
             idle_unload: str | None = None
             selected: Job | None = None
+            preparation_job: Job | None = None
             with self._cond:
                 while self._running:
                     initial_inventory, pending_initial_inventory = pending_initial_inventory, None
@@ -1981,7 +2401,37 @@ class AffinityScheduler:
                     if (self._internal_gpu_digest and not self._pending and not self._inflight
                             and not self._switching and not self._background_gpu_lease):
                         self._release_internal_gpu()
-                    if self._external_gpu_blocks_scheduler():
+                    eligible = self._eligible_jobs(now)
+                    gpu_blocked = self._external_gpu_blocks_scheduler()
+                    cpu_jobs = [job for job in eligible if job.execution_resource is not None]
+                    if cpu_jobs and not self._inflight:
+                        candidates = cpu_jobs if gpu_blocked or self._background_gpu_lease else eligible
+                        candidate_model = self._choose_initial_model(
+                            candidates, now, loaded_models={self._active_model} if self._active_model else set(),
+                        )
+                        ordered = sorted((job for job in candidates if job.model == candidate_model),
+                                         key=lambda job: (-min(9, job.priority + int((now - job.created_at) // 30)),
+                                                          job.created_at, job.id))
+                        candidate = ordered[0] if ordered else None
+                        if candidate is not None and candidate.execution_resource is not None:
+                            resource_key = self._cpu_execution_key(candidate.execution_resource)
+                            active_key = self._cpu_execution_key(self._active_execution_resource)
+                            if self._active_model == candidate.model and active_key == resource_key:
+                                if self._claim_job_capacity(candidate):
+                                    selected = candidate
+                                    self._activate_job_locked(selected)
+                                    break
+                            else:
+                                target_switch, preparation_job = candidate.model, candidate
+                                self._preparing_execution_resource = candidate.execution_resource
+                                self._switching = self._gpu_prepare_in_progress = True
+                                self._switch_not_started = False
+                                break
+                    if gpu_blocked:
+                        if self._active_execution_resource is not None:
+                            idle_unload = self._claim_idle_unload(now)
+                            if idle_unload is not None:
+                                break
                         self._cond.wait(timeout=0.10)
                         continue
                     idle_unload = self._claim_idle_unload(now)
@@ -1990,7 +2440,19 @@ class AffinityScheduler:
                     if self._background_gpu_lease:
                         self._cond.wait(timeout=0.10)
                         continue
-                    eligible = self._eligible_jobs(now)
+                    eligible = [job for job in self._eligible_jobs(now) if job.execution_resource is None]
+                    if eligible and any(record.get("outcome_unknown") for record in self._cpu_model_leases.values()):
+                        # The default GPU switch can unload other runtime models;
+                        # it must not erase an uncertain CPU owner to make room.
+                        self._cond.wait(timeout=0.10)
+                        continue
+                    if eligible and self._active_execution_resource is not None:
+                        if self._inflight:
+                            self._cond.wait(timeout=0.10)
+                            continue
+                        # CPU placement is never evidence that the GPU profile is ready.
+                        self._active_model = self._verified_resident_model = None
+                        self._active_execution_resource = None
                     if eligible and not self._claim_internal_gpu():
                         self._cond.wait(timeout=0.10)
                         continue
@@ -2004,6 +2466,7 @@ class AffinityScheduler:
                             if not any(self._claim_job_capacity(job) for job in target_jobs):
                                 target_switch = None
                         if target_switch:
+                            self._preparing_execution_resource = None
                             self._switching = True
                             self._gpu_prepare_in_progress = True
                             self._switch_not_started = False
@@ -2019,28 +2482,24 @@ class AffinityScheduler:
                                 if not any(self._claim_job_capacity(job) for job in target_jobs):
                                     target_switch = None
                             if target_switch:
+                                self._preparing_execution_resource = None
                                 self._switching = True
                                 self._gpu_prepare_in_progress = True
                                 self._switch_not_started = False
                                 break
                         if self._inflight < self._active_parallel_limit():
                             selected = None
-                            for candidate in eligible:
-                                if candidate.model != self._active_model:
-                                    continue
+                            remaining_candidates = list(eligible)
+                            while remaining_candidates:
+                                candidate = self._choose_job_for_active_model(now, remaining_candidates)
+                                if candidate is None:
+                                    break
                                 if self._claim_job_capacity(candidate):
                                     selected = candidate
                                     break
+                                remaining_candidates.remove(candidate)
                             if selected is not None:
-                                self._pending.remove(selected)
-                                selected.dispatched_at = time.monotonic()
-                                self._inflight += 1
-                                self._inflight_jobs[selected.id] = selected
-                                if selected.background:
-                                    self._inflight_background += 1
-                                    self._stats["background_dispatched"] += 1
-                                self._active_dispatched += 1
-                                self._stats["affinity_dispatches"] += 1
+                                self._activate_job_locked(selected)
                                 break
 
                     self._cond.wait(timeout=0.15)
@@ -2061,16 +2520,30 @@ class AffinityScheduler:
                 continue
 
             if target_switch:
+                with self._cond:
+                    if preparation_job is None:
+                        preparation_job = next((job for job in self._pending if job.model == target_switch
+                                                and job.execution_resource is None and not job.done.is_set()), None)
+                execution_resource = preparation_job.execution_resource if preparation_job is not None else None
                 try:
                     self._perform_switch(
                         target_switch,
-                        should_stop=lambda target=target_switch: not self._has_active_preparation_waiter(target),
+                        should_stop=lambda target=target_switch, resource=execution_resource: not self._has_active_preparation_waiter(target, resource),
+                        deadline=preparation_job.deadline if preparation_job is not None else None,
+                        execution_resource=execution_resource,
+                        preparation_context=preparation_job.context.copy() if preparation_job is not None else None,
                     )
                 except Exception as exc:
                     with self._cond:
                         if not bool(getattr(exc, "operation_not_started", False)):
-                            self._mark_internal_gpu_uncertain_locked()
-                        for job in [j for j in self._pending if j.model == target_switch]:
+                            if execution_resource is None:
+                                self._mark_internal_gpu_uncertain_locked()
+                            else:
+                                record = self._cpu_model_leases.get(self._cpu_execution_key(execution_resource))
+                                if record is not None:
+                                    record["outcome_unknown"] = True
+                        for job in [j for j in self._pending if j.model == target_switch
+                                    and self._cpu_execution_key(j.execution_resource) == self._cpu_execution_key(execution_resource)]:
                             self._pending.remove(job)
                             if job.gpu_capacity_lease is not None and bool(getattr(exc, "operation_not_started", False)):
                                 lease = job.gpu_capacity_lease
@@ -2082,6 +2555,7 @@ class AffinityScheduler:
                         self._switching = False
                 with self._cond:
                     self._gpu_prepare_in_progress = False
+                    self._preparing_execution_resource = None
                     self._cond.notify_all()
                 continue
 
@@ -2107,6 +2581,8 @@ class AffinityScheduler:
                         self._cond.notify_all()
 
     def _active_parallel_limit(self) -> int:
+        if getattr(self, "_active_execution_resource", None) is not None:
+            return 1
         if not self._active_model:
             return self.max_parallel
         return max(1, min(self.max_parallel, self.model_policy.parallel_limit(self._active_model)))
@@ -2116,6 +2592,34 @@ class AffinityScheduler:
             return set(self.runtime.loaded_models())
         except Exception:
             return set()
+
+    @staticmethod
+    def _expected_job_ms(job: Job, *, switching: bool) -> float | None:
+        if not job.execution_scope or job.estimated_service_ms is None:
+            return None
+        if switching and job.estimated_load_ms is None:
+            return None
+        # Service is the measured warm work, so model load is added exactly once.
+        load_ms = (job.estimated_load_ms or 0.0) if switching else 0.0
+        return job.estimated_service_ms + load_ms
+
+    def _urgent_other_jobs(self, jobs: list[Job], now: float) -> list[tuple[float, Job]]:
+        foreground = [job for job in jobs if not job.background]
+        active = [job for job in foreground if job.model == self._active_model]
+        if self.max_other_wait > 0 and any(now - job.created_at >= self.max_other_wait for job in active):
+            return []
+        delay = min((value for job in active
+                     if (value := self._expected_job_ms(job, switching=False)) is not None), default=0.0)
+        urgent = []
+        for job in foreground:
+            if job.model == self._active_model or job.deadline is None:
+                continue
+            cost = self._expected_job_ms(job, switching=True)
+            if cost is not None:
+                slack = (job.deadline - now) * 1000 - cost
+                if 0 <= slack < delay:
+                    urgent.append((slack, job))
+        return urgent
 
     def _choose_initial_model(
         self, jobs: list[Job], now: float, *, loaded_models: set[str] | None = None,
@@ -2161,6 +2665,11 @@ class AffinityScheduler:
     def _should_switch(self, now: float, jobs: list[Job]) -> bool:
         if not self._models_waiting_from(jobs, exclude=self._active_model):
             return False
+        if self._urgent_other_jobs(jobs, now):
+            # The dispatcher still waits for live capacity owners to drain. This
+            # only ends an affinity batch when another admitted foreground job
+            # would otherwise miss an achievable measured deadline.
+            return True
         if now - self._last_switch < self.switch_cooldown:
             return False
         # Background jobs may only cause a model swap after a longer idle window.
@@ -2190,6 +2699,9 @@ class AffinityScheduler:
                 starving = [j for j in candidates if now - j.created_at >= self.max_other_wait]
                 if starving:
                     return min(starving, key=lambda j: j.created_at).model
+            urgent = self._urgent_other_jobs(jobs, now)
+            if urgent:
+                return min(urgent, key=lambda item: (item[0], item[1].created_at))[1].model
         elif now - self._last_foreground_activity < self.background_switch_grace:
             return None
 
@@ -2225,9 +2737,24 @@ class AffinityScheduler:
             # Equal-priority requests retain oldest-first ordering.
             return min(9, job.priority + int(wait // 30.0)) if not job.background else job.priority
 
-        def score(job: Job) -> tuple[int, float, int]:
+        measured_ordering = any(self._expected_job_ms(job, switching=False) is not None for job in candidates)
+
+        def score(job: Job) -> tuple[int, int, float, float, int]:
             priority = effective_priority(job)
-            return (-priority, job.created_at, job.id)
+            urgency = 0
+            slack = float("inf")
+            cost = self._expected_job_ms(job, switching=False)
+            if (measured_ordering and not job.background and self.max_other_wait > 0
+                    and now - job.created_at >= self.max_other_wait):
+                urgency = -2
+            elif not job.background and job.deadline is not None and cost is not None:
+                remaining = (job.deadline - now) * 1000 - cost
+                competing = [value for other in candidates if other is not job
+                             and effective_priority(other) == priority
+                             and (value := self._expected_job_ms(other, switching=False)) is not None]
+                if competing and 0 <= remaining < min(competing):
+                    urgency, slack = -1, remaining
+            return (-priority, urgency, slack, job.created_at, job.id)
 
         selected = min(candidates, key=score)
         selected_priority = effective_priority(selected)
@@ -2241,11 +2768,12 @@ class AffinityScheduler:
             job.fairness_checked_at = now
         return selected
 
-    def _has_active_preparation_waiter(self, target: str) -> bool:
+    def _has_active_preparation_waiter(self, target: str, resource: dict[str, Any] | None = None) -> bool:
         now = time.monotonic()
         with self._cond:
             return any(
                 job.model == target
+                and self._cpu_execution_key(job.execution_resource) == self._cpu_execution_key(resource)
                 and not job.done.is_set()
                 and (job.cancel_event is None or not job.cancel_event.is_set())
                 and (job.deadline is None or now < job.deadline)
@@ -2258,6 +2786,8 @@ class AffinityScheduler:
         *,
         should_stop: Callable[[], bool] | None = None,
         deadline: float | None = None,
+        execution_resource: dict[str, Any] | None = None,
+        preparation_context: contextvars.Context | None = None,
     ) -> bool:
         evicted: list[str] = []
         vram_before_bytes: int | None = None
@@ -2268,27 +2798,54 @@ class AffinityScheduler:
         cancelled = False
         admission_rejected = False
         post_unload_admission: dict[str, Any] | None = None
+        resource_key = self._cpu_execution_key(execution_resource)
+        new_cpu_lease = False
+
+        def matches(job: Job) -> bool:
+            return job.model == target and self._cpu_execution_key(getattr(job, "execution_resource", None)) == resource_key
+
+        def uncertain_preparation() -> None:
+            if execution_resource is None:
+                self._mark_internal_gpu_uncertain_locked()
+            else:
+                record = self._cpu_model_leases.get(resource_key)
+                if record is not None:
+                    record["outcome_unknown"] = True
+
+        with self._cond:
+            preparation_for_queued_work = any(
+                matches(job) and not job.done.is_set() for job in self._pending
+            )
         if should_stop is not None and should_stop():
             cancelled = True
             with self._cond:
                 self._switch_not_started = True
         else:
             try:
-                vram_before_bytes = self._observe_model_vram_bytes(
-                    target,
-                    should_stop=should_stop,
-                    deadline=deadline,
-                )
-                shared_capacity = self._capacity_sharing_active()
+                if execution_resource is not None:
+                    execution_resource = self._validated_execution_resource(target, execution_resource)
+                    with self._cond:
+                        new_cpu_lease = resource_key not in self._cpu_model_leases
+                    cpu_admission = self._claim_cpu_execution(execution_resource)
+                    if cpu_admission["state"] != "accepted":
+                        raise QueueFullError("CPU resource admission rejected", reason=cpu_admission["reason"],
+                                             admission={**cpu_admission, "operation_not_started": True})
+                else:
+                    vram_before_bytes = self._observe_model_vram_bytes(
+                        target, should_stop=should_stop, deadline=deadline,
+                    )
+                shared_capacity = self._capacity_sharing_active() if execution_resource is None else False
                 prepare_kwargs: dict[str, Any] = {
-                    "unload_others": self.unload_others and not shared_capacity,
+                    "unload_others": execution_resource is None and self.unload_others and not shared_capacity,
                 }
+                if execution_resource is not None:
+                    prepare_kwargs["execution_admission"] = cpu_admission
                 active_model = str(getattr(self, "_active_model", None) or "").strip()
                 required_check = getattr(self.runtime, "requires_post_unload_admission", None)
                 requires_admission = (
-                    bool(required_check(target)) if callable(required_check) and not shared_capacity else False
+                    bool(required_check(target)) if execution_resource is None and callable(required_check) and not shared_capacity else False
                 )
-                supports_admission = self._supports_post_unload_admission(target)
+                supports_admission = execution_resource is None and self._supports_post_unload_admission(target)
                 if requires_admission and not supports_admission:
                     raise RuntimeError("required post-unload VRAM admission is unavailable")
                 if (
@@ -2307,7 +2864,10 @@ class AffinityScheduler:
                     prepare_kwargs.update(should_stop=should_stop, deadline=deadline)
                 prepare_started = time.perf_counter()
                 try:
-                    prepared = self.runtime.prepare_model(target, **prepare_kwargs)
+                    if preparation_context is not None:
+                        prepared = preparation_context.run(self.runtime.prepare_model, target, **prepare_kwargs)
+                    else:
+                        prepared = self.runtime.prepare_model(target, **prepare_kwargs)
                 finally:
                     prepare_duration_ms = (time.perf_counter() - prepare_started) * 1000
                 # Runtime adapters historically returned either a list of evicted models
@@ -2320,7 +2880,12 @@ class AffinityScheduler:
                     admission_rejected = True
                     post_unload_admission = dict(admission)
                     with self._cond:
-                        self._switch_not_started = True
+                        if execution_resource is not None and not (
+                            getattr(exc, "operation_not_started", False) or admission.get("operation_not_started") is True
+                        ):
+                            uncertain_preparation()
+                        else:
+                            self._switch_not_started = True
                     evicted_models = getattr(exc, "evicted_models", None)
                     evicted = list(evicted_models) if isinstance(evicted_models, (list, tuple, set)) else []
                     error = f"{type(exc).__name__}: {admission.get('reason', 'post-unload admission rejected')}"[:300]
@@ -2330,22 +2895,44 @@ class AffinityScheduler:
                         if bool(getattr(exc, "operation_not_started", False)):
                             self._switch_not_started = True
                         else:
-                            self._mark_internal_gpu_uncertain_locked()
+                            uncertain_preparation()
                 else:
                     error = f"{type(exc).__name__}: {exc}"[:300]
                     with self._cond:
                         if bool(getattr(exc, "operation_not_started", False)):
                             self._switch_not_started = True
                         else:
-                            self._mark_internal_gpu_uncertain_locked()
-        if not cancelled and not error:
+                            uncertain_preparation()
+                if new_cpu_lease and (getattr(exc, "operation_not_started", False)
+                                      or (isinstance(admission, dict) and admission.get("operation_not_started") is True)):
+                    with self._cond:
+                        record = self._cpu_model_leases.pop(resource_key, None)
+                        if record is not None:
+                            self.release_background_cpu(record["lease_id"], record["owner"])
+        if not cancelled and not error and execution_resource is None:
             observed_vram_bytes = self._observe_model_vram_bytes(
                 target,
                 should_stop=should_stop,
                 deadline=deadline,
             )
+        confirmed_cpu_evictions: list[str] = []
+        if evicted and getattr(self, "_cpu_model_leases", {}):
+            inventory = getattr(self.runtime, "loaded_model_inventory", None)
+            try:
+                snapshot = inventory(should_stop=should_stop, deadline=deadline, force_refresh=True) if callable(inventory) else None
+                if (isinstance(snapshot, dict) and snapshot.get("complete") is True
+                        and snapshot.get("backend_available") is True and snapshot.get("errors") == {}
+                        and isinstance(snapshot.get("models"), list)):
+                    loaded = {str(row.get("name", row.get("model", ""))).strip().casefold()
+                              for row in snapshot["models"] if isinstance(row, dict)}
+                    confirmed_cpu_evictions = [model for model in evicted if isinstance(model, str)
+                                               and model.strip().casefold() not in loaded]
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass
         elapsed_ms = (time.perf_counter() - started) * 1000
         with self._cond:
+            for model in confirmed_cpu_evictions:
+                self._release_cpu_model_leases_locked(model)
             if observed_vram_bytes is not None:
                 self._model_vram_bytes[target.strip().casefold()] = observed_vram_bytes
             self._stats["switch_time_ms"] = round(float(self._stats.get("switch_time_ms", 0.0)) + elapsed_ms, 1)
@@ -2364,11 +2951,12 @@ class AffinityScheduler:
                 "admission_rejected": admission_rejected,
                 "success": not cancelled and not error and not admission_rejected,
                 "cancelled": cancelled,
+                "device_kind": "cpu" if execution_resource is not None else "gpu",
             }
             if error and not admission_rejected:
                 switch_receipt["failure"] = True
             for job in self._pending:
-                if job.model == target and not job.done.is_set():
+                if matches(job) and not job.done.is_set():
                     job.model_switch_receipt = dict(switch_receipt)
                     if post_unload_admission is not None:
                         job.admission.update(post_unload_admission)
@@ -2380,7 +2968,7 @@ class AffinityScheduler:
                 now = time.monotonic()
                 abandoned = [
                     job for job in self._pending
-                    if job.model == target
+                    if matches(job)
                     and (
                         job.done.is_set()
                         or (job.cancel_event is not None and job.cancel_event.is_set())
@@ -2399,26 +2987,32 @@ class AffinityScheduler:
                 self._stats["model_switch_admission_rejections"] = int(
                     self._stats.get("model_switch_admission_rejections", 0)
                 ) + 1
-                failed = [job for job in self._pending if job.model == target]
+                failed = [job for job in self._pending if matches(job)]
                 for job in failed:
                     self._pending.remove(job)
                     reason = str((post_unload_admission or {}).get("reason", "post-unload admission rejected"))
                     job.error = f"model preparation admission rejected: {reason}"
+                    if execution_resource is not None:
+                        job.cpu_outcome_unknown = bool(self._cpu_model_leases.get(resource_key, {}).get("outcome_unknown"))
                     job.finished_at = time.monotonic()
                     job.done.set()
                 self._active_model = None
                 self._active_since = 0.0
             elif error:
                 self._stats["model_switch_failures"] += 1
-                self._model_blocked_until[target] = time.monotonic() + self.switch_failure_cooldown
-                self._model_last_error[target] = error
+                if execution_resource is None:
+                    self._model_blocked_until[target] = time.monotonic() + self.switch_failure_cooldown
+                    self._model_last_error[target] = error
                 # The switch happened with no in-flight work. Fail the already queued
                 # requests for this model now; leaving them parked until a cooldown
                 # expires turns a preparation failure into an apparent hub hang.
-                failed = [job for job in self._pending if job.model == target]
+                failed = [job for job in self._pending if matches(job)]
                 for job in failed:
                     self._pending.remove(job)
                     job.error = f"model preparation failed: {error}"
+                    if execution_resource is not None:
+                        record = self._cpu_model_leases.get(resource_key, {})
+                        job.cpu_outcome_unknown = bool(record.get("outcome_unknown"))
                     job.finished_at = time.monotonic()
                     job.done.set()
                 self._active_model = None
@@ -2432,6 +3026,16 @@ class AffinityScheduler:
                 self._model_blocked_until.pop(target, None)
                 self._model_last_error.pop(target, None)
                 self._active_model = target
+                self._verified_resident_model = target
+                self._active_execution_resource = execution_resource
+                if execution_resource is not None:
+                    self._cpu_model_leases[resource_key]["prepared"] = True
+                self._pending_preparation_timing = (
+                    {"model": target, "preparation_ms": prepare_duration_ms,
+                     "completed_at": time.monotonic(), "switch_event_id": self._switch_sequence,
+                     "execution_key": resource_key}
+                    if preparation_for_queued_work else None
+                )
                 self._active_since = time.monotonic()
                 self._idle_owned_model = target
                 self._last_model_activity = self._active_since
@@ -2439,17 +3043,60 @@ class AffinityScheduler:
             self._cond.notify_all()
         return not error and not cancelled and not admission_rejected
 
+    def _qualified_prewarm(self, model: str) -> bool:
+        """Installed prewarm is an optional load of a currently observed GPU route.
+
+        CPU loading needs the explicit final payload and RAM lease supplied by
+        submit(); a role name alone cannot select its CPU execution parameters.
+        """
+        from .execution_admission import installed_policy
+        from .model_capability_matrix import load_execution_manifest
+        from .operational_mode import load_operational_mode, operational_mode_gate_error
+
+        if not installed_policy(self.config):
+            return True
+        if operational_mode_gate_error(load_operational_mode(configured_state_dir(self.config)), "prewarm") is not None:
+            return False
+        reader = getattr(self.runtime, "execution_identity", None)
+        if not callable(reader):
+            return False
+        fields = ("model_digest", "provider", "quantization", "tokenizer_digest", "template_digest",
+                  "runtime_version", "device", "device_kind")
+        try:
+            manifest = load_execution_manifest(self.config)
+            routes = [route for cell in manifest.get("tasks", {}).values() if cell.get("state") == "green"
+                      for route in cell.get("routes", ()) if route.get("model") == model and route.get("device_kind") == "gpu"
+                      and self.model_policy.profile(model).num_ctx <= route.get("limits", {}).get("max_context_tokens", 0)]
+            observed: dict[str, Any] = {}
+            for route in routes:
+                provider = route["provider"]
+                if provider not in observed:
+                    observed[provider] = reader(model, provider=provider)
+                identity = observed[provider]
+                if isinstance(identity, Mapping) and all(identity.get(key) == route.get(key) for key in fields):
+                    with self._cond:
+                        admission = self._admission(background=True, model=model)
+                        return (admission.get("state") in {"accepted", "degraded"}
+                                and admission.get("vram_admission") == "admitted")
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+        return False
+
     def prewarm(self, model: str) -> bool:
         """Warm one model only while completely idle; never delays queued user work."""
+        if not self._qualified_prewarm(model):
+            return False
         with self._cond:
             if (self._pending or self._inflight or self._switching or self._background_gpu_lease
-                    or self._external_gpu_reserved() or self._capacity_sharing_active()):
+                    or self._external_gpu_reserved() or self._capacity_sharing_active()
+                    or any(record.get("outcome_unknown") for record in getattr(self, "_cpu_model_leases", {}).values())):
                 return False
             if self._active_model == model:
                 return True
             if not self._claim_internal_gpu():
                 return False
             self._switching = True
+            self._preparing_execution_resource = None
             self._gpu_prepare_in_progress = True
             self._switch_not_started = False
         try:
@@ -2463,7 +3110,21 @@ class AffinityScheduler:
             elif not runtime_online and not ensure_running():
                 success = False
             else:
-                success = self._perform_switch(model)
+                from .execution_admission import installed_policy
+                if installed_policy(self.config):
+                    from .operational_mode import load_operational_mode, operational_mode_gate_error
+
+                    def should_stop() -> bool:
+                        with self._cond:
+                            queued = bool(self._pending or self._inflight or not self._running)
+                        return queued or operational_mode_gate_error(
+                            load_operational_mode(configured_state_dir(self.config)), "prewarm",
+                        ) is not None
+
+                    success = self._perform_switch(model, should_stop=should_stop,
+                                                   deadline=time.monotonic() + min(30.0, self.default_caller_wait_timeout))
+                else:
+                    success = self._perform_switch(model)
         except Exception as exc:
             with self._cond:
                 if not bool(getattr(exc, "operation_not_started", False)):
@@ -2482,6 +3143,22 @@ class AffinityScheduler:
                 self._stats["prewarms"] += 1
         return success
 
+    def _assign_execution_timing_locked(self, job: Job) -> None:
+        """Assign one load owner while the dispatcher still owns queue state."""
+        prepared = getattr(self, "_pending_preparation_timing", None)
+        verified = (getattr(self, "_verified_resident_model", None) == job.model
+                    and self._active_model == job.model
+                    and self._cpu_execution_key(getattr(self, "_active_execution_resource", None))
+                    == self._cpu_execution_key(job.execution_resource))
+        job.execution_load_state = "warm" if verified else "unknown"
+        if (isinstance(prepared, dict) and prepared.get("model") == job.model
+                and prepared.get("execution_key", "") == self._cpu_execution_key(job.execution_resource)):
+            if (verified and prepared.get("switch_event_id") == self._switch_sequence
+                    and job.created_at <= prepared["completed_at"]):
+                job.preparation_ms = prepared["preparation_ms"]
+                job.execution_load_state = "cold"
+            self._pending_preparation_timing = None
+
     def _run_job(self, job: Job) -> None:
         job.started_at = time.monotonic()
         execute_started = False
@@ -2498,7 +3175,22 @@ class AffinityScheduler:
                 }
             else:
                 execute_started = True
-                job.result = job.context.run(job.execute)
+                with self._cond:
+                    active_timings = [other.execution_timing for other in self._inflight_jobs.values()
+                                      if other is not job and other.execution_timing is not None and not other.finished_at]
+                    concurrency = len(active_timings) + 1
+                    for timing in active_timings:
+                        timing.observe_concurrency(concurrency)
+                    job.execution_timing = _ExecutionTiming(job, concurrency)
+
+                def execute_with_timing() -> dict[str, Any]:
+                    token = _CURRENT_EXECUTION_TIMING.set(job.execution_timing)
+                    try:
+                        return job.execute()
+                    finally:
+                        _CURRENT_EXECUTION_TIMING.reset(token)
+
+                job.result = job.context.run(execute_with_timing)
                 if not isinstance(job.result, dict):
                     job.result = {"success": True, "result": job.result}
                 with self._cond:
@@ -2553,8 +3245,14 @@ class AffinityScheduler:
                     uncertain
                     or (failed and not clean_app_error and result.get("operation_not_started") is not True and not completed_at_limit)
                 ):
-                    self._mark_internal_gpu_uncertain_locked()
-                    job.gpu_outcome_unknown = True
+                    if job.execution_resource is None:
+                        self._mark_internal_gpu_uncertain_locked()
+                        job.gpu_outcome_unknown = True
+                    else:
+                        record = self._cpu_model_leases.get(self._cpu_execution_key(job.execution_resource))
+                        if record is not None:
+                            record["outcome_unknown"] = True
+                        job.cpu_outcome_unknown = True
                     if isinstance(job.result, dict) and not job.error:
                         job.result.update(success=False, outcome_unknown=True, terminal=True, retryable=False)
                 if job.gpu_capacity_lease is not None and (not execute_started or not uncertain or clean_cancel):
@@ -2601,7 +3299,7 @@ class AffinityScheduler:
     ) -> dict[str, Any]:
         wait_ms = max(0, int(((job.started_at or now) - job.created_at) * 1000))
         service_ms = max(0, int((now - job.started_at) * 1000)) if job.started_at and state == "running" else 0
-        if state == "queued" and (
+        if state == "queued" and job.execution_resource is None and (
             self._external_gpu_blocks_scheduler()
             if external_gpu_blocked is None else external_gpu_blocked
         ):
@@ -2626,6 +3324,10 @@ class AffinityScheduler:
             "wait_reason": wait_reason, "caller_timed_out": job.caller_timed_out,
             "admission": {**job.admission, "queue_age_ms": wait_ms},
             "admission_state": job.admission.get("state", "accepted"),
+            **({"execution_scope": job.execution_scope, "estimated_service_ms": job.estimated_service_ms,
+                "estimated_load_ms": job.estimated_load_ms,
+                "deadline_remaining_ms": max(0.0, (job.deadline - now) * 1000) if job.deadline is not None else None}
+               if job.execution_scope else {}),
         }
 
     def status(self) -> dict[str, Any]:
@@ -2639,15 +3341,17 @@ class AffinityScheduler:
             by_model: dict[str, int] = {}
             background_queued = 0
             now = time.monotonic()
+            gpu_inflight = sum(getattr(job, "execution_resource", None) is None for job in self._inflight_jobs.values())
             if self._internal_gpu_uncertain:
                 gpu_admission_state = "outcome_unknown"
             elif external_gpu_blocked:
                 gpu_admission_state = "external_reservation"
             elif self._background_gpu_lease:
                 gpu_admission_state = "background_lease"
-            elif self._switching or self._gpu_prepare_in_progress:
+            elif ((self._switching or self._gpu_prepare_in_progress)
+                  and getattr(self, "_preparing_execution_resource", None) is None):
                 gpu_admission_state = "preparing_model"
-            elif self._inflight:
+            elif gpu_inflight:
                 gpu_admission_state = "inference_active"
             else:
                 gpu_admission_state = "available"
@@ -2675,6 +3379,17 @@ class AffinityScheduler:
                 "gpu_admission_state": gpu_admission_state,
                 "capacity_sharing_active": capacity_sharing_active,
                 "background_gpu_lease": self._background_gpu_lease,
+                "background_cpu": {
+                    "active_leases": len(self._background_cpu_leases),
+                    "reserved_memory_bytes": sum(lease["required_memory_bytes"] for lease in self._background_cpu_leases.values()),
+                    "reserved_cpu_threads": sum(lease["cpu_threads"] for lease in self._background_cpu_leases.values()),
+                },
+                "cpu_execution": {
+                    "resident_leases": len(self._cpu_model_leases),
+                    "outcome_unknown": any(record.get("outcome_unknown") for record in self._cpu_model_leases.values()),
+                    "inflight": self._inflight - gpu_inflight,
+                    "preparing": bool(self._gpu_prepare_in_progress and self._preparing_execution_resource is not None),
+                },
                 "inflight": self._inflight,
                 "inflight_background": self._inflight_background,
                 "foreground_inflight": self._inflight - self._inflight_background,

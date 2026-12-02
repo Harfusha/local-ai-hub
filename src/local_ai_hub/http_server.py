@@ -698,6 +698,7 @@ def _http_hardware_capability_error(
         "/api/delegate/repo": ("local_ai_repo", "delegate"),
         "/api/delegate": ("local_ai_task", "delegate"),
         "/api/reason": ("local_ai_task", "reason"),
+        "/api/assist": ("local_ai_task", "assist"),
         "/api/review": ("local_ai_task", "review"),
         "/api/second-opinion": ("local_ai_task", "second_opinion"),
         "/api/conversations/continue": ("local_ai_task", "continue"),

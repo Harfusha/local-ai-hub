@@ -89,9 +89,10 @@ def test_adaptive_planner_plan_edge_cases():
     # Mode normalization
     plan_mode = planner.plan({}, risk=0, graph={}, evidence_count=0, mode="  QUALITY  ")
     assert plan_mode["explorer"] is True
-    assert plan_mode["worker"] is True
-    assert plan_mode["critic"] is True
-    assert plan_mode["reason"] == "quality-mode"
+    assert plan_mode["worker"] is False
+    assert plan_mode["critic"] is False
+    assert plan_mode["reason"] == "bounded-semantic-pass"
+    assert plan_mode["preference"] == "quality"
 
     # Helpers
     assert planner.is_heavy({"complexity": "heavy"}) is True

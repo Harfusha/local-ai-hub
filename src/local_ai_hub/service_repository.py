@@ -1,7 +1,16 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+import contextvars
+import time
 from typing import Iterator
+
+from .execution_admission import installed_policy, request_budgeted
+from .request_budget import BudgetExceededError, current_execution_budget
+from .auxiliary_execution import (
+    AuxiliaryAdmissionError, admit_auxiliary, auxiliary_boundary, auxiliary_call, auxiliary_preflight,
+    auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget, ollama_auxiliary_execution,
+)
 
 
 def _snapshot_unobserved_paths(result: dict[str, Any]) -> list[str]:
@@ -144,7 +153,6 @@ from .services import (
     SchedulerCancelledError as SchedulerCancelledError,
     SchedulerTimeoutError as SchedulerTimeoutError,
     _LinkedCancelEvent as _LinkedCancelEvent,
-    __version__ as __version__,
     canonical_root as canonical_root,
     copy as copy,
     keyword as keyword,
@@ -179,6 +187,7 @@ class ServiceRepositoryMixin:
         key = stable_hash({
             "service": id(self), "embedder": id(self.embeddings), "model": model,
             "texts": texts, "query": query,
+            "budget": current_execution_budget().budget_id if current_execution_budget() is not None else "",
         })
         with _EMBEDDING_LOAD_LOCK:
             future = _EMBEDDING_LOADS.get(key)
@@ -191,7 +200,7 @@ class ServiceRepositoryMixin:
                     }
                 try:
                     future = _EMBEDDING_LOAD_EXECUTOR.submit(
-                        self.embeddings.encode, texts, query=query, priority=priority,
+                        contextvars.copy_context().run, self.embeddings.encode, texts, query=query, priority=priority,
                         wait_timeout_seconds=wait_timeout,
                     )
                 except Exception:
@@ -207,9 +216,20 @@ class ServiceRepositoryMixin:
 
                 future.add_done_callback(forget_finished)
 
-        bounded_wait = max(0.05, min(float(wait_timeout), _EMBEDDING_LOAD_WAIT_CAP_SECONDS))
+        bounded_wait = max(0.0, min(float(wait_timeout), auxiliary_timeout(_EMBEDDING_LOAD_WAIT_CAP_SECONDS)))
+        wait_deadline = time.monotonic() + bounded_wait
         try:
-            result = future.result(timeout=bounded_wait)
+            while True:
+                check_auxiliary_budget("OpenVINO load wait")
+                try:
+                    result = future.result(timeout=min(0.05, max(0.0, wait_deadline - time.monotonic())))
+                    break
+                except FutureTimeout:
+                    if time.monotonic() >= wait_deadline:
+                        raise
+        except BudgetExceededError as error:
+            return {**error.result(), "outcome_unknown": not future.done(),
+                    "cleanup_unconfirmed": not future.done(), "terminal": future.done(), "retryable": False}
         except FutureTimeout:
             return {
                 "success": False, "error_code": "embedding_warming",
@@ -219,6 +239,7 @@ class ServiceRepositoryMixin:
             }
         return result if isinstance(result, dict) else {"success": False, "error": "embedding failed"}
 
+    @request_budgeted
     def embed(self, texts: list[str], *, priority: int = 3, query: bool = False,
               background: bool | None = None, wait_timeout: float | None = None,
               cancel_event: threading.Event | None = None) -> dict[str, Any]:
@@ -230,6 +251,10 @@ class ServiceRepositoryMixin:
                      "terminal": True, "retryable": False}
         if cancel_event is not None and cancel_event.is_set():
             return dict(cancelled, request_not_sent=True, operation_not_started=True)
+        try:
+            auxiliary_preflight(self.config, kind="embedding", model=model, purpose="query" if query else "document")
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            return error.result()
 
         def reject_uncertain(result: Any) -> Any:
             flags = ("outcome_unknown", "timed_out", "cancelled", "preempted",
@@ -243,13 +268,22 @@ class ServiceRepositoryMixin:
 
         def encode_uncached(batch: list[str]) -> dict[str, Any]:
             if backend in {"auto", "sentence-transformers", "openvino"}:
-                encode_options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
-                if backend == "openvino" and wait_timeout is not None:
-                    return reject_uncertain(self._encode_openvino_bounded(
-                        batch, model=model, query=query, priority=priority, wait_timeout=wait_timeout,
-                    ))
-                return reject_uncertain(self.embeddings.encode(batch, query=query, priority=priority, **encode_options))
-            batch_size = int(self.config.get("rag", {}).get("embedding_batch_size", 12))
+                from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+                inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
+                linked = _LinkedCancelEvent(threading.Event(), lambda: bool(
+                    (cancel_event is not None and cancel_event.is_set()) or (inherited is not None and inherited.is_set())))
+                token = CURRENT_REQUEST_CANCEL_EVENT.set(linked)
+                try:
+                    encode_options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
+                    if backend == "openvino" and wait_timeout is not None:
+                        return reject_uncertain(self._encode_openvino_bounded(
+                            batch, model=model, query=query, priority=priority, wait_timeout=wait_timeout,
+                        ))
+                    return reject_uncertain(self.embeddings.encode(batch, query=query, priority=priority, **encode_options))
+                finally:
+                    CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+            batch_size = max(1, int(self.config.get("rag", {}).get("embedding_batch_size", 12)))
             job_cancel = None
             if cancel_event is not None:
                 # Scheduler timeouts must signal this job without cancelling the parent request.
@@ -262,7 +296,28 @@ class ServiceRepositoryMixin:
                 for start in range(0, len(batch), batch_size):
                     if job_cancel is not None and job_cancel.is_set():
                         return cancelled
-                    response = self.runtime.request("/api/embed", {"model": model, "input": batch[start:start + batch_size]})
+                    selected = batch[start:start + batch_size]
+                    payload = {"model": model, "input": selected}
+                    if installed_policy(self.config):
+                        payload["truncate"] = False
+                    if installed_policy(self.config) and str(self.config.get("models", {}).get("embedding_device", "")).lower() == "cpu":
+                        payload["options"] = {"num_gpu": 0}
+                    try:
+                        check_auxiliary_budget("embedding handoff")
+                        if installed_policy(self.config):
+                            execution = ollama_auxiliary_execution(self.runtime, model, payload, "embedding-v1")
+                            admit_auxiliary(self.config, kind="embedding", model=model,
+                                purpose="query" if query else "document", payload=payload, execution=execution,
+                                input_tokens=auxiliary_tokens(selected), resource_counts={"items": len(selected)})
+                        from .monotonic_deadline import current_deadline
+
+                        deadline = current_deadline()
+                        options = {} if deadline is None else {"timeout": auxiliary_timeout(), "deadline": deadline.deadline,
+                            "should_stop": job_cancel.is_set if job_cancel is not None else None}
+                        with auxiliary_boundary(self.config, "query" if query else "document"), auxiliary_call(model=model, kind="embedding", input_tokens=auxiliary_tokens(selected), completed=False):
+                            response = self.runtime.request("/api/embed", payload, **options)
+                    except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+                        return error.result()
                     response = reject_uncertain(response)
                     if isinstance(response, dict) and response.get("success") is False:
                         return response

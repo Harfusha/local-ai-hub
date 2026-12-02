@@ -26,6 +26,9 @@ from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from .json_utils import dumps as json_dumps
 from .llm_context_recovery import fit_recovered_context, memory_allocation_error
+from .execution_admission import admit_transport, capability_rejection, installed_policy, measured_usage, model_input_tokens
+from .monotonic_deadline import current_deadline
+from .request_budget import BudgetExceededError, current_execution_budget
 
 _ORIGINAL_URLOPEN = urlopen
 _MODEL_LOAD_FAILED: ContextVar[bool] = ContextVar("llama_model_load_failed", default=False)
@@ -1117,6 +1120,28 @@ class LlamaCppRouter:
 
     @staticmethod
     def _messages(endpoint: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        def image_message(message: dict[str, Any]) -> dict[str, Any]:
+            images = message.pop("images", None)
+            if images is None or images == []:
+                return message
+            if not isinstance(images, list):
+                raise ValueError("native image input must be a list of inline base64 images")
+            content = message.get("content", "")
+            parts = list(content) if isinstance(content, list) else [{"type": "text", "text": str(content)}]
+            for value in images:
+                if not isinstance(value, str) or not value:
+                    raise ValueError("native image input must contain nonempty base64 strings")
+                # Ollama-shaped image input is inline data, never a path/URL
+                # that would give the backend an additional file/network task.
+                try:
+                    decoded = base64.b64decode(value, validate=True)
+                except (ValueError, base64.binascii.Error) as error:
+                    raise ValueError("native image input is not valid inline base64") from error
+                if not decoded:
+                    raise ValueError("native image input is empty")
+                parts.append({"type": "image_url", "image_url": {"url": "data:image/unknown;base64," + value}})
+            return {**message, "content": parts}
+
         if endpoint == "/api/chat":
             messages = payload.get("messages", [])
             if not isinstance(messages, list):
@@ -1128,14 +1153,15 @@ class LlamaCppRouter:
                 message = dict(item)
                 if message.get("role") == "tool" and message.get("tool_name") and not message.get("name"):
                     message["name"] = message.pop("tool_name")
-                converted.append(message)
+                converted.append(image_message(message))
             return converted
         messages = []
         system = str(payload.get("system", "") or "")
         prompt = str(payload.get("prompt", "") or "")
         if system:
             messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
+        messages.append(image_message({"role": "user", "content": prompt,
+                                       **({"images": payload["images"]} if "images" in payload else {})}))
         return messages
 
     @staticmethod
@@ -1161,6 +1187,8 @@ class LlamaCppRouter:
             result["reasoning_effort"] = "none"
         if isinstance(payload.get("tools"), list):
             result["tools"] = payload["tools"]
+        if "tool_choice" in payload:
+            result["tool_choice"] = payload["tool_choice"]
         fmt = payload.get("format")
         if fmt == "json":
             result["response_format"] = {"type": "json_object"}
@@ -1169,6 +1197,10 @@ class LlamaCppRouter:
                 result["response_format"] = fmt
             else:
                 result["response_format"] = {"type": "json_schema", "schema": fmt}
+        if "response_format" in payload:
+            if "response_format" in result and result["response_format"] != payload["response_format"]:
+                raise ValueError("native response_format conflicts with format")
+            result["response_format"] = payload["response_format"]
         return result
 
     @staticmethod
@@ -1208,6 +1240,25 @@ class LlamaCppRouter:
             return state() in {"unloaded", "failed"}
         except Exception:
             return False
+
+    def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
+        from types import SimpleNamespace
+        from .backend_execution_identity import observe_llama_cpp_identity
+        identity = observe_llama_cpp_identity(SimpleNamespace(llama_cpp=self), model,
+                                              payload=payload, deadline=current_deadline())
+        return identity if identity is not None and identity.get("provider") == provider else None
+
+    def _transport_admission(self, endpoint: str, payload: dict[str, Any], deadline: float,
+                             should_stop: Any) -> dict[str, Any] | None:
+        if not installed_policy(self.config):
+            return None
+        from types import SimpleNamespace
+        from .backend_execution_identity import observe_llama_cpp_identity
+        identity = observe_llama_cpp_identity(SimpleNamespace(llama_cpp=self), str(payload.get("model", "")),
+                                              payload=payload, deadline=deadline, should_stop=should_stop)
+        provider = str(identity["provider"]) if identity is not None else "llama.cpp"
+        return admit_transport(self, endpoint, payload, provider=provider,
+                               device_kind=str(identity["device_kind"]) if identity is not None else "")
 
     def request_stream(
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
@@ -1250,6 +1301,12 @@ class LlamaCppRouter:
                     return result
                 if not (result.get("model_load_failed") or memory_allocation_error(result.get("error", ""))):
                     return result
+                if installed_policy(self.config):
+                    # A different native preset changes the measured process
+                    # allocation. It needs fresh scheduler admission; it cannot
+                    # silently inherit the current task's resource ownership.
+                    return {**result, "retryable": False,
+                            "context_recovery": {"reason": "qualified_resource_readmission_required"}}
                 if time.monotonic() >= limit or _stop_requested(should_stop):
                     return result
                 fallback = self.managed_runtime.recovery_entry(model)
@@ -1259,6 +1316,14 @@ class LlamaCppRouter:
                 adjusted, recovery = fit_recovered_context(payload, original_context, int(fallback["context_length"]))
                 if adjusted is None:
                     return {**result, "context_recovery": recovery, "retryable": False}
+                retry_ticket = None
+                budget = current_execution_budget()
+                if budget is not None:
+                    try:
+                        retry_ticket = budget.reserve(model, model_input_tokens(adjusted),
+                            max(0, int(adjusted.get("options", {}).get("num_predict", 0))), retry=True)
+                    except BudgetExceededError as error:
+                        return error.result()
                 if not self._quiesce_for_recovery(model, selected[1], limit, should_stop):
                     return {"success": False, "error": "llama.cpp recovery cannot confirm original model unload",
                             "outcome_unknown": True, "cleanup_unconfirmed": True,
@@ -1270,6 +1335,11 @@ class LlamaCppRouter:
                 retried = self._request_stream_once(endpoint, adjusted, on_chunk, timeout,
                                                     should_stop, on_thinking, limit, started)
                 if isinstance(retried, dict):
+                    if retry_ticket is not None:
+                        retry_ticket.complete(input_tokens=measured_usage(retried, "prompt_eval_count"),
+                            output_tokens=measured_usage(retried, "eval_count"),
+                            confirmed=retried.get("done") is True and not any(retried.get(key) for key in (
+                                "error", "outcome_unknown", "in_progress", "cleanup_unconfirmed")))
                     if retried.get("_lah_backend_unavailable") or retried.get("model_load_failed"):
                         self._active_recoveries.pop(model, None)
                     retried.update({"context_recovery": recovery, "_lah_retry_count": 1})
@@ -1325,6 +1395,11 @@ class LlamaCppRouter:
             return timed_out()
         if stopped():
             return {"success": False, "preempted": True, "error": "background request preempted before model readiness", "_lah_provider": "llama.cpp-sycl"}
+        rejection = self._transport_admission(endpoint, payload, deadline, should_stop)
+        if rejection is not None:
+            return rejection
+        if installed_policy(self.config) and payload.get("raw"):
+            return capability_rejection("The native chat adapter cannot execute a raw completion contract.")
         load_timeout = min(total_timeout, max(0.05, float(self.settings.get("model_load_timeout_seconds", 600))))
         load_deadline = min(deadline, time.monotonic() + load_timeout)
         if not self.ensure_model(
@@ -1348,12 +1423,19 @@ class LlamaCppRouter:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return timed_out()
+        rejection = self._transport_admission(endpoint, payload, deadline, should_stop)
+        if rejection is not None:
+            return rejection
         try:
             from .ollama import RepetitionWatchdog
         except Exception:
             return {"error": "repetition watchdog unavailable"}
 
-        body = json_dumps(self._openai_payload(endpoint, payload, entry)).encode("utf-8")
+        try:
+            body = json_dumps(self._openai_payload(endpoint, payload, entry)).encode("utf-8")
+        except ValueError as error:
+            return {"success": False, "error": str(error), "error_code": "invalid_native_payload",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         req = Request(
             urljoin(f"{url.rstrip('/')}/", "v1/chat/completions"), data=body,
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},

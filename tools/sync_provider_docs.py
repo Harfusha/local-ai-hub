@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.generator import (  # noqa: E402
     TOKEN_ECONOMIZER_SKILL_MD,
     generate_antigravity_skill_policy,
+    generate_codex_plugin_policy,
     generate_skill_markdown,
     generate_skill_references,
 )
@@ -57,6 +58,7 @@ def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
     result[root / "plugins/antigravity/local-ai-hub/rules/AGENTS.md"] = (
         generate_antigravity_skill_policy().rstrip() + "\n"
     ).encode()
+    result[root / "plugins/codex/local-ai-hub/AGENTS.md"] = generate_codex_plugin_policy().encode()
     for provider in PROVIDERS:
         target = root / "plugins" / provider / "local-ai-hub" / "skills"
         result.update({target / name: content for name, content in shared.items()})

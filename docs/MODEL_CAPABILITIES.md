@@ -3,7 +3,9 @@
 Configuration, action discovery, backend readiness and task quality are separate
 questions. A model name or hardware profile does not prove installed weights,
 image/tool support, GPU residency or acceptable output. The connected MCP schema
-reports the actions available to that configured installation.
+reports the actions available to that installation after current task evidence
+and host envelope checks. See [qualified execution](EXECUTION_POLICY.md) for the
+canonical manifest, request budgets and provider activation contract.
 
 Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 [hardware.py](../src/local_ai_hub/hardware.py),
@@ -82,9 +84,11 @@ existing-job recovery have separate action contracts. Unknown profile names are
 handled conservatively by feature discovery. Consult the live schema instead of
 copying a static action list from another profile.
 
-Brief status exposes configuration-level capability reasons and
-`provider_readiness="not_checked"` where readiness was not inspected. A generated
-policy or a true feature flag must not be used as a model benchmark receipt.
+Status exposes configuration gates separately from `execution_capabilities`, its
+stable generation and each task's green/amber/red/grey evidence state.
+`provider_readiness="measured"` refers to an eligible measured envelope; live
+queue/resource admission remains per-request. Missing evidence is unknown, and
+a generated policy or true feature flag is never a benchmark receipt.
 
 ## Model scope and bounded execution
 
@@ -129,9 +133,9 @@ preprocessing-only, unknown or vision-only model cannot acquire code/reasoning
 scope from a configured role label. Existing fallback tier restrictions still
 apply. An explicitly selected model or heavy complexity bypasses resident-model
 optimization; direct requests for custom models remain possible. Timing
-calibration does not qualify a model for a task. Generation and stage cache
-identities include the substitution contract so older cached substitutions do
-not bypass these checks.
+calibration does not qualify a model for a task. Pure generation cache identities include the qualification and execution
+contracts. Whole mutable tool stages do not reuse a previous assessment;
+independent checks also bypass completed-generation reuse.
 
 FP4 eligibility comes from the shipped
 [static catalog](../src/local_ai_hub/data/fp4_model_support.json), including its
@@ -139,10 +143,26 @@ pinned observations and platform/provider restrictions. GPU FP4 capability alone
 does not rewrite tags. The installer reads that catalog; it does not establish a
 fresh benchmark or independently qualify every listed model.
 
-Transcription has its own opt-in provider/cache settings. The Whisper CLI path
-requires verified cached weights by default; downloads use its separate
-`allow_model_downloads` permission. Current CLI admission uses explicit CPU
-selection; a model name does not imply GPU transcription support.
+Transcription is opt-in. An installed Hub uses the `whisper-bounded-v1` Python
+worker recipe with verified cached OpenAI Whisper weights, an explicit qualified
+language and CPU execution. Its current receipt must cover the exact checkpoint,
+tokenizer, package version, decoding settings, audio duration and measured CPU/RAM
+envelope. The worker reads the receipt again after model loading. Missing or
+revoked evidence prevents decoding; the general bounded-assist qualification
+suite does not qualify speech recognition.
+
+Each call decodes one audio chunk of at most 30 seconds with one greedy trajectory
+and an enforced sampled-token limit. The shared request budget bounds all chunks,
+model loads, verification, conversion and cancellation waits. Audio must fit both
+the measured duration limit and the implementation's 300-second ceiling. Explicit
+language avoids an extra language-detection inference. Reaching the token limit
+returns an incomplete transcript, and uncertain worker cleanup retains the CPU
+reservation. The installed request path never downloads missing weights.
+
+The older CLI adapter is retained for portable source fixtures; its separate
+`allow_model_downloads` switch does not authorize downloads by the installed
+bounded worker. See [bounded transcription](EXECUTION_POLICY.md#bounded-transcription)
+for request fields and evidence limits.
 
 ## Interpreting results
 
