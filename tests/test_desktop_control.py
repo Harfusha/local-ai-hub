@@ -1524,6 +1524,7 @@ def test_export_requires_complete_valid_archive(tmp_path, valid):
     target = tmp_path / "export.zip"
     control = MagicMock()
     control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
     connection = MagicMock()
     response = connection.getresponse.return_value
     response.status = 200
