@@ -57,6 +57,7 @@ def test_direct_update_rechecks_verified_payload_before_stopping_service(
     )
 
     def replace_before_commit(_source, _install, _config, _files, **callbacks):
+        assert callbacks["incoming_verified"] is True
         target.write_bytes(staged_bytes)
         return callbacks["before_commit"]()
 

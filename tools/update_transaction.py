@@ -293,11 +293,10 @@ def _preserve_skills_plugins_payload(
                 if not staged.is_file():
                     raise ValueError(f"incoming {root_name} path conflicts with existing file; payload update refused")
                 if _file_digest(current) != _file_digest(staged):
-                    # Preserve unowned data byte-for-byte. Without manifest
-                    # ownership or a trusted old-release baseline, it is not
-                    # safe to replace this path with the incoming payload.
-                    shutil.copy2(current, staged)
-                    preserved = True
+                    raise ValueError(
+                        f"unowned {relative} differs from incoming payload and has no recorded old-release baseline; "
+                        "update refused to protect existing data"
+                    )
                 continue
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(current, staged)

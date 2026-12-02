@@ -3136,7 +3136,7 @@ def test_install_repair_and_upgrade_preserve_generation_ownership(tmp_path, monk
     assert installed_asset.read_bytes() == f"generated {operation} capability".encode()
 
 
-def test_payload_swap_preserves_unowned_same_path_data(tmp_path, monkeypatch):
+def test_payload_swap_refuses_unowned_same_path_collision_before_stopping(tmp_path, monkeypatch):
     source = tmp_path / "source"
     install = tmp_path / "install"
     config = tmp_path / "config.toml"
@@ -3153,8 +3153,14 @@ def test_payload_swap_preserves_unowned_same_path_data(tmp_path, monkeypatch):
     installed = install / "plugins" / "custom" / "operator.txt"
     installed.write_bytes(b"operator data")
     packaged.write_bytes(b"shipped v2")
+    service_stops = []
 
-    assert setup.copy_install_tree(install, config)
+    result = setup.copy_install_tree(
+        install, config,
+        before_commit=lambda: (service_stops.append(True) is None, "stopped"),
+    )
+    assert result is False
+    assert service_stops == []
     assert installed.read_bytes() == b"operator data"
 
 

@@ -339,6 +339,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         runtime_config_source=runtime_config if runtime_config.is_file() else None,
         retired_files=(*RETIRED_INSTALL_FILES, *dashboard_manifests),
         retired_file_digests=dashboard_digests,
+        incoming_verified=verified_source_revision is not None,
         before_commit=stop_before_swap, after_swap=activate, before_rollback=restore,
         after_rollback=confirm_payload_restored,
     )
