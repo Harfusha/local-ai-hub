@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep ambiguous HTTP mutation errors non-retryable, and isolate coalesced client responses before callers can modify their nested data.
+- Discard malformed timestamp records individually from persistent caches; identify unavailable or stale statistics and report current contention counters.
+- Retain asynchronous cancellation and uncertain-outcome receipts, including bounded recovery identifiers, without repeating large result serialization on successful completion.
+- Release event-stream subscriptions when header delivery fails, and preserve the actual HTTP status and trace-storage failure evidence in request diagnostics.
+- Verify successful Projects inventory responses during native F5 acceptance, matching the desktop's current landing view and excluding initial loading or rejected requests.
+- Verify all owned service processes have stopped before uninstalling their registration; report cleanup or registration failures instead of leaving running processes behind.
 - Coalesce concurrent cache requests without duplicate computation or lost cancellation/error outcomes, and evict only the excess rows from small persistent caches.
 - Report cache hits only for observed cache reads while retaining compute savings from shared work.
 - Close asynchronous jobs safely for both thread and future dispatchers while retaining unfinished-cleanup status.
