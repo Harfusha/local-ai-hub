@@ -1807,10 +1807,6 @@ def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
     return any(_path_glob_matches(path, pattern) for pattern in patterns)
 
 
-def _path_override_for(path: str, overrides: Mapping[str, str]) -> str | None:
-    return _path_override_for_candidates((path,), overrides)
-
-
 def _path_override_for_candidates(
     paths: tuple[str, ...], overrides: Mapping[str, str]
 ) -> str | None:

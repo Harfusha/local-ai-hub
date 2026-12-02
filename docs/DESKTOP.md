@@ -43,7 +43,9 @@ Projects, knowledge, settings, asynchronous jobs and other full workflows open i
 
 The unified sidebar uses native vector icons and shows section names when expanded. Open Sans body text, semibold neutral headings and blue action accents establish a shared hierarchy across light, dark and system appearance. Cards, semantic status badges, aligned records and consistent spacing help distinguish actions from information. Status text remains visible alongside color.
 
-Home offers one primary action suited to the current state: continue a draft, choose a project, start the Hub, check the connection or open tasks. Project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. Entire tool cards and workload metrics are clickable, with keyboard focus outlines. At a glance shows the connection state, loaded workload counts and available latency observations. An empty latency history uses a compact explanation until actual samples arrive. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
+Home offers one primary action suited to the current state: continue a draft, start the Hub, check the connection, view all requests or open the selected project's tasks. With **All projects** selected, Home uses the existing overview snapshot to show registered roots, the current-process active-request sample, running and queued scheduler jobs, project cards and recent retained HTTP records across projects and Hub sessions. **View all requests** opens unfiltered request history. Exact project paths distinguish duplicate names, and trace links retain the complete request identity. The light overview does not establish folder availability; **Browse projects** opens that inventory. Missing, partial, warming and stale observations retain explicit labels. Rendering the overview does not schedule additional reads.
+
+With a project selected, project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. Entire tool cards and workload metrics are clickable, with keyboard focus outlines. At a glance shows the connection state, loaded workload counts and available latency observations. An empty latency history uses a compact explanation until actual samples arrive. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
 
 Home also shows the reported hardware profile and any observed health warnings. **Monitor & troubleshoot** opens live requests, request traces, service logs and Changes & commits directly. Missing measurements stay separate from a reported zero.
 
@@ -78,6 +80,7 @@ These examples render the native egui interface with simulated observations. The
 | Workspace | Preview |
 | --- | --- |
 | Home and section navigation | [Light appearance](images/desktop-completeness/overview-light.png) |
+| All-project Home | [Workspace overview](images/desktop-completeness/overview-all-projects-light.png) · [Compact overview](images/desktop-completeness/overview-all-projects-compact.png) |
 | Embeddings, reranker and memory policy | [Dark appearance](images/desktop-completeness/search-runtimes-dark.png) |
 | Independent route-comparison results | [Side-by-side output](images/desktop-completeness/route-comparison-light.png) |
 | Live request output | [Compact dark layout](images/desktop-completeness/trace-output-compact.png) |

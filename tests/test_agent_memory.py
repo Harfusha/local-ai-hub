@@ -2285,7 +2285,7 @@ def test_mark_stale_for_revision_uses_bounded_write_transaction(store: MemorySto
     assert observed[0]["rollback_label"] == "agent memory revision"
 
 
-def test_memory_projection_save_paths_use_bounded_transactions(store: MemoryStore, monkeypatch) -> None:
+def test_memory_projection_save_uses_bounded_transaction(store: MemoryStore, monkeypatch) -> None:
     observed: list[dict[str, object]] = []
     real_write_transaction = sqlite_support.write_transaction
 
@@ -2303,22 +2303,6 @@ def test_memory_projection_save_paths_use_bounded_transactions(store: MemoryStor
     )
     store._save_record(plain)
 
-    with_event = MemoryRecord.create(
-        kind=MemoryKind.FACT,
-        scope=AgentScope.REPOSITORY,
-        key="event-projection-save",
-        value="projection plus event",
-        provenance={"root": "C:/repo"},
-    )
-    event = AgentEvent.create(
-        stream_id=memory_event_stream_id(AgentScope.REPOSITORY, None, with_event.key),
-        kind="memory.created",
-        payload={"record_id": with_event.record_id},
-        idempotency_key="test-memory-projection-save",
-        actor="test",
-    )
-    store._save_record_and_event(with_event, event)
-
-    assert [item["rollback_label"] for item in observed] == ["agent memory projection", "agent memory projection event"]
-    assert all(item["max_duration_seconds"] == 5.0 for item in observed)
+    assert [item["rollback_label"] for item in observed] == ["agent memory projection"]
+    assert observed[0]["max_duration_seconds"] == 5.0
 

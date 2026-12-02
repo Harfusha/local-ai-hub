@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Keep every view in the current desktop section discoverable in a searchable sidebar, and add direct monitoring shortcuts and reported health warnings to Home.
+- Show registered projects, recent retained requests and observed workload on all-project Home without extra reads, with exact project/trace links and explicit missing or stale states.
+- Read running-job counts from the scheduler's actual total across Home, observability, model overview and workload summaries; bounded result lists remain separate from totals.
 - Restore native embedding/reranker and adaptive optimization dashboards, with explicit loading, degraded-source and measurement states.
 - Add searchable installed/loaded model cards with actual residency metrics, direct benchmarks and contextual Ollama management.
 - Preserve both model-route comparison results when one request fails or has an unknown outcome, and display their outputs, timing and cache state together.

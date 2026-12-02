@@ -345,12 +345,6 @@ class CommandDiagnosticsMixin:
             result["cache_invalidation_failed"] = True
             result["cache_invalidation_errors"] = invalidation_errors
     @staticmethod
-    def _needs_model_error_distillation(result: dict[str, Any]) -> bool:
-        if result.get("diagnostics"):
-            return False
-        text = (str(result.get("stderr", "")) + "\n" + str(result.get("stdout", ""))).strip()
-        return bool(text)
-    @staticmethod
     def _non_retryable_failure(result: dict[str, Any]) -> bool:
         if result.get("success") or result.get("timed_out"):
             return False

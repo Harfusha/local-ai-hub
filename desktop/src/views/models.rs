@@ -235,7 +235,7 @@ impl Desktop {
                     for (label, path) in [
                         ("Active", "/observability/active_request_count"),
                         ("Queued", "/scheduler/pending_jobs_total"),
-                        ("Running", "/scheduler/inflight_jobs_total"),
+                        ("Running", "/scheduler/inflight"),
                     ] {
                         let value = model_overview_metric(snapshot, path);
                         let compact = if value == "Not reported" { "—" } else { &value };
@@ -898,6 +898,34 @@ mod tests {
             ),
             "0"
         );
+    }
+
+    #[test]
+    fn model_overview_uses_scheduler_producer_totals_instead_of_job_row_counts() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        app.snapshot_view = "Models & search".into();
+        app.snapshot = Some(json!({"success":true,
+            "scheduler":{"inflight":7,"inflight_jobs":[{},{},{},{},{},{},{}],
+                "queued":11,"pending_jobs_total":11,"pending_jobs":[{}],"pending_jobs_truncated":true}
+        }));
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            app.model_overview(ui, &context)
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        for label in ["Running: 7", "Queued: 11"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label)),
+                "Missing observed scheduler total {label}"
+            );
+        }
+        assert!(app.operations.is_empty());
     }
 
     #[test]

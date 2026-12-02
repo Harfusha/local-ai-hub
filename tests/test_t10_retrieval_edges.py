@@ -786,4 +786,4 @@ def test_call_edge_analyzer_version_rejects_stale_parse_blobs(tmp_path) -> None:
         con.commit()
 
     assert code_index_module._PARSER_ANALYZER_VERSION != old_version
-    assert index._parse_blob_get("same-content", "rust") is None
+    assert index._parse_blob_get_with_report("same-content", "rust") is None

@@ -270,3 +270,65 @@ fn retained_structured_unknown_outcomes_are_never_presented_as_success_or_failur
         assert!(super::retained_result_summary(&result).contains("could not be confirmed"));
     }
 }
+
+#[test]
+fn reading_stored_trace_content_still_requires_explicit_confirmation() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (page, view) = view_destination("Trace index").unwrap();
+    assert!(app.navigate(page, view));
+    app.shell.expanded_actions = true;
+    app.entity = "trace_selected".into();
+
+    let render = |app: &mut Desktop, events| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.requests(ui, &ctx),
+        )
+    };
+    let initial = render(&mut app, vec![]);
+    let update = initial.platform_output.accesskit_update.as_ref().unwrap();
+    let bounds = update
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Read stored content page"))
+            .then(|| node.bounds().unwrap())
+        })
+        .expect("Stored content read action should be available");
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.pending.as_ref().map(|pending| pending.label.as_str()),
+        Some("Read sensitive locally retained content")
+    );
+    assert!(app.operations.is_empty(), "Read must wait for confirmation");
+}

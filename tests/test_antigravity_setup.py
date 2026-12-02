@@ -963,11 +963,6 @@ def test_claude_plugin_bundles_shared_mcp_skills_and_native_hooks():
 
 def test_antigravity_hook_session_start_injects_bounded_static_hub_guidance(monkeypatch):
     from local_ai_hub import antigravity_hook
-    monkeypatch.setattr(
-        antigravity_hook,
-        "_check_and_autostart_hub",
-        lambda: pytest.fail("SessionStart must not start the Hub"),
-    )
     assert antigravity_hook.handle_session_start({}) == {}
     res = antigravity_hook.handle_session_start({
         "workspacePaths": ["C:/workspace"],
@@ -1095,57 +1090,3 @@ def test_antigravity_hook_keeps_native_source_fallback_when_hub_offline(tmp_path
     })
 
     assert result["decision"] == "allow"
-
-
-
-def test_antigravity_hook_autostart_when_offline_and_cooldown(tmp_path, monkeypatch):
-    from local_ai_hub import antigravity_hook
-    import urllib.request
-    import io
-
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(state_dir))
-
-    # Fake hubctl.py
-    fake_hubctl = tmp_path / "tools" / "hubctl.py"
-    fake_hubctl.parent.mkdir()
-    fake_hubctl.write_text("print('started')", encoding="utf-8")
-
-    spawn_calls = []
-    def fake_popen(*args, **kwargs):
-        spawn_calls.append(args)
-        class Dummy:
-            pid = 9999
-        return Dummy()
-
-    monkeypatch.setattr(antigravity_hook.subprocess, "Popen", fake_popen)
-
-    # When offline:
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("connection refused")))
-
-    # 1. Should trigger
-    triggered = antigravity_hook._check_and_autostart_hub()
-    assert triggered is True
-    assert len(spawn_calls) == 1
-    assert (state_dir / ".hook_autostart_cooldown").is_file()
-
-    # 2. Cooldown active -> should NOT trigger
-    triggered_again = antigravity_hook._check_and_autostart_hub()
-    assert triggered_again is False
-    assert len(spawn_calls) == 1
-
-    # 3. If service.disabled -> should NOT trigger even after cooldown reset
-    (state_dir / ".hook_autostart_cooldown").unlink()
-    (state_dir / "service.disabled").write_text("", encoding="utf-8")
-    assert antigravity_hook._check_and_autostart_hub() is False
-    (state_dir / "service.disabled").unlink()
-
-    # 4. If degraded operational mode -> should NOT trigger
-    (state_dir / "operational_mode.json").write_text('{"degraded": true}', encoding="utf-8")
-    assert antigravity_hook._check_and_autostart_hub() is False
-    (state_dir / "operational_mode.json").unlink()
-
-    # 5. When online -> should NOT trigger
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b'{"success": true}'))
-    assert antigravity_hook._check_and_autostart_hub() is False

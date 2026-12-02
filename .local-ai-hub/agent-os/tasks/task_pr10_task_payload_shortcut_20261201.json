@@ -1,0 +1,63 @@
+{
+  "evidence": [],
+  "id": "task_pr10_task_payload_shortcut_20261201",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [],
+      "blockers": [],
+      "next_action": "",
+      "phase": ""
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Activity task details with a linked trace expose separate actions to read the retained request input and operation output.",
+        "Each action opens the linked Trace view, requests only the selected field, and preserves explicit confirmation before retrieval.",
+        "Missing trace links do not expose read actions; existing full-trace navigation remains available."
+      ],
+      "constraints": [
+        "Work only in C:\\Users\\Adam\\.local-ai-hub on master.",
+        "Do not change trace-content authorization or confirmation policy."
+      ],
+      "description": "Small UX follow-up to active PR #10 native desktop UX foundation task.",
+      "goal": "Expose task input and output directly from Activity record detail while preserving the explicit sensitive-content confirmation.",
+      "non_goals": [],
+      "risk_profile": "normal",
+      "slo_profile": {
+        "verified_execution": {
+          "profile": "custom",
+          "required_dimensions": [],
+          "units": {
+            "Activity task details with a linked trace expose separate actions to read the retained request input and operation output.": {
+              "depends_on": [],
+              "dimension": "general",
+              "evidence_type": "test",
+              "priority": 0
+            },
+            "Each action opens the linked Trace view, requests only the selected field, and preserves explicit confirmation before retrieval.": {
+              "depends_on": [],
+              "dimension": "general",
+              "evidence_type": "test",
+              "priority": 0
+            },
+            "Missing trace links do not expose read actions; existing full-trace navigation remains available.": {
+              "depends_on": [],
+              "dimension": "general",
+              "evidence_type": "test",
+              "priority": 0
+            }
+          },
+          "version": 1
+        }
+      }
+    },
+    "status": "planned",
+    "task_id": "task_pr10_task_payload_shortcut_20261201"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

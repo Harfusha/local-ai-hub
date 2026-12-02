@@ -43,7 +43,6 @@ __all__ = [
     "_set_windows_dacl_path",
     "_restore_windows_file_attributes",
     "_restore_windows_file_times",
-    "_restore_windows_atime",
     "_delete_windows_handle",
     "_rename_windows_handle",
     "_windows_dacl_bytes",
@@ -1319,5 +1318,4 @@ from .command_rollback_windows import (
     _open_rollback_relative_handle as _open_rollback_relative_handle,
     _open_rollback_parent_handle as _open_rollback_parent_handle,
     _open_rollback_snapshot_file as _open_rollback_snapshot_file,
-    _restore_windows_atime as _restore_windows_atime,
 )

@@ -105,12 +105,6 @@ Use current process telemetry after an update, then compare a sufficiently sampl
 
 If Serena is degraded, inspect its executable/environment and code-intelligence status. Built-in indexed paths may still work; a failed optional backend does not justify repeated full reindexing. Before clearing any cache, distinguish derived index data from canonical project records and local operational history.
 
-## Single-owner state conversion
-
-`tools/convert_single_owner_state.py` is a separate offline utility for explicitly supported historical stores. It inventories a source without modifying it by default. Stop all writers and preserve a matched backup before an authorized conversion. Review exact source/layout pins and any collision, owner/root or archive dispositions; apply only to a separate target.
-
-Unknown schemas, ambiguous identities and unverified receipt metadata must remain errors. Do not manufacture verification or drop conflicting rows to complete conversion. Keep the original source and the generated provenance together. This utility does not replace the registered release migration chain and is not a startup compatibility path.
-
 ## Rollback and durable-state recovery
 
 Before an upgrade, stop the Hub service (the single per-user registration) and confirm no Hub process has state databases open. Copy the active installation, its `config.toml`, the complete configured `server.state_dir`, and every agent MCP config file that setup manages to one dated backup set. Those agent files contain the stdio proxy registrations and must match the daemon release. Keep SQLite database files together with any `-wal` and `-shm` files. The state directory contains operational task attempts, local receipts, async jobs, leases, projections and other machine-local records; cache-only backups do not cover them. Also preserve each affected repository's canonical `.local-ai-hub/` records (including uncommitted updates); these project records are not all stored in the installation state directory. Record the platform service-manager identity and enabled state separately; service registration is external to this file snapshot and must not become a per-agent/worktree service.

@@ -61,4 +61,4 @@ def test_preprocessor_queues_unchanged_files_after_analyzer_version_change(tmp_p
 
     assert preprocessor._step_code_index({"root": root_key, "generation": generation}) is True
     assert submitted == [("module.py", content_hash)]
-    assert index._parse_blob_get(content_hash, "python") is not None
+    assert index._parse_blob_get_with_report(content_hash, "python") is not None

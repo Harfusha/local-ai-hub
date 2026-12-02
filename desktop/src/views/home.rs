@@ -1,5 +1,8 @@
 use super::super::*;
 
+#[path = "home_global.rs"]
+mod global;
+
 fn metric(snapshot: Option<&Value>, path: &str) -> String {
     snapshot
         .filter(|snapshot| snapshot["success"] != false)
@@ -12,7 +15,7 @@ fn metric(snapshot: Option<&Value>, path: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HomePrimaryAction {
     Resume,
-    ChooseProject,
+    AllRequests,
     StartHub,
     CheckConnection,
     OpenTasks,
@@ -29,7 +32,7 @@ impl HomePrimaryAction {
     fn label(self) -> &'static str {
         match self {
             Self::Resume => "Continue draft",
-            Self::ChooseProject => "Choose project…",
+            Self::AllRequests => "View all requests",
             Self::StartHub => "Start Hub",
             Self::CheckConnection => "Check connection",
             Self::OpenTasks => "Open tasks",
@@ -46,13 +49,13 @@ fn home_primary_action(
         HomePrimaryAction::Resume
     } else if status == settings::HubEntryStatus::Offline {
         HomePrimaryAction::StartHub
-    } else if !has_project {
-        HomePrimaryAction::ChooseProject
     } else if matches!(
         status,
         settings::HubEntryStatus::Unknown | settings::HubEntryStatus::Error
     ) {
         HomePrimaryAction::CheckConnection
+    } else if !has_project {
+        HomePrimaryAction::AllRequests
     } else {
         HomePrimaryAction::OpenTasks
     }
@@ -361,8 +364,8 @@ impl Desktop {
             HomePrimaryAction::StartHub => {
                 "Start the local Hub to load project data and run operations."
             }
-            HomePrimaryAction::ChooseProject => {
-                "Open a Git repository to see its tasks, plans and knowledge."
+            HomePrimaryAction::AllRequests => {
+                "Registered projects and Hub activity in one place. No project selection needed."
             }
             HomePrimaryAction::CheckConnection => {
                 "Check the connection to load current project data."
@@ -412,7 +415,10 @@ impl Desktop {
                         }
                     }
                 }
-                HomePrimaryAction::ChooseProject => self.choose_repository(),
+                HomePrimaryAction::AllRequests => {
+                    self.open_home_request_history(ctx);
+                    return;
+                }
                 HomePrimaryAction::StartHub => self.lifecycle(ctx, "start"),
                 HomePrimaryAction::CheckConnection => {
                     self.submit(ctx, "Check service".into(), request("probe", json!({})))
@@ -426,6 +432,10 @@ impl Desktop {
         }
         ui.add_space(16.0);
         if self.continue_working(ui, ctx) {
+            return;
+        }
+        if self.repo.is_empty() {
+            self.home_global_overview(ui, ctx, connection, insight_id);
             return;
         }
         let mut target = None;
@@ -665,7 +675,7 @@ impl Desktop {
             let values = [
                 ("Active requests", metric(snapshot, "/observability/active_request_count"), "Active API requests", "Active requests"),
                 ("Queued jobs", metric(snapshot, "/scheduler/pending_jobs_total"), "Queued work", "Scheduler queue"),
-                ("Running jobs", metric(snapshot, "/scheduler/inflight_jobs_total"), "Running work", "Scheduler running"),
+                ("Running jobs", metric(snapshot, "/scheduler/inflight"), "Running work", "Scheduler running"),
             ];
             let missing_count = values.iter().any(|(_, value, _, _)| value == "—");
             ui.add_space(6.0);
@@ -878,7 +888,7 @@ mod tests {
         );
         assert_eq!(
             home_primary_action(Status::Unknown, false, false),
-            HomePrimaryAction::ChooseProject
+            HomePrimaryAction::CheckConnection
         );
         for state in [Status::Unknown, Status::Error] {
             assert_eq!(
@@ -887,6 +897,11 @@ mod tests {
             );
         }
         for state in [Status::Online, Status::Checking] {
+            assert_eq!(
+                home_primary_action(state, false, false),
+                HomePrimaryAction::AllRequests,
+                "An online global Home should open aggregate activity without selecting a project"
+            );
             assert_eq!(
                 home_primary_action(state, true, false),
                 HomePrimaryAction::OpenTasks,
@@ -1213,7 +1228,7 @@ mod tests {
             app.snapshot = Some(json!({
                 "hub_online":true,
                 "observability":{"active_request_count":u64::MAX},
-                "scheduler":{"pending_jobs_total":u64::MAX,"inflight_jobs_total":u64::MAX}
+                "scheduler":{"pending_jobs_total":u64::MAX,"inflight":u64::MAX}
             }));
             let context = egui::Context::default();
             theme::install(&context);
@@ -1284,6 +1299,7 @@ mod tests {
     fn home_prefers_fresh_service_status_and_exposes_metrics_period_for_cached_data() {
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.repo = "/fixture-repository".into();
         app.service = Some(false);
         app.snapshot_view = "Overview".into();
         app.snapshot = Some(json!({"hub_online":true,"observability":{"active_request_count":3}}));

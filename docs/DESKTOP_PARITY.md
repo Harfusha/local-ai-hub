@@ -46,7 +46,7 @@ These requirements apply to every capability in the matrix below.
 | Scope and ordering | Requests retain installation, project, selected record and revision context. Late responses cannot replace a newer scope or grant authority to an edited draft. Task operations require an explicit repository root and reject global aliases. |
 | Draft preservation | Navigation, refresh and failed writes preserve changed forms. Success clears only the exact submitted draft; edits made after submission stay unsaved. Project/installation changes and close offer review, keep-working and explicit discard. Drafts live in the current window and do not promise crash recovery. |
 | Mutation review | Confirmations show the target and relevant inputs/revisions. Escape cancels. Revision conflicts require a fresh observation. Unknown outcomes require inspection, not automatic replay. Busy lifecycle/transfer mutations cannot be silently abandoned by closing the window. |
-| Results and history | Activity distinguishes successful, failed, unknown and unreported outcomes. Batch dismissal applies only to explicit successes. Navigation restores filters, records and drafts without replaying writes. Exact task/trace links override unrelated inventory filters. |
+| Results and history | Activity distinguishes successful, failed, unknown and unreported outcomes. Selecting a record opens full-page details instead of covering the list; Back returns to the same view. Task input/output appear as separate sections when retained. If either is missing, Activity exposes direct input/output read actions for a linked trace; each asks for confirmation and fetches only that field. Full trace remains available. Batch dismissal applies only to explicit successes. Navigation restores filters, records and drafts without replaying writes. Exact task/trace links override unrelated inventory filters. |
 | Bounded work | Inventory pages, cursor reads, process output and inspector rendering are bounded. The generic inspector caps flattened fields at 12,000 and adapter responses at 8 MiB. Missing collections are distinguished from empty collections. |
 | Freshness and visibility | The focused health cycle is lightweight and runs at 30-second intervals. Per-view refresh and F5 coalesce work for the active scope. Opt-in following pauses when hidden; background rendering does not create unrestricted polling. |
 | Honest telemetry | Missing, unavailable, stale, estimated and measured values remain distinct. Charts retain gaps instead of substituting zero. Loaded-page counts, sampled requests and recorded outcome events are identified as such. Credentials and sensitive fields remain redacted. |
@@ -194,6 +194,111 @@ Desktop CI has Linux (`ubuntu-22.04`), Windows (`windows-latest`), macOS ARM
 verified assets, binds platform SBOM/checksum evidence and requires Windows
 signing and macOS signing/notarization for version tags. Workflow definitions
 specify required checks; completed current-candidate runs establish outcomes.
+
+## Current gap register — 2026-12-02
+
+**Snapshot:** `master` at `5d7dc81fbae36f811036c8e9cf467a316f2f2978`; worktree was clean before this report. This register separates source-confirmed gaps from user reports that still need a fresh desktop run. It is not a claim that the native replacement or release is complete.
+
+“Open” includes four different cases: a source-level UX defect, a reported issue
+not reproduced on this revision, a plan/documentation mismatch, or a feature
+whose platform/runtime acceptance is still missing. The closure column says
+what evidence resolves each case; source presence alone is not a runtime pass.
+
+The authoritative PR #10 plan remains active. Its `task_pr10_ux_inventory`,
+`task_pr10_ux_foundation`, `task_pr10_ux_journeys` and `task_pr10_ux_acceptance`
+are still in progress. It explicitly leaves broader historical parity,
+cross-platform UI/accessibility, installed-service and performance evidence open.
+See [the active plan](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json)
+and the acceptance requirements below.
+
+### Open, user-visible product gaps
+
+| Priority | Gap | Current evidence and exact limitation | Closure evidence |
+| --- | --- | --- | --- |
+| P1 | **All-project Home is implemented; real-data acceptance remains.** With an online Hub and no draft, empty-scope Home now offers **View all requests**, registered-root counts, bounded project and retained HTTP previews, and exact drilldowns. It uses the existing global snapshot without additional rendering-triggered reads. | [Aggregate Home](../desktop/src/views/home_global.rs), [interaction and geometry tests](../desktop/src/views/home_global_tests.rs), and [native previews](DESKTOP.md#interface-previews). Headless checks cover filter reset, draft fencing, duplicate names, degraded sources and 800×500 controls. They do not establish the user's actual registrations or folder availability. | Cold launch with real registered projects and no selection. Reconcile displayed roots and recent requests against retained Hub data. Selecting a project must narrow relevant pages; returning to All projects must restore aggregate scope. Verify offline and stale recovery on an installed build. |
+| P1 | **Registered-project workflow still needs installed-host acceptance.** The toolbar, Ctrl/Cmd+L and Home now open the registered Projects inventory through normal navigation. The custom-folder chooser remains a separate path; it is not the default toolbar destination. | [Project navigation](../desktop/src/shell.rs), [Home](../desktop/src/views/home.rs), and the `project_switcher_opens_registered_projects_instead_of_recent_paths` regression. Source and headless checks establish the destination and draft fencing, not the user's actual registrations or folder state. | Exercise the installed inventory with registered, missing and duplicate-name roots; verify indexing state, keyboard navigation and deliberate custom-folder selection. Scope changes must preserve drafts. |
+| P1 | **Bounded inner readers still need broader native scrolling acceptance.** Requests retain a real 180 px result reader. The Projects 280 px region is the secondary More → Indexing details menu; the previously cited 180 px task-output example was a test harness, not a production workspace. The retained trace reader now has bounded Unicode windows and compact text-space checks. | [Request results](../desktop/src/views/requests.rs), [indexing detail menu](../desktop/src/views/projects.rs), [retained reader](../desktop/src/trace_workspace.rs), [full-window content tests](../desktop/src/trace_content_tests.rs). Normal and simultaneous-error fixtures retain usable captured text at 800×600. | Review remaining nested regions by their actual purpose on supported native platforms. Exercise wheel/trackpad and keyboard use, narrow/wide layouts and long retained records; keep bounded inner scrolling where it helps continuous output or secondary details. |
+| P1 | **Task payload visibility depends on what telemetry retained.** Activity now has separate “Read task input” and “Read task output” actions when payload is absent and a trace is linked; they request a selected field and retain explicit confirmation. This fixes the navigation affordance, but it cannot recover content that was never captured. Detailed telemetry is opt-in and its setting affects future captures; old records may therefore remain without input/output. | [Activity actions](../desktop/src/window.rs#L211), [trace policy](#capability-and-acceptance-matrix). | In the running Hub, inspect records with retained input/output, output-only, input-only and no recorded payload. Prove each action requests only its field, displays missing/disabled retention honestly, preserves redaction and confirmation, and never substitutes another request's trace. Confirm users can reach the setting without losing selected record context. |
+| P1 | **Reported 8.7-second history load is not closed by cache design alone.** The guide documents staged prefetch for Projects, Search indexes, Tasks and Run history, immediate invalidation after desktop writes, two-second local-file change checks and a 30-second recheck when reopening an unchanged cached view. That describes intended freshness behavior; it does not prove a fast first history load or prompt detection of every external Hub change. | [Cache/prefetch contract](DESKTOP.md#build-and-launch). The user reported 8.7 seconds for history; no fresh cold/warm measurement for this snapshot is attached here. | Measure current master and installed build separately: cold first open, warm revisit, reload, external task/run mutation, file replacement/rotation, offline/stale recovery and large history pages. Record source, request count, p50/p95 and whether each result was cached, prefetched, joined in-flight or fetched. Fix the measured bottleneck before claiming the 8.7 seconds is resolved. |
+| P1 | **The data-preserving update migration is still an acceptance item.** Update documentation describes atomic cleanup of the retired unversioned executable. That is different from proving migration of dashboard-era configuration, project associations, task/history pointers or other persisted Hub data. The active UX-foundation task still asks to verify offline state migration with data preservation. | [Update guide](DESKTOP.md#portable-build), [active plan task](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json), [binding migration rule](superpowers/specs/2026-11-27-pr10-native-desktop-design.md#binding-compatibility-decision). | Use a disposable copy of a real old-format installation. Compare preserved project/config/history records before and after update. Cover success, no-network, interrupted migration, rerun/recovery and already-migrated state. Prove migration runs once, is idempotent and recoverable, and does not restore an old dashboard route or binary fallback. Keep real user data untouched. |
+| P1 | **Historical feature parity is not fully reconciled to current source.** The existing capability matrix describes contracts, but it is not itself a row-by-row, five-state comparison of every historical dashboard workflow against current native, CLI, HTTP and MCP behavior. The active `task_pr10_ux_inventory` still requires that inventory and a current PR #11/#12 cross-check. The dated history is revision-bound and explicitly warns that its old test counts are not current receipts. | [Capability matrix](#capability-and-acceptance-matrix), [historical report and its revision warning](history/2026-12-01-desktop-parity.md), active plan `task_pr10_ux_inventory`. | Map each old dashboard page, action, field, filter, result detail, empty/error state and keyboard path to current owner/source and evidence. Mark each `present`, `partial`, `missing`, `intentionally retired` or `unverified`; link exact current source/tests/runtime receipts. Reconcile PR #11/#12 changes against canonical master and remove duplicate or obsolete implementation only after proving it is unused. |
+| P1 | **Old-dashboard removal needs a current runtime/package proof.** A filename scan found no dashboard or `ui_static` implementation files under `src/local_ai_hub` or `tools`; cutover/package guards still mention forbidden names intentionally. A filename scan alone does not prove that HTTP routes, import paths, wheels, installers or release archives contain no dashboard entrypoint or assets. | [Cutover guard](../tools/check_desktop_cutover.py), [package guard](../tools/check_package_artifacts.py), architecture boundary above. | Run current cutover and clean-package checks on the exact candidate. Inspect route registration, imports, wheels and produced install archive; request old UI routes and verify they are absent. Keep guard strings/tests; remove only actual runtime remnants. |
+| P1 | **Home/project data and missing-folder states need real-data proof.** The user reported that registered projects were not visible despite existing data. The current source has a project inventory and distinguishes an empty registration list, but this report has no current screenshot/runtime receipt proving the user's registered roots, deleted/moved folders and indexes are represented accurately. | [Project empty state](../desktop/src/views/projects.rs#L139); indexed project and missing-index behavior is specified in the capability matrix. | With the user's registered project inventory, reconcile counts and roots against Hub records without fabricating folders. Show each missing/unavailable path distinctly, preserve its stored project identity, and make index availability/status separate from folder availability. Check no-project, many-project and duplicate-name cases. |
+| P2 | **Copy, hierarchy and page density still lack a complete UX pass.** Earlier screenshot showed clipped table columns behind a detail overlay, dense controls and a detail panel that obscured Activity. Source now uses a full-page inspector and direct task payload actions, but no current Windows screenshot verifies the new layout or establishes that every page uses consistent headings, primary actions, spacing and terminology. | [Current detail implementation](../desktop/src/window.rs#L180); user-provided Activity screenshot from 2026-12-01. | Capture current Home, Projects, Work/Tasks, Knowledge, Models, Diagnostics and Settings at standard/compact sizes. Review the first useful action, primary/secondary hierarchy, repeated labels, long values, table overflow, error/loading/empty copy, keyboard focus and back navigation on each. Keep evidence for any retained dense expert view. |
+
+The native workflow completion adds aggregate Home, exact request-to-trace actions in the full-page inspector, retained input/output/event readers, dedicated benchmark and archive results, readable diagnostic checks, and compact reader/measurement geometry. These are covered by source, native interaction and simulated-render evidence in the [operator guide](DESKTOP.md#interface-previews). They narrow the implementation gaps above; they do not close the real-installation, physical-model, cross-platform or user-data acceptance requirements. The dated [remaining-work snapshot](REMAINING_WORK_2026-12-02.md) retains its original revision and evidence boundaries.
+
+### Platform, acceptance and release gaps
+
+The [operator guide](DESKTOP.md) describes checked-in contracts and separates
+historical defects from current acceptance. Use the exact candidate's build,
+bridge and installed-runtime receipts; an older audit or another revision's
+passing tests does not establish release readiness.
+
+| Priority | Gap | Required closure |
+| --- | --- | --- |
+| P1 | **Full operator journeys are not accepted on every supported platform.** | Current exact-revision CI plus Windows, Linux and macOS journeys for project/installation choice, plans/tasks, edits/conflicts, Knowledge preview/apply, logs/traces, model management, transfers, service lifecycle, update recovery, offline/error/unknown outcomes and dirty drafts. Linux Xvfb debug-window evidence is not a substitute for release graphics or Windows/macOS UI behavior. |
+| P1 | **Accessibility and responsive layout lack native acceptance.** | Keyboard-only flow, real screen-reader/AccessKit use, native file/folder dialogs, narrow/wide windows, light/dark/system appearance, DPI/font scaling, long paths and localization-length text. Headless widget trees cover only a subset. |
+| P1 | **Cold-start, first-ready, large-list and long-run performance lack current receipts.** | On release builds for every platform, at least three offline and three online cold/warm starts, first-ready time, and at least 60 seconds of active/idle/minimized CPU/RSS. Include large project/task/history inventories and renderer, hardware, Hub and bridge-child details. Missing phases stay unverified. |
+| P1 | **Physical model/runtime behavior is unverified.** | Verify supported GPU/CPU model availability, load/unload, fresh VRAM admission, cancellation during gaming/maintenance and driver recovery on real hardware. Synthetic fixtures do not establish model quality, capacity or memory behavior. |
+| P1 | **Installed delivery and release gates remain open.** | Clean install, upgrade, interrupted/failed-update recovery, headless opt-out, launchers, ownership-safe uninstall, delivered binary/checksum/SBOM, Windows signing and macOS signing/notarization. Inspect current candidate CI; keep PR #10 draft until all required checks pass. |
+
+### Stale plan items and features that are not absent
+
+The active `task_pr10_ux_foundation.next_action` still says to restore Tasks,
+Run history and Updates. Current source and [the operator guide](DESKTOP.md)
+already expose those views, so this is stale plan wording that must be reconciled
+against current source; do not rebuild them blindly. That next action also says
+to link live search indexes and mark missing project folders. The capability
+matrix documents an RAG index review with honest availability states and the
+Projects view exposes project status; reconcile both plan bullets against the
+actual chooser and live-project journey before treating either as absent. The
+same guide documents inventory prefetch and cache invalidation, and current
+Activity source includes direct task input/output actions. These facts do not
+close performance, retention or visual-runtime acceptance above.
+
+Current source labels the empty project scope “All projects” and the Home heading
+“Workspace overview”. Aggregate Home now presents observed registered-project
+and scheduler counts, recent retained HTTP records and exact project/request
+links. Its primary history action clears prior request filters. Source, native
+interaction tests and simulated renders establish this behavior; reconcile it
+with real registered roots and retained history before closing installed-host
+acceptance.
+
+No dashboard implementation filename was found by the scoped source/tools scan.
+Names in cutover guards, package exclusion rules and revision-bound history are
+intentional audit evidence, not proof of a surviving legacy UI. Conversely,
+their absence from a filename search is not proof that all runtime routes or
+release artifacts are clean; use the explicit closure evidence above.
+
+### User-reported issues not freshly reproduced on this snapshot
+
+- The 2026-12-01 screenshot showed a cramped Activity record overlay and did not
+  show task input/output. Current source contains full-page record detail and
+  direct trace-backed input/output actions. A fresh Windows screenshot and a
+  record with actually retained content are still needed to verify the fix.
+- The user reported that registered projects and their data were not visible.
+  Current code has an All projects scope and project inventory; exact live data
+  completeness and missing-folder signaling remain to be checked with the real
+  registered-root set.
+- The user measured history at 8.7 seconds. This is a valuable baseline report,
+  not a current master timing. Re-measure before attributing improvement or
+  claiming cache invalidation/freshness is correct.
+
+### Recommended order
+
+1. Reconcile stale plan bullets against current code; finish the five-state
+   dashboard/CLI/HTTP/MCP inventory and exact PR #11/#12 comparison.
+2. Verify aggregate Home and registered-project selection with real Hub data;
+   make missing folders/indexes obvious.
+3. Remove unnecessary nested scrolling and complete compact/standard visual
+   reviews across every section.
+4. Verify retained task input/output and missing-capture messaging in Activity
+   and Run history while preserving opt-in capture, redaction and confirmation.
+5. Measure first/warm history reads and external-change invalidation; fix only
+   measured stale/slow paths.
+6. Prove one-time data-preserving offline migration, current dashboard removal,
+   cross-platform accessibility/runtime and installed release acceptance.
 
 ## Remaining release acceptance
 

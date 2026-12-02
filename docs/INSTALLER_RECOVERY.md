@@ -100,8 +100,6 @@ Follow [Operations rollback](OPERATIONS.md#rollback-and-durable-state-recovery).
 
 `tools/rollback_snapshot.py create` and `restore` verify their selected roots; they do not infer omitted project directories or recreate external service registration. Reconcile the existing registration once using the restored version. Keep backups and failed candidate state until the recovered service and task/evidence reads pass. Cache exports alone are insufficient.
 
-For historical tenant stores, `tools/convert_single_owner_state.py <source>` produces a dry plan. It supports only registered formats and requires separate targets and explicit collision/archive decisions for conversion. It is not the general release migrator. Preserve its source and provenance and follow its exact error; do not apply a guessed transformation.
-
 ## Optional components and manual actions
 
 - **Python:** confirm a supported interpreter and `python -m venv --help`. If bootstrap cannot install it, use the platform's supported package source and retry from the same clean source revision.
