@@ -1850,6 +1850,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
 
 async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     services_module = _get_services_module()
+    refresh_capabilities = getattr(services_module, "_refresh_assist_capability_projection", None)
+    if callable(refresh_capabilities):
+        refresh_capabilities()
     call_started = time.monotonic()
     arguments = dict(arguments)
     # Validate the caller's exact request. Guessing a root, rewriting an action,

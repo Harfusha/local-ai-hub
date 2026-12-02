@@ -84,6 +84,153 @@ def test_tools_list_wire_exposes_action_scoped_repo_steps() -> None:
         "action": "search", "root": "C:/repo", "query": "x", "steps": [],
     }) == "steps is not valid for action='search'"
 
+
+def test_running_tools_list_refreshes_task_schema_when_capability_generation_changes(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import mcp_server
+
+    initial_features = SimpleNamespace(assist_manifest={"generation_id": "generation-old"}, assist_kinds=())
+    refreshed_features = SimpleNamespace(
+        assist_manifest={"generation_id": "generation-new"}, assist_kinds=("classify",),
+    )
+    tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_task"]
+    previous_features = mcp_server.FEATURES
+    previous_parameters = tool.parameters
+    previous_description = tool.description
+    metadata = tool.fn_metadata
+    previous_output_schema = getattr(metadata, "output_schema", None)
+    list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
+
+    monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
+    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda cls, cfg: refreshed_features))
+    monkeypatch.setattr(mcp_server, "operation_actions", lambda name, features: ["assist"])
+    monkeypatch.setattr(
+        mcp_server, "operation_tool_input_schema",
+        lambda name, features, compact=False: {
+            "type": "object", "properties": {"action": {"enum": list(features.assist_kinds)}},
+        },
+    )
+    monkeypatch.setattr(mcp_server, "operation_tool_output_schema", lambda name, features: {})
+    monkeypatch.setattr(mcp_server, "_desc_task", lambda: "Current capability evidence")
+
+    try:
+        response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
+        listed = next(item for item in response.root.tools if item.name == "local_ai_task")
+        assert listed.inputSchema["properties"]["action"]["enum"] == ["classify"]
+        assert listed.description == "Current capability evidence"
+        assert mcp_server.FEATURES is refreshed_features
+    finally:
+        mcp_server.FEATURES = previous_features
+        tool.parameters = previous_parameters
+        tool.description = previous_description
+        if hasattr(metadata, "output_schema"):
+            metadata.output_schema = previous_output_schema
+
+
+def test_running_tools_call_refreshes_capabilities_before_action_validation(monkeypatch) -> None:
+    refreshes = []
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: refreshes.append(True))
+
+    response = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {"action": "invalid-action"}))
+
+    assert refreshes == [True]
+    assert response[1]["success"] is False
+    assert response[1]["terminal"] is True
+
+
+def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_call(monkeypatch, tmp_path) -> None:
+    import json
+
+    from local_ai_hub.model_capability_matrix import host_fingerprint
+
+    host = {
+        "platform": "Windows", "os": "windows", "arch": "amd64",
+        "cpu": {"name": "Test CPU", "logical_cores": 8},
+        "ram": {"total_gb": 16}, "gpus": [], "npus": [],
+    }
+    model = {
+        "model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama",
+        "quantization": "Q4_K_M", "installed": True, "backend_ready": True,
+        "max_context_tokens": 4096,
+    }
+    receipt = {
+        "model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama",
+        "quantization": "Q4_K_M", "receipt_id": "reviewed-case-set", "suite_version": "1",
+        "dataset_hash": "dataset-1", "run_id": "eval-1", "evaluator_id": "reviewer",
+        "task_kind": "classify", "purpose": "log_level", "language": "en",
+        "passed": True, "critical_failures": 0, "case_count": 40,
+        "max_input_tokens": 256, "max_output_tokens": 64, "max_context_tokens": 1024,
+        "max_labels": 6, "output_schema_id": "bounded_assist.classify.v1",
+        "valid_until": "2099-01-01T00:00:00Z",
+    }
+    measurement = {
+        "model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama",
+        "quantization": "Q4_K_M", "device": "cpu", "measured": True,
+        "backend_ready": True, "max_input_tokens": 256, "max_output_tokens": 64,
+        "p95_total_ms": 1800, "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
+        "host_fingerprint": host_fingerprint(host), "output_schema_id": "bounded_assist.classify.v1",
+        "task_kind": "classify", "purpose": "log_level", "language": "en",
+        "qualification_receipt_id": "reviewed-case-set", "max_context_tokens": 1024,
+        "valid_until": "2099-01-01T00:00:00Z",
+    }
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    cfg = {
+        "server": {"state_dir": str(tmp_path)},
+        "_assist_evidence_path": str(evidence_path),
+        "_hardware": {**host, "profile": "cpu"},
+    }
+
+    def write_green_evidence() -> None:
+        evidence_path.write_text(json.dumps({
+            "schema_version": 2, "installed": [model],
+            "qualifications": [receipt], "host_results": [measurement],
+        }), encoding="utf-8")
+
+    initial = mcp_server.FeatureSet.from_config(cfg)
+    assert initial.assist_kinds == ()
+    monkeypatch.setattr(mcp_server, "CFG", cfg)
+    monkeypatch.setattr(mcp_server, "FEATURES", initial)
+
+    tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_task"]
+    previous_parameters = tool.parameters
+    previous_description = tool.description
+    metadata = tool.fn_metadata
+    previous_output_schema = getattr(metadata, "output_schema", None)
+    list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
+    try:
+        write_green_evidence()
+        green_response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
+        green_tool = next(item for item in green_response.root.tools if item.name == "local_ai_task")
+        assert "assist" in green_tool.inputSchema["properties"]["action"]["enum"]
+        nested_rules = green_tool.inputSchema.get("then", {}).get("allOf", [])
+        assert any(
+            rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+            and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
+            for rule in nested_rules
+        )
+        assert mcp_server.FEATURES.assist_kinds == ("classify",)
+
+        evidence_path.write_text(json.dumps({
+            "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
+        }), encoding="utf-8")
+        grey_response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
+        grey_tool = next(item for item in grey_response.root.tools if item.name == "local_ai_task")
+        assert "assist" not in grey_tool.inputSchema["properties"]["action"]["enum"]
+        assert mcp_server.FEATURES.assist_kinds == ()
+
+        stale_call = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {
+            "action": "assist", "task_kind": "classify", "purpose": "log_level", "text": "warning",
+        }))
+        assert stale_call[1]["success"] is False
+        assert stale_call[1]["status_code"] == 400
+        assert "assist" not in stale_call[1]["error"] or "invalid action" in stale_call[1]["error"]
+    finally:
+        tool.parameters = previous_parameters
+        tool.description = previous_description
+        if hasattr(metadata, "output_schema"):
+            metadata.output_schema = previous_output_schema
+
 def test_context_compile_minimum_wire_budget_keeps_recovery_instruction() -> None:
     import json
 

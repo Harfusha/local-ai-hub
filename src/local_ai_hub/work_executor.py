@@ -249,22 +249,41 @@ class WorkExecutorMixin:
         def budget_ok() -> bool:
             return time.monotonic() < deadline_at and llm_calls<int(budget["max_llm_calls"])
         def assert_active() -> None:
-            if self._cancelled(work_id):
-                raise InterruptedError("work order cancelled")
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
-        def inspect_result(future: Any) -> Any:
+            cancel_event = _WORK_CANCEL_EVENT.get()
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("work order cancelled")
+            if self._cancelled(work_id):
+                raise InterruptedError("work order cancelled")
+        def wait_budgeted(future: Any) -> Any:
             while True:
                 assert_active()
                 remaining = deadline_at - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError("work time budget exhausted during inspection")
+                    raise TimeoutError("work time budget exhausted waiting for nested work")
                 try:
                     return future.result(timeout=min(0.1, remaining))
                 except FutureTimeoutError:
                     if future.done():
                         return future.result()
                     continue
+        def context_query(fn: Any, *args: Any) -> Any:
+            assert_active()
+            pool = None
+            if self.execution_pool is None:
+                pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="work-context")
+                future = pool.submit(fn, *args)
+            else:
+                future = self.execution_pool.submit("cpu", fn, *args)
+            try:
+                return wait_budgeted(future)
+            except BaseException:
+                future.cancel()
+                raise
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
         def validation_commands() -> list[str]:
             if mode == "bounded":
                 return approved_commands
@@ -436,13 +455,17 @@ class WorkExecutorMixin:
             return
         self._set_state(work_id,"planning",{"summary":"collecting context and planning","progress":{"phase":"planning","completed":0}},attempt=attempt)
         try:
-            context={"profile":self.services.repo_profile(root_s),"map":self.services.repo_map(root_s,80),"tests":self.services.test_matrix(root_s)}
+            context={
+                "profile": context_query(self.services.repo_profile, root_s),
+                "map": context_query(self.services.repo_map, root_s, 80),
+                "tests": context_query(self.services.test_matrix, root_s),
+            }
             plan=self._plan(root_s,task,payload,context); llm_calls+=1
             assert_active()
         except Exception as exc:
             # Planning precedes mutation. Only finalize directly when durable
             # state also confirms there is no journal or unresolved task barrier.
-            cancelled = mode == "bounded" and self._cancelled(work_id)
+            cancelled = self._cancelled(work_id)
             if (cancelled
                     and self._load_journal(work_id) == [] and not unresolved_task_barrier()):
                 if not self._set_terminal_if_active(work_id, "cancelled", {"summary": "cancelled during planning"}, attempt=attempt):
@@ -520,10 +543,10 @@ class WorkExecutorMixin:
                         det_future = submit_query(self.services.deterministic_query, root_s, step["task"], 24)
                         if self.parallel_deterministic > 1:
                             code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
-                        det = inspect_result(det_future)
+                        det = wait_budgeted(det_future)
                         if code_future is None:
                             code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
-                        code = inspect_result(code_future)
+                        code = wait_budgeted(code_future)
                     except BaseException:
                         if det_future is not None:
                             det_future.cancel()

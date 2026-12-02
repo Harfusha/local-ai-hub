@@ -1033,6 +1033,42 @@ def test_parallel_inspection_preserves_timeout_raised_by_query(tmp_path, monkeyp
         wo.close()
 
 
+def test_cancel_during_initial_context_retrieval_does_not_block_worker(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    profile_started = threading.Event()
+    work_id_ready = threading.Event()
+    release_profile = threading.Event()
+
+    def blocked_profile(root):
+        profile_started.set()
+        assert work_id_ready.wait(timeout=10)
+        release_profile.wait(timeout=20)
+        return {"success": True}
+
+    monkeypatch.setattr(services, "repo_profile", blocked_profile)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "inspect before editing",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        work_id_ready.set()
+        assert profile_started.wait(timeout=10)
+        assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
+        assert wo._active_cancellations[submitted["work_id"]].is_set()
+        result = wait_terminal(wo, submitted["work_id"], timeout=5)
+
+        assert result["status"] == "cancelled"
+        assert services.delegate_calls == 0
+    finally:
+        release_profile.set()
+        wo.close()
+
+
 def test_patch_failure_retry_includes_exact_current_file_contents(tmp_path):
     root = init_repo(tmp_path)
     bad_patch = "--- a/a.txt\n+++ b/a.txt\n@@ -4 +4 @@\n-nope\n+new\n"

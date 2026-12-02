@@ -354,6 +354,53 @@ def _desc_task() -> str:
         _specialized_note,
     )
 
+
+def _refresh_assist_capability_projection() -> bool:
+    """Refresh live MCP task contracts when reviewed evidence changes.
+
+    FastMCP captures schemas at registration time, while the bounded-assist
+    service checks current evidence on each request. Keep the published schema
+    and call validation aligned with that same generation.
+    """
+    global FEATURES
+    old_manifest = getattr(FEATURES, "assist_manifest", None)
+    if not isinstance(old_manifest, dict):
+        return False
+    fresh = FeatureSet.from_config(CFG)
+    new_manifest = getattr(fresh, "assist_manifest", None)
+    if not isinstance(new_manifest, dict):
+        return False
+    if old_manifest.get("generation_id") == new_manifest.get("generation_id"):
+        return False
+
+    FEATURES = fresh
+    registered = _ALL_REGISTERED_TOOLS.get("local_ai_task")
+    actions = operation_actions("local_ai_task", FEATURES)
+    if registered is not None and actions and hasattr(registered, "parameters"):
+        schema = operation_tool_input_schema(
+            "local_ai_task", FEATURES,
+            compact=_client_adapter.capabilities.compact_mcp_schemas,
+        )
+        schema.setdefault("properties", {})["request_id"] = {
+            "type": "string", "default": "",
+            "description": "Stable async-job idempotency key and request correlation ID.",
+        }
+        non_async_actions = sorted(set(actions) - {"submit", "status", "wait", "result", "cancel"})
+        if non_async_actions:
+            schema.setdefault("if", {})
+            schema.setdefault("then", {}).setdefault("allOf", []).append({
+                "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
+                "then": {"not": {"required": ["request_id"]}},
+            })
+        registered.parameters = schema
+        output_schema = operation_tool_output_schema("local_ai_task", FEATURES)
+        metadata = getattr(registered, "fn_metadata", None)
+        if hasattr(metadata, "output_schema"):
+            metadata.output_schema = output_schema
+            getattr(registered, "__dict__", {}).pop("output_schema", None)
+        registered.description = _client_adapter.mutate_tool_description("local_ai_task", _desc_task())
+    return True
+
 def _tier_repo_description(description: str) -> str:
     repo_actions = set(FEATURES.supported_repo_actions())
     task_actions = set(FEATURES.supported_task_actions())
@@ -1107,6 +1154,20 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
 
     mcp.call_tool = _compact_mcp_call_tool
     mcp._mcp_server.call_tool(validate_input=False)(_compact_mcp_call_tool)
+
+    # Refresh task capability evidence before FastMCP serializes its captured
+    # tool schemas, so connected clients see generation changes without restart.
+    _list_tools_handler = mcp._mcp_server.request_handlers.get(mcp_types.ListToolsRequest)
+    if _list_tools_handler is not None and not getattr(_list_tools_handler, "_assist_refresh_wrapped", False):
+        def _refresh_before_tools_list(handler: Any) -> Any:
+            @functools.wraps(handler)
+            async def _wrapped(request: Any) -> Any:
+                _refresh_assist_capability_projection()
+                return await handler(request)
+            _wrapped._assist_refresh_wrapped = True
+            return _wrapped
+
+        mcp._mcp_server.request_handlers[mcp_types.ListToolsRequest] = _refresh_before_tools_list(_list_tools_handler)
 
 
 def main() -> None:
