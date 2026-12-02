@@ -1,6 +1,10 @@
 """Regression tests for native desktop display acceptance."""
 
 import ctypes
+import json
+from pathlib import Path
+import subprocess
+import sys
 import threading
 import pytest
 from types import SimpleNamespace
@@ -76,10 +80,88 @@ def test_active_refresh_requires_observed_hub_request(monkeypatch):
 
 def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
     observed = threading.Event()
+    observed.set()  # A previous read must never satisfy the next F5 check.
     monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
 
     with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
         desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+
+
+def _run_isolated_adapter(config, request):
+    root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [sys.executable, str(root / "tools" / "desktop.py"), "--bridge", "--config", str(config)],
+        input=json.dumps(request), capture_output=True, text=True, timeout=30, cwd=root,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    return json.loads(completed.stdout)
+
+
+def test_isolated_hub_observes_actual_projects_adapter_refresh(tmp_path, monkeypatch):
+    request = {"op": "read", "args": {"view": "Projects", "root": "", "period": "process"}}
+    with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        initial = _run_isolated_adapter(config, request)
+        assert initial["ok"] is True
+        assert initial["result"]["success"] is True
+        assert initial["result"]["projects"] == []
+        assert ready.wait(timeout=5)
+        assert observed.wait(timeout=5)
+        refreshes = []
+
+        def send_refresh(_process):
+            assert not observed.is_set(), "the initial inventory was not cleared before F5"
+            refreshes.append(_run_isolated_adapter(config, request))
+
+        monkeypatch.setattr(desktop_smoke, "_send_refresh_key", send_refresh)
+        desktop_smoke._verified_refresh(object(), observed, timeout=5)
+
+        assert len(refreshes) == 1
+        assert refreshes[0]["ok"] is True
+        assert refreshes[0]["result"]["success"] is True
+        assert observed.is_set()
+
+
+@pytest.mark.parametrize("operation", [
+    {"op": "probe", "args": {}},
+    {"op": "read", "args": {"view": "Overview", "root": "", "period": "process"}},
+])
+def test_readiness_and_other_views_do_not_count_as_projects_refresh(tmp_path, operation):
+    with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        receipt = _run_isolated_adapter(config, operation)
+
+        assert receipt["ok"] is True
+        assert ready.wait(timeout=5)
+        assert not observed.is_set()
+
+
+@pytest.mark.parametrize(("status", "payload"), [
+    (503, {"success": False, "error": "inventory unavailable"}),
+    (503, {"success": True, "projects": []}),
+    (200, {"success": False, "projects": []}),
+    (200, {"projects": []}),
+    (200, {"success": True, "projects": "invalid inventory"}),
+    (200, {"success": True, "projects": [], "outcome_unknown": True}),
+])
+def test_failed_project_http_receipt_cannot_verify_native_refresh(tmp_path, monkeypatch, status, payload):
+    from local_ai_hub import http_server
+
+    original_get = http_server.Handler.do_GET
+
+    def reject_inventory(handler):
+        if handler.path == "/api/preprocess/projects":
+            handler._send(status, payload)
+        else:
+            original_get(handler)
+
+    monkeypatch.setattr(http_server.Handler, "do_GET", reject_inventory)
+    with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        receipt = _run_isolated_adapter(config, {
+            "op": "read", "args": {"view": "Projects", "root": "", "period": "process"},
+        })
+
+        assert receipt["ok"] is False
+        assert ready.wait(timeout=5)
+        assert not observed.is_set()
 
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):
