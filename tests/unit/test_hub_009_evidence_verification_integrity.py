@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
+
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_verification import (
     VerificationReceipt,
@@ -194,14 +196,21 @@ def test_incomplete_criteria_rejected(tmp_path: Path):
     assert "criterion_2_done" in result.unsatisfied_criteria
 
 
-def test_model_self_assessment_cannot_satisfy_source_review_criterion(tmp_path: Path):
+@pytest.mark.parametrize(("has_model_self_assessment", "strict_provenance"), [
+    (True, False),
+    (False, True),
+])
+def test_source_review_without_independent_provenance_cannot_satisfy_criterion(
+    tmp_path: Path, has_model_self_assessment: bool, strict_provenance: bool,
+):
     artifact_store = ArtifactStore(tmp_path / "artifacts")
     proof = {
         "kind": "work_source_review", "passed": True, "task_id": "t-self-review",
         "owner": "owner", "repository_revision": "rev-1", "mutation_generation": 1,
         "criteria": ["review implementation"],
-        "verification": {"passed": True, "summary": "looks complete"},
     }
+    if has_model_self_assessment:
+        proof["verification"] = {"passed": True, "summary": "looks complete"}
     evidence_id = artifact_store.put_json(proof, kind="source_review")
     receipt = VerificationReceipt.create(
         "t-self-review", "review implementation", passed=True, evidence_id=evidence_id,
@@ -212,6 +221,7 @@ def test_model_self_assessment_cannot_satisfy_source_review_criterion(tmp_path: 
     result = evaluate_completion_receipts(
         "t-self-review", ["review implementation"], [receipt], owner="owner",
         repository_revision="rev-1", mutation_generation=1, artifact_store=artifact_store,
+        require_execution_provenance=strict_provenance,
         required_evidence_types={"review implementation": "source_review"},
     )
 
