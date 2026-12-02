@@ -12,7 +12,7 @@ import pytest
 
 from tests.agent_fixture_support import task_contract
 
-from local_ai_hub.agent_blackboard import BlackboardStore
+from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
@@ -664,7 +664,8 @@ def test_committed_swarm_step_and_blackboard_survive_restart_before_publish(
     assert status["state"] == SwarmState.TESTING.value
     assert status["version"] == 2
     assert len(status["history"]) == 2
-    section = restarted_board.get(f"swarm:{swarm_id}", "code")["section"]
+    board_id = scoped_board_id("swarm", tmp_path, swarm_id)
+    section = restarted_board.get(board_id, "code")["section"]
     assert section["content"] == {"patch": "durable"}
     assert [event.kind for event in restarted_store.events(f"swarm:{swarm_id}")].count(
         "swarm.step"
