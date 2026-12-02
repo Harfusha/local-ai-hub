@@ -116,6 +116,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 # Keep the lexical path for safety checks; ``resolve()`` would erase evidence of
 # a junction or symlink in one of the source checkout's ancestors.
 UPDATE_SOURCE_ROOT = Path(__file__).absolute().parents[1]
+VERIFIED_SOURCE_REVISION: str | None = None
 SRC = SOURCE_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
@@ -268,6 +269,14 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
     return actual_revision
 
 
+def _verified_portable_source_root() -> Path | None:
+    revision = VERIFIED_SOURCE_REVISION
+    if revision is None:
+        return None
+    verify_source_revision(revision, source_root=UPDATE_SOURCE_ROOT)
+    return UPDATE_SOURCE_ROOT
+
+
 def install_config_revision(config: bytes | None, runtime: bytes | None) -> str:
     inputs = [hashlib.sha256(data).hexdigest() if data is not None else "missing" for data in (config, runtime)]
     return hashlib.sha256(":".join(inputs).encode()).hexdigest()
@@ -378,11 +387,45 @@ def copy_install_tree(
     before_rollback: Callable[[], tuple[bool, str]] | None = None,
     after_rollback: Callable[[], None] | None = None,
 ) -> bool:
+    from local_ai_hub.generated_assets import validate_payload_replacement
+
+    payload_roots = tuple(
+        name for name in _update_transaction_module.PAYLOAD_DIRECTORIES
+        if name in _update_transaction_module.REQUIRED_PAYLOAD_DIRECTORIES
+        or (UPDATE_SOURCE_ROOT / name).exists()
+        or (UPDATE_SOURCE_ROOT / name).is_symlink()
+    )
+
+    def verify_generated_assets() -> tuple[bool, str]:
+        try:
+            verified_source = _verified_portable_source_root()
+            validate_payload_replacement(
+                install_dir, UPDATE_SOURCE_ROOT, payload_roots,
+                incoming_verified=verified_source is not None,
+            )
+        except (OSError, ValueError) as exc:
+            return False, str(exc)
+        return True, "managed generated assets verified"
+
+    verified, verify_detail = verify_generated_assets()
+    if not verified:
+        log(f"ERROR: {verify_detail}")
+        return False
+
+    guarded_before_commit = before_commit
+    if before_commit is not None:
+        def verify_before_commit() -> tuple[bool, str]:
+            valid, detail = verify_generated_assets()
+            if not valid:
+                return False, detail
+            return before_commit()
+        guarded_before_commit = verify_before_commit
+
     retired, retired_digests = _update_transaction_module.legacy_dashboard_manifests(install_dir)
     success, detail = replace_install_payload(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
         retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
-        before_commit=before_commit, after_swap=after_swap,
+        before_commit=guarded_before_commit, after_swap=after_swap,
         before_rollback=before_rollback, after_rollback=after_rollback,
         ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "local_ai_hub.egg-info"),
         runtime_config_source=(
@@ -4398,7 +4441,10 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
-    write_all_generated(cfg, install_dir, hub_python, serena)
+    write_all_generated(
+        cfg, install_dir, hub_python, serena,
+        portable_root=_verified_portable_source_root(),
+    )
     if source_install:
         sync_generated_prompt_policies(SOURCE_ROOT)
         generate_provider_plugin_skills()
@@ -4796,7 +4842,10 @@ def _configure_agents_impl(
     ):
         raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
-    write_all_generated(cfg, install_dir, hub_python, serena)
+    write_all_generated(
+        cfg, install_dir, hub_python, serena,
+        portable_root=_verified_portable_source_root(),
+    )
     # Cursor and Windsurf discover the shared ~/.agents/skills directory too.
     # Keep that shared tree only when every supported consumer is selected;
     # otherwise install for selected clients in their native skill directory.
@@ -5358,6 +5407,7 @@ def prepared_setup_config(
 
 def main() -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS, _REPLACE_EDITED_HUB_BLOCKS, _REFRESH_HUB_SKILLS
+    global VERIFIED_SOURCE_REVISION
     if sys.version_info < (3, 11):
         raise SystemExit("Python 3.11+ is required. Use install.ps1/install.sh to bootstrap a supported Python automatically.")
     parser = argparse.ArgumentParser(description="Install Local AI Hub")
@@ -5460,6 +5510,7 @@ def main() -> int:
     if not args.generate_only and args.expected_revision:
         try:
             verified_revision = verify_source_revision(args.expected_revision)
+            VERIFIED_SOURCE_REVISION = verified_revision
         except (ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         log(f"Verified clean source commit: {verified_revision}")
@@ -5505,7 +5556,9 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if not hub_python.exists():
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
-        write_all_generated(cfg, SOURCE_ROOT, hub_python)
+        write_all_generated(
+            cfg, SOURCE_ROOT, hub_python, portable_root=_verified_portable_source_root(),
+        )
         try:
             generate_provider_plugin_skills()
             sync_generated_prompt_policies()
@@ -5515,7 +5568,9 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
-            write_all_generated(cfg, install_dir, hub_python)
+            write_all_generated(
+                cfg, install_dir, hub_python, portable_root=_verified_portable_source_root(),
+            )
             # Generate-only does not copy/install a source checkout. Only sync
             # an actual existing installation; never require a fresh target to
             # contain a repository defaults file.

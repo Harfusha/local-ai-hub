@@ -3009,6 +3009,163 @@ def test_copy_install_tree_copies_only_current_package_roots(tmp_path: Path, mon
     assert not (target / "mcp").exists()
 
 
+def test_dynamic_generation_does_not_infer_a_trusted_baseline_from_module_path(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    observed = []
+    publish = generated_assets.publish_generation
+
+    def capture(root, assets, **kwargs):
+        observed.append(kwargs.get("portable_root"))
+        return publish(root, assets, **kwargs)
+
+    monkeypatch.setattr(generated_assets, "publish_generation", capture)
+    target = tmp_path / "install"
+    setup.write_all_generated({}, target)
+
+    assert observed == [None]
+
+
+def test_dynamic_generation_uses_only_an_explicitly_verified_source_baseline(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    observed = []
+    publish = generated_assets.publish_generation
+
+    def capture(root, assets, **kwargs):
+        observed.append(kwargs.get("portable_root"))
+        return publish(root, assets, **kwargs)
+
+    source = tmp_path / "verified-source"
+    target = tmp_path / "install"
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    monkeypatch.setattr(generated_assets, "publish_generation", capture)
+
+    setup.write_generated_agent_manifests(target, Path(sys.executable), None, {})
+
+    assert observed == [source]
+
+
+def _generation_payload_root(path: Path, portable_tools: bytes) -> Path:
+    for name in ("src", "skills", "tools", "plugins"):
+        (path / name).mkdir(parents=True, exist_ok=True)
+    asset = path / "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_bytes(portable_tools)
+    return asset
+
+
+@pytest.mark.parametrize(
+    "operation,next_portable",
+    [("repair", b"portable snapshot v1"), ("upgrade", b"portable snapshot v2")],
+)
+def test_install_repair_and_upgrade_preserve_generation_ownership(tmp_path, monkeypatch, operation, next_portable):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    portable_asset = _generation_payload_root(source, b"portable snapshot v1")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+
+    # Fresh installation starts without a generation manifest.
+    assert setup.copy_install_tree(install, config)
+    relative = portable_asset.relative_to(source).as_posix()
+    installed_asset = install / relative
+    previous = generated_assets.publish_generation(
+        install, {relative: b"generated capability snapshot v1"}, capability_generation="one",
+    )
+    assert generated_assets.generation_matches(install, previous["generation_id"])
+
+    # Repair can ship the same snapshot; upgrade can ship a new snapshot. In
+    # both cases the old manifest remains outside the swapped package roots.
+    portable_asset.write_bytes(next_portable)
+    service_stops = []
+
+    def stop_before_swap():
+        service_stops.append("stop")
+        return True, "stopped"
+
+    assert setup.copy_install_tree(install, config, before_commit=stop_before_swap)
+    assert service_stops == ["stop"]
+    assert installed_asset.read_bytes() == next_portable
+
+    current = generated_assets.publish_generation(
+        install, {relative: f"generated {operation} capability".encode()},
+        capability_generation=operation, portable_root=source,
+    )
+    assert generated_assets.generation_matches(install, current["generation_id"])
+    assert installed_asset.read_bytes() == f"generated {operation} capability".encode()
+
+
+def test_payload_swap_rollback_restores_generation_manifest_and_assets(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    portable_asset = _generation_payload_root(source, b"portable snapshot v1")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    assert setup.copy_install_tree(install, config, before_commit=lambda: (True, "stopped"))
+    relative = portable_asset.relative_to(source).as_posix()
+    installed_asset = install / relative
+    previous = generated_assets.publish_generation(
+        install, {relative: b"generated capability snapshot v1"}, capability_generation="one",
+    )
+    portable_asset.write_bytes(b"portable snapshot v2")
+
+    result = setup.copy_install_tree(
+        install, config,
+        before_commit=lambda: (True, "stopped"),
+        after_swap=lambda: (False, "injected interrupted activation"),
+    )
+
+    assert result is False
+    assert installed_asset.read_bytes() == b"generated capability snapshot v1"
+    assert generated_assets.generation_matches(install, previous["generation_id"])
+
+
+def test_payload_swap_refuses_user_edit_before_stopping_service(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    portable_asset = _generation_payload_root(source, b"portable snapshot")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    assert setup.copy_install_tree(install, config, before_commit=lambda: (True, "stopped"))
+    relative = portable_asset.relative_to(source).as_posix()
+    installed_asset = install / relative
+    previous = generated_assets.publish_generation(
+        install, {relative: b"generated capability snapshot"}, capability_generation="one",
+    )
+    installed_asset.write_bytes(b"operator edit")
+    manifest_before = (install / generated_assets.GENERATION_MANIFEST).read_bytes()
+    service_stops = []
+
+    result = setup.copy_install_tree(
+        install, config, before_commit=lambda: (service_stops.append("stop") is None, "stopped"),
+    )
+
+    assert result is False
+    assert service_stops == []
+    assert installed_asset.read_bytes() == b"operator edit"
+    assert (install / generated_assets.GENERATION_MANIFEST).read_bytes() == manifest_before
+    assert generated_assets.read_generation(install)["generation_id"] == previous["generation_id"]
+
+
 def test_install_agent_skills_includes_companion_by_default(tmp_path: Path):
     source = tmp_path / "source"
     skills = source / "skills"

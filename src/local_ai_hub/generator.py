@@ -1482,6 +1482,8 @@ def write_all_generated(
     target_root: Path | str,
     hub_python: Path | None = None,
     serena: Path | None = None,
+    *,
+    portable_root: Path | str | None = None,
 ) -> dict[str, list[str]]:
     """Render and validate a coherent generation before replacing managed files."""
     from .generated_assets import publish_generation
@@ -1543,7 +1545,10 @@ def write_all_generated(
                 json_dumps(marker_basis, sort_keys=True).encode("utf-8")).hexdigest()})
             add("instructions", f"{plugin}/capability-generation.json", marker)
         add("schemas", "generated/execution-capabilities.json", json_dumps(fs.execution_manifest))
-    published = publish_generation(target_root, assets, capability_generation=fs.capability_generation)
+    published = publish_generation(
+        target_root, assets, capability_generation=fs.capability_generation,
+        portable_root=Path(portable_root) if portable_root is not None else None,
+    )
     results["generation"] = [published["generation_id"]]
     results["activation"] = ["published_pending_provider_reload"]
     return results

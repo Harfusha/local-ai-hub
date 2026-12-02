@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 from .file_locks import exclusive_file_update, replace_with_windows_retry
@@ -79,8 +79,65 @@ def generation_matches(root: Path, generation_id: str) -> bool:
         return False
 
 
+def validate_payload_replacement(root: Path, incoming_root: Path,
+                                 replaced_roots: set[str] | frozenset[str] | tuple[str, ...], *,
+                                 incoming_verified: bool = False) -> None:
+    """Refuse payload swaps that would overwrite edited generated assets.
+
+    Existing bytes must still match their recorded generation. A different
+    incoming snapshot may replace them only when its release source was verified.
+    """
+    root = Path(root).absolute()
+    incoming_root = Path(incoming_root).absolute()
+    if root.resolve() == incoming_root.resolve():
+        return
+    manifest_path = _regular_target(root, GENERATION_MANIFEST)
+    if not manifest_path.exists():
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ValueError("managed generation manifest is unreadable; payload update refused") from exc
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    identity = {
+        "generator_contract": manifest.get("generator_contract") if isinstance(manifest, dict) else None,
+        "capability_generation": manifest.get("capability_generation") if isinstance(manifest, dict) else None,
+        "files": files,
+    }
+    expected_id = hashlib.sha256(_encoded(identity)).hexdigest()
+    if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
+            or not isinstance(files, dict)
+            or manifest.get("generation_id") != expected_id):
+        raise ValueError("managed generation manifest is invalid; payload update refused")
+
+    roots = set(replaced_roots)
+    for name, digest in files.items():
+        relative = PurePosixPath(name) if isinstance(name, str) else PurePosixPath(".")
+        if (not isinstance(name, str) or not name or "\\" in name
+                or relative.is_absolute() or ".." in relative.parts or not relative.parts
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest)):
+            raise ValueError("managed generation manifest is invalid; payload update refused")
+        if relative.parts[0] not in roots:
+            continue
+        target = _regular_target(root, name)
+        shipped = _regular_target(incoming_root, name)
+        current_bytes = target.read_bytes() if target.is_file() else None
+        shipped_bytes = shipped.read_bytes() if shipped.is_file() else None
+        if current_bytes is None and shipped_bytes is None:
+            continue
+        if (incoming_verified and current_bytes is not None
+                and shipped_bytes is not None and current_bytes == shipped_bytes):
+            continue
+        if (incoming_verified and current_bytes is not None
+                and hashlib.sha256(current_bytes).hexdigest() == digest):
+            continue
+        raise ValueError(f"managed generation conflict: {name}")
+
+
 def publish_generation(
     root: Path, assets: Mapping[str, bytes], *, capability_generation: str,
+    portable_root: Path | None = None,
 ) -> dict[str, Any]:
     """Validate everything first, replace managed files, activate manifest last.
 
@@ -94,6 +151,9 @@ def publish_generation(
     prepared = dict(assets)
     if GENERATION_MANIFEST in prepared:
         raise ValueError("generation manifest is owned by the publisher")
+    portable_root = Path(portable_root).absolute() if portable_root is not None else None
+    if portable_root is not None and portable_root.resolve() == root.resolve():
+        portable_root = None
     for name, content in prepared.items():
         _regular_target(root, name)
         if not isinstance(content, bytes):
@@ -115,17 +175,32 @@ def publish_generation(
         previous_files = previous.get("files", {})
         if not isinstance(previous_files, dict):
             previous_files = {}
+
+        def matches_expected_or_portable(name: str, current: bytes, expected: bytes | None,
+                                         previous_digest: Any) -> bool:
+            if expected is not None and current == expected:
+                return True
+            if (isinstance(previous_digest, str)
+                    and hashlib.sha256(current).hexdigest() == previous_digest):
+                return True
+            parts = PurePosixPath(name).parts
+            if portable_root is None or not parts or parts[0] not in {"skills", "plugins"}:
+                return False
+            shipped = _regular_target(portable_root, name)
+            return shipped.is_file() and current == shipped.read_bytes()
+
         for name in previous_files.keys() & prepared.keys():
             path = _regular_target(root, name)
-            if (path.exists() and path.read_bytes() != prepared[name]
-                    and hashlib.sha256(path.read_bytes()).hexdigest() != previous_files[name]):
+            if (path.exists() and not matches_expected_or_portable(
+                    name, path.read_bytes(), prepared[name], previous_files[name])):
                 raise ValueError(f"managed generation conflict: {name}")
         retired = [name for name in previous_files if name not in prepared]
         # A modified old managed file has become a conflict, not permission to
         # delete operator data. Preserve it and report the publication failure.
         for name in retired:
             path = _regular_target(root, name)
-            if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() != previous_files[name]:
+            if (path.exists() and not matches_expected_or_portable(
+                    name, path.read_bytes(), None, previous_files[name])):
                 raise ValueError(f"managed generation conflict: {name}")
         prepared[GENERATION_MANIFEST] = _encoded(manifest)
         targets = {name: _regular_target(root, name) for name in (*prepared, *retired)}
