@@ -14,7 +14,7 @@ import time
 _LOGGER = logging.getLogger(__name__)
 from typing import Any
 
-from .hardware import _is_integrated_gpu, detect_hardware
+from .hardware import _is_integrated_gpu, _memory_bytes, detect_hardware
 from .process_utils import hidden_run_kwargs
 
 _GPU_CACHE: dict[str, Any] = {}
@@ -83,11 +83,11 @@ def _windows_sample() -> dict[str, Any]:
         return {}
     now = time.time()
     if _WINDOWS_CACHE_TIME and now - _WINDOWS_CACHE_TIME < 1.5:
-        return dict(_WINDOWS_CACHE)
+        return {**_WINDOWS_CACHE, "_sample_timestamp": _WINDOWS_CACHE_TIME}
     with _WINDOWS_LOCK:
         now = time.time()
         if _WINDOWS_CACHE_TIME and now - _WINDOWS_CACHE_TIME < 1.5:
-            return dict(_WINDOWS_CACHE)
+            return {**_WINDOWS_CACHE, "_sample_timestamp": _WINDOWS_CACHE_TIME}
         if _WINDOWS_REFRESHING:
             return dict(_WINDOWS_CACHE)
         try:
@@ -99,7 +99,8 @@ def _windows_sample() -> dict[str, Any]:
         except Exception:
             _WINDOWS_REFRESHING = False
             raise
-    return dict(_WINDOWS_CACHE)
+    with _WINDOWS_LOCK:
+        return {**_WINDOWS_CACHE, "_sample_timestamp": _WINDOWS_CACHE_TIME} if _WINDOWS_CACHE_TIME else dict(_WINDOWS_CACHE)
 
 
 def _windows_engine_usage(engines: Any) -> dict[str, float | None]:
@@ -462,3 +463,36 @@ def get_system_telemetry() -> dict[str, Any]:
         "npu_utilization_pct": _bounded_percent(npu_utilization),
         "npus": npus, "openvino_devices": hw.get("openvino_devices") or [],
     }
+
+
+def get_host_resource_telemetry() -> dict[str, Any]:
+    """Measure host RAM directly and return only a cached live CPU counter when available.
+
+    Called by VRAMBalancer's background sampler, never from scheduler admission.
+    The hardware inventory cache is intentionally not used for live RAM values.
+    """
+    result: dict[str, Any] = {}
+    try:
+        total_bytes, available_bytes = _memory_bytes()
+    except Exception:
+        total_bytes, available_bytes = 0, 0
+    memory_timestamp = time.time()
+    if (isinstance(total_bytes, int) and not isinstance(total_bytes, bool) and total_bytes > 0
+            and isinstance(available_bytes, int) and not isinstance(available_bytes, bool)
+            and 0 <= available_bytes <= total_bytes):
+        result.update({
+            "host_ram_total_bytes": total_bytes,
+            "host_ram_available_bytes": available_bytes,
+            "host_ram_sample_timestamp": memory_timestamp,
+        })
+    if os.name == "nt":
+        sample = _windows_sample()
+        cpu = _bounded_percent(sample.get("cpu_utilization_pct"))
+        timestamp = sample.get("_sample_timestamp")
+        if (cpu is not None and isinstance(timestamp, (int, float))
+                and not isinstance(timestamp, bool) and math.isfinite(float(timestamp))):
+            result.update({
+                "host_cpu_utilization_pct": cpu,
+                "host_cpu_sample_timestamp": float(timestamp),
+            })
+    return result

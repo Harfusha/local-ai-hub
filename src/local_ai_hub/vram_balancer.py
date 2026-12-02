@@ -7,7 +7,7 @@ import numbers
 import re
 from typing import Any
 
-from .gpu_monitor import get_gpu_telemetry, get_gpu_telemetry_for_hardware
+from .gpu_monitor import get_gpu_telemetry, get_gpu_telemetry_for_hardware, get_host_resource_telemetry
 
 
 _MODEL_SIZE_B_RE = re.compile(r"(?<![a-z0-9])(\d+(?:\.\d+)?)b(?![a-z0-9])", re.IGNORECASE)
@@ -87,6 +87,7 @@ class VRAMBalancer:
         self._last_status: dict[str, Any] = {}
         self._last_check_time = 0.0
         self._status_generation = 0
+        self._host_cpu_sample_timestamp: float | None = None
         self._pinned_model: str | None = None
         self._pin_expires: float = 0.0
 
@@ -225,6 +226,11 @@ class VRAMBalancer:
                 get_gpu_telemetry_for_hardware(hardware)
                 if configured_igpu else get_gpu_telemetry()
             )
+            try:
+                host_telemetry = get_host_resource_telemetry()
+            except Exception:
+                host_telemetry = {}
+            telemetry.update(self._apply_host_cpu_warmup(host_telemetry))
             self._status_from_telemetry(telemetry, sampling_generation=token)
         except Exception:
             with self._condition:
@@ -244,6 +250,36 @@ class VRAMBalancer:
                     self._sampling_token = None
                     self._sampling_started_at = 0.0
                 self._condition.notify_all()
+
+    def _apply_host_cpu_warmup(self, telemetry: dict[str, Any]) -> dict[str, Any]:
+        """Use a CPU counter only after observing two distinct source samples."""
+        result = dict(telemetry) if isinstance(telemetry, dict) else {}
+        value = result.get("host_cpu_utilization_pct")
+        timestamp = result.get("host_cpu_sample_timestamp")
+        valid = (
+            isinstance(value, numbers.Real) and not isinstance(value, bool)
+            and math.isfinite(float(value)) and 0 <= float(value) <= 100
+            and isinstance(timestamp, numbers.Real) and not isinstance(timestamp, bool)
+            and math.isfinite(float(timestamp))
+        )
+        if not valid:
+            result["host_cpu_utilization_pct"] = None
+            result["host_cpu_sample_state"] = "unknown"
+            return result
+        sample_timestamp = float(timestamp)
+        with self._condition:
+            previous = self._host_cpu_sample_timestamp
+            if previous is None:
+                self._host_cpu_sample_timestamp = sample_timestamp
+                result["host_cpu_utilization_pct"] = None
+                result["host_cpu_sample_state"] = "warming_up"
+            elif sample_timestamp <= previous:
+                result["host_cpu_utilization_pct"] = None
+                result["host_cpu_sample_state"] = "sample_reused"
+            else:
+                self._host_cpu_sample_timestamp = sample_timestamp
+                result["host_cpu_sample_state"] = "available"
+        return result
 
     def _sampling_pending_status_locked(self) -> dict[str, Any]:
         """Keep a recent valid sample available during its bounded refresh window."""
@@ -357,6 +393,11 @@ class VRAMBalancer:
             if sampling_generation is not None and sampling_generation != self._sampling_token:
                 return dict(self._last_status)
             now = time.monotonic()
+            host_keys = (
+                "host_ram_total_bytes", "host_ram_available_bytes", "host_ram_sample_timestamp",
+                "host_cpu_utilization_pct", "host_cpu_sample_timestamp", "host_cpu_sample_state",
+            )
+            host_fields = {key: gpu[key] for key in host_keys if key in gpu} if isinstance(gpu, dict) else {}
             def unknown_sample(reason: str) -> dict[str, Any]:
                 result = self._sampling_timeout_fallback_locked()
                 result["telemetry_sampling"] = False
@@ -365,6 +406,7 @@ class VRAMBalancer:
                 result["telemetry_error"] = reason
                 result["sample_timestamp"] = None
                 result["sample_age_seconds"] = None
+                result.update(host_fields)
                 self._last_status = result
                 self._last_check_time = now
                 self._status_generation += 1
@@ -612,6 +654,7 @@ class VRAMBalancer:
                     else None
                 ),
             }
+            res.update(host_fields)
             if self._pinned_model and now >= self._pin_expires:
                 self._pinned_model = None
             self._last_status = res

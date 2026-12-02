@@ -26,6 +26,7 @@ from .trace_context import observer
 
 _INVALID_EXTERNAL_RESERVATION = "invalid"
 _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS = 5.0
+_MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS = 8.0
 _EXTERNAL_GPU_RESERVATION_FILENAME = "external-gpu-reservation"
 
 
@@ -140,6 +141,44 @@ def _gpu_telemetry_freshness_reason(resource: Mapping[str, Any]) -> str | None:
     if sample_age_seconds > _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS:
         return "vram_telemetry_stale"
     return None
+
+
+def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
+    """Derive host pressure only from fresh measured RAM or CPU samples."""
+    now = time.time()
+    pressures: list[float] = []
+
+    def fresh_timestamp(value: Any) -> bool:
+        return (
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= now - float(value) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
+        )
+
+    total = resource.get("host_ram_total_bytes")
+    available = resource.get("host_ram_available_bytes")
+    if (fresh_timestamp(resource.get("host_ram_sample_timestamp"))
+            and isinstance(total, int) and not isinstance(total, bool) and total > 0
+            and isinstance(available, int) and not isinstance(available, bool)
+            and 0 <= available <= total):
+        pressures.append(100.0 * (total - available) / total)
+
+    cpu = resource.get("host_cpu_utilization_pct")
+    if (resource.get("host_cpu_sample_state") == "available"
+            and fresh_timestamp(resource.get("host_cpu_sample_timestamp"))
+            and isinstance(cpu, (int, float)) and not isinstance(cpu, bool)
+            and math.isfinite(cpu) and 0 <= cpu <= 100):
+        pressures.append(float(cpu))
+
+    if not pressures:
+        return None
+    pressure = max(pressures)
+    if pressure >= 95.0:
+        return "critical"
+    if pressure >= 85.0:
+        return "high"
+    if pressure >= 70.0:
+        return "moderate"
+    return "nominal"
 
 
 def _read_external_reservation(path: Any) -> str | None:
@@ -836,6 +875,10 @@ class AffinityScheduler:
     def _admission(self, *, background: bool, model: str | None = None) -> dict[str, Any]:
         resource = self._resource_status()
         pressure = str(resource.get("pressure_level", "nominal") or "nominal").lower()
+        host_pressure = _host_resource_pressure_level(resource)
+        pressure_order = {"unknown": -1, "nominal": 0, "moderate": 1, "high": 2, "critical": 3}
+        if host_pressure is not None and pressure_order.get(host_pressure, -1) > pressure_order.get(pressure, -1):
+            pressure = host_pressure
         route_for_model = getattr(self.runtime, "cpu_route_device_for_model", None)
         try:
             required_device = route_for_model(model) if callable(route_for_model) else None
@@ -985,7 +1028,10 @@ class AffinityScheduler:
             factor = max(0.0, min(1.0, float(factor)))
         except (TypeError, ValueError, OverflowError):
             factor = 1.0
-        throttled = resource.get("throttle_background", False) is True
+        throttled = (
+            resource.get("throttle_background", False) is True
+            or host_pressure in {"high", "critical"}
+        )
         pressure_rejected = background and throttled and pressure in {"high", "critical"}
         budget_rejected = bool(vram_fields) and (
             vram_admission_state == "rejected"
@@ -1027,6 +1073,7 @@ class AffinityScheduler:
             "queue_age_ms": 0, "retryable": False,
             **vram_fields,
         }
+        result["host_resource_pressure_level"] = host_pressure or "unknown"
         if cpu_route:
             result["inference_device"] = "none"
             result["vram_admission"] = "not_required"
@@ -2596,8 +2643,16 @@ class AffinityScheduler:
         if getattr(self, "_active_execution_resource", None) is not None:
             return 1
         if not self._active_model:
-            return self.max_parallel
-        return max(1, min(self.max_parallel, self.model_policy.parallel_limit(self._active_model)))
+            limit = self.max_parallel
+        else:
+            limit = max(1, min(self.max_parallel, self.model_policy.parallel_limit(self._active_model)))
+        try:
+            host_pressure = _host_resource_pressure_level(self._resource_status())
+        except Exception:
+            host_pressure = None
+        if host_pressure in {"high", "critical"}:
+            return min(limit, 1)
+        return limit
 
     def _read_initial_model_inventory(self) -> set[str]:
         try:
