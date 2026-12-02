@@ -36,6 +36,13 @@ from tools.benchmark_live_search import validate_cases
 CASE_FILE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "search_benchmark_cases.json"
 RERANKER_EVALUATOR_ID = "local_ai_hub.offline_reranker_qualification.v1"
 RERANKER_SUITE_VERSION = "rag_reranker.source_anchored.v1"
+MAX_CASE_FILE_BYTES = 4 * 1024 * 1024
+MAX_BENCHMARK_CASES = 1000
+MAX_QUERY_BYTES = 16 * 1024
+MAX_EVIDENCE_PER_CASE = 100
+MAX_EXPECTED_PATHS_PER_CASE = 100
+MAX_QUALIFICATION_SOURCE_FILES = 5000
+MAX_QUALIFICATION_SOURCE_BYTES = 256 * 1024 * 1024
 
 
 def process_peak_working_set_bytes() -> int | None:
@@ -90,13 +97,30 @@ def load_benchmark_dataset(root: Path, case_file: Path | None = None) -> tuple[d
     selected_case_file = selected_case_file.resolve(strict=True)
     if not selected_case_file.is_file():
         raise ValueError("benchmark case file must be a regular file")
-    data = json.loads(selected_case_file.read_text(encoding="utf-8"))
+    if selected_case_file.stat().st_size > MAX_CASE_FILE_BYTES:
+        raise ValueError(f"benchmark case file exceeds {MAX_CASE_FILE_BYTES} bytes")
+    with selected_case_file.open("rb") as case_stream:
+        payload = case_stream.read(MAX_CASE_FILE_BYTES + 1)
+    if len(payload) > MAX_CASE_FILE_BYTES:
+        raise ValueError(f"benchmark case file exceeds {MAX_CASE_FILE_BYTES} bytes")
+    data = json.loads(payload.decode("utf-8"))
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise ValueError("unsupported search benchmark case schema")
+    data["_loaded_case_file_sha256"] = hashlib.sha256(payload).hexdigest()
     cases = data.get("cases")
     if not isinstance(cases, list):
         raise ValueError("benchmark cases must be a list")
+    if len(cases) > MAX_BENCHMARK_CASES:
+        raise ValueError(f"benchmark case count exceeds {MAX_BENCHMARK_CASES}")
     for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("benchmark cases must contain objects")
+        evidence = case.get("evidence", [])
+        if not isinstance(evidence, list) or len(evidence) > MAX_EVIDENCE_PER_CASE:
+            raise ValueError(f"case evidence count exceeds {MAX_EVIDENCE_PER_CASE}")
+        expected_paths = case.get("expected_paths", [])
+        if not isinstance(expected_paths, list) or len(expected_paths) > MAX_EXPECTED_PATHS_PER_CASE:
+            raise ValueError(f"expected path count exceeds {MAX_EXPECTED_PATHS_PER_CASE}")
         if isinstance(case, dict) and "query_b64" in case:
             encoded = case.pop("query_b64")
             if type(encoded) is not str:
@@ -105,6 +129,9 @@ def load_benchmark_dataset(root: Path, case_file: Path | None = None) -> tuple[d
                 case["query"] = base64.b64decode(encoded, validate=True).decode("utf-8")
             except (ValueError, UnicodeError) as exc:
                 raise ValueError("query_b64 must encode UTF-8 text") from exc
+        query = case.get("query")
+        if type(query) is not str or len(query.encode("utf-8")) > MAX_QUERY_BYTES:
+            raise ValueError(f"benchmark query exceeds {MAX_QUERY_BYTES} UTF-8 bytes")
     validate_cases(root, cases)
     return data, [case for case in cases if case.get("negative") is not True]
 
@@ -234,7 +261,9 @@ def negative_candidate_summary(rows: list[dict]) -> dict:
     }
 
 
-def _qualification_source_pool(root: Path, cases: list[dict], *, max_file_bytes: int = 2_000_000) -> tuple[list[dict], str]:
+def _qualification_source_pool(root: Path, cases: list[dict], *, max_file_bytes: int = 2_000_000,
+                               max_files: int = MAX_QUALIFICATION_SOURCE_FILES,
+                               max_total_bytes: int = MAX_QUALIFICATION_SOURCE_BYTES) -> tuple[list[dict], str]:
     """Load the bounded union of expected and source-anchored evidence files."""
     paths = sorted({
         Path(path).as_posix()
@@ -244,8 +273,11 @@ def _qualification_source_pool(root: Path, cases: list[dict], *, max_file_bytes:
             *(item["path"] for item in case.get("evidence", []) if isinstance(item, dict) and type(item.get("path")) is str),
         )
     })
+    if len(paths) > max_files:
+        raise ValueError(f"qualification source count exceeds {max_files} files")
     documents: list[dict] = []
     manifest: list[dict] = []
+    total_bytes = 0
     base = root.resolve(strict=True)
     for relative in paths:
         target = base / relative
@@ -264,6 +296,8 @@ def _qualification_source_pool(root: Path, cases: list[dict], *, max_file_bytes:
             raise ValueError(f"qualification source is not a file: {relative}")
         if before.st_size > max_file_bytes:
             raise ValueError(f"qualification source exceeds {max_file_bytes} bytes: {relative}")
+        if total_bytes + before.st_size > max_total_bytes:
+            raise ValueError(f"qualification source total exceeds {max_total_bytes} bytes")
         with resolved.open("rb") as source:
             opened = os.fstat(source.fileno())
             identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
@@ -281,6 +315,7 @@ def _qualification_source_pool(root: Path, cases: list[dict], *, max_file_bytes:
         if identity_after != identity_before or identity_final != identity_before:
             raise ValueError(f"qualification source changed while reading: {relative}")
         digest = hashlib.sha256(payload).hexdigest()
+        total_bytes += len(payload)
         manifest.append({"path": relative, "bytes": len(payload), "sha256": digest})
         text = payload.decode("utf-8", errors="replace")
         documents.append({
@@ -365,6 +400,47 @@ def _qualification_gate_metrics(rows: list[dict], *, ranking: str) -> dict:
     return {"status": "measured" if measured else "unmeasured", "k": 8, **values}
 
 
+def _qualification_group_metrics(rows: list[dict]) -> tuple[dict[str, dict], bool]:
+    grouped: dict[str, dict] = {}
+    keys = ("ndcg_at_k", "reciprocal_rank", "recall_at_k")
+    passed = True
+    for field in ("language", "category", "schema_group"):
+        values = sorted({row.get(field) for row in rows if type(row.get(field)) is str and row[field].strip()})
+        if not values:
+            continue
+        grouped[field] = {}
+        for value in values:
+            subset = [row for row in rows if row.get(field) == value]
+            positives = [row for row in subset if row.get("expected_paths")]
+            negatives = [row for row in subset if not row.get("expected_paths")]
+            baseline = _qualification_gate_metrics(positives, ranking="baseline")
+            candidate = _qualification_gate_metrics(positives, ranking="reranked")
+            positive_metrics_non_degrading = (not positives) or all(
+                type(candidate.get(key)) in (int, float)
+                and type(baseline.get(key)) in (int, float)
+                and candidate[key] >= baseline[key]
+                for key in keys
+            )
+            baseline_negative = _qualification_negative_metrics(negatives, ranking="baseline")
+            candidate_negative = _qualification_negative_metrics(negatives, ranking="reranked")
+            negative_metrics_non_degrading = (not negatives) or (
+                type(baseline_negative.get("false_positive_rate")) in (int, float)
+                and type(candidate_negative.get("false_positive_rate")) in (int, float)
+                and candidate_negative["false_positive_rate"] <= baseline_negative["false_positive_rate"]
+            )
+            non_degrading = positive_metrics_non_degrading and negative_metrics_non_degrading
+            passed = passed and non_degrading
+            grouped[field][value] = {
+                "total_cases": len(subset),
+                "baseline": baseline,
+                "candidate": candidate,
+                "negative_baseline": baseline_negative,
+                "negative_candidate": candidate_negative,
+                "non_degrading": non_degrading,
+            }
+    return grouped, passed
+
+
 def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = None,
                                         repeats: int = 3, device: str = "cpu",
                                         embedding_model_path: Path | None = None,
@@ -379,6 +455,9 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
     local_embedding_path = local_embedding_model_path(embedding_model_path)
     root = root.resolve(strict=True)
     dataset, cases = load_benchmark_dataset(root, case_file)
+    case_file_digest = dataset.pop("_loaded_case_file_sha256", None)
+    if type(case_file_digest) is not str or re.fullmatch(r"[0-9a-f]{64}", case_file_digest) is None:
+        raise ValueError("benchmark case bytes digest is unavailable")
     all_cases = dataset["cases"]
     if len(cases) < 20:
         raise ValueError(f"offline qualification requires at least 20 positive cases; found {len(cases)}")
@@ -408,10 +487,6 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
     if memory_budget_bytes is not None and (type(memory_budget_bytes) is not int or memory_budget_bytes <= 0):
         raise ValueError("memory budget must be a positive explicit byte count")
     documents, source_manifest_digest = _qualification_source_pool(root, all_cases)
-    case_file_path = (case_file or CASE_FILE)
-    if not case_file_path.is_absolute():
-        case_file_path = root / case_file_path
-    case_file_digest = hashlib.sha256(case_file_path.resolve(strict=True).read_bytes()).hexdigest()
 
     from local_ai_hub.hardware import detect_hardware
     from local_ai_hub.model_capability_matrix import host_fingerprint
@@ -430,6 +505,8 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             destination = corpus_root / item["path"]
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(item["_source_bytes"])
+        # Validate source anchors against the exact bytes that are indexed and evaluated.
+        validate_cases(corpus_root, all_cases)
 
         config = {
             "server": {"state_dir": str(state_dir)},
@@ -493,6 +570,26 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             indexed = rag.index(str(corpus_root), workspace=workspace)
             if not isinstance(indexed, dict) or indexed.get("success") is not True:
                 raise RuntimeError(f"isolated RAG index failed: {indexed.get('error') if isinstance(indexed, dict) else 'invalid result'}")
+            indexed_files = indexed.get("files")
+            skipped_files = indexed.get("skipped_files")
+            uncertain_paths = indexed.get("read_uncertain_paths")
+            if type(indexed_files) is not int:
+                index_completeness_reason = "RAG index did not report a valid indexed file count."
+            elif indexed_files != len(documents):
+                index_completeness_reason = (
+                    f"RAG index file count mismatch: indexed {indexed_files}, "
+                    f"source snapshot has {len(documents)} files."
+                )
+            elif type(skipped_files) is not int or not isinstance(uncertain_paths, list):
+                index_completeness_reason = "RAG index omitted valid skipped-file or uncertain-read counts."
+            elif skipped_files or uncertain_paths:
+                index_completeness_reason = (
+                    f"RAG index is partial: {skipped_files} skipped files, "
+                    f"{len(uncertain_paths)} uncertain reads."
+                )
+            else:
+                index_completeness_reason = None
+            index_complete = index_completeness_reason is None
             embedding_identity_complete = (
                 type(embedding_identity.get("model_digest")) is str
                 and re.fullmatch(r"[0-9a-f]{64}", embedding_identity["model_digest"]) is not None
@@ -533,9 +630,17 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
                             len(baseline_paths_now) == len(reranked_paths_now)
                             and set(baseline_paths_now) == set(reranked_paths_now)
                         )
+                        positive_route_measured = (
+                            not case["expected_paths"] or bool(baseline_paths_now)
+                        )
                         success = (
                             isinstance(baseline_result, dict) and baseline_result.get("success") is True
                             and isinstance(reranked_result, dict) and reranked_result.get("success") is True
+                            and baseline_result.get("degraded") is not True
+                            and reranked_result.get("degraded") is not True
+                            and not baseline_result.get("fallback")
+                            and not reranked_result.get("fallback")
+                            and positive_route_measured
                             and (reranked_result.get("reranked") is True or not baseline_paths_now)
                             and baseline_result.get("retrieval_mode") != "lexical_fallback"
                             and reranked_result.get("retrieval_mode") != "lexical_fallback"
@@ -613,7 +718,9 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
         and negative_candidate["false_positive_rate"] <= negative_baseline["false_positive_rate"]
     )
     all_cases_measured = bool(rows) and all(row.get("success") is True for row in rows)
-    candidate_passed = all_cases_measured and metrics_non_degrading and negative_non_degrading
+    candidate_group_metrics, candidate_groups_non_degrading = _qualification_group_metrics(rows)
+    candidate_passed = (index_complete and all_cases_measured and metrics_non_degrading and negative_non_degrading
+                        and candidate_groups_non_degrading)
     paired_delta = {
         metric: (
             reranked_aggregate[metric] - baseline_aggregate[metric]
@@ -633,6 +740,7 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
         "production_qualification": False,
         "qualification_blockers": [
             "An independent corpus holdout and independent relevance-label provenance are not established by this same-root source-anchored evaluation.",
+            *([index_completeness_reason] if index_completeness_reason else []),
             "Operator review has not been recorded.",
             "No production qualification receipt is produced by this benchmark.",
             *(["An explicit positive memory budget in bytes was not supplied."] if not budget_valid else []),
@@ -696,6 +804,14 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             "candidate_source_file_count": len(documents),
             "candidate_source_files_sha256": source_manifest_digest,
             "isolated_index": True,
+            "index_completeness": {
+                "status": "complete" if index_complete else "incomplete",
+                "source_pool_files": len(documents),
+                "indexed_files": indexed.get("files"),
+                "skipped_files": indexed.get("skipped_files", 0),
+                "read_uncertain_paths": indexed.get("read_uncertain_paths", []),
+                "reason": index_completeness_reason,
+            },
             "candidate_pool_policy": "union_of_expected_paths_and_source_anchored_evidence_paths",
             "cases_in_distinct_case_set": len(all_cases),
             "development_case_set": development.get("case_set"),
@@ -721,12 +837,15 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
             "negative_baseline": negative_baseline,
             "negative_reranked": negative_candidate,
             "candidate_metrics_k8": gate_metrics,
+            "candidate_group_metrics": candidate_group_metrics,
+            "candidate_groups_non_degrading": candidate_groups_non_degrading,
             "candidate_metrics_non_degrading": candidate_passed,
         },
         "metric_use": "candidate evidence only; operator review and host receipt are still required",
         "cases": rows,
         "limitations": [
             "Human relevance labels are source-anchored but not exhaustive.",
+            "Source containment uses path-based resolution and metadata checks, which do not exclude a concurrent parent/path replacement race on every supported OS; anchors are revalidated against the copied snapshot bytes before indexing.",
             "Corpus contains only labeled expected/evidence paths; measured negatives are false-positive checks on these cases, not exhaustive relevance judgments.",
             "Case IDs and normalized queries differ from the pinned development case set, but both use the same source root/corpus basis; this is not an independent corpus holdout and does not establish independent label provenance.",
             "Peak memory is the whole benchmark process high-water working set, including embedding model, reranker and Python runtime; it is a conservative process-level measure, not model-only attribution.",
