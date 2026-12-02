@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -277,32 +278,89 @@ def _windows_probe_hresult(exit_status: int) -> str | None:
     return None
 
 
+_WINDOWS_PROBE_STAGES = frozenset({
+    "activate_scheduler", "connect", "get_folder", "get_tasks", "match_task",
+    "inspect_task", "inspect_startup_entry",
+})
+
+
+def _parse_windows_probe_marker(output: bytes | str) -> dict[str, str | None] | None:
+    """Accept only the one bounded, redacted PowerShell diagnostic record."""
+    try:
+        text = output.decode("ascii") if isinstance(output, bytes) else output
+    except UnicodeDecodeError:
+        return None
+    if not isinstance(text, str) or len(text) > 128:
+        return None
+    match = re.fullmatch(
+        r"LOCAL_AI_SERVICE_PROBE_FAILURE:([a-z_]+):(0x[0-9A-F]{8}|unknown)\r?\n?",
+        text,
+    )
+    if match is None or match.group(1) not in _WINDOWS_PROBE_STAGES:
+        return None
+    return {
+        "stage": match.group(1),
+        "hresult": None if match.group(2) == "unknown" else match.group(2),
+    }
+
+
+def _run_windows_service_probe(powershell: str, script: str) -> subprocess.CompletedProcess[bytes]:
+    """Run fixed probe script; its only stdout is one <=128 byte error marker."""
+    command = [powershell, "-NoProfile", "-NonInteractive", "-Command", script]
+    try:
+        return subprocess.run(
+            command, check=False, timeout=12.0,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            **hidden_run_kwargs(),
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 124, stdout=b"")
+    except (OSError, ValueError):
+        return subprocess.CompletedProcess(command, 127, stdout=b"")
+
+
 def _ps_quote(value: object) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
 def _windows_service_probe_script(
     scheduler_factory: str = "New-Object -ComObject Schedule.Service",
+    startup_reader: str = "Get-LocalAIHubStartupCommand",
 ) -> str:
     entrypoint = ROOT / "tools" / "service_entry.py"
     startup_command = f'"{PYWIN}" "{entrypoint}"'
     return "\n".join([
         "$ErrorActionPreference = 'Stop'",
+        "$probePhase = 'activate_scheduler'",
         "function Get-ProbeFailureHresult($exception) {",
         "  $current = $exception; $hr = $null",
         "  while ($null -ne $current) { $hr = [int]$current.HResult; $current = $current.InnerException }",
         "  return $hr",
         "}",
+        "function Get-LocalAIHubStartupCommand($registryRoot) {",
+        "  $runKey = $null",
+        "  try {",
+        "    if ($null -eq $registryRoot) { $registryRoot = [Microsoft.Win32.Registry]::CurrentUser }",
+        "    $runKey = $registryRoot.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run', $false)",
+        "    if ($null -eq $runKey) { return $null }",
+        "    return $runKey.GetValue('LocalAIHubSupervisor', $null)",
+        "  } finally { if ($null -ne $runKey) { $runKey.Dispose() } }",
+        "}",
         "try {",
         f"  $scheduler = {scheduler_factory}",
-        "  $scheduler.Connect()",
+        "  $probePhase = 'connect'",
+        "  $null = $scheduler.Connect()",
+        "  $probePhase = 'get_folder'",
         "  $folder = $scheduler.GetFolder('\\')",
+        "  $probePhase = 'get_tasks'",
         "  $tasks = $folder.GetTasks(1)",  # TASK_ENUM_HIDDEN includes hidden registrations.
         "  if ($null -eq $tasks) { throw [System.InvalidOperationException]::new('Task Scheduler returned no task collection') }",
         "  $task = $null",
+        "  $probePhase = 'match_task'",
         "  foreach ($candidate in $tasks) {",
         "    if ([string]$candidate.Name -ieq 'LocalAIHubSupervisor') { $task = $candidate; break }",
         "  }",
+        "  $probePhase = 'inspect_task'",
         "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
         "    $action = $task.Definition.Actions.Item(1)",
         "    if ($action.Type -eq 0) {",
@@ -311,13 +369,17 @@ def _windows_service_probe_script(
         f"      if ($executable -ieq {_ps_quote(PYWIN)} -and $argument -ieq {_ps_quote(entrypoint)}) {{ exit 0 }}",
         "    }",
         "  }",
-        "  $command = Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' "
-        "-Name LocalAIHubSupervisor -ErrorAction SilentlyContinue",
+        "  $probePhase = 'inspect_startup_entry'",
+        f"  $command = {startup_reader}",
         f"  if ($command -ieq {_ps_quote(startup_command)}) {{ exit 2 }}",
         "  exit 3",
         "} catch {",
         "  $probeHresult = Get-ProbeFailureHresult $_.Exception",
-        "  if ($null -ne $probeHresult -and $probeHresult -lt 0) { exit $probeHresult }",
+        "  if ($null -ne $probeHresult -and $probeHresult -lt 0) {",
+        "    [Console]::Out.WriteLine(('LOCAL_AI_SERVICE_PROBE_FAILURE:{0}:0x{1:X8}' -f $probePhase, ($probeHresult -band 0xFFFFFFFF)))",
+        "    exit $probeHresult",
+        "  }",
+        "  [Console]::Out.WriteLine(('LOCAL_AI_SERVICE_PROBE_FAILURE:{0}:unknown' -f $probePhase))",
         "  exit 1",
         "}",
     ])
@@ -332,7 +394,15 @@ def _windows_service_manager() -> tuple[str, int]:
     if not powershell:
         return "schtasks", 127
     script = _windows_service_probe_script()
-    returncode = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script]).returncode
+    probe = _run_windows_service_probe(powershell, script)
+    returncode = probe.returncode
+    diagnostic = _parse_windows_probe_marker(probe.stdout or b"")
+    if diagnostic is not None:
+        print(
+            "LOCAL_AI_SERVICE_PROBE_DIAGNOSTIC "
+            + json.dumps(diagnostic, sort_keys=True, separators=(",", ":")),
+            file=sys.stderr, flush=True,
+        )
     if returncode == 2:
         return "windows-user-startup", 0
     if returncode == 3:

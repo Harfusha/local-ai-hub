@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import socket
@@ -15,6 +16,25 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def service_source_evidence(revision: str, checkout_service: Path, installed_service: Path) -> dict[str, Any]:
+    """Return bounded content identity for source-versus-installed acceptance evidence."""
+    def digest(path: Path) -> str | None:
+        try:
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError:
+            return None
+
+    checkout_digest = digest(checkout_service)
+    installed_digest = digest(installed_service)
+    return {
+        "revision": revision,
+        "checkout_service_sha256": checkout_digest,
+        "installed_service_sha256": installed_digest,
+        "same_content": checkout_digest is not None and checkout_digest == installed_digest,
+    }
 
 
 async def probe_agent(profile: Path) -> None:
@@ -150,6 +170,11 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
     finally:
         service = install / "tools" / "service.py"
         if installed_python.is_file() and service.is_file():
+            print(
+                "LOCAL_AI_SERVICE_SOURCE_EVIDENCE "
+                + json.dumps(service_source_evidence(revision, ROOT / "tools" / "service.py", service), sort_keys=True),
+                flush=True,
+            )
             teardown_service(installed_python, service, config, install)
     return {"format": 1, "revision": revision, "first_install": "passed", "repair": "passed", "agent_mcp": "passed"}
 

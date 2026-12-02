@@ -26,7 +26,7 @@ def service(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     module._unmocked_windows_service_manager = module._windows_service_manager
     monkeypatch.setattr(module, "os", SimpleNamespace(name="nt", getuid=lambda: 1000))
-    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(module, "_windows_service_manager", Mock(return_value=("detached", 0)))
     monkeypatch.setattr(module, "run", Mock(side_effect=lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0)))
@@ -222,55 +222,92 @@ def test_windows_probe_hresult_uses_only_nonreserved_failure_status(service, exi
     assert service._windows_probe_hresult(exit_status) == expected
 
 
-def test_windows_service_probe_encodes_hresult_without_changing_reserved_statuses(service, monkeypatch):
+def test_windows_service_probe_encodes_hresult_without_changing_reserved_statuses(service, monkeypatch, capsys):
     monkeypatch.setattr(service.shutil, "which", lambda name: "powershell.exe" if name == "powershell" else None)
     monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", None)
-    service.run.side_effect = None
-    service.run.return_value = subprocess.CompletedProcess(["powershell.exe"], 2147942405)
+    monkeypatch.setattr(service.sys, "stderr", sys.stderr)
+    service._run_windows_service_probe = Mock(return_value=subprocess.CompletedProcess(
+        ["powershell.exe"], 2147942405, stdout=b"LOCAL_AI_SERVICE_PROBE_FAILURE:get_tasks:0x80070005\r\n",
+    ))
 
     assert service._unmocked_windows_service_manager() == ("schtasks", 2147942405)
-    command = service.run.call_args.args[0]
-    assert "exit $probeHresult" in command[-1]
-    assert "exit 1" in command[-1]
-    assert "Get-ProbeFailureHresult" in command[-1]
-    assert service.run.call_args.kwargs == {}
+    assert capsys.readouterr().err == 'LOCAL_AI_SERVICE_PROBE_DIAGNOSTIC {"hresult":"0x80070005","stage":"get_tasks"}\n'
+    powershell, script = service._run_windows_service_probe.call_args.args
+    assert powershell == "powershell.exe"
+    assert "exit $probeHresult" in script
+    assert "LOCAL_AI_SERVICE_PROBE_FAILURE" in script
+    assert "exit 1" in script
+    assert "Get-ProbeFailureHresult" in script
+
+
+@pytest.mark.parametrize(("output", "expected"), [
+    (b"LOCAL_AI_SERVICE_PROBE_FAILURE:get_tasks:0x80070057\r\n", {"stage": "get_tasks", "hresult": "0x80070057"}),
+    (b"LOCAL_AI_SERVICE_PROBE_FAILURE:connect:unknown\r\n", {"stage": "connect", "hresult": None}),
+    (b"LOCAL_AI_SERVICE_PROBE_FAILURE:unknown:0x80070057\r\n", None),
+    (b"LOCAL_AI_SERVICE_PROBE_FAILURE:get_tasks:0x80070057\r\nextra", None),
+    (b"LOCAL_AI_SERVICE_PROBE_FAILURE:get_tasks:0x80070057\r\n" + b"x" * 256, None),
+    (b"C:\\Users\\private\\config.toml 0x80070057", None),
+])
+def test_windows_probe_stage_marker_accepts_only_bounded_codes(service, output, expected):
+    assert service._parse_windows_probe_marker(output) == expected
 
 
 def test_windows_service_probe_enumerates_exact_task_including_hidden_tasks(service, monkeypatch):
     monkeypatch.setattr(service.shutil, "which", lambda name: "powershell.exe" if name == "powershell" else None)
     monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", None)
-    service.run.side_effect = None
-    service.run.return_value = subprocess.CompletedProcess(["powershell.exe"], 3)
+    service._run_windows_service_probe = Mock(return_value=subprocess.CompletedProcess(
+        ["powershell.exe"], 3, stdout=b"",
+    ))
 
     service._unmocked_windows_service_manager()
 
-    script = service.run.call_args.args[0][-1]
+    script = service._run_windows_service_probe.call_args.args[1]
     assert "GetTasks(1)" in script  # TASK_ENUM_HIDDEN
     assert "-ieq 'LocalAIHubSupervisor'" in script
     assert ".GetTask(" not in script
+    assert ".OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run', $false)" in script
+    assert ".GetValue('LocalAIHubSupervisor', $null)" in script
+    assert "Get-ItemPropertyValue" not in script
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell task probe exit codes are Windows DWORDs")
-@pytest.mark.parametrize(("tasks", "failure", "expected"), [
-    ("@()", "", 3),
-    ("$null", "", "failure"),
-    ("@([pscustomobject]@{Name='localaihubSupervisor'; Hidden=$true; Definition=[pscustomobject]@{Actions=$script:FixtureActions}})", "", 0),
-    ("@()", "$script:FixtureFailure = [System.Runtime.InteropServices.COMException]::new('mock probe failure', -2147024809)", 2147942487),
+@pytest.mark.parametrize(("tasks", "failure", "startup", "startup_failure", "expected", "expected_marker"), [
+    ("@()", "", None, "", 3, None),
+    ("$null", "", None, "", "failure", "failure"),
+    ("@([pscustomobject]@{Name='localaihubSupervisor'; Hidden=$true; Definition=[pscustomobject]@{Actions=$script:FixtureActions}})", "", None, "", 0, None),
+    ("@()", "$script:FixtureFailure = [System.Runtime.InteropServices.COMException]::new('mock probe failure', -2147024809)", None, "", 2147942487, {"stage": "get_tasks", "hresult": "0x80070057"}),
+    ("@()", "", "owned", "", 2, None),
+    ("@()", "", "missing-key", "", 3, None),
+    ("@()", "", None, "$script:FixtureRegistry.Failure = [System.Runtime.InteropServices.COMException]::new('mock registry access denied', -2147024891)", 2147942405, {"stage": "inspect_startup_entry", "hresult": "0x80070005"}),
+    ("@()", "", None, "$script:FixtureRegistry.Failure = [System.Runtime.InteropServices.COMException]::new('mock registry invalid argument', -2147024809)", 2147942487, {"stage": "inspect_startup_entry", "hresult": "0x80070057"}),
 ])
 def test_windows_service_probe_handles_missing_hidden_and_failed_enumeration(
-    service, monkeypatch, tasks, failure, expected,
+    service, monkeypatch, tasks, failure, startup, startup_failure, expected, expected_marker,
 ):
     monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", None)
     entrypoint = service.ROOT / "tools" / "service_entry.py"
-    script = service._windows_service_probe_script("New-SchedulerFixture")
+    startup_command = "$null"
+    if startup == "owned":
+        startup_command = service._ps_quote(f'"{service.PYWIN}" "{entrypoint}"')
+    script = service._windows_service_probe_script(
+        "New-SchedulerFixture", "Get-LocalAIHubStartupCommand -registryRoot $script:FixtureRegistry",
+    )
     fixture = "\n".join([
         "$script:FixtureActions = New-Object PSObject",
         "$script:FixtureActions | Add-Member NoteProperty Count 1",
         "$script:FixtureAction = [pscustomobject]@{Type=0; Path=" + service._ps_quote(service.PYWIN) + "; Arguments=" + service._ps_quote(entrypoint) + "}",
         "$script:FixtureActions | Add-Member ScriptMethod Item { param($index) if ($index -ne 1) { throw 'invalid item' }; return $script:FixtureAction }",
         "$script:FixtureFailure = $null",
+        f"$script:FixtureStartupCommand = {startup_command}",
+        "$script:FixtureRunKey = [pscustomobject]@{Value=$script:FixtureStartupCommand}",
+        "$script:FixtureRunKey | Add-Member ScriptMethod GetValue { param($name, $default) if ($name -cne 'LocalAIHubSupervisor') { throw 'wrong registry value' }; if ($null -eq $this.Value) { return $default }; return $this.Value }",
+        "$script:FixtureRunKey | Add-Member ScriptMethod Dispose {}",
         failure,
         f"$script:FixtureTasks = {tasks}",
+        "$script:FixtureRegistry = [pscustomobject]@{RunKey=$script:FixtureRunKey; Missing=$false; Failure=$null}",
+        "$script:FixtureRegistry | Add-Member ScriptMethod OpenSubKey { param($path, $writable) if ($path -cne 'Software\\Microsoft\\Windows\\CurrentVersion\\Run' -or $writable) { throw 'invalid registry open arguments' }; if ($null -ne $this.Failure) { throw $this.Failure }; if ($this.Missing) { return $null }; return $this.RunKey }",
+        startup_failure,
+        "$script:FixtureRegistry.Missing = $true" if startup == "missing-key" else "",
         "function New-SchedulerFixture {",
         "  $folder = [pscustomobject]@{Tasks=$script:FixtureTasks}",
         "  $folder | Add-Member ScriptMethod GetTasks { param($flags) if ($flags -ne 1) { throw 'hidden tasks were excluded' }; if ($null -ne $script:FixtureFailure) { throw $script:FixtureFailure }; return ,$this.Tasks }",
@@ -279,18 +316,23 @@ def test_windows_service_probe_handles_missing_hidden_and_failed_enumeration(
         "  $scheduler | Add-Member ScriptMethod GetFolder { param($path) if ($path -cne '\\') { throw 'wrong task folder' }; return $this.Folder }",
         "  return $scheduler",
         "}",
-        "function Get-ItemPropertyValue { return $null }",
         script,
     ])
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", fixture],
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False, timeout=15,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=15,
     )
     if expected == "failure":
         assert result.returncode not in {0, 1, 2, 3, 124}
         assert service._windows_probe_hresult(result.returncode) is not None
     else:
         assert result.returncode == expected, result.stderr.decode("utf-8", "replace")[-1000:]
+    marker = service._parse_windows_probe_marker(result.stdout)
+    if expected_marker == "failure":
+        assert marker is not None and marker["stage"] == "get_tasks"
+        assert marker["hresult"] == service._windows_probe_hresult(result.returncode)
+    else:
+        assert marker == expected_marker
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows process exit codes are unsigned DWORDs")
