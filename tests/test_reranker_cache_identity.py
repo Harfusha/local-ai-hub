@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from local_ai_hub.reranker import Reranker
 from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
 
