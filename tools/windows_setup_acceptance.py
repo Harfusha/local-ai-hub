@@ -57,6 +57,29 @@ def bridge(action: str, work: Path, request: dict[str, Any], revision: str) -> d
     return response
 
 
+def teardown_service(installed_python: Path, service: Path, config: Path, install: Path) -> None:
+    command = [str(installed_python), str(service)]
+    env = {**os.environ, "LOCAL_AI_CONFIG": str(config)}
+    try:
+        stopped = subprocess.run(
+            [*command, "stop"], check=False, timeout=60, cwd=install, env=env,
+            capture_output=True, text=True,
+        )
+    finally:
+        uninstalled = subprocess.run(
+            [*command, "uninstall"], check=False, timeout=45, cwd=install, env=env,
+        )
+    if stopped.returncode:
+        try:
+            stop_state = json.loads(stopped.stdout or "")
+        except (TypeError, ValueError):
+            stop_state = {}
+        if not isinstance(stop_state, dict) or stop_state.get("stopped") is not True:
+            raise RuntimeError(f"Installed Hub service stop failed ({stopped.returncode}).")
+    if uninstalled.returncode:
+        raise RuntimeError(f"Installed Hub service uninstall failed ({uninstalled.returncode}).")
+
+
 def exercise(revision: str, work: Path) -> dict[str, Any]:
     sys.path.insert(0, str(ROOT))
     from tools import setup_wizard
@@ -115,10 +138,7 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
     finally:
         service = install / "tools" / "service.py"
         if installed_python.is_file() and service.is_file():
-            subprocess.run(
-                [str(installed_python), str(service), "uninstall"], check=True, timeout=45,
-                cwd=install, env={**os.environ, "LOCAL_AI_CONFIG": str(config)},
-            )
+            teardown_service(installed_python, service, config, install)
     return {"format": 1, "revision": revision, "first_install": "passed", "repair": "passed", "agent_mcp": "passed"}
 
 
