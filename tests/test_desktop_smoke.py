@@ -65,11 +65,14 @@ def test_linux_window_id_matches_xwininfo_tree_entry():
     assert parser(tree) == "0x200003"
 
 
-def test_verified_refresh_observes_selected_projects_view_route():
-    assert desktop_smoke._is_refresh_request("/api/preprocess/projects")
-    assert desktop_smoke._is_refresh_request("/api/preprocess/projects?limit=1")
-    assert not desktop_smoke._is_refresh_request("/api/live/status?light=1&scope=process")
-    assert not desktop_smoke._is_refresh_request("/ready")
+def test_verified_refresh_requires_successful_projects_inventory_on_selected_route():
+    inventory = {"success": True, "projects": []}
+    assert desktop_smoke._is_successful_projects_refresh("/api/preprocess/projects", 200, inventory)
+    assert desktop_smoke._is_successful_projects_refresh("/api/preprocess/projects?limit=1", 200, inventory)
+    assert not desktop_smoke._is_successful_projects_refresh(
+        "/api/live/status?light=1&scope=process", 200, inventory,
+    )
+    assert not desktop_smoke._is_successful_projects_refresh("/ready", 200, inventory)
 
 
 def test_windows_handle_comparison_uses_numeric_handle_values():
