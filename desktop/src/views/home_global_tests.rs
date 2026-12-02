@@ -123,7 +123,7 @@ fn click(app: &mut Desktop, ctx: &egui::Context, label: &str, index: usize) {
 fn global_counts_require_observed_sources_and_unique_registered_roots() {
     let snapshot = observed();
     let prep = component(Some(&snapshot), "preprocessing", "preprocessing.status");
-    assert_eq!(project_preview(prep).total, Some(3));
+    assert_eq!(project_inventory(prep).total, Some(3));
     assert_eq!(
         count(
             component(Some(&snapshot), "scheduler", "scheduler"),
@@ -141,7 +141,7 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
         let mut value = observed();
         value["preprocessing"] = patch;
         assert_eq!(
-            project_preview(component(
+            project_inventory(component(
                 Some(&value),
                 "preprocessing",
                 "preprocessing.status"
@@ -153,7 +153,7 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
     let mut empty = observed();
     empty["preprocessing"] = json!({"success":true,"enabled":false,"projects":[]});
     assert_eq!(
-        project_preview(component(
+        project_inventory(component(
             Some(&empty),
             "preprocessing",
             "preprocessing.status"
@@ -168,7 +168,7 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
     degraded["dependency_status"]["preprocessing.status"]["degraded"] = json!(true);
     degraded["preprocessing"]["projects"] = json!([]);
     assert_eq!(
-        project_preview(component(
+        project_inventory(component(
             Some(&degraded),
             "preprocessing",
             "preprocessing.status"
@@ -295,6 +295,77 @@ fn aggregate_primary_action_opens_unfiltered_global_request_history() {
     assert_eq!(app.operations[0].label, "Requests");
     assert!(!app.operations[0].mutating);
     assert!(app.operations[0].conflict_scope.is_empty());
+}
+
+#[test]
+fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["enabled"] = json!(false);
+    snapshot["snapshot_stale"] = json!(true);
+    snapshot["preprocessing"]["projects"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"project":"Missing root"}),
+            json!({"root":"/archive/atlas-b"}),
+            json!({"root":"/local/unavailable", "root_available":false}),
+            json!({"root":"/local/ember", "root_available":true}),
+            json!({"root":"/local/forge", "root_available":true}),
+            json!({"root":"/worktrees/atlas-c", "project":"Atlas", "is_worktree":true, "root_available":true}),
+        ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+    let size = egui::vec2(1200.0, 1800.0);
+
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let text = labels(&output);
+    assert!(text.contains(&"Next projects"), "{text:?}");
+    assert!(text.contains(&"Browse projects"));
+    assert!(text.contains(&"Open project · /archive/atlas-b"));
+    assert!(!text.contains(&"Open project · /local/ember"));
+
+    click(&mut app, &ctx, "Next projects", 0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let text = labels(&output);
+    for expected in [
+        "Open project · /local/ember",
+        "Open project · /local/forge",
+        "Folder unavailable",
+        "Indexing disabled",
+        "Last reported · Some observations are stale. Refresh before acting on them.",
+    ] {
+        assert!(text.contains(&expected), "{expected} missing: {text:?}");
+    }
+    assert!(!text.contains(&"Open project · /archive/atlas-b"));
+    assert!(!text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, node)| {
+            node.label() == Some("Open project · /local/unavailable") && node.is_disabled()
+        }));
+
+    click(&mut app, &ctx, "Next projects", 0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let text = labels(&output);
+    assert!(text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(text.contains(&"Worktree"));
+    assert!(!text.contains(&"Open project · /local/ember"));
+    click(&mut app, &ctx, "Previous projects", 0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    assert!(labels(&output).contains(&"Open project · /local/ember"));
+    click(&mut app, &ctx, "Next projects", 0);
+    assert!(app.repo.is_empty());
+    assert_eq!(app.current(), "Overview");
+    assert!(app.operations.is_empty());
+
+    click(&mut app, &ctx, "Open project · /worktrees/atlas-c", 0);
+    assert_eq!(app.repo, "/worktrees/atlas-c");
+    assert_eq!(app.operations.len(), 1);
+    assert_eq!(app.operations[0].conflict_scope, "/worktrees/atlas-c");
 }
 
 #[test]

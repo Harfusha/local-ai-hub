@@ -727,6 +727,8 @@ class DebugTraceStore:
         page_chars = max(64, min(self.CONTENT_PAGE_MAX_CHARS, (self.max_detail_response_bytes - 2048) // 8))
         try:
             with closing(self._connect()) as con:
+                # The output can be replaced while a retained page is read.
+                con.execute("BEGIN")
                 metadata = con.execute(
                     "SELECT encoding,total_chars,storage_truncated FROM trace_content_meta "
                     "WHERE trace_id=? AND content_field=? AND event_seq=?",

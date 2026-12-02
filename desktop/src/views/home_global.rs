@@ -1,7 +1,7 @@
 //! An aggregate Home from the already loaded, global light status snapshot.
 use super::*;
 
-const PROJECT_PREVIEW: usize = 3;
+const PROJECT_PAGE_SIZE: usize = 3;
 const REQUEST_PREVIEW: usize = 3;
 
 fn component<'a>(snapshot: Option<&'a Value>, field: &str, dependency: &str) -> Option<&'a Value> {
@@ -27,14 +27,14 @@ fn count(component: Option<&Value>, field: &str) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-struct ProjectPreview<'a> {
+struct ProjectInventory<'a> {
     total: Option<usize>,
     projects: Vec<&'a Value>,
 }
 
-fn project_preview(preprocessing: Option<&Value>) -> ProjectPreview<'_> {
+fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     let Some(rows) = preprocessing.and_then(|value| value["projects"].as_array()) else {
-        return ProjectPreview {
+        return ProjectInventory {
             total: None,
             projects: vec![],
         };
@@ -51,12 +51,10 @@ fn project_preview(preprocessing: Option<&Value>) -> ProjectPreview<'_> {
             complete = false;
             continue;
         }
-        if projects.len() < PROJECT_PREVIEW {
-            projects.push(row);
-        }
+        projects.push(row);
     }
-    ProjectPreview {
-        total: complete.then_some(roots.len()),
+    ProjectInventory {
+        total: complete.then_some(projects.len()),
         projects,
     }
 }
@@ -91,7 +89,8 @@ enum Action {
 
 fn project_cards(
     ui: &mut egui::Ui,
-    preview: &ProjectPreview<'_>,
+    inventory: &ProjectInventory<'_>,
+    page_id: egui::Id,
     indexing_disabled: bool,
     can_navigate: bool,
 ) -> Option<Action> {
@@ -104,13 +103,41 @@ fn project_cards(
     if indexing_disabled {
         ui.small("Indexing disabled");
     }
-    if preview.projects.is_empty() {
-        match preview.total {
+    if inventory.projects.is_empty() {
+        match inventory.total {
             Some(0) => theme::empty_state(ui, "No registered projects yet", "Browse projects to add a folder. Hub activity is available without selecting a project."),
             _ => theme::empty_state(ui, "Project inventory not reported", "Refresh the overview or open Projects. An unavailable inventory is not an empty registration list."),
         }
     }
-    for project in &preview.projects {
+    let count = inventory.projects.len();
+    let last_page = count.saturating_sub(1) / PROJECT_PAGE_SIZE;
+    let mut page = ui
+        .ctx()
+        .data(|data| data.get_temp::<usize>(page_id))
+        .unwrap_or_default()
+        .min(last_page);
+    if last_page > 0 {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(page > 0, egui::Button::new("Previous projects"))
+                .clicked()
+            {
+                page -= 1;
+            }
+            if ui
+                .add_enabled(page < last_page, egui::Button::new("Next projects"))
+                .clicked()
+            {
+                page += 1;
+            }
+            ui.small(format!("Page {} of {}", page + 1, last_page + 1));
+        });
+        ui.add_space(6.0);
+    }
+    ui.data_mut(|data| data.insert_temp(page_id, page));
+    let start = page * PROJECT_PAGE_SIZE;
+    let visible = &inventory.projects[start..count.min(start + PROJECT_PAGE_SIZE)];
+    for project in visible {
         let root = project["root"].as_str().expect("validated project root");
         let name = project["project"]
             .as_str()
@@ -163,20 +190,10 @@ fn project_cards(
         });
         ui.add_space(7.0);
     }
-    match preview.total {
-        Some(total) if total > preview.projects.len() => {
-            ui.small(format!(
-                "Showing {} of {total} registered roots. Open Projects for the full inventory.",
-                preview.projects.len()
-            ));
-        }
-        None if !preview.projects.is_empty() => {
-            ui.small("Partial inventory · Some records had no unique project identity; the total is unavailable.");
-        }
-        _ => {}
+    if inventory.total.is_none() && !inventory.projects.is_empty() {
+        ui.small("Partial inventory · Some records had no unique project identity; the total is unavailable.");
     }
-    if preview
-        .projects
+    if visible
         .iter()
         .any(|project| project["root_available"].as_bool().is_none())
     {
@@ -328,7 +345,8 @@ impl Desktop {
         let preprocessing = component(snapshot, "preprocessing", "preprocessing.status");
         let observability = component(snapshot, "observability", "telemetry.summary");
         let scheduler = component(snapshot, "scheduler", "scheduler");
-        let projects = project_preview(preprocessing);
+        let projects = project_inventory(preprocessing);
+        let project_page_id = egui::Id::unique(("home_project_page", self.scope_id));
         let indexing_disabled = preprocessing.is_some_and(|value| value["enabled"] == false);
         let mut action = None;
         let can_navigate = self.can_navigate();
@@ -402,13 +420,26 @@ impl Desktop {
         ui.add_space(14.0);
         if ui.available_width() >= 800.0 {
             ui.columns(2, |uis| {
-                action = project_cards(&mut uis[0], &projects, indexing_disabled, can_navigate)
-                    .or(action.take());
+                action = project_cards(
+                    &mut uis[0],
+                    &projects,
+                    project_page_id,
+                    indexing_disabled,
+                    can_navigate,
+                )
+                .or(action.take());
                 action =
                     recent_requests(&mut uis[1], observability, can_navigate).or(action.take());
             });
         } else {
-            action = project_cards(ui, &projects, indexing_disabled, can_navigate).or(action);
+            action = project_cards(
+                ui,
+                &projects,
+                project_page_id,
+                indexing_disabled,
+                can_navigate,
+            )
+            .or(action);
             ui.add_space(10.0);
             action = recent_requests(ui, observability, can_navigate).or(action);
         }

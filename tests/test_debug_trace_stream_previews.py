@@ -125,6 +125,39 @@ def test_live_tail_and_offsets_share_a_snapshot_during_concurrent_append(store, 
     assert later["session"]["content_previews"]["output"]["total_chars"] == len(original + addition)
 
 
+def test_retained_page_reads_text_and_offsets_from_one_snapshot(store, monkeypatch):
+    trace_id = store.start(kind="async_job", action="reason")
+    original = "original č " * 800
+    replacement = "replacement 😀 " * 900
+    assert store.update(trace_id, output=original)
+    connect = store._connect
+    replaced = None
+
+    def replace_before_reading_chunks(sql):
+        nonlocal replaced
+        if replaced is None and sql.startswith("SELECT chunk_index,chunk_text FROM trace_content_chunks"):
+            replaced = store.update(trace_id, output=replacement)
+
+    def connect_with_replacement():
+        con = connect()
+        con.set_trace_callback(replace_before_reading_chunks)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect_with_replacement)
+    first = store.detail(
+        trace_id, full_payload=True, content_field="output", content_offset=8193,
+    )["content_page"]
+    assert replaced is True
+    assert first["text"] == original[first["offset"]:first["next_offset"]]
+    assert first["total_chars"] == len(original)
+
+    later = store.detail(
+        trace_id, full_payload=True, content_field="output", content_offset=8193,
+    )["content_page"]
+    assert later["text"] == replacement[later["offset"]:later["next_offset"]]
+    assert later["total_chars"] == len(replacement)
+
+
 def test_stream_preview_retains_explicit_wire_budget_failure(store):
     trace_id = store.start(kind="async_job", action="reason")
     assert store.update(trace_id, output="😀" * 10_000)
