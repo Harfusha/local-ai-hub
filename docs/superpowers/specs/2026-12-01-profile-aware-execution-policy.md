@@ -4,7 +4,7 @@
 
 **Date:** 2026-12-01
 
-**Source baseline:** `master` at `c62f3a24b0e476924481360ac7f8d4834113783e`
+**Source baseline:** `master` at `58f4142b469b6bc0d85d245463ab950a38ecf1a8`
 
 **Follow-up source check:** planning, generation, tuning, cache and scheduling
 owners were checked against `master` at
@@ -1147,6 +1147,16 @@ between portable provider snapshots and host-filtered installed outputs.
 Each stage below is a coherent change with an acceptance boundary. The supported
 project planner owns progress, dependencies and completion state.
 
+Implementation was explicitly authorized on 2026-12-02. At integration revision
+`9d8d09dc`, stages 1 and 4 are partial (routing/planning corrections and bounded
+assistance); stage 2 adds an evidence-bound bounded-assistance matrix, but does
+not yet cover the full model portfolio; stage 3 updates portable provider
+guidance and static contracts, but does not yet filter every installed plugin,
+hook and cache; stage 5 covers bounded-assistance admission/cache only. Stages 6
+and 7 remain open. Stage 8 has no real-model or host calibration evidence, so
+the implementation is not production-complete. This status is a source review,
+not an acceptance receipt.
+
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
 | 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, evidence needs, typed leaves, a small set of recipes and a shared budget | Decisions preserve scope and quality, reuse valid leaves and choose between direct and composed work rather than mandatory stage chains |
@@ -1366,14 +1376,15 @@ quality/latency for the same work. Success on lower profiles means useful small
 inference and better evidence with bounded resource cost. Neither is measured
 by maximizing the percentage of requests that use AI.
 
-## 15. Planning-PR boundary
+## 15. Design and implementation boundary
 
-The requested deliverable is this reviewable design and a documentation-index
-entry. Runtime code, defaults, generated provider bundles, schemas, model
-downloads, training, live benchmarks and application behavior are outside this
-PR. Implementation requires a subsequent instruction to implement the plan.
+This specification remains the acceptance contract; its future scenarios are
+not evidence that they passed. The implementation is being integrated on top
+of the current `master` baseline recorded above. The Local AI Hub planner MCP
+actions are not available in the implementing host, and no matching live plan
+was found in the tracked plan directory. Plan JSON was therefore left intact.
 
-Validate this PR with the maintained documentation checker, a direct relative
-link/anchor check for this design collection, and `git diff --check`. Inspect the
-final changed-file list to confirm the prose-only scope. Report those actual
-results in the PR; do not present the future acceptance matrix as executed tests.
+Run the maintained documentation checker, direct link/anchor validation,
+focused tests and `git diff --check` on the resulting revision. Report each
+actual result and keep hardware, model-quality, desktop and end-to-end
+measurements explicitly unverified until run on their target hosts.
