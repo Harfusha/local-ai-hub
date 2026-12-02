@@ -206,6 +206,7 @@ _CURRENT_ADDED_ROUTES = {
     'post_updates_1': {'paths': ['/api/updates'], 'before': 'post_managed_updates_1'},
  'post_laya_decision_1': {'paths': ['/api/laya/decision'], 'before': 'post_agent_state_memory_1'},
     'post_diagnostics_export_1': {'paths': ['/api/diagnostics/export'], 'before': 'post_benchmark_1'},
+    'post_assist_1': {'paths': ['/api/assist'], 'before': 'post_second_opinion_1'},
     'post_task_browser_1': {'paths': ['/api/task/browser'], 'before': 'post_repo_split_changes_1'},
  'post_task_automation_1': {'paths': ['/api/task/automation'], 'before': 'post_repo_split_changes_1'},
  'post_callees_1': {'paths': ['/api/code/callees'], 'before': 'post_repo_secret_scan_1'},

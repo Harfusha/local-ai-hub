@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .external_gpu_reservation import ExternalGpuReservationStore
+from .inference_route import scoped_required_inference_device
 from .model_policy import ModelExecutionPolicy
 from .state_paths import configured_state_dir
 from .trace_context import observer
@@ -25,6 +26,7 @@ from .trace_context import observer
 
 _INVALID_EXTERNAL_RESERVATION = "invalid"
 _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS = 5.0
+_MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS = 8.0
 _EXTERNAL_GPU_RESERVATION_FILENAME = "external-gpu-reservation"
 
 
@@ -141,6 +143,44 @@ def _gpu_telemetry_freshness_reason(resource: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
+    """Derive host pressure only from fresh measured RAM or CPU samples."""
+    now = time.time()
+    pressures: list[float] = []
+
+    def fresh_timestamp(value: Any) -> bool:
+        return (
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= now - float(value) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
+        )
+
+    total = resource.get("host_ram_total_bytes")
+    available = resource.get("host_ram_available_bytes")
+    if (fresh_timestamp(resource.get("host_ram_sample_timestamp"))
+            and isinstance(total, int) and not isinstance(total, bool) and total > 0
+            and isinstance(available, int) and not isinstance(available, bool)
+            and 0 <= available <= total):
+        pressures.append(100.0 * (total - available) / total)
+
+    cpu = resource.get("host_cpu_utilization_pct")
+    if (resource.get("host_cpu_sample_state") == "available"
+            and fresh_timestamp(resource.get("host_cpu_sample_timestamp"))
+            and isinstance(cpu, (int, float)) and not isinstance(cpu, bool)
+            and math.isfinite(cpu) and 0 <= cpu <= 100):
+        pressures.append(float(cpu))
+
+    if not pressures:
+        return None
+    pressure = max(pressures)
+    if pressure >= 95.0:
+        return "critical"
+    if pressure >= 85.0:
+        return "high"
+    if pressure >= 70.0:
+        return "moderate"
+    return "nominal"
+
+
 def _read_external_reservation(path: Any) -> str | None:
     try:
         if path.is_symlink():
@@ -224,6 +264,7 @@ class Job:
     context: contextvars.Context = field(default_factory=contextvars.copy_context)
     trace_id: str = ""
     admission: dict[str, Any] = field(default_factory=dict)
+    required_inference_device: str | None = None
     cancel_event: threading.Event | None = None
     deadline: float | None = None
     estimated_service_ms: float | None = None
@@ -834,16 +875,18 @@ class AffinityScheduler:
     def _admission(self, *, background: bool, model: str | None = None) -> dict[str, Any]:
         resource = self._resource_status()
         pressure = str(resource.get("pressure_level", "nominal") or "nominal").lower()
-        hardware = self.config.get("_hardware", {})
-        requested_hardware = self.config.get("hardware", {})
-        detected_profile = hardware.get("profile") if isinstance(hardware, dict) else None
-        requested_profile = requested_hardware.get("profile") if isinstance(requested_hardware, dict) else None
-        profile = detected_profile if isinstance(detected_profile, str) and detected_profile.lower() != "auto" else requested_profile
-        cpu_profile = isinstance(profile, str) and profile.strip().lower() == "cpu"
+        host_pressure = _host_resource_pressure_level(resource)
+        pressure_order = {"unknown": -1, "nominal": 0, "moderate": 1, "high": 2, "critical": 3}
+        if host_pressure is not None and pressure_order.get(host_pressure, -1) > pressure_order.get(pressure, -1):
+            pressure = host_pressure
+        route_for_model = getattr(self.runtime, "cpu_route_device_for_model", None)
+        try:
+            required_device = route_for_model(model) if callable(route_for_model) else None
+        except Exception:
+            required_device = None
+        cpu_route = required_device == "none"
         if resource.get("available") is not True:
-            from .execution_admission import installed_policy
-
-            if installed_policy(self.config) or not cpu_profile:
+            if not cpu_route:
                 return {
                     "state": "rejected",
                     "reason": "vram_telemetry_unavailable",
@@ -865,11 +908,9 @@ class AffinityScheduler:
             }
         vram_fields: dict[str, int] = {}
         shared_capacity_enforced = False
-        # Existing CPU-profile behavior allows a missing GPU sample, but the
-        # profile does not prove a specific model's actual backend/device.
-        # Stale samples therefore remain fail-closed for every profile.
-        missing_cpu_sample = resource.get("available") is not True and cpu_profile
-        freshness_reason = None if missing_cpu_sample else _gpu_telemetry_freshness_reason(resource)
+        # Skip GPU-specific telemetry only when the runtime's selected managed
+        # route guarantees CPU for this model across startup and reconnect.
+        freshness_reason = None if cpu_route else _gpu_telemetry_freshness_reason(resource)
         if freshness_reason is not None:
             return {
                 "state": "rejected",
@@ -890,7 +931,7 @@ class AffinityScheduler:
             isinstance(available_mb, (int, float)) and not isinstance(available_mb, bool)
             and math.isfinite(available_mb) and available_mb >= 0
         )
-        if resource.get("available") is not True and valid_total and valid_available:
+        if not cpu_route and resource.get("available") is not True and valid_total and valid_available:
             # A timeout may retain last-known numbers for display. They are not
             # current capacity and must not admit a model.
             return {
@@ -902,7 +943,7 @@ class AffinityScheduler:
                 "vram_admission": "unknown",
                 "vram_estimate_source": "unknown",
             }
-        if valid_total and valid_available:
+        if not cpu_route and valid_total and valid_available:
             vram_fields = {
                 "vram_budget_bytes": int(round(float(total_mb) * 1024 * 1024)),
                 "vram_available_bytes": int(round(min(float(total_mb), float(available_mb)) * 1024 * 1024)),
@@ -987,7 +1028,10 @@ class AffinityScheduler:
             factor = max(0.0, min(1.0, float(factor)))
         except (TypeError, ValueError, OverflowError):
             factor = 1.0
-        throttled = resource.get("throttle_background", False) is True
+        throttled = (
+            resource.get("throttle_background", False) is True
+            or host_pressure in {"high", "critical"}
+        )
         pressure_rejected = background and throttled and pressure in {"high", "critical"}
         budget_rejected = bool(vram_fields) and (
             vram_admission_state == "rejected"
@@ -1029,6 +1073,10 @@ class AffinityScheduler:
             "queue_age_ms": 0, "retryable": False,
             **vram_fields,
         }
+        result["host_resource_pressure_level"] = host_pressure or "unknown"
+        if cpu_route:
+            result["inference_device"] = "none"
+            result["vram_admission"] = "not_required"
         if vram_fields:
             result["vram_admission"] = vram_admission_state or "unknown"
         result["vram_estimate_source"] = vram_estimate_source
@@ -1102,6 +1150,7 @@ class AffinityScheduler:
         job = Job(
             id=self._job_id, model=model, source=source, priority=priority, execute=execute,
             background=background, trace_id=trace_id, admission=admission,
+            required_inference_device=admission.get("inference_device"),
             cancel_event=cancel_event, deadline=deadline,
             estimated_service_ms=estimated_service_ms, estimated_load_ms=estimated_load_ms,
             execution_scope=execution_scope,
@@ -1552,6 +1601,9 @@ class AffinityScheduler:
         if any(record.get("outcome_unknown") for record in getattr(self, "_cpu_model_leases", {}).values()):
             job.admission = {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False}
             return False
+        if job.required_inference_device == "none":
+            job.capacity_retry_at = 0.0
+            return True
         store = getattr(self, "_external_gpu_store", None)
         if store is None or not self._capacity_sharing_active():
             job.capacity_retry_at = 0.0
@@ -2524,9 +2576,20 @@ class AffinityScheduler:
                                                 and job.execution_resource is None and not job.done.is_set()), None)
                 execution_resource = preparation_job.execution_resource if preparation_job is not None else None
                 try:
+                    with self._cond:
+                        required_device = next((
+                            job.required_inference_device for job in self._pending
+                            if job.model == target_switch and not job.done.is_set()
+                            and (job.cancel_event is None or not job.cancel_event.is_set())
+                            and (job.deadline is None or time.monotonic() < job.deadline)
+                            and job.required_inference_device is not None
+                        ), None)
                     self._perform_switch(
                         target_switch,
-                        should_stop=lambda target=target_switch, resource=execution_resource: not self._has_active_preparation_waiter(target, resource),
+                        required_inference_device=required_device,
+                        should_stop=lambda target=target_switch, resource=execution_resource: not self._has_active_preparation_waiter(
+                            target, resource,
+                        ),
                         deadline=preparation_job.deadline if preparation_job is not None else None,
                         execution_resource=execution_resource,
                         preparation_context=preparation_job.context.copy() if preparation_job is not None else None,
@@ -2582,8 +2645,16 @@ class AffinityScheduler:
         if getattr(self, "_active_execution_resource", None) is not None:
             return 1
         if not self._active_model:
-            return self.max_parallel
-        return max(1, min(self.max_parallel, self.model_policy.parallel_limit(self._active_model)))
+            limit = self.max_parallel
+        else:
+            limit = max(1, min(self.max_parallel, self.model_policy.parallel_limit(self._active_model)))
+        try:
+            host_pressure = _host_resource_pressure_level(self._resource_status())
+        except Exception:
+            host_pressure = None
+        if host_pressure in {"high", "critical"}:
+            return min(limit, 1)
+        return limit
 
     def _read_initial_model_inventory(self) -> set[str]:
         try:
@@ -2786,6 +2857,7 @@ class AffinityScheduler:
         deadline: float | None = None,
         execution_resource: dict[str, Any] | None = None,
         preparation_context: contextvars.Context | None = None,
+        required_inference_device: str | None = None,
     ) -> bool:
         evicted: list[str] = []
         vram_before_bytes: int | None = None
@@ -2862,10 +2934,14 @@ class AffinityScheduler:
                     prepare_kwargs.update(should_stop=should_stop, deadline=deadline)
                 prepare_started = time.perf_counter()
                 try:
-                    if preparation_context is not None:
-                        prepared = preparation_context.run(self.runtime.prepare_model, target, **prepare_kwargs)
-                    else:
-                        prepared = self.runtime.prepare_model(target, **prepare_kwargs)
+                    def prepare_model_with_route() -> Any:
+                        with scoped_required_inference_device(required_inference_device):
+                            return self.runtime.prepare_model(target, **prepare_kwargs)
+
+                    prepared = (
+                        preparation_context.run(prepare_model_with_route)
+                        if preparation_context is not None else prepare_model_with_route()
+                    )
                 finally:
                     prepare_duration_ms = (time.perf_counter() - prepare_started) * 1000
                 # Runtime adapters historically returned either a list of evicted models
@@ -3181,14 +3257,15 @@ class AffinityScheduler:
                         timing.observe_concurrency(concurrency)
                     job.execution_timing = _ExecutionTiming(job, concurrency)
 
-                def execute_with_timing() -> dict[str, Any]:
+                def execute_with_timing_and_route() -> dict[str, Any]:
                     token = _CURRENT_EXECUTION_TIMING.set(job.execution_timing)
                     try:
-                        return job.execute()
+                        with scoped_required_inference_device(job.required_inference_device):
+                            return job.execute()
                     finally:
                         _CURRENT_EXECUTION_TIMING.reset(token)
 
-                job.result = job.context.run(execute_with_timing)
+                job.result = job.context.run(execute_with_timing_and_route)
                 if not isinstance(job.result, dict):
                     job.result = {"success": True, "result": job.result}
                 with self._cond:

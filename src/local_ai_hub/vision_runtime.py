@@ -64,22 +64,16 @@ def vision_capability_error(response: Any, model: str) -> dict[str, Any] | None:
             "error": "Vision service temporarily unavailable; retry the request." if transient else "Vision model capability preflight failed; inspect the configured local backend and vision model.",
             "error_code": "vision_preflight_failed",
         }
-    capability_values: list[str] = []
-    for value in response.get("capabilities", []):
-        capability_values.append(str(value).lower())
-    details = response.get("details")
-    if isinstance(details, dict):
-        for key in ("family", "families"):
-            values = details.get(key, [])
-            if isinstance(values, list):
-                capability_values.extend(str(value).lower() for value in values)
-            elif values:
-                capability_values.append(str(values).lower())
-    supports_vision = any(
-        marker in value
-        for value in capability_values
-        for marker in ("vision", "image", "multimodal", "clip", "vl")
-    )
+    raw_capabilities = response.get("capabilities", [])
+    capability_values = {
+        value.strip().casefold()
+        for value in raw_capabilities
+        if isinstance(value, str) and value.strip()
+    } if isinstance(raw_capabilities, list) else set()
+    # Family names and model tags (for example "clip" or "*-vl") describe
+    # lineage, not image-to-text support. Require an explicit runtime modality
+    # capability; this is only an input-support check, not task-quality evidence.
+    supports_vision = bool(capability_values.intersection({"vision", "image"}))
     if not supports_vision:
         return {
             "success": False,

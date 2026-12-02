@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from local_ai_hub.vision_contracts import VISION_MAX_PROMPT_CHARS
 from local_ai_hub.vision_request import (
     build_vision_request,
@@ -112,6 +114,23 @@ def test_vision_runtime_classifiers_preserve_capability_and_retry_contracts() ->
         "retryable": False,
         "error": "Vision runtime returned an invalid response.",
     }
+
+
+@pytest.mark.parametrize("metadata", [
+    {"details": {"family": "clip"}},
+    {"details": {"families": ["qwen3-vl"]}},
+    {"capabilities": ["completion", "clip"]},
+    {"capabilities": ["completion", "multimodal"]},
+])
+def test_vision_runtime_does_not_infer_image_to_text_from_family_or_broad_tags(metadata) -> None:
+    error = vision_capability_error(metadata, "model-tag-vl")
+    assert error is not None
+    assert error["error_code"] == "vision_model_unsupported"
+
+
+def test_vision_runtime_accepts_only_explicit_image_or_vision_capability() -> None:
+    assert vision_capability_error({"capabilities": ["completion", "vision"]}, "model") is None
+    assert vision_capability_error({"capabilities": ["image"]}, "model") is None
 
 
 def test_vision_timeout_keeps_default_and_bounds() -> None:

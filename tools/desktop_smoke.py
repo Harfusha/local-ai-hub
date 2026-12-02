@@ -229,6 +229,21 @@ def _verified_refresh(process, observed_refresh, timeout=20):
         raise RuntimeError("Native F5 refresh did not reach the isolated Hub with a successful Projects inventory")
 
 
+def _is_successful_projects_refresh(path: str, status: int | None) -> bool:
+    # The desktop opens Projects by default; F5 there reads this inventory.
+    return path == "/api/preprocess/projects" and status == 200
+
+
+def _observe_successful_projects_refresh(path: str, status: int | None, observed_refresh) -> None:
+    if _is_successful_projects_refresh(path, status):
+        observed_refresh.set()
+
+
+def _wait_for_initial_view_read(observed_refresh, timeout=15):
+    if not observed_refresh.wait(timeout=timeout):
+        raise RuntimeError("Desktop's initial Projects read did not reach the isolated Hub")
+
+
 def _sample_resources(process, monitored, seconds, activity=None):
     import psutil
 
