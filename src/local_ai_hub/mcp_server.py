@@ -1169,6 +1169,24 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
 
         mcp._mcp_server.request_handlers[mcp_types.ListToolsRequest] = _refresh_before_tools_list(_list_tools_handler)
 
+    # FastMCP's default stdio/http startup advertises listChanged=False. Preserve
+    # caller options while enabling the notification needed for runtime schemas.
+    _create_initialization_options = mcp._mcp_server.create_initialization_options
+    if not getattr(_create_initialization_options, "_assist_tools_changed_enabled", False):
+        def _with_tools_changed_capability(notification_options: Any = None, experimental_capabilities: Any = None) -> Any:
+            from mcp.server.lowlevel.server import NotificationOptions
+
+            options = notification_options or NotificationOptions()
+            enabled = NotificationOptions(
+                prompts_changed=bool(getattr(options, "prompts_changed", False)),
+                resources_changed=bool(getattr(options, "resources_changed", False)),
+                tools_changed=True,
+            )
+            return _create_initialization_options(enabled, experimental_capabilities)
+
+        _with_tools_changed_capability._assist_tools_changed_enabled = True
+        mcp._mcp_server.create_initialization_options = _with_tools_changed_capability
+
 
 def main() -> None:
     """Run MCP stdio; HubClient starts the HTTP daemon when a tool needs it."""

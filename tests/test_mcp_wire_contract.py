@@ -139,6 +139,30 @@ def test_running_tools_call_refreshes_capabilities_before_action_validation(monk
     assert response[1]["terminal"] is True
 
 
+def test_server_advertises_and_sends_tools_list_changed_on_runtime_refresh(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from mcp.server.lowlevel.server import request_ctx
+
+    options = mcp_server.mcp._mcp_server.create_initialization_options()
+    assert options.capabilities.tools.listChanged is True
+
+    notifications = []
+
+    class Session:
+        async def send_tool_list_changed(self):
+            notifications.append("notifications/tools/list_changed")
+
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: True)
+    token = request_ctx.set(SimpleNamespace(session=Session(), meta={}))
+    try:
+        asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {"action": "invalid-action"}))
+    finally:
+        request_ctx.reset(token)
+
+    assert notifications == ["notifications/tools/list_changed"]
+
+
 def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_call(monkeypatch, tmp_path) -> None:
     import json
 

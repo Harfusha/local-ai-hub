@@ -1851,8 +1851,17 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
 async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     services_module = _get_services_module()
     refresh_capabilities = getattr(services_module, "_refresh_assist_capability_projection", None)
-    if callable(refresh_capabilities):
-        refresh_capabilities()
+    capabilities_changed = bool(refresh_capabilities()) if callable(refresh_capabilities) else False
+    if capabilities_changed:
+        try:
+            session = services_module.mcp._mcp_server.request_context.session
+            notify = getattr(session, "send_tool_list_changed", None)
+            if callable(notify):
+                await notify()
+        except Exception:
+            # Direct in-process calls have no MCP session; the next tools/list
+            # still returns the refreshed catalog. Notification delivery is advisory.
+            pass
     call_started = time.monotonic()
     arguments = dict(arguments)
     # Validate the caller's exact request. Guessing a root, rewriting an action,

@@ -205,7 +205,7 @@ def _bounded_tool_qualification(config: Any, artifacts: Any, runtime: Any) -> di
     opt = work.get("tool_exploration")
     hardware = config.get("_hardware")
     if (not isinstance(opt, dict) or opt.get("enabled") is not True
-            or not isinstance(hardware, dict) or hardware.get("profile") != "high"):
+            or not isinstance(hardware, dict) or hardware.get("profile") not in {"high", "max"}):
         return denied
     model, qualification_id = opt.get("model"), opt.get("qualification_artifact_id")
     if any(not isinstance(v, str) or not v or v != v.strip() or len(v) > 256 or "\x00" in v
