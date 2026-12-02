@@ -8,11 +8,39 @@ Use tools and guides from the same revision as the installation you are changing
 
 Run the platform bootstrap from a clean, verified **source checkout**, supplying its exact expected revision. Do not run Git checkout/pull commands inside an unrelated managed installation. Follow [Installation](INSTALLATION.md#choose-the-source-revision) for commands and the distinction between source and installed directories.
 
-Use `--interactive` / `-Interactive` to open the wizard explicitly and save profile/component choices. A terminal also opens it automatically when no profile/component flags suppress it; see [setup mode selection](INSTALLATION.md#choose-the-source-revision). For scripted runs, use `--non-interactive` / `-NonInteractive` with the intended choices. Reruns preserve the installed configuration unless `--config` explicitly imports/replaces it. Wizard component skip flags do not erase saved preferences; `--skip-desktop` separately persists the headless marker.
+Use `--interactive` / `-Interactive` to open the wizard explicitly and save profile/component choices. A terminal also opens it automatically when no profile/component flags suppress it; see [setup mode selection](INSTALLATION.md#choose-the-source-revision). For scripted runs, use `--non-interactive` / `-NonInteractive` with the intended choices. Both wrappers accept `--config` / `-Config` and explicit `--setup-choices` / `-SetupChoices` JSON for non-interactive setup. Reruns preserve the installed configuration unless an explicit config imports/replaces it. Component skip flags do not erase saved preferences or disable the corresponding persistent settings; `--skip-desktop` separately persists the headless marker.
 
-Inspect `setup-report.json` in the installation. Agent MCP, skills and instruction results are recorded separately; `not_selected`, `configured`, `configured_with_manual_steps` and `failed_or_partial` are meaningful distinctions. Resolve `manual_actions`; generating files is not proof that the host connected or trusted them.
+Use Python outside the managed installation's `.venv`. Source setup stages
+configuration migrations and checks paths before replacing the installed files.
+During the core update, it retains the previous Python environment, validates
+the candidate dependencies with `pip check`, and migrates a working copy of the
+state. A failure in this phase restores the matching environment, payload and
+configuration; restarting the previous service requires confirmed restoration.
+Setup makes the candidate's installed dependencies available to the migration
+process; the external Python does not need Hub packages installed globally.
+Optional components installed later have their own reported outcomes. Keep
+enough disk space for the old environment and staged state to coexist.
 
-A managed desktop download needs a verified asset matching the source version and revision. Source setup records the desktop result in `setup-report.json`; the managed updater records it in the update report. For headless use, Python setup accepts `--skip-desktop`. [Desktop](DESKTOP.md) explains source builds and later installation.
+Setup reuses the candidate environment when its regular `pyvenv.cfg` records
+the selected external Python's major/minor version and the expected interpreter
+is present and executable. A version change or incomplete environment triggers
+a rebuild with the selected Python, retaining the original environment for
+rollback. The selected optional components are installed again; existing Hub
+state and model directories remain in place. Unverifiable interpreter links
+still stop setup for recovery rather than being silently adopted.
+
+Inspect `setup-report.json` in the installation. Agent MCP, skills and instruction results are recorded separately; `not_selected`, `configured`, `configured_with_manual_steps` and `failed_or_partial` are meaningful distinctions. `needs_repair` identifies failed components separately from routine manual client activation. Resolve `manual_actions`; generating files is not proof that the host connected or trusted them. A failed setup also records the failed stage and its error when it can write the report.
+
+A managed desktop download needs a verified asset matching the source version and revision. Source setup records the desktop result in `setup-report.json`; the managed updater records it in the update report. For headless use, the shell/Python entrypoint accepts `--skip-desktop` and PowerShell accepts `-SkipDesktop`. Use `--with-desktop` / `-WithDesktop` to install the verified desktop and clear that preference after success. [Desktop](DESKTOP.md) explains source builds and later installation.
+
+The Windows wizard keeps the complete log under
+`%LOCALAPPDATA%\Local AI Hub\Setup logs` or its reported temporary fallback.
+**Open full setup log** and **Save setup log** preserve evidence after the
+window closes. Saving a copy also works while setup is writing the active log.
+**Review and retry** refreshes the choices against the current
+installation. Failed service readiness is an incomplete installation even if
+some optional components succeeded; the readiness response must identify the
+expected Hub version. Saved choices alone do not establish completion.
 
 ## Managed automatic updates
 
@@ -36,6 +64,8 @@ Replace the default installation/interpreter paths with the resolved ones. The t
 
 The updater verifies release metadata, exact source commit, wheel and smoke receipt before activation. It stages dependencies, locks the installation, stops its service, migrates a working state copy, swaps the payload and checks readiness. Keep enough free disk space for staged code/environment/state. Configuration and unrelated agent entries are preserved; a disabled service stays disabled.
 
+Activation and recovery allow the configured service startup grace plus the readiness margin. A service that does not become ready at the expected version still fails the update.
+
 The desktop's **Updates** flow reviews a concrete version/revision and schedules the update as a separate user task. Its status file is `auto-update-desktop.json`; ordinary scheduled/CLI results use `auto-update-report.json`. A service update and a desktop asset update have separate results.
 
 To schedule an authorized maintenance window, run the same `--apply` command under the owning user with absolute paths. Use Task Scheduler on Windows, a systemd user timer on Linux, or a LaunchAgent on macOS. Do not schedule concurrent overlapping update attempts. No schedule is created by reading this guide.
@@ -45,6 +75,27 @@ To schedule an authorized maintenance window, run the same `--apply` command und
 The updater waits up to 45 minutes for its installer result. An unconfirmed attempt can retain a sibling `.<install-name>.auto-update-attempt` directory containing installer logs, staged source and any later result. Keep it until the process outcome and installed version/service state are known; it blocks another automatic attempt.
 
 After a failed activation, preserve a reported `.<install-name>.auto-update-recovery` directory and its `update.json`, sibling `.<install-name>.update-stage-*` files/directories, state `*.backup-v*` copies and any `.*.failed-update-*` candidate state. Report-write failure does not prove that the installer never ran; inspect `result.json`, `installer.log` and actual state before retrying.
+
+The same payload recovery boundary is used by source setup. Its stage directory
+contains `transaction.json`; an incomplete swap or an unreadable, missing or
+inconsistent recovery record can block another installation. Keep that stage
+and its `backup/` directory until the matching code, base/runtime TOML,
+environment and state have been restored and verified. Deleting them to bypass
+the check loses the evidence needed for recovery. A recorded `staging`,
+`committed` or `rolled_back` payload stage does not by itself block retry; a
+separate retained `.auto-update-recovery` directory still requires attention.
+For older stages without a journal, only an existing empty `backup/` directory
+establishes that no payload was displaced.
+
+The payload transaction includes shipped `browser_bridge/` assets and `docs/`
+guides. Restore those together with the runtime so browser capture files and
+installed recovery instructions remain on the same revision.
+
+Interrupting the core transaction triggers its rollback path. If stopping,
+restoring a backup or confirming restoration fails, setup retains the recovery
+paths and reports the original error plus the recovery problem. A cleanup error
+after a committed payload reports the retained directory rather than claiming
+the payload was rolled back.
 
 On Linux/macOS, stop/restart may wait for closed sockets to release the loopback port. Do not create another daemon during this interval. If rollback cannot finish, use the matched code/config/environment/state recovery procedure below rather than deleting the retained evidence.
 
@@ -80,7 +131,20 @@ Before restore, the updater verifies the complete backup inventory, file sizes a
 
 The consolidated state migration moves a retired `agent_state.sqlite3` into `archives/agent-state-filename-v1/` only if the database is empty or matches the updater’s one-time receipt in the canonical database. A changed source, an unproven collision or an existing archive blocks conversion. Preserve the reported backup and both histories in that case.
 
-Configuration migration handles the user and runtime TOML files and retains adjacent recovery copies. The updater converts unversioned TOML, retired telemetry settings and the former dashboard flags. It moves `models.model_digest` and `models.model_revision` to `models.embedding_digest` and `models.embedding_revision`. Conflicting values in one file require an explicit resolution before that file can be updated.
+Source setup and automatic updates also migrate recognized project-projection
+ownership records from `agent_project_projection.sqlite` into the canonical
+state database. This step runs even when the numbered state schema is already
+current. Failure after the cutover starts requires restoring the verified state
+backup before the previous runtime can resume.
+
+Configuration migration handles the user and runtime TOML files. Installer
+previews migrate disposable copies; the base config and runtime overrides are
+then published and restored together with the managed payload. Direct migration
+commands retain their adjacent recovery copies. The updater converts unversioned
+TOML, retired telemetry settings and the former dashboard flags. It moves
+`models.model_digest` and `models.model_revision` to `models.embedding_digest`
+and `models.embedding_revision`. Conflicting values in one file require an
+explicit resolution before that file can be updated.
 
 Project intelligence also has repository-backed canonical records. Preserve `.local-ai-hub/` in affected projects as well as the complete installation state; see [storage ownership](OPERATIONS.md#storage-ownership-and-backups). A migration of local databases does not replace a backup of uncommitted project records.
 
@@ -104,7 +168,7 @@ Follow [Operations rollback](OPERATIONS.md#rollback-and-durable-state-recovery).
 
 - **Python:** confirm a supported interpreter and `python -m venv --help`. If bootstrap cannot install it, use the platform's supported package source and retry from the same clean source revision.
 - **Models:** follow the selected provider and model-download policy in [Installation](INSTALLATION.md#backend-and-model-choices). A skipped/unavailable model remains a reported limitation.
-- **Laya:** setup can verify a configured local checkpoint or a cached pinned Hugging Face snapshot and install optional packages in `tool-envs/laya`. Setup does not download the checkpoint. Supply/verify the pinned files or inspect the cache; runtime downloads follow `models.allow_hf_downloads` separately.
+- **Laya:** setup can verify a configured local checkpoint or obtain a pinned Hugging Face snapshot and install optional packages in `tool-envs/laya`. A missing checkpoint is downloaded only when Laya runtime is selected and the effective Laya download policy permits it. `models.allow_laya_downloads` controls that permission independently; when unset, the shared `models.allow_hf_downloads` policy applies. Check the recorded checkpoint and CPU-readiness results. For cache-only use, supply the pinned files locally or verify the existing cache before retrying.
 - **Accelerators:** vendor drivers and compatible optional runtimes are prerequisites, not proof supplied by a detected device. See [Configuration](CONFIGURATION.md) and [Intel SYCL](LLAMA_CPP_SYCL.md).
 - **Token Economy:** after a PATH update, open a new terminal before deciding `tokcount`, `trim-run`, `repo-map` or an external helper is unavailable.
 - **Agent instructions:** use the selected host's generated integration and reported manual actions. Preserve unrelated entries and edited owned blocks; do not overwrite them wholesale. See [provider integration](PROVIDER_INTEGRATION_MATRIX.md).

@@ -31,6 +31,12 @@ def isolated_agent_config_roots(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
 
 
+def _copy_candidate_config(destination, source, *, after_swap=None, **_kwargs):
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination / "config.toml")
+    return after_swap()[0] if after_swap is not None else True
+
+
 def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_path, monkeypatch):
     install = tmp_path / "install"
     install.mkdir()
@@ -1835,7 +1841,7 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
 
     monkeypatch.setattr(setup, "select_config_source", lambda _path: (config_source, config, install_dir))
 
-    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None):
+    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None, before_rollback=None, after_rollback=None):
         destination.mkdir(parents=True, exist_ok=True)
         (destination / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
         if after_swap is not None:
@@ -1875,7 +1881,12 @@ def test_setup_stop_failure_skips_runtime_setup_and_service_start(tmp_path, monk
     config_source = tmp_path / "config.toml"
     config_source.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
     install_dir = tmp_path / "install"
-    config = {"setup": {}}
+    config = {"setup": {"install_dir": str(install_dir)}, "server": {"state_dir": str(install_dir / "state")}}
+    config_source.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n'
+        f'[setup]\ninstall_dir="{install_dir.as_posix()}"\n'
+        f'[server]\nstate_dir="{(install_dir / "state").as_posix()}"\n', encoding="utf-8",
+    )
     events = []
     stop_attempts = []
 
@@ -1887,7 +1898,7 @@ def test_setup_stop_failure_skips_runtime_setup_and_service_start(tmp_path, monk
 
     monkeypatch.setattr(setup, "stop_existing_runtime", fail_to_stop)
 
-    def copy_install_tree(_destination, _source, *, before_commit=None, after_swap=None):
+    def copy_install_tree(_destination, _source, *, before_commit=None, after_swap=None, before_rollback=None, after_rollback=None):
         assert before_commit is not None
         stopped, _detail = before_commit()
         return stopped
@@ -2790,7 +2801,8 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "copy_install_tree", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
+    monkeypatch.setattr(setup, "migrate_release_state", lambda *_args, **_kwargs: {"status": "current", "version": 23, "backups": []})
     monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
@@ -2841,7 +2853,8 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "copy_install_tree", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
+    monkeypatch.setattr(setup, "migrate_release_state", lambda *_args, **_kwargs: {"status": "current", "version": 23, "backups": []})
     monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
@@ -3013,7 +3026,7 @@ def test_setup_skip_service_does_not_restart_hub_without_service_registration_on
 
     monkeypatch.setattr(setup, "select_config_source", lambda _path: (config_source, config, install_dir))
 
-    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None):
+    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None, before_rollback=None, after_rollback=None):
         destination.mkdir(parents=True, exist_ok=True)
         (destination / "config.toml").write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
         if after_swap is not None:
@@ -3066,7 +3079,8 @@ def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: 
     source_config.write_text(config_text, encoding="utf-8")
     (install / "config.toml").write_text(config_text, encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "copy_install_tree", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
+    monkeypatch.setattr(setup, "migrate_release_state", lambda *_args, **_kwargs: {"status": "current", "version": 23, "backups": []})
     monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)

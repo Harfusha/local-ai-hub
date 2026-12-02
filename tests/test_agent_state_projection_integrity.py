@@ -160,13 +160,30 @@ def test_projection_relocation_refreshes_canonical_task_context(canonical_projec
     assert context["worktree_id"] == worktree_scope_id(relocated)
 
 
+def test_projection_preserves_same_project_live_runtime_task(canonical_project):
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
+        con.execute("DELETE FROM agent_project_projection_records WHERE record_kind='task'")
+        con.commit()
+    result = rebuild_agent_state_projection(root, state)
+    assert result["success"] is True
+    assert result["retained_runtime_tasks"] == 1
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT owner FROM agent_tasks_projection").fetchone() == ("runtime-agent",)
+
+
 def test_failed_projection_never_becomes_a_cached_complete_result(canonical_project):
     root, state, _ = canonical_project
     assert rebuild_agent_state_projection(root, state)["success"]
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
-        # A same-project runtime attempt is intentionally retained. This fixture
-        # instead models an unowned row with no verifiable project identity.
-        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent', checkpoint='{}'")
+        checkpoint = json.loads(con.execute("SELECT checkpoint FROM agent_tasks_projection").fetchone()[0])
+        checkpoint["state_data"]["_agent_task_scope"]["version"] = 3
+        con.execute(
+            "UPDATE agent_tasks_projection SET owner='runtime-agent', checkpoint=?",
+            (json.dumps(checkpoint),),
+        )
         con.commit()
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         con.execute("DELETE FROM agent_project_projection_records WHERE record_kind='task'")

@@ -9,7 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from local_ai_hub.cache import SQLiteCache, TieredCache
+from local_ai_hub import __version__
+from local_ai_hub.cache import SQLiteCache, TieredCache, stable_hash
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.services import LocalAIServices
 
@@ -130,9 +131,20 @@ def test_batch_embed_64_items_does_not_reuse_mutable_ollama_tag_cache(test_servi
 
 def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services: LocalAIServices):
     cache = test_services.embedding_cache
-    # Any outer cache hit would lack an execution-bound model identity.
-    cache.get_many = MagicMock(side_effect=AssertionError("mutable tag cache was consulted"))
-    cache.set_many = MagicMock(side_effect=AssertionError("mutable tag cache was published"))
+    backend = test_services.config["models"]["embedding_backend"]
+    model = test_services.config["models"]["embedding"]
+
+    known_vectors = {
+        stable_hash({"kind": "embedding", "backend": backend, "model": model, "query": False,
+                     "text": f"item_{i}", "app_version": __version__}): [float(i)] * 128
+        for i in range(10)
+    }
+    cache.set_many(known_vectors)
+    # Any outer cache hit lacks execution-bound identity for mutable Ollama tag.
+    cache_get_many = MagicMock(side_effect=AssertionError("mutable tag cache was consulted"))
+    cache_set_many = MagicMock(side_effect=AssertionError("mutable tag cache was published"))
+    cache.get_many = cache_get_many
+    cache.set_many = cache_set_many
 
     texts: list[str] = []
     for i in range(10):
@@ -151,8 +163,8 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
         assert res["embeddings"][idx_known] != [float(i)] * 128
         assert len(res["embeddings"][idx_new]) == 128
         assert res["embeddings"][idx_new] != [float(i)] * 128
-    cache.get_many.assert_not_called()
-    cache.set_many.assert_not_called()
+    cache_get_many.assert_not_called()
+    cache_set_many.assert_not_called()
 
 
 def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
@@ -187,7 +199,44 @@ def test_query_flag_and_model_separation(local_services: LocalAIServices):
     assert model._encode_st_batch.call_count == 3
 
 
-def test_corrupted_l2_entry_self_heals_as_miss(local_services: LocalAIServices):
+def test_query_and_document_requests_reach_the_provenance_aware_embedding_model(test_services: LocalAIServices):
+    test_services.config["models"]["embedding_backend"] = "sentence-transformers"
+    test_services.embeddings = MagicMock()
+    test_services.embeddings.encode.return_value = {"success": True, "embeddings": [[1.0]]}
+    test_services.embedding_cache.get_many = MagicMock()
+    test_services.embedding_cache.set_many = MagicMock()
+
+    for query in (False, True):
+        assert test_services.embed(["same text"], query=query)["success"] is True
+    assert [call.kwargs["query"] for call in test_services.embeddings.encode.call_args_list] == [False, True]
+    test_services.embedding_cache.get_many.assert_not_called()
+    test_services.embedding_cache.set_many.assert_not_called()
+
+
+def test_corrupt_l2_entry_is_repaired_per_record(test_services: LocalAIServices):
+    cache = test_services.embedding_cache
+    good_key, corrupt_key = "good-cache-entry", "corrupt-cache-entry"
+    cache.set_many({good_key: {"vector": [1.0, 2.0]}})
+
+    with cache.l2._lock, closing(cache.l2._connect()) as con:
+        con.execute(
+            "INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits) "
+            "VALUES(?,?,?,?,?,0)",
+            (cache.l2.namespace, corrupt_key, "MALFORMED_NON_JSON_DATA", 1234567.0, 1234567.0),
+        )
+        con.commit()
+
+    cache.l1.clear()
+    result = cache.get_many([corrupt_key, good_key])
+    assert result == {good_key: {"vector": [1.0, 2.0]}}
+    with cache.l2._lock, closing(cache.l2._connect()) as con:
+        assert con.execute("SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
+                           (cache.l2.namespace, corrupt_key)).fetchone() is None
+        assert con.execute("SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
+                           (cache.l2.namespace, good_key)).fetchone() is not None
+
+
+def test_corrupted_embedding_vector_self_heals_as_miss(local_services: LocalAIServices):
     model = local_services.embeddings
     cache = model.cache
     text = "Corrupt entry test text"
@@ -195,7 +244,6 @@ def test_corrupted_l2_entry_self_heals_as_miss(local_services: LocalAIServices):
     assert original["success"] is True
     key = model._embedding_cache_key(model._active_cache_identity, False, text)
     cache.l1.clear()
-
     with cache.l2._lock, closing(cache.l2._connect()) as con:
         changed = con.execute(
             "UPDATE cache_entries SET value_json='MALFORMED_NON_JSON_DATA' WHERE namespace=? AND cache_key=?",

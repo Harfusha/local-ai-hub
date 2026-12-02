@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import importlib.util
 import hashlib
@@ -18,6 +19,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+from contextlib import contextmanager
 from time import monotonic, sleep
 from typing import Any, Callable
 
@@ -108,6 +110,7 @@ if _setup_report_spec is None or _setup_report_spec.loader is None:
 _setup_report_module = importlib.util.module_from_spec(_setup_report_spec)
 _setup_report_spec.loader.exec_module(_setup_report_module)
 write_setup_report = _setup_report_module.write_setup_report
+setup_needs_repair = _setup_report_module.setup_needs_repair
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 # Keep the lexical path for safety checks; ``resolve()`` would erase evidence of
@@ -120,10 +123,13 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from local_ai_hub.config import load_config as load_hub_config  # noqa: E402
+from local_ai_hub import __version__  # noqa: E402
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
-from tools.config_migrations import run_config_migrations  # noqa: E402
+from tools.config_migrations import _set_table_value, run_config_migrations  # noqa: E402
+from tools.setup_preflight import expand_directory, validate_install_paths  # noqa: E402
+from tools.setup_runtime import SetupRuntimeTransaction  # noqa: E402
 from tools.embedding_reset import (  # noqa: E402
-    apply_embedding_reset, discard_embedding_reset_backup,
+    apply_embedding_reset, discard_embedding_reset_backup, restore_embedding_reset_backup,
 )
 from tools.prepare_release import version_parts  # noqa: E402
 from tools.sync_provider_docs import portable_provider_skills  # noqa: E402
@@ -157,7 +163,7 @@ MARKER_BEGIN = "# BEGIN LOCAL AI HUB MANAGED"
 MARKER_END = "# END LOCAL AI HUB MANAGED"
 GLOBAL_POLICY = generate_global_policy({})
 def log(message: str) -> None:
-    print(f"[local-ai-hub] {message}")
+    print(f"[local-ai-hub] {message}", flush=True)
 
 
 def install_phase(args: argparse.Namespace, message: str) -> None:
@@ -184,7 +190,7 @@ def write_migration_failure_report(
         "migration": {"stage": stage, "error": str(error), "backups": backups},
         "manual_actions": [
             "Keep the state directory unchanged and read docs/INSTALLER_RECOVERY.md.",
-            "Use only a format-specific converter with verified preservation; do not edit state_version.json manually.",
+            "Only registered update migrations are supported. Preserve the original state and verified backups for recovery; do not edit state_version.json manually.",
         ],
         "recovery_guide": str(SOURCE_ROOT / "docs" / "INSTALLER_RECOVERY.md"),
     }
@@ -310,12 +316,7 @@ def is_valid_persistent_mode(mode: Any) -> bool:
 
 
 def expand(value: str) -> Path:
-    if not isinstance(value, str) or "\x00" in value:
-        return SOURCE_ROOT
-    try:
-        return Path(os.path.expandvars(os.path.expanduser(value))).resolve()
-    except (ValueError, OSError):
-        return SOURCE_ROOT
+    return expand_directory(value)
 
 
 def venv_python(venv: Path) -> Path:
@@ -347,7 +348,7 @@ def install_requirements(python: Path, requirement: Path, *, optional: bool = Fa
 
 
 def _add_runtime_site_packages(python: Path) -> None:
-    """Expose managed runtime dependencies to setup-time host integration hooks.
+    """Expose managed runtime dependencies to migrations and integration hooks.
 
     The installer runs under the system Python, while project helpers such as
     repo_plan.host_hooks are installed in the managed environment. Both use the
@@ -368,12 +369,20 @@ def copy_install_tree(
     install_dir: Path, config_source: Path, *,
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
+    before_rollback: Callable[[], tuple[bool, str]] | None = None,
+    after_rollback: Callable[[], None] | None = None,
 ) -> bool:
     retired, retired_digests = _update_transaction_module.legacy_dashboard_manifests(install_dir)
     success, detail = replace_install_payload(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
         retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
         before_commit=before_commit, after_swap=after_swap,
+        before_rollback=before_rollback, after_rollback=after_rollback,
+        ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "local_ai_hub.egg-info"),
+        runtime_config_source=(
+            config_source.with_name("config.runtime.toml")
+            if config_source.with_name("config.runtime.toml").is_file() else None
+        ),
     )
     log(detail if success else f"ERROR: {detail}")
     return success
@@ -393,27 +402,41 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_bac
         project_migration = migrate_project_state_on_update(staged_state, SOURCE_ROOT, allow_partial=True)
 
     result = run_state_migrations(
-        state_dir, create_backup=create_backup,
+        state_dir, create_backup=create_backup, backup_current=create_backup,
         before_migrate=migrate_project if has_project else None,
     )
     if project_migration is not None:
         result["project_state_migration"] = project_migration
-    if state_dir.is_dir():
-        from tools.agent_state_migration import migrate_project_projection_ownership_on_update
+    try:
+        if state_dir.is_dir():
+            from tools.agent_state_migration import migrate_project_projection_ownership_on_update
 
-        result["project_projection_ownership_migration"] = (
-            migrate_project_projection_ownership_on_update(state_dir)
-        )
-    version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    if version_parts(version) >= (8, 0, 0):
-        reset = apply_embedding_reset(
-            state_dir, index_fingerprint=rag_index_fingerprint(config),
-        )
-        result["embedding_reset"] = reset["status"]
-        result["embedding_reset_backup"] = reset.get("backup")
-    removed_artifacts = discard_stale_migration_artifacts(state_dir)
-    if removed_artifacts:
-        result["discarded_migration_artifacts"] = removed_artifacts
+            result["project_projection_ownership_migration"] = (
+                migrate_project_projection_ownership_on_update(state_dir)
+            )
+        version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        if version_parts(version) >= (8, 0, 0):
+            reset = apply_embedding_reset(
+                state_dir, index_fingerprint=rag_index_fingerprint(config),
+            )
+            result["embedding_reset"] = reset["status"]
+            result["embedding_reset_backup"] = reset.get("backup")
+    except (Exception, KeyboardInterrupt) as migration_failure:
+        # Schema migration can succeed before a later conversion fails. Keep
+        # the old code and complete old state together when payload rolls back.
+        backups = result.get("backups", [])
+        if backups:
+            backup_path = Path(backups[0])
+            try:
+                _state_migrations_module.restore_state_backup(state_dir, backup_path)
+            except (Exception, KeyboardInterrupt) as restore_failure:
+                error = _state_migrations_module.StateMigrationError(backup_path, RuntimeError(
+                    f"post-schema conversion failed: {str(migration_failure) or type(migration_failure).__name__}; "
+                    f"original state could not be restored: {str(restore_failure) or type(restore_failure).__name__}"
+                ))
+                error.original_state_restored = False
+                raise error from migration_failure
+        raise
     return result
 
 
@@ -5203,7 +5226,7 @@ def select_config_source(explicit: Path | None) -> tuple[Path, dict[str, Any], P
         return entrypoint.is_file() and not entrypoint.is_symlink()
 
     if source.name != "config.toml.example":
-        if source.is_symlink() or not source.is_file():
+        if _update_transaction_module._has_link_component(source) or not source.is_file():
             raise ValueError(f"config source must be a regular file: {source}")
         source = source.resolve()
         raw = tomllib.loads(source.read_text(encoding="utf-8"))
@@ -5214,19 +5237,113 @@ def select_config_source(explicit: Path | None) -> tuple[Path, dict[str, Any], P
             source = installed
             raw = tomllib.loads(source.read_text(encoding="utf-8"))
             installed = installed_config_path(raw)
-        if existing_install(installed):
-            run_config_migrations(source)
-    cfg = load_hub_config(str(source))
+    else:
+        installed = None
+    cfg = read_setup_config(source, installed.parent if existing_install(installed) else None)
     install_dir = expand(cfg.get("setup", {}).get("install_dir", "~/.local-ai-hub"))
     installed = install_dir / "config.toml"
     if explicit is None and installed.exists() and installed != source:
         if installed.is_symlink():
             raise ValueError(f"installed config must be a regular file: {installed}")
         source = installed
-        if existing_install(installed):
-            run_config_migrations(source)
-        cfg = load_hub_config(str(source))
+        cfg = read_setup_config(source, installed.parent if existing_install(installed) else None)
     return source, cfg, install_dir
+
+
+def read_setup_config(source: Path, installed_root: Path | None) -> dict[str, Any]:
+    """Resolve one-time migrations on a copy; selection never rewrites live TOML."""
+    if installed_root is None:
+        return load_hub_config(str(source))
+    with tempfile.TemporaryDirectory(prefix="local-ai-hub-config-review-") as temporary:
+        candidate = Path(temporary).resolve() / "config.toml"
+        shutil.copy2(source, candidate)
+        runtime = installed_root / "config.runtime.toml"
+        if _update_transaction_module._has_link_component(runtime):
+            raise ValueError(f"Installed runtime configuration is linked: {runtime}")
+        if runtime.exists():
+            shutil.copy2(runtime, candidate.parent / "config.runtime.toml")
+        defaults = SOURCE_ROOT / "defaults.toml"
+        if defaults.is_file():
+            shutil.copy2(defaults, candidate.parent / "defaults.toml")
+        run_config_migrations(candidate)
+        return load_hub_config(str(candidate))
+
+
+@contextmanager
+def prepared_setup_config(
+    args: argparse.Namespace, config_source: Path, cfg: dict[str, Any], install_dir: Path,
+):
+    """Validate the exact config to publish without changing the installed files."""
+    persistent = copy.deepcopy(cfg)
+    selection = (
+        dict(getattr(args, "persisted_setup_choices", {}))
+        if getattr(args, "persist_config_choices", False) else {}
+    )
+    persistent_args = copy.copy(args)
+    for key in vars(persistent_args):
+        if key.startswith("skip_"):
+            setattr(persistent_args, key, None)
+    apply_setup_choices(persistent_args, persistent, selection)
+    if args.profile is not None:
+        persistent.setdefault("hardware", {})["profile"] = args.profile
+    changes = {
+        table: {key: value for key, value in values.items() if cfg.get(table, {}).get(key) != value}
+        for table, values in persistent.items()
+        if isinstance(values, dict) and not table.startswith("_")
+    }
+    explicit_keys = getattr(args, "explicit_setup_choice_keys", None)
+    if explicit_keys is not None:
+        allowed_fields = _setup_wizard_module.config_fields_for_choices(explicit_keys)
+        changes = {
+            table: {key: value for key, value in values.items() if (table, key) in allowed_fields}
+            for table, values in changes.items()
+        }
+    runtime = install_dir / "config.runtime.toml"
+    if _update_transaction_module._has_link_component(runtime):
+        raise ValueError(f"Installed runtime configuration contains a symlink or junction: {runtime}")
+    runtime_bytes = runtime.read_bytes() if runtime.exists() else None
+    runtime_config = tomllib.loads(runtime_bytes.decode("utf-8")) if runtime_bytes is not None else {}
+    for table, values in changes.items():
+        for key, value in values.items():
+            override = runtime_config.get(table, {})
+            if key in override and override[key] != value:
+                raise ValueError(
+                    f"An active runtime override controls {table}.{key}; update it before changing this installer choice."
+                )
+    with tempfile.TemporaryDirectory(prefix="local-ai-hub-setup-config-") as temporary:
+        prepared = Path(temporary).resolve() / "config.toml"
+        shutil.copy2(config_source, prepared)
+        if runtime_bytes is not None:
+            (prepared.parent / "config.runtime.toml").write_bytes(runtime_bytes)
+        run_config_migrations(prepared)
+        lines = prepared.read_text(encoding="utf-8").splitlines(keepends=True)
+        for table, values in changes.items():
+            for key, value in values.items():
+                _set_table_value(lines, table, key, value)
+        prepared.write_text("".join(lines), encoding="utf-8")
+        source_defaults = SOURCE_ROOT / "defaults.toml"
+        if source_defaults.is_file():
+            shutil.copy2(source_defaults, prepared.parent / "defaults.toml")
+        effective = load_hub_config(str(prepared))
+        target = expand(str(effective.get("setup", {}).get("install_dir", install_dir)))
+        if target != install_dir:
+            raise ValueError("The effective configuration changes the reviewed installation directory")
+        state = expand(str(effective.get("server", {}).get("state_dir", install_dir / "state")))
+        validate_install_paths(install_dir, state, source_root=SOURCE_ROOT)
+        if effective.get("mcp_http", {}).get("enabled") and (
+            effective["mcp_http"].get("port", 11436) == effective.get("server", {}).get("port", 11435)
+        ):
+            raise ValueError("The Hub API and standalone MCP HTTP endpoint must use different ports")
+        if getattr(args, "ollama_model", None):
+            if args.skip_model_pull:
+                raise ValueError("--ollama-model cannot be combined with --skip-model-pull or disabled model downloads")
+            if not ollama_setup_required(effective):
+                raise ValueError("--ollama-model requires an enabled Ollama setup route")
+            unknown = set(args.ollama_model) - set(configured_ollama_models(effective))
+            if unknown:
+                raise ValueError(f"Ollama selection differs from the configured models: {', '.join(sorted(unknown))}")
+        yield prepared, effective
+
 
 def main() -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS, _REPLACE_EDITED_HUB_BLOCKS, _REFRESH_HUB_SKILLS
@@ -5318,6 +5435,10 @@ def main() -> int:
 
     if args.skip_desktop and args.with_desktop:
         parser.error("--skip-desktop and --with-desktop are mutually exclusive")
+    if args.full_reinstall and args.generate_only:
+        parser.error("--full-reinstall cannot be combined with --generate-only")
+    if args.confirm_full_reinstall and not args.full_reinstall:
+        parser.error("--confirm-full-reinstall requires --full-reinstall")
     if args.with_desktop and not args.expected_revision:
         parser.error("--with-desktop requires --expected-revision")
     if args.setup_choices is not None and not args.non_interactive:
@@ -5331,21 +5452,38 @@ def main() -> int:
         except (ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         log(f"Verified clean source commit: {verified_revision}")
+        args.expected_revision = verified_revision
 
-    config_source, cfg, install_dir = select_config_source(args.config)
     try:
+        config_source, cfg, install_dir = select_config_source(args.config)
+        if not args.generate_only:
+            state_dir = expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))
+            validate_install_paths(install_dir, state_dir, source_root=SOURCE_ROOT)
         agent_path_overrides(cfg)
         with installation_update_lock(install_dir):
             if args.expected_install_config:
                 verify_install_config_revision(install_dir, args.expected_install_config)
-            return run_installation(args, config_source, cfg, install_dir)
-    except (OSError, ValueError, RuntimeError) as exc:
+            try:
+                return run_installation(args, config_source, cfg, install_dir)
+            except (Exception, KeyboardInterrupt) as exc:
+                if not args.generate_only:
+                    write_setup_failure_report(
+                        install_dir, state_dir,
+                        stage="interrupted" if isinstance(exc, KeyboardInterrupt) else "setup",
+                        error=str(exc) or type(exc).__name__,
+                    )
+                raise
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, EOFError) as exc:
         log(f"Setup refused or failed: {exc}")
         return 1
+    except KeyboardInterrupt:
+        log("Setup interrupted. Preserve any reported recovery paths and rerun the reviewed installer to repair.")
+        return 130
 
 
 def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[str, Any], install_dir: Path) -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS
+    original_config = copy.deepcopy(cfg)
     setup_choices = configure_setup_choices(args, cfg, install_dir, argv=sys.argv[1:])
     setup_cfg = cfg.get("setup", {})
     if args.adopt_existing_hub_blocks or setup_cfg.get("adopt_existing_hub_blocks", True):
@@ -5382,6 +5520,17 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         log("Skill, agent instructions, and MCP artifacts successfully generated.")
         return 0
 
+    with prepared_setup_config(args, config_source, original_config, install_dir) as (prepared, effective):
+        apply_setup_choices(args, effective, setup_choices)
+        return install_managed_runtime(args, prepared, effective, install_dir, setup_choices)
+
+
+def install_managed_runtime(
+    args: argparse.Namespace, config_source: Path, cfg: dict[str, Any], install_dir: Path,
+    setup_choices: dict[str, Any],
+) -> int:
+    global _ADOPT_UNOWNED_HUB_BLOCKS
+    include_companion = not args.skip_companion_skills and bool(cfg.get("setup", {}).get("install_companion_skills", True))
     install_phase(args, "Preparing files and existing data")
     log(f"Installing to {install_dir}")
 
@@ -5430,26 +5579,78 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         return 1
 
     migration_result: dict[str, Any] = {}
-    migration_error: Exception | None = None
+    migration_error: BaseException | None = None
+    core_runtime_error: BaseException | None = None
     embedding_reset_backup: str | None = None
+    runtime_transaction = SetupRuntimeTransaction(install_dir)
+    hub_python = venv_python(install_dir / ".venv")
+    previous_state_version = _state_migrations_module.read_state_version(state_dir)
+    resume_previous_service = (
+        not args.skip_service and (state_dir / "service.managed").is_file()
+        and not (state_dir / "service.disabled").exists()
+    )
 
     def migrate_state_after_swap() -> tuple[bool, str]:
-        nonlocal migration_result, migration_error, embedding_reset_backup
+        nonlocal migration_result, migration_error, embedding_reset_backup, core_runtime_error, hub_python
+        install_phase(args, "Installing the Hub runtime")
+        try:
+            runtime_transaction.prepare()
+            hub_python = ensure_venv(install_dir / ".venv")
+            install_requirements(hub_python, install_dir / "requirements-core.txt")
+            run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
+            run([str(hub_python), "-m", "pip", "check"], timeout=90)
+            _add_runtime_site_packages(hub_python)
+        except (Exception, KeyboardInterrupt) as exc:
+            core_runtime_error = exc
+            return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"
+        install_phase(args, "Migrating existing Hub data")
         try:
             migration_result = migrate_release_state(state_dir, config=cfg)
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             migration_error = exc
-            return False, str(exc)
+            return False, str(exc) or type(exc).__name__
+
+    def restore_runtime_before_rollback() -> tuple[bool, str]:
+        if (
+            isinstance(migration_error, _state_migrations_module.StateMigrationError)
+            and migration_error.original_state_restored is not True
+        ):
+            return False, (
+                "original state restoration is unconfirmed; keep runtime and payload recovery copies; "
+                f"verified state backup at {migration_error.backup_path}"
+            )
+        if migration_result:
+            if embedding_reset_backup:
+                restore_embedding_reset_backup(state_dir, Path(embedding_reset_backup))
+            backups = migration_result.get("backups", [])
+            if backups:
+                _state_migrations_module.restore_state_backup(state_dir, Path(backups[0]))
+        if previous_state_version is not None and _state_migrations_module.read_state_version(state_dir) != previous_state_version:
+            return False, "previous state version could not be restored; keep the runtime and payload recovery copies"
+        return runtime_transaction.rollback()
+
+    def finish_rollback() -> None:
+        if resume_previous_service:
+            run([str(old_python), str(old_service), "start"], timeout=90,
+                env={**os.environ, "LOCAL_AI_CONFIG": str(install_dir / "config.toml")})
+        if runtime_transaction.recovery.exists():
+            cleaned, detail = runtime_transaction.cleanup()
+            if not cleaned:
+                raise RuntimeError(detail)
 
     if not copy_install_tree(
         install_dir, config_source,
         before_commit=stop_before_commit,
         after_swap=migrate_state_after_swap,
+        before_rollback=restore_runtime_before_rollback,
+        after_rollback=finish_rollback,
     ):
         log("Setup incomplete: install transaction did not commit; runtime setup and service start skipped.")
-        if migration_error is not None:
+        if core_runtime_error is not None:
+            write_setup_failure_report(install_dir, state_dir, stage="core_runtime", error=str(core_runtime_error) or type(core_runtime_error).__name__)
+        elif migration_error is not None:
             write_migration_failure_report(
                 install_dir, state_dir, stage="apply", error=migration_error, selected=setup_choices
             )
@@ -5459,25 +5660,21 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
                 install_dir, state_dir, stage="install_payload", error="Install transaction did not commit."
             )
         return 1
+    runtime_cleaned, runtime_cleanup_detail = runtime_transaction.commit()
+    if not runtime_cleaned:
+        log(f"WARNING: {runtime_cleanup_detail}")
+    try:
+        removed_artifacts = discard_stale_migration_artifacts(state_dir)
+        if removed_artifacts:
+            migration_result["discarded_migration_artifacts"] = removed_artifacts
+    except (OSError, RuntimeError, ValueError) as exc:
+        log(f"WARNING: older state recovery copies were retained: {exc}")
     log(f"State migration status: {migration_result.get('status')} (version {migration_result.get('version')}).")
     for backup_path in migration_result.get("backups", []):
         log(f"Verified state backup: {backup_path}")
     for warning in migration_result.get("warnings", []):
         log(f"WARNING: state migration cleanup: {warning}")
     installed_config = install_dir / "config.toml"
-    if args.profile:
-        text = installed_config.read_text(encoding="utf-8")
-        section = re.search(r"(?ms)^\[hardware\]\s*$(.*?)(?=^\[|\Z)", text)
-        if section:
-            body = section.group(1)
-            if re.search(r"(?m)^profile\s*=", body):
-                body = re.sub(r'(?m)^profile\s*=.*$', f'profile = "{args.profile}"', body)
-            else:
-                body = f'\nprofile = "{args.profile}"' + body
-            text = text[:section.start(1)] + body + text[section.end(1):]
-        else:
-            text = text.rstrip() + f'\n\n[hardware]\nprofile = "{args.profile}"\nauto_tune = true\n'
-        installed_config.write_text(text, encoding="utf-8")
     cfg = load_hub_config(str(installed_config))
     apply_setup_choices(args, cfg, setup_choices)
     if getattr(args, "ollama_model", None):
@@ -5508,17 +5705,6 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     except Exception as exc:
         fp4_model_catalog = {"status": "unavailable", "catalog_version": "unavailable", "reason": str(exc)}
         log(f"NOTICE: static FP4 catalog unavailable; configured routes are retained: {exc}")
-    install_phase(args, "Installing the Hub runtime")
-    try:
-        hub_python = ensure_venv(install_dir / ".venv")
-        install_requirements(hub_python, install_dir / "requirements-core.txt")
-        # Register the package and console entry points inside the managed runtime.
-        # Otherwise the global CLI wrappers only work with an explicit PYTHONPATH.
-        run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
-    except Exception as exc:
-        log(f"Setup incomplete: core runtime installation failed: {exc}")
-        write_setup_failure_report(install_dir, state_dir, stage="core_runtime", error=exc)
-        return 1
     token_economy_result: dict[str, Any] = {"status": "not_selected"}
     if not args.skip_token_economy:
         try:
@@ -5890,6 +6076,8 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
 
     hw = cfg.get("_hardware", {})
     manual_actions: list[str] = []
+    if not runtime_cleaned:
+        manual_actions.append(runtime_cleanup_detail)
     manual_actions.extend(agent_config_manual_actions)
     if needs_local_nlp and not features.get("install_local_nlp_dependencies", True):
         manual_actions.append("Local NLP dependencies were disabled; use the installation guide if embeddings or reranking are needed.")
@@ -6119,6 +6307,8 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         "schema_version": 1,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "status": "completed_with_manual_steps" if manual_actions else "completed",
+        "hub_version": __version__,
+        "source_revision": getattr(args, "expected_revision", None),
         "install_dir": str(install_dir),
         "state_dir": str(expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))),
         "profile": hw.get("profile", "unknown"),
@@ -6201,7 +6391,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         "agent_config_unattributed_manual_actions": agent_manual_actions_by_provider["unattributed"],
         "state_migration": migration_result,
         "manual_actions": manual_actions,
-        "recovery_guide": str(SOURCE_ROOT / "docs" / "INSTALLER_RECOVERY.md"),
+        "recovery_guide": str(install_dir / "docs" / "INSTALLER_RECOVERY.md"),
     }
     try:
         write_install_manifest(install_dir)
@@ -6237,16 +6427,30 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             manual_actions.append("Native desktop installation is incomplete. See the installer log.")
     install_report["desktop"] = desktop_report
     install_report["status"] = "completed_with_manual_steps" if manual_actions else "completed"
+    install_report["needs_repair"] = setup_needs_repair(install_report)
     try:
         report_path = write_setup_report(install_dir, install_report)
         log(f"Installer report: {report_path}")
     except OSError as exc:
-        log(f"WARNING: installer report could not be saved: {exc}")
+        log(f"Setup finished but its result could not be saved: {exc}. Inspect the installed service before retrying.")
+        return 1
+    if args.setup_choices is not None:
+        try:
+            _setup_wizard_module.save_preferences(getattr(args, "persisted_setup_choices", setup_choices))
+        except OSError as exc:
+            log(f"Installer choices could not be remembered: {exc}. Keep the current configuration and setup report.")
     if manual_actions:
         log(f"Manual actions: {SOURCE_ROOT / 'docs' / 'INSTALLER_RECOVERY.md'}")
-    log(f"Setup complete. Detected profile: {hw.get('profile', 'unknown')} ({hw.get('os', '')}/{hw.get('arch', '')}).")
-    log("Restart configured agents so they reload the Local AI Hub MCP server and tool-first policy.")
-    log("Desktop: python tools/hubctl.py desktop (build/install native binary first if absent)")
+    if install_report["needs_repair"]:
+        log("Hub core installed; selected components need repair. Review setup-report.json and the manual actions above.")
+    else:
+        log(f"Setup complete. Detected profile: {hw.get('profile', 'unknown')} ({hw.get('os', '')}/{hw.get('arch', '')}).")
+    if agent_config_selected:
+        log("Restart configured agents so they reload the Local AI Hub MCP server and tool-first policy.")
+    if desktop_report.get("status") == "installed":
+        log(f"Desktop ready: {desktop_report['path']}")
+    elif not desktop_disabled.exists():
+        log(f"Desktop setup: see {install_dir / 'docs' / 'DESKTOP.md'}")
     return 0
 
 

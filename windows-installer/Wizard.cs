@@ -43,7 +43,11 @@ internal sealed class Wizard : Form
     private JsonObject Choices => request["choices"]!.AsObject();
     private JsonObject Options => inspection!["options"]!.AsObject();
     private JsonObject Settings => request["settings"] as JsonObject ?? CreateSettings();
-    private bool InstallCompleted => Value(result, "status") is "completed" or "completed_with_manual_steps";
+    private bool InstallCompleted => (Value(result, "status") is "completed" or "completed_with_manual_steps")
+        && result?["exit_code"] is JsonValue exit && exit.TryGetValue<int>(out var code) && code == 0
+        && !Flag(result, "needs_repair");
+    private bool DesktopAvailable => Value(result?["desktop"], "status") == "installed"
+        && Value(result?["desktop"], "path") is { Length: > 0 } path && File.Exists(path);
 
     internal Wizard()
     {
@@ -81,9 +85,26 @@ internal sealed class Wizard : Form
         next.FlatAppearance.BorderColor = Accent;
         AcceptButton = next;
         next.Click += async (_, _) => await Guard(Advance);
-        back.Click += (_, _) => GoBack();
-        Shown += async (_, _) => { if (!smoke) await Guard(DetectHardware); };
-        FormClosing += (_, e) => { if (busy) e.Cancel = true; else closing = true; };
+        back.Click += async (_, _) => {
+            if (step == 6) await Guard(ReviewAgain);
+            else GoBack();
+        };
+        Shown += async (_, _) => {
+            if (!smoke) await Guard(async () => {
+                if (installer.LogPath is string path) AppendLog($"Full setup log: {path}");
+                await DetectHardware();
+            });
+        };
+        FormClosing += (_, e) => {
+            if (busy)
+            {
+                e.Cancel = true;
+                status.Text = step == 6
+                    ? "Setup is applying changes. Wait for this step to finish before closing the window."
+                    : "Setup is preparing this PC. You can close this window when preparation finishes.";
+            }
+            else closing = true;
+        };
         Disposed += (_, _) => { installer.Dispose(); help.Dispose(); };
         Render();
     }
@@ -105,11 +126,17 @@ internal sealed class Wizard : Form
 
     private void AppendLog(string line)
     {
+        installer.RecordLog(line);
+        AppendLiveLog(line);
+    }
+
+    private void AppendLiveLog(string line)
+    {
         if (closing || !IsHandleCreated)
             return;
         if (InvokeRequired)
         {
-            try { BeginInvoke(() => AppendLog(line)); }
+            try { BeginInvoke(() => AppendLiveLog(line)); }
             catch (InvalidOperationException) when (closing) { }
             return;
         }
@@ -191,7 +218,7 @@ internal sealed class Wizard : Form
                 try
                 {
                     result = await installer.Request("install", request);
-                    if (Value(result, "status") == "completed") RemoveDraft();
+                    if (InstallCompleted) RemoveDraft();
                 }
                 catch { result = new JsonObject { ["status"] = "failed" }; throw; }
                 finally { request.Remove("review_id"); Render(); }
@@ -199,18 +226,22 @@ internal sealed class Wizard : Form
             case 6:
                 if (InstallCompleted)
                 {
-                    if (Flag(result, "ready") && result?["desktop"] is JsonObject desktop && Value(desktop, "path") is { Length: > 0 } path && File.Exists(path))
-                        Open(path);
+                    if (DesktopAvailable) Open(Value(result?["desktop"], "path"));
                     busy = false;
                     Close();
                     return;
                 }
-                review = await installer.Request("review", request);
-                step = 5;
-                Render();
+                await ReviewAgain();
                 return;
         }
         step++;
+        Render();
+    }
+
+    private async Task ReviewAgain()
+    {
+        review = await installer.Request("review", request);
+        step = 5;
         Render();
     }
 
@@ -361,7 +392,7 @@ internal sealed class Wizard : Form
         next.Text = step switch {
             0 => "Continue to preparation", 1 when !customize => "Review", 4 => "Review", 5 => "Install",
             6 when result is null => "Installing…",
-            6 when InstallCompleted && Flag(result, "ready") && Value(result?["desktop"], "path").Length > 0 => "Open Hub",
+            6 when InstallCompleted && DesktopAvailable => "Open Hub",
             6 when InstallCompleted => "Finish", 6 => "Review and retry", _ => "Continue",
         };
         switch (step)
@@ -514,7 +545,7 @@ internal sealed class Wizard : Form
         else
             Paragraph("No coding agent was detected. You can connect one later or select a client in custom setup.");
         var suggested = Value(inspection, "recommended_backend", "managed");
-        var inference = Checkbox($"Download models to run AI on this PC ({(suggested == "ollama" ? "Ollama" : "llama.cpp")})",
+        var inference = Checkbox($"Download models for foreground AI ({(suggested == "ollama" ? "Ollama" : "llama.cpp")})",
             Value(request, "backend") == suggested);
         var search = Checkbox("Download models for search by meaning", Flag(Choices, "download_hf_models"));
         Add(inference, 3);
@@ -522,10 +553,11 @@ internal sealed class Wizard : Form
         Paragraph($"Profile: {Value(hardware, "profile", "unknown")}. {Value(inspection["recommendation_reasons"], "backend")}");
         Add(search, 3);
         Paragraph(Value(inspection["recommendation_reasons"], "download_hf_models"));
-        if (Flag(Choices, "laya_runtime"))
-            Paragraph("Laya is prepared for this profile, with a CPU fallback and its own pinned model download.");
+        var laya = Checkbox("Prepare Laya assistance and download its model", Flag(Choices, "laya_runtime") && Flag(Settings, "laya_downloads"));
+        Add(laya, 3);
+        Paragraph("Laya is a separate optional assistant with its own model and runtime. This selection is independent of foreground AI and search models.");
         var plannedExtras = inspection["recommended_choices"]!.AsObject()
-            .Where(item => item.Key is not ("download_hf_models" or "pull_ollama_models") && Flag(Choices, item.Key))
+            .Where(item => item.Key is not ("download_hf_models" or "pull_ollama_models" or "laya_runtime") && Flag(Choices, item.Key))
             .Select(item => Value(Options, item.Key)).ToArray();
         if (plannedExtras.Length > 0) Paragraph($"Optional components selected: {string.Join(", ", plannedExtras)}.");
         Paragraph("Review shows model names, known sizes and the full component list. Downloads wait for your confirmation.");
@@ -546,6 +578,8 @@ internal sealed class Wizard : Form
             Choices["pull_ollama_models"] = inference.Checked && suggested == "ollama";
             Choices["download_hf_models"] = search.Checked;
             if (search.Checked) Choices["local_nlp"] = true;
+            Choices["laya_runtime"] = laya.Checked;
+            Settings["laya_downloads"] = laya.Checked;
         };
     }
 
@@ -966,6 +1000,7 @@ internal sealed class Wizard : Form
     {
         var state = Value(result, "status");
         var title = result is null ? "Installing Local AI Hub" : state switch {
+            "completed" when Flag(result, "needs_repair") => "Installation needs your attention",
             "completed" => "Local AI Hub installed",
             "completed_with_manual_steps" => "Installation needs your attention",
             _ => "Installation incomplete",
@@ -994,11 +1029,26 @@ internal sealed class Wizard : Form
         Add(LogBox());
         if (result is not null)
         {
+            if (installer.LogPath is string logPath && File.Exists(logPath))
+            {
+                Paragraph($"Full setup log: {logPath}");
+                var openLog = Button("Open full setup log");
+                openLog.Click += async (_, _) => await Guard(() => { Open(logPath); return Task.CompletedTask; });
+                Add(openLog);
+            }
+            if (installer.LogError is string logError)
+                Paragraph($"The complete log could not be saved: {logError}. Save the available log below before closing.");
             var save = Button("Save setup log…");
             save.Click += async (_, _) => await Guard(() =>
             {
                 using var dialog = new SaveFileDialog { Filter = "Text log (*.txt)|*.txt", FileName = "local-ai-hub-setup.txt" };
-                return dialog.ShowDialog(this) == DialogResult.OK ? File.WriteAllTextAsync(dialog.FileName, log.ToString()) : Task.CompletedTask;
+                if (dialog.ShowDialog(this) != DialogResult.OK) return Task.CompletedTask;
+                if (installer.LogPath is string path && File.Exists(path) && installer.LogError is null)
+                {
+                    installer.SaveLog(dialog.FileName);
+                    return Task.CompletedTask;
+                }
+                return File.WriteAllTextAsync(dialog.FileName, log.ToString());
             });
             Add(save);
         }
@@ -1036,6 +1086,13 @@ internal sealed class Wizard : Form
             throw new InvalidOperationException("Recommended setup must preselect both model download options.");
         if (!Flag(Choices, "laya_runtime") || !Flag(Settings, "laya_downloads"))
             throw new InvalidOperationException("Recommended setup must prepare Laya independently of the search models.");
+        var laya = page.Controls.OfType<CheckBox>().Single(box => box.Text.StartsWith("Prepare Laya", StringComparison.Ordinal));
+        laya.Checked = false;
+        readPage?.Invoke();
+        if (Flag(Choices, "laya_runtime") || Flag(Settings, "laya_downloads") || !Flag(Choices, "download_hf_models"))
+            throw new InvalidOperationException("The Laya opt-out must preserve independent search model choices.");
+        laya.Checked = true;
+        readPage?.Invoke();
         SaveSmokeFrame(Path.Combine(screenshotFolder, "recommended.png"));
         var guidance = page.Controls.OfType<Button>().Single(button => button.Text == "Customize setup");
         if (!guidance.Enabled) throw new InvalidOperationException("The guided setup must offer customization.");
@@ -1076,6 +1133,26 @@ internal sealed class Wizard : Form
             }
             SaveSmokeFrame(Path.Combine(screenshotFolder, $"step-{step}.png"));
         }
+        step = 6;
+        result = new JsonObject {
+            ["status"] = "completed_with_manual_steps", ["exit_code"] = 0,
+            ["needs_repair"] = true, ["manual_actions"] = new JsonArray("Desktop installation failed."),
+        };
+        Render();
+        if (next.Text != "Review and retry" || !back.Enabled)
+            throw new InvalidOperationException("A partial component failure must offer repair.");
+        SaveSmokeFrame(Path.Combine(screenshotFolder, "repair-result.png"));
+        result["needs_repair"] = false;
+        result["manual_actions"] = new JsonArray("Activate the Hub plugin in your coding agent.");
+        Render();
+        if (next.Text != "Finish" || back.Enabled)
+            throw new InvalidOperationException("Manual client activation must not require another installation.");
+        if (installer.LogPath is not string fullLog || !File.Exists(fullLog))
+            throw new InvalidOperationException("Setup must retain its complete log outside the temporary checkout.");
+        var savedLog = Path.Combine(screenshotFolder, "saved-setup.log");
+        installer.SaveLog(savedLog);
+        if (!File.ReadAllText(savedLog).Contains("Checking the inference backend", StringComparison.Ordinal))
+            throw new InvalidOperationException("Saving the complete setup log must preserve the installation output while its writer is open.");
     }
 
     private void SaveSmokeFrame(string path)

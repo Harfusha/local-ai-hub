@@ -64,6 +64,7 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
         # State 23 archives boards without a provable task/swarm scope. Keep the
         # complete record recoverable without exposing it in the live projection.
         assert con.execute("SELECT COUNT(*) FROM agent_blackboard").fetchone() == (0,)
+        assert con.execute("SELECT * FROM agent_blackboard").fetchall() == []
         assert con.execute("SELECT * FROM agent_blackboard_unscoped_archive").fetchall() == [(
             "team", "plan", '"keep"', "agent-a", "{}", 12.0, 3,
         )]

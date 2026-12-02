@@ -17,12 +17,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
+from local_ai_hub import __version__
 from local_ai_hub.config import deep_merge, load_config
 from local_ai_hub.llama_cpp_runtime import MODEL_FILENAME, llama_cpp_backend_selection, llama_cpp_managed_selected
 from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
 from local_ai_hub.trained_models import laya_downloads_allowed
 from tools import setup, setup_wizard
-from tools.config_migrations import _set_table_value
+from tools.config_migrations import _set_table_value, run_config_migrations
+from tools.setup_preflight import validate_install_paths
+from tools.setup_report import setup_needs_repair
 from tools.update_transaction import _has_link_component
 
 BACKENDS = ("preserve", "off", "external", "managed", "ollama")
@@ -151,6 +154,8 @@ def _agents() -> dict[str, bool]:
 def _read_optional(path: Path) -> bytes | None:
     if _has_link_component(path):
         raise ValueError(f"Configuration must be a regular file: {path}")
+    if path.exists() and not path.is_file():
+        raise ValueError(f"Configuration must be a regular file: {path}")
     return path.read_bytes() if path.exists() else None
 
 
@@ -162,7 +167,33 @@ def _directory(value: Any) -> Path:
         raise ValueError(f"Choose an absolute path below a drive root: {path}")
     if _has_link_component(path):
         raise ValueError(f"Choose a location without links or junctions: {path}")
-    return path
+    return Path(os.path.abspath(path))
+
+
+def _validate_request(request: Any) -> None:
+    if not isinstance(request, dict):
+        raise ValueError("Setup choices must be a JSON object.")
+    strings = {"config", "install_dir", "state_dir", "profile", "backend", "review_id"}
+    booleans = {"desktop", "skip_ollama_install", "skip_local_nlp_preload"}
+    objects = {"choices", "settings", "agent_paths", "extra_agent_files"}
+    for key, value in request.items():
+        if key in strings:
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError(f"Invalid option: {key}")
+        elif key in booleans:
+            if type(value) is not bool:
+                raise ValueError(f"Invalid option: {key}")
+        elif key in objects:
+            if not isinstance(value, dict):
+                raise ValueError(f"Invalid option: {key}")
+        elif key == "port":
+            if type(value) is not int or not 1 <= value <= 65535:
+                raise ValueError("The loopback port must be between 1 and 65535.")
+        elif key == "ollama_models":
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValueError("Selected Ollama models must be a list of model IDs.")
+        else:
+            raise ValueError(f"Unknown installer option: {key}")
 
 
 def _disk_free(path: Path) -> int | None:
@@ -189,9 +220,13 @@ def _write_config(path: Path, text: str, changes: dict[str, Any]) -> None:
 
 
 def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, str, bool]:
+    _validate_request(request)
     default_root = Path.home() / ".local-ai-hub"
     imported = request.get("config")
-    imported_bytes = _read_optional(Path(imported).expanduser()) if imported else None
+    imported_path = Path(os.path.expandvars(imported)).expanduser() if imported else None
+    if imported_path is not None and not imported_path.is_absolute():
+        raise ValueError("Choose an absolute path to the imported configuration file.")
+    imported_bytes = _read_optional(imported_path) if imported_path is not None else None
     if imported and imported_bytes is None:
         raise ValueError(f"Config file not found: {imported}")
     imported_config = tomllib.loads(imported_bytes.decode("utf-8")) if imported_bytes else {}
@@ -214,10 +249,9 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
     runtime_config = tomllib.loads(runtime.decode("utf-8")) if runtime else {}
     current_state = deep_merge(effective_existing, runtime_config).get("server", {}).get("state_dir", str(default_state))
     state_dir = _directory(request.get("state_dir") or runtime_config.get("server", {}).get("state_dir") or raw_state)
+    validate_install_paths(root, state_dir, source_root=ROOT)
     if existing and state_dir.resolve() != _directory(current_state).resolve():
         raise ValueError("The state directory of an existing installation must be moved separately before running setup.")
-    if state_dir.resolve() == root.resolve() or state_dir.resolve() in root.resolve().parents:
-        raise ValueError("The Hub state directory must be separate from the installation root.")
     if not installed and root.is_dir() and any(root.iterdir()):
         raise ValueError("Choose an empty directory or an existing Hub installation.")
 
@@ -257,6 +291,20 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
         extras = setup.normalize_extra_agent_files(request["extra_agent_files"])
         if extras:
             changes["agents"] = extras
+    config_path = work / "config.toml"
+    runtime_path = work / "config.runtime.toml"
+    if runtime is None:
+        runtime_path.unlink(missing_ok=True)
+    else:
+        runtime_path.write_bytes(runtime)
+    if existing:
+        # Preview the same registered update migrations on disposable copies.
+        # The live files remain unchanged and bound to the reviewed revision.
+        config_path.write_text(baseline, encoding="utf-8")
+        run_config_migrations(config_path)
+        baseline = config_path.read_text(encoding="utf-8")
+        if runtime is not None:
+            runtime_config = tomllib.loads(runtime_path.read_text(encoding="utf-8"))
     for table, values in changes.items():
         for key, value in values.items():
             override = runtime_config.get(table, {})
@@ -265,12 +313,6 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
                     continue
                 raise ValueError(f"An active runtime override controls {table}.{key}. Change it in the Hub before rerunning setup.")
 
-    config_path = work / "config.toml"
-    runtime_path = work / "config.runtime.toml"
-    if runtime is None:
-        runtime_path.unlink(missing_ok=True)
-    else:
-        runtime_path.write_bytes(runtime)
     _write_config(config_path, baseline, changes)
     cfg = load_config(config_path)
     if "extra_agent_files" in request:
@@ -289,12 +331,13 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
 
 
 def _selection(request: dict[str, Any], cfg: dict[str, Any], existing: bool, agents: dict[str, bool]) -> dict[str, Any]:
-    choices = setup_wizard.defaults_from_config(cfg)
-    if existing:
-        choices.update(setup_wizard.load_preferences())
-    elif not request.get("config"):
+    preserve_config = existing or bool(request.get("config"))
+    choices = setup_wizard.remembered_choices(
+        cfg, setup_wizard.load_preferences() if existing else {}, preserve_config=preserve_config,
+    )
+    if not preserve_config:
         choices.update({f"agent_{agent}": detected for agent, detected in agents.items()})
-    choices.update({"profile": cfg["hardware"]["profile"], "download_hf_models": False, "pull_ollama_models": False})
+        choices.update({"download_hf_models": False, "pull_ollama_models": False})
     choices.update(setup_wizard.parse_explicit_choices(request.get("choices", {})))
     choices["profile"] = cfg["hardware"]["profile"]
     return choices
@@ -417,9 +460,6 @@ def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
 
 
 def review_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
-    for option in ("desktop", "skip_ollama_install", "skip_local_nlp_preload"):
-        if option in request and type(request[option]) is not bool:
-            raise ValueError(f"Invalid option: {option}")
     result = inspect_installation(request, work)
     if result["choices"]["agent_config"]:
         extra_files = result["extra_agent_files"]
@@ -438,6 +478,8 @@ def review_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
     payload = {key: value for key, value in request.items() if key != "review_id"}
     payload["config_fingerprint"] = result.pop("config_fingerprint")
     payload["effective_profile"] = result["hardware"].get("profile")
+    payload["effective_choices"] = result["choices"]
+    payload["desktop"] = result["desktop"]
     payload["agent_locations"] = result["agent_locations"]
     payload["models"] = result["models"]
     result["review_id"] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -455,7 +497,11 @@ def _service_ready(port: int) -> bool:
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{port}/ready", timeout=5) as response:
-            return response.status == 200 and json.load(response).get("ready") is True
+            payload = json.load(response)
+            return (
+                response.status == 200 and isinstance(payload, dict)
+                and payload.get("ready") is True and payload.get("version") == __version__
+            )
     except (OSError, ValueError):
         return False
 
@@ -485,8 +531,20 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
     code = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, check=False).returncode
     current = _read_optional(report_path)
     report = json.loads(current) if current and current != previous_report else {}
+    if not isinstance(report, dict):
+        raise ValueError(f"Setup wrote an invalid result report: {report_path}. Review the installation log before retrying.")
     status = report.get("status", "missing_report") if code == 0 else "failed"
-    manual = list(report.get("manual_actions") or [])
+    actions = report.get("manual_actions", [])
+    if not isinstance(actions, list) or not all(isinstance(item, str) for item in actions):
+        raise ValueError(f"Setup wrote invalid manual steps in its report: {report_path}.")
+    manual = list(actions)
+    if code != 0:
+        failure = report.get("failure") or report.get("migration") or {}
+        if isinstance(failure, dict) and failure.get("error"):
+            stage = str(failure.get("stage") or "installation").replace("_", " ")
+            manual.append(f"Setup stopped during {stage}: {failure['error']}")
+        elif not manual:
+            manual.append(f"Setup stopped with exit code {code}. Review the installation log before retrying.")
     if code == 0 and status not in {"completed", "completed_with_manual_steps"}:
         code = 1
         if status == "missing_report":
@@ -498,7 +556,9 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
         print("LOCAL_AI_HUB_SETUP_STAGE\tChecking that the Hub service is ready", flush=True)
         ready = _service_ready(plan["port"])
     if ready is False:
-        manual.append("The service readiness check failed. Review the installation report and log.")
+        code = 1
+        status = "failed"
+        manual.append("The installed Hub did not report readiness at the expected version. Review the installation report and log, then use Review and retry.")
     if plan["settings"]["transcription"] and not plan["whisper_available"]:
         manual.append("Audio transcription needs the Whisper CLI on PATH. Add it and restart the Hub before using transcription.")
     if code == 0 and report:
@@ -510,6 +570,7 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
         status = "completed_with_manual_steps"
     return {
         "status": status, "exit_code": code, "report": str(report_path) if report else "",
+        "needs_repair": code != 0 or setup_needs_repair(report),
         "ready": ready, "manual_actions": manual, "desktop": report.get("desktop", {}),
         "laya_cpu_verified": report.get("model_provisioning", {}).get("laya_cpu_verified"),
     }

@@ -76,6 +76,9 @@ class StateMigrationError(RuntimeError):
 
     def __init__(self, backup_path: Path, cause: Exception) -> None:
         self.backup_path = backup_path
+        # A schema marker alone cannot prove restoration. Callers must not
+        # replay this backup over an original tree preserved after a race.
+        self.original_state_restored: bool | None = None
         super().__init__(f"state migration failed. Verified original backup retained at {backup_path}. {cause}")
 
 
@@ -229,7 +232,8 @@ def _reject_retired_memory_tenant_state(root: Path) -> None:
             if retired:
                 raise RuntimeError(
                     "state contains retired tenant identity in agent_memory_records.provenance; "
-                    "state is unchanged. Offline conversion and data revalidation are required before update."
+                    "state is unchanged. No update migration supports this retired format; "
+                    "preserve the original state and backups for data recovery."
                 )
     except sqlite3.Error as exc:
         raise RuntimeError(f"agent state preflight failed; state is unchanged: {exc}") from exc
@@ -3207,6 +3211,29 @@ def _apply_staged_state_change(
     source_digest = _tree_digest(state_dir)
     backup = _make_backup(state_dir, read_state_version(state_dir) or current)
     stage: Path | None = None
+    retain_stage = False
+    state_published = False
+
+    def restore_published_on_interrupt(interruption: KeyboardInterrupt) -> None:
+        nonlocal retain_stage, state_published
+        if not state_published:
+            return
+        # Cleanup may already have removed part or all of the old swap.
+        # Restore from the verified copy before the caller rolls back code.
+        try:
+            restore_state_backup(state_dir, backup)
+            state_published = False
+        except (Exception, KeyboardInterrupt) as restore_error:
+            retain_stage = True
+            cause = RuntimeError(
+                f"state migration was interrupted after publication and original could not be restored; "
+                f"verified backup at {backup}, staging at {stage}: "
+                f"{str(restore_error) or type(restore_error).__name__}"
+            )
+            failure = StateMigrationError(backup, cause)
+            failure.original_state_restored = False
+            raise failure from interruption
+
     try:
         stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
         (stage / ".migration_lock.json").write_text(
@@ -3225,20 +3252,34 @@ def _apply_staged_state_change(
                 "refusing to replace the original state"
             )
         swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
-        os.replace(state_dir, swap)
         try:
+            os.replace(state_dir, swap)
             # Close the final-check-to-rename race before installing the new
             # tree. Installer ownership must still keep all writers stopped.
             if _tree_digest(swap) != source_digest:
                 raise OSError("state changed during activation; retaining the newer original state")
             os.replace(stage_work, state_dir)
-        except OSError as install_error:
+            state_published = True
+        except (Exception, KeyboardInterrupt) as install_error:
             try:
-                os.replace(swap, state_dir)
-            except OSError as restore_error:
+                if swap.exists():
+                    # Ctrl-C can arrive just after either rename succeeds.
+                    # Preserve a published candidate before restoring the old
+                    # tree; never replace an unexpected occupied destination.
+                    if state_dir.exists():
+                        if stage_work.exists():
+                            raise OSError(f"state destination unexpectedly reappeared: {state_dir}")
+                        os.replace(state_dir, stage_work)
+                    os.replace(swap, state_dir)
+                    state_published = False
+                elif not state_dir.exists():
+                    raise OSError(f"original state swap is missing: {swap}")
+            except (Exception, KeyboardInterrupt) as restore_error:
+                retain_stage = True
                 raise RuntimeError(
                     f"staged state install failed and original could not be restored; "
-                    f"original is at {swap}, verified backup at {backup}: {restore_error}"
+                    f"original is at {swap}, verified backup at {backup}, staging at {stage}: "
+                    f"{str(restore_error) or type(restore_error).__name__}"
                 ) from install_error
             raise
         cleanup_warnings: list[str] = []
@@ -3247,11 +3288,22 @@ def _apply_staged_state_change(
         except OSError as exc:
             cleanup_warnings.append(f"old-state swap retained at {swap}: {exc}")
         return backup, cleanup_warnings, result
+    except KeyboardInterrupt as exc:
+        restore_published_on_interrupt(exc)
+        raise
     except Exception as exc:
-        raise StateMigrationError(backup, exc) from exc
+        failure = StateMigrationError(backup, exc)
+        failure.original_state_restored = not retain_stage and not state_published
+        if not failure.original_state_restored:
+            retain_stage = True
+        raise failure from exc
     finally:
-        if stage is not None and stage.exists():
-            shutil.rmtree(stage, ignore_errors=True)
+        if not retain_stage and stage is not None and stage.exists():
+            try:
+                shutil.rmtree(stage, ignore_errors=True)
+            except KeyboardInterrupt as exc:
+                restore_published_on_interrupt(exc)
+                raise
 
 
 

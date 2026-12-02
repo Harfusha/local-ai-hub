@@ -99,15 +99,27 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         stale_schema = install / "generated/schemas/retired-fixture.json"
         stale_schema.write_text("{}", encoding="utf-8")
         # Installed setup's no-explicit-config branch, without reading real user config.
-        with patch.object(setup, "SOURCE_ROOT", install):
+        preview_defaults = []
+
+        def capture_preview(path):
+            preview = config.load_config(path)
+            preview_defaults.append(Path(preview["_defaults_path"]).read_bytes())
+            return preview
+
+        with (
+            patch.object(setup, "SOURCE_ROOT", install),
+            patch.object(setup, "load_hub_config", side_effect=capture_preview),
+        ):
             selected, updated, target = setup.select_config_source(None)
         assert selected == installed_config and target == install
         assert updated["operator_fixture"]["note"] == "keep"
         assert updated["models"]["general"] == "qwen3.5:9b"
         assert updated["server"]["port"] == 11437
-        assert updated["_defaults_path"] == str(install / "defaults.toml")
+        assert preview_defaults == [(install / "defaults.toml").read_bytes()]
+        assert not Path(updated["_defaults_path"]).exists()
         setup.copy_install_tree(target, selected)
         updated = config.load_config(installed_config)
+        assert updated["_defaults_path"] == str(install / "defaults.toml")
         setup.configure_agents(
             install, Path(sys.executable), None, updated, include_companion=False,
             agent_components=antigravity_mcp_only,

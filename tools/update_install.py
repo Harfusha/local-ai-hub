@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 SOURCE = Path(__file__).absolute().parents[1]
@@ -37,15 +38,38 @@ from tools.state_migrations import (  # noqa: E402
     restore_state_backup, run_state_migrations,
 )
 from tools.update_transaction import (  # noqa: E402
-    PAYLOAD_FILES, RETIRED_INSTALL_FILES, _has_link_component, has_unexpected_python_link, installation_update_lock,
+    PAYLOAD_DIRECTORIES, PAYLOAD_FILES, RETIRED_INSTALL_FILES,
+    _has_link_component, has_unexpected_python_link, installation_update_lock,
     legacy_dashboard_manifests, replace_install_payload,
     stop_existing_runtime, update_recovery_path,
 )
 
 
+@contextmanager
+def _prepared_update_config(install: Path, *, defaults_root: Path | None = None):
+    """Migrate private copies without rewriting a running installation."""
+    with tempfile.TemporaryDirectory(prefix="local-ai-hub-update-config-") as temporary:
+        # Canonicalize only our newly created temporary directory. macOS often
+        # exposes its temp root through /var -> /private/var.
+        prepared = Path(temporary).resolve()
+        for name in ("config.toml", "config.runtime.toml", "defaults.toml"):
+            source = (defaults_root or install) / name if name == "defaults.toml" else install / name
+            if _has_link_component(source):
+                raise ValueError(f"installed configuration contains a linked path: {source}")
+            if source.exists():
+                if not source.is_file():
+                    raise ValueError(f"installed configuration is not a regular file: {source}")
+                shutil.copy2(source, prepared / name)
+        config = prepared / "config.toml"
+        if not config.is_file():
+            raise ValueError("installed configuration is missing config.toml")
+        run_config_migrations(config)
+        yield config
+
+
 def configured_state(install: Path) -> Path:
-    run_config_migrations(install / "config.toml")
-    config = load_config(install / "config.toml", probe_hardware=False)
+    with _prepared_update_config(install) as prepared:
+        config = load_config(prepared, probe_hardware=False)
     target = Path(os.path.expandvars(os.path.expanduser(config["setup"]["install_dir"]))).absolute()
     state = Path(os.path.expandvars(os.path.expanduser(config["server"]["state_dir"]))).absolute()
     if target != install or _has_link_component(state):
@@ -91,21 +115,20 @@ def _wait_for_rebind(port: int, *, reuse_address: bool, timeout: float = 65.0) -
 
 def start_service(install: Path, python: Path, version: str, *, restoring: bool = False) -> None:
     config = install / "config.toml"
-    active_config = load_config(config, probe_hardware=False)
-    if os.name == "posix":
-        # An older listener may leave TIME_WAIT sockets that disallow rebinding.
-        # When restoring, assume the previous runtime also needs an exclusive bind.
-        port = int(active_config["server"]["port"])
-        _wait_for_rebind(port, reuse_address=not restoring)
-    run([str(python), str(install / "tools/service.py"), "start"], timeout=startup_wait_seconds(active_config) + 10.0,
-        env={**os.environ, "LOCAL_AI_CONFIG": str(config)})
-    client = HubClient(config_path=str(config), auto_start=False)
-    try:
-        ready = client.get("/ready", timeout=5, requires_heavy_work=False)
-    finally:
-        client.close()
-    if ready.get("ready") is not True or ready.get("version") != version:
-        raise RuntimeError(f"service did not report readiness at version {version}: {ready}")
+    # The restored runtime needs its original config bytes. The updater's newer
+    # client can inspect a migrated copy without rewriting that previous schema.
+    with _prepared_update_config(install) as probe_config:
+        active_config = load_config(probe_config, probe_hardware=False)
+        if os.name == "posix":
+            # When restoring, assume the previous runtime needs an exclusive bind.
+            port = int(active_config["server"]["port"])
+            _wait_for_rebind(port, reuse_address=not restoring)
+        run([str(python), str(install / "tools/service.py"), "start"], timeout=startup_wait_seconds(active_config) + 10.0,
+            env={**os.environ, "LOCAL_AI_CONFIG": str(config)})
+        with closing(HubClient(config_path=str(probe_config), auto_start=False)) as client:
+            ready = client.get("/ready", timeout=5, requires_heavy_work=False)
+        if ready.get("ready") is not True or ready.get("version") != version:
+            raise RuntimeError(f"service did not report readiness at version {version}: {ready}")
 
 
 def install_candidate(source: Path, install: Path, state: Path, wheel: Path, version: str, previous: str) -> dict:
@@ -115,7 +138,7 @@ def install_candidate(source: Path, install: Path, state: Path, wheel: Path, ver
         if configured_state(install) != state:
             raise ValueError("configured state target changed while preparing the update")
         payload = [install / name for name in (
-            *PAYLOAD_FILES, "src", "skills", "tools", "plugins", "desktop", "browser_bridge", ".venv", "config.toml",
+            *PAYLOAD_FILES, *PAYLOAD_DIRECTORIES, ".venv", "config.toml", "config.runtime.toml",
         )]
         recovery = update_recovery_path(install)
         if install.is_relative_to(state) or any(
@@ -137,6 +160,16 @@ def install_candidate(source: Path, install: Path, state: Path, wheel: Path, ver
 
 def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse: Path,
               version: str, previous: str, previous_state_version: int, recovery: Path) -> dict:
+    with _prepared_update_config(install, defaults_root=source) as prepared:
+        return _activate_prepared(
+            source, install, state, wheel, wheelhouse, version, previous,
+            previous_state_version, recovery, prepared,
+        )
+
+
+def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wheelhouse: Path,
+                       version: str, previous: str, previous_state_version: int, recovery: Path,
+                       config_source: Path) -> dict:
     venv = install / ".venv"
     previous_venv = recovery / ".venv"
     python = venv_python(venv)
@@ -149,13 +182,24 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
     start_attempted = False
     rollback_blocked = False
     migration: dict = {}
+    migration_error: StateMigrationError | None = None
+    projection_migration_attempted = False
     embedding_reset_backup: str | None = None
     failed_state: Path | None = None
     recovery.mkdir()
-    (recovery / "update.json").write_text(json.dumps({
-        "install": str(install), "state": str(state), "previous_state_version": previous_state_version,
-        "previous_version": previous, "candidate_version": version,
-    }, indent=2) + "\n", encoding="utf-8")
+    try:
+        write_install_report(recovery / "update.json", {
+            "install": str(install), "state": str(state), "previous_state_version": previous_state_version,
+            "previous_version": previous, "candidate_version": version,
+        })
+    except OSError:
+        # No live files or service state have changed yet. Do not leave an
+        # empty recovery marker that blocks repair after a report-write error.
+        try:
+            recovery.rmdir()
+        except OSError:
+            pass
+        raise
 
     def stop() -> tuple[bool, str]:
         nonlocal service_touched
@@ -169,7 +213,8 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         return stopped, detail
 
     def activate() -> tuple[bool, str]:
-        nonlocal migration, start_attempted, embedding_reset_backup
+        nonlocal migration, migration_error, start_attempted, embedding_reset_backup
+        nonlocal projection_migration_attempted
         if configured_state(install) != state:
             raise ValueError("release defaults change the configured state path")
         os.replace(venv, previous_venv)
@@ -192,7 +237,16 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
             )
             if project_migration is not None:
                 migration["project_state_migration"] = project_migration
+            from tools.agent_state_migration import migrate_project_projection_ownership_on_update
+
+            # This cutover also applies when the numbered schema is current.
+            # Runtime no longer reads the retired ownership sidecar.
+            projection_migration_attempted = True
+            migration["project_projection_ownership_migration"] = (
+                migrate_project_projection_ownership_on_update(state)
+            )
         except StateMigrationError as exc:
+            migration_error = exc
             migration["backups"] = [str(exc.backup_path)]
             raise
         if _release_crosses_embedding_reset_boundary(previous, version):
@@ -223,12 +277,17 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
             stopped, detail = stop()
             if not stopped:
                 return False, detail
+        if migration_error is not None and migration_error.original_state_restored is not True:
+            return False, (
+                "previous state restoration was not confirmed; keep the payload/runtime recovery copies "
+                f"and verified state backup at {migration_error.backup_path}"
+            )
         if embedding_reset_backup and (
             start_attempted or migration.get("embedding_reset") in {"migrated", "failed"}
         ):
             restore_embedding_reset_backup(state, Path(embedding_reset_backup))
         backups = migration.get("backups", [])
-        if backups and (start_attempted or migration.get("status") == "migrated"):
+        if backups and (start_attempted or projection_migration_attempted or migration.get("status") == "migrated"):
             failed_state = restore_state_backup(state, Path(backups[0]))
         if read_state_version(state) != previous_state_version:
             return False, "previous state version could not be verified"
@@ -244,8 +303,10 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         payload_unchanged_or_restored = True
 
     dashboard_manifests, dashboard_digests = legacy_dashboard_manifests(install)
+    runtime_config = config_source.with_name("config.runtime.toml")
     success, detail = replace_install_payload(
-        source, install, install / "config.toml", PAYLOAD_FILES,
+        source, install, config_source, PAYLOAD_FILES,
+        runtime_config_source=runtime_config if runtime_config.is_file() else None,
         retired_files=(*RETIRED_INSTALL_FILES, *dashboard_manifests),
         retired_file_digests=dashboard_digests,
         before_commit=stop_before_swap, after_swap=activate, before_rollback=restore,
@@ -318,9 +379,21 @@ def main() -> int:
                 # Native binaries are versioned; the previous executable is not
                 # overwritten while running, and the service update is independent.
                 result["desktop"] = {"success": False, "error": str(exc)}
+    except KeyboardInterrupt:
+        result = {"success": False, "error": "Update interrupted. Review the installation and retained recovery files."}
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         result = {"success": False, "error": str(exc)}
-    write_install_report(args.report, result)
+    recovery = update_recovery_path(args.install.absolute())
+    if recovery.exists():
+        result.setdefault("recovery_directory", str(recovery))
+    try:
+        write_install_report(args.report, result)
+    except OSError as exc:
+        # The installation may already have succeeded. Preserve that observed
+        # outcome in stdout/the attempt log instead of reporting it never ran.
+        result.update(report_error=str(exc), report_path=str(args.report), retryable=False)
+        print(json.dumps(result, ensure_ascii=False))
+        return 1
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["success"] else 1
 

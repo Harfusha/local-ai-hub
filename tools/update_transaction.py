@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+REQUIRED_PAYLOAD_DIRECTORIES = ("src", "skills", "tools", "plugins")
+PAYLOAD_DIRECTORIES = (*REQUIRED_PAYLOAD_DIRECTORIES, "desktop", "browser_bridge", "docs")
 PAYLOAD_FILES = (
     "requirements-core.txt", "requirements-token-economy.txt", "requirements-local-nlp.txt", "requirements-openvino.txt",
     "requirements-laya-runtime.txt", "requirements-ast-index.txt", "requirements-performance.txt", "requirements-profiling.txt",
-    "defaults.toml", "config.toml.example", "pyproject.toml",
+    "defaults.toml", "config.toml.example", "pyproject.toml", "MANIFEST.in",
     "README.md", "FEATURES.md", "AGENTS.md", "LICENSE", "CHANGELOG.md", "THIRD_PARTY.md",
     "RELEASE.json", "CONTRIBUTING.md", "SECURITY.md", "install.ps1", "install.sh",
 )
@@ -42,7 +44,8 @@ def legacy_dashboard_manifests(install_dir: Path) -> tuple[tuple[str, ...], dict
         if name in {"package.json", "package-lock.json"}:
             package = manifest
             if name == "package-lock.json":
-                package = manifest.get("packages", {}).get("", {}) if isinstance(manifest, dict) else {}
+                packages = manifest.get("packages") if isinstance(manifest, dict) else None
+                package = packages.get("", {}) if isinstance(packages, dict) else {}
             if name == "package.json":
                 scripts = manifest.get("scripts", {}) if isinstance(manifest, dict) else {}
                 matches = (
@@ -95,6 +98,47 @@ def update_recovery_path(install_dir: Path) -> Path:
     return install_dir.with_name(f".{install_dir.name}.auto-update-recovery")
 
 
+def _write_transaction_status(stage: Path, install_dir: Path, status: str) -> None:
+    # Import lazily: setup.py also loads this module directly before adding the
+    # source checkout to sys.path.
+    from tools.setup_report import write_install_report
+
+    write_install_report(stage / "transaction.json", {
+        "install": str(install_dir.absolute()), "status": status,
+    })
+
+
+def _check_pending_payload_transactions(install_dir: Path) -> None:
+    prefix = f".{install_dir.name}.update-stage-"
+    for stage in install_dir.parent.iterdir():
+        if not stage.name.startswith(prefix):
+            continue
+        if _is_link(stage):
+            raise RuntimeError(f"previous install transaction requires recovery: {stage}")
+        if not stage.is_dir():
+            continue
+        journal = stage / "transaction.json"
+        try:
+            if _is_link(journal):
+                raise ValueError("linked transaction journal")
+            record = json.loads(journal.read_text(encoding="utf-8"))
+            if (
+                isinstance(record, dict)
+                and record.get("install") == str(install_dir.absolute())
+                and record.get("status") in {"staging", "committed", "rolled_back"}
+            ):
+                continue
+        except FileNotFoundError:
+            # Older installers had no journal. Only an empty backup directory
+            # establishes that their retained stage never displaced live files.
+            backup = stage / "backup"
+            if not _is_link(backup) and backup.is_dir() and not any(backup.iterdir()):
+                continue
+        except (OSError, UnicodeError, ValueError):
+            pass
+        raise RuntimeError(f"previous install transaction requires recovery: {stage}")
+
+
 @contextmanager
 def installation_update_lock(install_dir: Path, *, timeout: float = 2):
     from local_ai_hub.file_locks import exclusive_file_update
@@ -106,6 +150,7 @@ def installation_update_lock(install_dir: Path, *, timeout: float = 2):
         recovery = update_recovery_path(install_dir)
         if recovery.exists() or _is_link(recovery):
             raise RuntimeError(f"previous update requires recovery before another install: {recovery}")
+        _check_pending_payload_transactions(install_dir)
         yield
 
 
@@ -191,13 +236,56 @@ def stop_existing_runtime(
     stop_env = os.environ.copy() if env is None else dict(env)
     stop_env["LOCAL_AI_CONFIG"] = str(installed_config)
     try:
-        result = runner([str(python), str(service_script), "stop"], check=False, timeout=45, env=stop_env)
+        result = runner([str(python), str(service_script), "stop"], check=False, timeout=45, env=stop_env, capture=True)
     except Exception as exc:
         return False, f"managed runtime stop failed: {exc}"
     returncode = getattr(result, "returncode", None)
-    if returncode != 0:
-        return False, f"managed runtime stop was not confirmed (exit={returncode!r})"
-    return True, "managed runtime stop confirmed"
+    if type(returncode) is int and returncode == 0:
+        return True, "managed runtime stop confirmed"
+
+    # Headless installs have no systemd/launchd registration. The service CLI
+    # deliberately reports that missing manager separately from its observed
+    # process shutdown. Accept only that exact, complete result; a timeout,
+    # failed disable marker or any unverified process remains a stop failure.
+    output = getattr(result, "stdout", None)
+    report: Any = None
+    if type(returncode) is int and returncode == 1 and isinstance(output, (str, bytes)) and len(output) <= 64 * 1024:
+        try:
+            report = json.loads(output)
+        except (ValueError, UnicodeError, RecursionError):
+            pass
+    if isinstance(report, dict):
+        manager = report.get("service_manager")
+        absent_managers = {
+            "systemctl": "managed_user_unit_not_installed",
+            "launchctl": "managed_launch_agent_not_installed",
+        }
+        backend = manager.get("backend") if isinstance(manager, dict) else None
+        reason = absent_managers.get(backend) if isinstance(backend, str) else None
+        if (
+            reason is not None
+            and manager.get("reason") == reason
+            and manager.get("supported") is False
+            and manager.get("success") is False
+            and manager.get("timed_out") is False
+            and manager.get("returncode") is None
+            and report.get("success") is False
+            and all(report.get(key) is True for key in (
+                "stopped", "supervisor_stopped", "hub_stopped", "managed_ollama_stopped",
+            ))
+            and "port_listener_pid" in report and report["port_listener_pid"] is None
+            and report.get("errors") == [reason]
+        ):
+            return True, f"managed runtime stop confirmed; {backend} registration was not installed"
+    detail = f"managed runtime stop was not confirmed (exit={returncode!r})"
+    errors = report.get("errors") if isinstance(report, dict) else None
+    if isinstance(errors, list) and errors and all(isinstance(error, str) for error in errors):
+        detail += ": " + ", ".join(error[:200] for error in errors[:8])
+    else:
+        stderr = getattr(result, "stderr", None)
+        if isinstance(stderr, str) and stderr.strip():
+            detail += ": " + stderr.strip()[:1000]
+    return False, detail
 
 
 def replace_install_payload(
@@ -206,6 +294,7 @@ def replace_install_payload(
     config_source: Path,
     file_names: tuple[str, ...],
     *,
+    runtime_config_source: Path | None = None,
     retired_files: tuple[str, ...] = (),
     retired_file_digests: dict[str, str] | None = None,
     ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache", "target"),
@@ -227,14 +316,17 @@ def replace_install_payload(
         return False, f"source path contains a link or junction; update refused: {source_root}"
     if _has_link_component(config_source):
         return False, f"config source path contains a link or junction: {config_source}"
+    if runtime_config_source is not None and (
+        _has_link_component(runtime_config_source) or not runtime_config_source.is_file()
+    ):
+        return False, f"runtime config source is not a regular unlinked file: {runtime_config_source}"
     entries: list[tuple[Path, Path, bool]] = []
-    directories = ("src", "skills", "tools", "plugins")
-    # Older releases may lack these trees. Current builds need both the locked
-    # desktop source and the browser extension files declared by setuptools.
-    # The native build cache remains excluded from the payload.
-    for name in ("desktop", "browser_bridge"):
-        if (source_root / name).is_dir():
-            directories += (name,)
+    # Include shipped assets and recovery guides. Core directories are mandatory;
+    # optional trees are copied when present, and malformed entries are validated.
+    directories = tuple(
+        name for name in PAYLOAD_DIRECTORIES
+        if name in REQUIRED_PAYLOAD_DIRECTORIES or (source_root / name).exists() or _is_link(source_root / name)
+    )
     for name in directories:
         source, target = source_root / name, install_dir / name
         if source.resolve() != target.resolve():
@@ -247,6 +339,10 @@ def replace_install_payload(
         target = install_dir / "config.toml"
         if config_source.resolve() != target.resolve():
             entries.append((config_source, target, False))
+    if runtime_config_source is not None:
+        target = install_dir / "config.runtime.toml"
+        if runtime_config_source.resolve() != target.resolve():
+            entries.append((runtime_config_source, target, False))
 
     for source, target, is_tree in entries:
         if target.parent != install_dir or target.name in {".venv", "state", "models", ".local-ai-hub-skill-ownership.json"}:
@@ -287,6 +383,7 @@ def replace_install_payload(
         payload_root, backup_root = stage_root / "payload", stage_root / "backup"
         payload_root.mkdir()
         backup_root.mkdir()
+        _write_transaction_status(stage_root, install_dir, "staging")
     except OSError as exc:
         if stage_root is not None:
             shutil.rmtree(stage_root, ignore_errors=True)
@@ -299,6 +396,8 @@ def replace_install_payload(
     commit_complete = False
     stop_detail = ""
     runtime_stopped = False
+    activation_started = False
+    retain_stage = False
     retired_removed: list[str] = []
     try:
         for source, target, is_tree in entries:
@@ -312,9 +411,15 @@ def replace_install_payload(
                 if source_digests[source] != _file_digest(staged):
                     raise OSError(f"staged file verification failed: {source}")
 
+        # A killed process must leave an identifiable recovery boundary before
+        # stopping the service or moving the first live file.
+        _write_transaction_status(stage_root, install_dir, "swapping")
+        retain_stage = True
         if before_commit is not None:
             stopped, stop_detail = before_commit()
             if not stopped:
+                _write_transaction_status(stage_root, install_dir, "rolled_back")
+                retain_stage = False
                 return False, f"update blocked before live install swap or service start: {stop_detail}"
             runtime_stopped = True
         install_dir_created = not install_dir.exists()
@@ -344,18 +449,22 @@ def replace_install_payload(
                 moved_old.append((backup, target))
                 retired_removed.append(target.name)
         if after_swap is not None:
+            activation_started = True
             accepted, detail = after_swap()
             if not accepted:
                 raise RuntimeError(f"post-swap step failed: {detail}")
+        _write_transaction_status(stage_root, install_dir, "committed")
         commit_complete = True
-    except Exception as exc:
-        if runtime_stopped and before_rollback is not None and (moved_new or moved_old):
+    except (Exception, KeyboardInterrupt) as exc:
+        failure = "installation interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        if before_rollback is not None and (activation_started or (runtime_stopped and (moved_new or moved_old))):
             try:
                 safe_to_restore, reason = before_rollback()
-            except Exception as guard_error:
-                safe_to_restore, reason = False, str(guard_error)
+            except (Exception, KeyboardInterrupt) as guard_error:
+                safe_to_restore, reason = False, str(guard_error) or type(guard_error).__name__
             if not safe_to_restore:
-                return False, f"update payload transaction failed: {exc}; rollback blocked: {reason}; backups at {backup_root}"
+                retain_stage = True
+                return False, f"update payload transaction failed: {failure}; rollback blocked: {reason}; recovery at {stage_root}"
         rollback_errors: list[str] = []
         for target, staged, expected_digest, is_tree in reversed(moved_new):
             try:
@@ -370,11 +479,28 @@ def replace_install_payload(
                 rollback_errors.append(f"could not move replacement {target}: {rollback_exc}")
         for backup, target in reversed(moved_old):
             try:
-                if backup.exists() and not target.exists() and not _is_link(target):
-                    os.replace(backup, target)
+                if _is_link(backup) or not backup.exists():
+                    raise OSError(f"previous payload backup is missing or linked: {backup}")
+                if target.exists() or _is_link(target):
+                    raise OSError(f"replacement still occupies the restore target: {target}")
+                os.replace(backup, target)
             except OSError as rollback_exc:
                 rollback_errors.append(f"could not restore {target}: {rollback_exc}")
         recoverable = any(backup.exists() for backup, _target in moved_old)
+        rollback_completion_failed = False
+        if not recoverable and not rollback_errors and after_rollback is not None:
+            try:
+                after_rollback()
+            except (Exception, KeyboardInterrupt) as callback_error:
+                rollback_completion_failed = True
+                rollback_errors.append(f"rollback completion failed: {str(callback_error) or type(callback_error).__name__}")
+        if not recoverable and not rollback_errors:
+            try:
+                _write_transaction_status(stage_root, install_dir, "rolled_back")
+                retain_stage = False
+            except OSError as journal_error:
+                rollback_errors.append(f"could not record rollback completion: {journal_error}")
+        retain_stage = retain_stage or recoverable or bool(rollback_errors)
         if not recoverable:
             if install_dir_created:
                 try:
@@ -382,17 +508,19 @@ def replace_install_payload(
                 except OSError:
                     pass
             detail = "; rollback completed" if not rollback_errors else "; " + "; ".join(rollback_errors)
-            if not rollback_errors and after_rollback is not None:
-                after_rollback()
         else:
             detail = f"; recoverable backups retained at {backup_root}"
             if rollback_errors:
                 detail += "; " + "; ".join(rollback_errors)
-        if runtime_stopped and (after_rollback is None or recoverable or rollback_errors):
+        if rollback_completion_failed:
+            detail += "; runtime recovery could not be confirmed; service restart not retried"
+        elif runtime_stopped and (after_rollback is None or recoverable or rollback_errors):
             detail += "; runtime remains stopped after rollback; service restart skipped"
-        return False, f"update payload transaction failed: {exc}{detail}"
+        if retain_stage and not recoverable:
+            detail += f"; recovery at {stage_root}"
+        return False, f"update payload transaction failed: {failure}{detail}"
     finally:
-        if not commit_complete and not any(backup.exists() for backup, _target in moved_old):
+        if not commit_complete and not retain_stage and not any(backup.exists() for backup, _target in moved_old):
             shutil.rmtree(stage_root, ignore_errors=True)
 
     try:

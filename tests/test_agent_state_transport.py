@@ -1728,7 +1728,7 @@ def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: P
     root.mkdir()
     _init_git_project(root, "9082e537-ce7e-4858-8efe-c567690476bd")
     if os.name != "nt":
-        # Exercise the real HTTP task lifecycle with this host's temporary root.
+        # Exercise the HTTP task lifecycle with this host's temporary root.
         # Windows path rejection is covered separately by pipe dispatch tests.
         monkeypatch.setattr(broker, "_is_local_absolute_windows_path", lambda value: value == str(root))
     with http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler) as server:

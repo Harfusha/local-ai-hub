@@ -116,6 +116,30 @@ def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_pa
     assert not Path(snapshot.host_metadata.name).exists()
 
 
+def test_workspace_patch_export_detects_same_size_same_mtime_edit(tmp_path, request):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    (source / "tracked.py").write_bytes(b"value = 1\n")
+    _git(source, "add", "tracked.py")
+    _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid", "commit", "--quiet", "-m", "initial")
+    snapshot = create_git_workspace_snapshot(source, tmp_path / "stage" / "workspace")
+    request.addfinalizer(snapshot.close)
+    tracked = snapshot.workspace_root / "tracked.py"
+    before = tracked.stat()
+    old_mtime = before.st_mtime_ns - 10_000_000_000
+    os.utime(tracked, ns=(before.st_atime_ns, old_mtime))
+    subprocess.run(
+        ["git", f"--git-dir={Path(snapshot.host_metadata.name) / 'git'}",
+         f"--work-tree={snapshot.workspace_root}", "update-index", "--refresh"],
+        check=True, capture_output=True,
+    )
+    tracked.write_bytes(b"value = 2\n")
+    os.utime(tracked, ns=(before.st_atime_ns, old_mtime))
+
+    assert b"value = 2" in export_workspace_patch(snapshot)
+
+
 def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkeypatch, request):
     source = tmp_path / "source"
     source.mkdir()
