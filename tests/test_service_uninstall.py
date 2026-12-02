@@ -24,6 +24,7 @@ def service(tmp_path, monkeypatch):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._unmocked_windows_service_manager = module._windows_service_manager
     monkeypatch.setattr(module, "os", SimpleNamespace(name="nt", getuid=lambda: 1000))
     monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
@@ -189,6 +190,61 @@ def test_windows_uninstall_preserves_task_when_ownership_probe_fails(service):
     service.run.assert_not_called()
     service.set_windows_user_startup.assert_not_called()
     assert service.MANAGED.exists()
+
+
+@pytest.mark.parametrize(
+    ("exit_status", "expected"),
+    [
+        (0, None), (1, None), (2, None), (3, None), (124, None),
+        (2147942402, "0x80070002"),
+        (2147942405, "0x80070005"),
+        (-2147024891, "0x80070005"),
+        (2147483647, None), (4294967296, None),
+    ],
+)
+def test_windows_probe_hresult_uses_only_nonreserved_failure_status(service, exit_status, expected):
+    assert service._windows_probe_hresult(exit_status) == expected
+
+
+def test_windows_service_probe_encodes_hresult_without_changing_reserved_statuses(service, monkeypatch):
+    monkeypatch.setattr(service.shutil, "which", lambda name: "powershell.exe" if name == "powershell" else None)
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", None)
+    service.run.side_effect = None
+    service.run.return_value = subprocess.CompletedProcess(["powershell.exe"], 2147942405)
+
+    assert service._unmocked_windows_service_manager() == ("schtasks", 2147942405)
+    command = service.run.call_args.args[0]
+    assert "exit $probeHresult" in command[-1]
+    assert "exit 1" in command[-1]
+    assert "Get-ProbeFailureHresult" in command[-1]
+    assert service.run.call_args.kwargs == {}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process exit codes are unsigned DWORDs")
+@pytest.mark.parametrize(("powershell_exit", "expected"), [
+    ("0", 0), ("2", 2), ("3", 3), ("-2147024891", 2147942405),
+])
+def test_powershell_exit_code_round_trips_hresult_as_unsigned_dword(powershell_exit, expected):
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", f"exit {powershell_exit}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=10,
+    )
+    assert result.returncode == expected
+
+
+def test_windows_uninstall_returns_bounded_registration_probe_diagnostic(service):
+    service._windows_service_manager.side_effect = [
+        ("schtasks", 0), ("schtasks", 2147942405),
+    ]
+    result = service.uninstall()
+
+    assert result["success"] is False
+    assert result["uninstalled"] is False
+    assert "service_registration_probe_failed" in result["errors"]
+    assert result["service_registration_probe"] == {
+        "exit_status": 2147942405, "hresult": "0x80070005",
+    }
+    assert not any("/Delete" in call.args[0] for call in service.run.call_args_list)
 
 
 def test_windows_uninstall_reports_registry_removal_failure(service):
