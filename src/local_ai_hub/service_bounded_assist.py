@@ -188,7 +188,8 @@ class ServiceBoundedAssistMixin:
         # only under the current evaluated model and receipt identity.
         qualification_scope = hashlib.sha256(json.dumps(
             [route["model_digest"], route["provider"], route["quantization"],
-             route["receipt_id"], kind, purpose, language, route["limits"]],
+             route["receipt_id"], route.get("host_fingerprint"), route.get("output_schema_id"),
+             kind, purpose, language, route["limits"]],
             sort_keys=True, ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
         generation = self._generate(

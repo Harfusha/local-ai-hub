@@ -28,7 +28,7 @@ def receipt():
             "passed": True, "critical_failures": 0, "case_count": 40,
             "max_input_tokens": 256, "max_output_tokens": 64,
             "max_context_tokens": 1024, "max_labels": 6,
-            "output_schema_id": "bounded_assist.classify.v1"}
+            "output_schema_id": "bounded_assist.classify.v1", "valid_until": "2099-01-01T00:00:00Z"}
 
 
 def perf():
@@ -36,7 +36,8 @@ def perf():
             "quantization": "Q4_K_M", "device": "cpu", "measured": True,
             "backend_ready": True, "max_input_tokens": 256, "max_output_tokens": 64,
             "p95_total_ms": 1800, "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
-            "host_fingerprint": host_fingerprint(HOST), "output_schema_id": "bounded_assist.classify.v1"}
+            "host_fingerprint": host_fingerprint(HOST), "output_schema_id": "bounded_assist.classify.v1",
+            "valid_until": "2099-01-01T00:00:00Z"}
 
 
 def test_missing_evidence_is_grey_not_inferred_from_14b_name():
@@ -143,3 +144,13 @@ def test_host_and_output_schema_are_part_of_green_capability_identity():
     old_contract.pop("output_schema_id")
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[old_contract], host_results=[perf()])
     assert m["tasks"]["classify"]["state"] == "red"
+
+
+def test_expired_or_undated_evidence_cannot_grant_green():
+    for invalid in (None, "2020-01-01T00:00:00Z", "2099-01-01"):
+        qualification = {**receipt(), "valid_until": invalid}
+        m = resolve_assist_manifest(config(), installed=[model()], qualifications=[qualification], host_results=[perf()])
+        assert m["available_kinds"] == []
+        host = {**perf(), "valid_until": invalid}
+        m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[host])
+        assert m["available_kinds"] == []

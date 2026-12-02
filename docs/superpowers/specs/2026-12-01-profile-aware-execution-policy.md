@@ -1157,6 +1157,13 @@ and 7 remain open. Stage 8 has no real-model or host calibration evidence, so
 the implementation is not production-complete. This status is a source review,
 not an acceptance receipt.
 
+The current bounded-assistance evidence reader requires schema version 2,
+matching host and output-schema identities, and a future timezone-aware
+`valid_until` on both the task qualification and host measurement. Missing,
+invalid or expired dates cannot enable a route. This describes the current
+reader only; it does not establish a supported calibration workflow or verified
+model qualification.
+
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
 | 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, evidence needs, typed leaves, a small set of recipes and a shared budget | Decisions preserve scope and quality, reuse valid leaves and choose between direct and composed work rather than mandatory stage chains |

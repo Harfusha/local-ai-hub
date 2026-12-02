@@ -109,6 +109,18 @@ def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
     assert service2.assist(request())["success"] is True
     assert service2.calls[0][1]["project_config_digest"] != args["project_config_digest"]
 
+
+def test_cache_key_changes_with_host_and_output_contract():
+    import copy
+    first = copy.deepcopy(MANIFEST)
+    first["tasks"]["classify"]["routes"][0].update(host_fingerprint="host-a", output_schema_id="schema-a")
+    second = copy.deepcopy(first)
+    second["tasks"]["classify"]["routes"][0].update(host_fingerprint="host-b", output_schema_id="schema-b")
+    services = [Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=m) for m in (first, second)]
+    for service in services:
+        assert service.assist(request())["success"] is True
+    assert services[0].calls[0][1]["project_config_digest"] != services[1].calls[0][1]["project_config_digest"]
+
 def test_invalid_qualification_fails_closed_before_inference():
     import copy
     broken = copy.deepcopy(MANIFEST)

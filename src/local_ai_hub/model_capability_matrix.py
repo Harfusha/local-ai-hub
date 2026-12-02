@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -30,6 +31,17 @@ def _positive_int(value: Any) -> int:
 
 def _positive_finite(value: Any) -> float:
     return float(value) if type(value) in (int, float) and math.isfinite(float(value)) and value > 0 else 0.0
+
+
+def _fresh(record: Mapping[str, Any]) -> bool:
+    value = record.get("valid_until")
+    if type(value) is not str:
+        return False
+    try:
+        expiry = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return expiry.tzinfo is not None and expiry > datetime.now(timezone.utc)
+    except (ValueError, OverflowError):
+        return False
 
 
 def _identity_matches(model: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
@@ -80,7 +92,7 @@ def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
     if any(type(receipt.get(field)) is not str or not receipt[field].strip() for field in _RECEIPT_FIELDS):
         return False
     return (
-        receipt.get("passed") is True
+        _fresh(receipt) and receipt.get("passed") is True
         and _positive_int(receipt.get("case_count")) >= _MIN_EVALUATED_CASES
         and receipt.get("critical_failures") == 0
         and _positive_int(receipt.get("max_input_tokens")) > 0
@@ -94,7 +106,7 @@ def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
 
 def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
                             receipt: Mapping[str, Any], expected_host: str) -> bool:
-    if host.get("measured") is not True:
+    if host.get("measured") is not True or not _fresh(host):
         return False
     if not _identity_matches(model, host):
         return False
