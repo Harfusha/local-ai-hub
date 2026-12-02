@@ -380,6 +380,14 @@ def _has_existing_project_migration_state(state_dir: Path) -> bool:
     ))
 
 
+def prepare_state_migration_runtime(install_dir: Path) -> Path:
+    """Make core dependencies available to setup-time state migrations."""
+    python = ensure_venv(install_dir / ".venv")
+    install_requirements(python, install_dir / "requirements-core.txt")
+    _add_runtime_site_packages(python)
+    return python
+
+
 def copy_install_tree(
     install_dir: Path, config_source: Path, *,
     before_commit: Callable[[], tuple[bool, str]] | None = None,
@@ -5667,11 +5675,9 @@ def install_managed_runtime(
         install_phase(args, "Installing the Hub runtime")
         try:
             runtime_transaction.prepare()
-            hub_python = ensure_venv(install_dir / ".venv")
-            install_requirements(hub_python, install_dir / "requirements-core.txt")
+            hub_python = prepare_state_migration_runtime(install_dir)
             run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
             run([str(hub_python), "-m", "pip", "check"], timeout=90)
-            _add_runtime_site_packages(hub_python)
         except (Exception, KeyboardInterrupt) as exc:
             core_runtime_error = exc
             return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"
