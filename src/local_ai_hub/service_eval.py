@@ -276,7 +276,7 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 "case_id": c_id,
                 "model": requested_model,
                 "model_digest": model_digest,
-                "model_digest_status": "verified_installed" if model_digest else "unavailable",
+                "model_digest_status": "backend_reported_installed" if model_digest else "unavailable",
                 "passed": is_pass,
                 "status": status,
                 "response_chars": len(response_text),
