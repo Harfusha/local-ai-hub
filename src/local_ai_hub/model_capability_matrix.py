@@ -114,6 +114,12 @@ def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
         return False
     if host.get("output_schema_id") != receipt.get("output_schema_id"):
         return False
+    if any(host.get(key) != receipt.get(key) for key in ("task_kind", "purpose", "language")):
+        return False
+    if host.get("qualification_receipt_id") != receipt.get("receipt_id"):
+        return False
+    if _positive_int(host.get("max_context_tokens")) < _positive_int(receipt.get("max_context_tokens")):
+        return False
     if type(host.get("device")) is not str or not host["device"].strip():
         return False
     if host.get("backend_ready") is not True:
@@ -127,7 +133,7 @@ def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
     if _positive_int(host.get("peak_memory_bytes")) <= 0:
         return False
     memory_limit = _positive_int(host.get("memory_budget_bytes"))
-    if memory_limit and _positive_int(host["peak_memory_bytes"]) > memory_limit:
+    if not memory_limit or _positive_int(host["peak_memory_bytes"]) > memory_limit:
         return False
     return True
 

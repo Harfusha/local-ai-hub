@@ -37,6 +37,8 @@ def perf():
             "backend_ready": True, "max_input_tokens": 256, "max_output_tokens": 64,
             "p95_total_ms": 1800, "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
             "host_fingerprint": host_fingerprint(HOST), "output_schema_id": "bounded_assist.classify.v1",
+            "task_kind": "classify", "purpose": "log_level", "language": "en",
+            "qualification_receipt_id": "reviewed-case-set", "max_context_tokens": 1024,
             "valid_until": "2099-01-01T00:00:00Z"}
 
 
@@ -73,6 +75,15 @@ def test_nonmatching_model_digest_cannot_grant_green():
 def test_missing_host_measurement_keeps_candidate_grey():
     m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[])
     assert m["tasks"]["classify"]["state"] == "grey"
+
+
+def test_host_measurement_must_match_task_and_qualification_envelope():
+    for changed in ({"task_kind": "extract"}, {"purpose": "other"}, {"language": "cs"},
+                    {"qualification_receipt_id": "different"}, {"max_context_tokens": 512},
+                    {"memory_budget_bytes": None}):
+        m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()],
+                                    host_results=[{**perf(), **changed}])
+        assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_unknown_backend_state_is_not_green():

@@ -1164,6 +1164,11 @@ invalid or expired dates cannot enable a route. This describes the current
 reader only; it does not establish a supported calibration workflow or verified
 model qualification.
 
+Host measurements must also identify the exact task kind, purpose, language,
+qualification receipt and context envelope. Measurements for a different task
+or a smaller context cannot qualify the route. Older incomplete evidence stays
+unknown until it is replaced by a matching measurement.
+
 | Stage | Work and primary owners | Acceptance boundary |
 | --- | --- | --- |
 | 1. Shared task/decision contract | Evolve `planner.py`; use `router.py` descriptors; define task families, evidence needs, typed leaves, a small set of recipes and a shared budget | Decisions preserve scope and quality, reuse valid leaves and choose between direct and composed work rather than mandatory stage chains |
