@@ -23,6 +23,7 @@ import pytest
 from local_ai_hub import diagnostics_export, http_server
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_blackboard import scoped_board_id
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskPage
 from local_ai_hub.client import HubClient
 from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -126,7 +127,7 @@ def test_http_get_agent_state_blackboard_forwards_board_and_section(
     assert request.get_method() == "GET"
     assert url == f"{base_url}/api/agent-state/blackboard?board_id=task-31&task_id=task-31&section=plan&root={quote(str(tmp_path))}"
     assert status == 200
-    assert calls == [("task-31", "plan")]
+    assert calls == [(scoped_board_id("task", tmp_path, "task-31"), "plan")]
     assert result["success"] is True
     assert result["content"] == "value"
 
@@ -1863,18 +1864,80 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
     base_url, app = running_http_hub
     monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
-    # This route test supplies its own fake backend; model qualification has separate admission tests.
-    app.config.pop("_execution_manifest", None)
-    app.config.pop("_capability_evidence_path", None)
+    monkeypatch.setitem(app.config, "model_execution", {
+        "fast": {"context_tokens": 16384, "max_context_tokens": 16384},
+        "generic": {"context_tokens": 16384, "max_context_tokens": 16384},
+    })
+    app.services.model_policy.cfg = app.config["model_execution"]
+    # Bind this route test's controlled backend to explicit synthetic FIM
+    # evidence. The evidence is test-only and the normal admission path still
+    # validates the exact prompt contract, model identity and execution settings.
+    from capability_evidence_support import evidence
+    from local_ai_hub.budget import estimate_tokens
+    from local_ai_hub.model_capability_matrix import execution_settings_identity
 
-    def fake_generation(endpoint, payload, *, timeout):
+    model = str(app.config.get("models", {}).get("fast_code", "qwen2.5-coder:3b"))
+    prompt = "<|fim_prefix|># trace-default-disabled\ndef answer():<|fim_suffix|><|fim_middle|>"
+    payload, _ = app.services.model_policy.apply_payload(
+        model,
+        {"model": model, "prompt": prompt, "system": "", "stream": False,
+         "keep_alive": "-1", "raw": True, "think": False,
+         "options": {"num_predict": 80, "temperature": 0.0,
+                     "num_gpu": 0, "num_thread": 1,
+                     "stop": ["<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>",
+                              "<|endoftext|>", "<|file_separator|>"]}},
+        role="complete_code", input_tokens=estimate_tokens(prompt), output_tokens=80,
+        background=False, preserve_explicit_think=True,
+    )
+    records = evidence()
+    for group in ("installed", "qualifications", "host_results"):
+        records[group][0].update(
+            model=model, prompt_contract="qwen-fim-v1",
+            execution_settings_hash=execution_settings_identity(payload),
+            max_context_tokens=16384,
+        )
+    records["installed"][0]["provider_max_context_tokens"] = 16384
+    records["qualifications"][0].update(
+        task_kind="code_generation", purpose="complete_code", domain="code",
+    )
+    app.config["_capability_host_id"] = "test-host"
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "model-capability-evidence.json").write_text(json.dumps(records), encoding="utf-8")
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+    manifest = load_execution_manifest(app.config)
+    assert manifest["tasks"]["code_generation"]["routes"]
+    from local_ai_hub.model_capability_matrix import select_task_route
+    assert select_task_route(
+        manifest, "code_generation", purpose="complete_code", language="en",
+        domain="code", modality="text", input_tokens=estimate_tokens(prompt) + 32,
+        output_tokens=80, variant=model, max_total_ms=45000,
+    ), manifest["tasks"]["code_generation"]
+
+    def fake_generation(endpoint, payload, *, timeout, **_kwargs):
         assert endpoint == "/api/generate"
         assert payload["raw"] is True
         return {"response": "return 42"}
 
+    def fake_stream(endpoint, payload, on_delta, **kwargs):
+        result = fake_generation(endpoint, payload, timeout=kwargs.get("timeout", 5))
+        on_delta(result["response"])
+        return {**result, "done": True, "done_reason": "stop", "eval_count": 3,
+                "prompt_eval_count": 20, "_lah_provider": "ollama"}
+
     runtime = SimpleNamespace(
         loaded_models=lambda: [], prepare_model=lambda _model, **kwargs: [], request=fake_generation,
+        request_stream=fake_stream,
         resource_status=fresh_gpu_resource,
+        execution_identity=lambda _model, **_kwargs: {
+            **records["installed"][0], "device_kind": "cpu", "allocated_context_tokens": 8192,
+        },
+        model_digest=lambda _model: records["installed"][0]["model_digest"],
+        cpu_resource_status=lambda: {
+            "available": True, "sample_age_seconds": 0.1, "cpu_usage_percent": 5,
+            "logical_cores": 8, "memory_total_bytes": 16 * 1024**3,
+            "memory_available_bytes": 12 * 1024**3,
+        },
     )
     monkeypatch.setattr(app.services, "runtime", runtime)
 
@@ -1884,13 +1947,15 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
             data=json.dumps({"prefix": f"# {request_id}\ndef answer():", "root": str(tmp_path)}).encode(),
             headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
         )
-        with urllib_request.urlopen(request, timeout=15) as response:
+        with _urlopen_with_error_body(request) as response:
             result = json.load(response)
         assert result["success"] is True
         assert result["completion"] == "return 42"
         return result
 
-    with closing(AffinityScheduler(runtime, {"scheduler": {"max_caller_wait_timeout_seconds": 5}})) as scheduler:
+    with closing(AffinityScheduler(runtime, {
+        **app.config, "scheduler": {"max_caller_wait_timeout_seconds": 5},
+    })) as scheduler:
         monkeypatch.setattr(app.services, "scheduler", scheduler)
         assert app.debug_traces.enabled is False
         complete("trace-default-disabled")
@@ -1901,6 +1966,12 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
         )
         with urllib_request.urlopen(toggle, timeout=15) as response:
             assert json.load(response)["success"] is True
+        app.config["model_execution"] = app.services.config["model_execution"] = {
+            "fast": {"context_tokens": 16384, "max_context_tokens": 16384},
+            "generic": {"context_tokens": 16384, "max_context_tokens": 16384},
+        }
+        app.services.model_policy.config["model_execution"] = app.config["model_execution"]
+        app.services.model_policy.cfg = app.config["model_execution"]
         completed = complete("trace-explicitly-enabled")
 
     with urllib_request.urlopen(f"{base_url}/api/debug-traces?limit=50", timeout=15) as response:

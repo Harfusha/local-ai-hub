@@ -41,9 +41,15 @@ def test_registered_task_schema_keeps_async_id_scope_without_hiding_fields():
     schema = mcp_server._ALL_REGISTERED_TOOLS["local_ai_task"].parameters
     assert "allOf" not in schema
     assert "request_id" in schema["properties"]
+    guard = next(
+        rule for rule in schema["then"]["allOf"]
+        if rule.get("then", {}).get("not", {}).get("required") == ["request_id"]
+    )
+    non_async_action = guard["if"]["properties"]["action"]["enum"][0]
     validator = Draft202012Validator(schema)
-    assert not validator.is_valid({"action": "compress", "text": "x", "request_id": "id"})
-    assert validator.is_valid({"action": "compress", "text": "x"})
+    assert non_async_action in schema["properties"]["action"]["enum"]
+    assert validator.is_valid({"action": non_async_action})
+    assert not validator.is_valid({"action": non_async_action, "request_id": "req-1"})
 
 
 def test_every_registered_tool_publishes_argument_properties_at_root():

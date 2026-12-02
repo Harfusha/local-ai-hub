@@ -16,10 +16,19 @@ from local_ai_hub.token_accounting import json_tokens
 
 @pytest.fixture(autouse=True)
 def qualified_semantic_actions(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
+
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(
+        local_ai_mcp.FEATURES, "execution_manifest",
+        execution_manifest_for_operations([
+            ("local_ai_task", "delegate"),
+            ("local_ai_repo", "review_diff"),
+        ]),
+    )
 
 
 def test_plan_binding_recovery_state_survives_small_response_budget():

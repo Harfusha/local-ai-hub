@@ -39,7 +39,7 @@ def test_1000_unrecognized_events_do_not_spawn_git_processes(tmp_path: Path, mon
     pre = _preprocessor(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
-    (root / ".git").mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
     (root / "src").mkdir()
     (root / "src" / "main.py").write_text("print(1)\n", encoding="utf-8")
 
@@ -72,7 +72,7 @@ def test_config_edit_invalidates_cache_and_adopts_custom_extensions(tmp_path: Pa
     pre = _preprocessor(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
-    (root / ".git").mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
 
     # Initial probe: .custom is not known
     custom_file = root / "report.custom"
@@ -134,7 +134,7 @@ def test_resolve_project_context_caches_until_config_changes(tmp_path: Path, mon
     state_dir.mkdir()
     root = tmp_path / "repo"
     root.mkdir()
-    (root / ".git").mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
     (root / ".local-ai.toml").write_text('project_type = "python"\n', encoding="utf-8")
 
     invalidate_project_context_cache()

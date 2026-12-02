@@ -82,11 +82,15 @@ class _TimeoutScheduler:
         cancel_event = _kwargs.get("cancel_event")
         if cancel_event is not None:
             self.cancel_events.append(cancel_event)
-        error = TimeoutError("job 17 did not finish before caller timeout (running)")
-        error.error_code = "scheduler_caller_timeout"
-        error.job_id = 17
-        error.state = "running"
-        raise error
+        job = Job(
+            id=17,
+            model="fast",
+            source="delegate:general",
+            priority=5,
+            execute=lambda: {},
+        )
+        job.done.set()
+        raise SchedulerTimeoutError(job, "running", 1.0)
 
 
 class _PassthroughCache:
@@ -471,6 +475,86 @@ def test_completed_preprocess_draft_truncation_uses_configured_primary_once():
     assert requested_models == [draft_model, primary_model]
 
 
+def test_completed_preprocess_truncation_with_undispatched_fallback_keeps_attempt_metadata():
+    from contextlib import nullcontext
+
+    services = _offline_services()
+    draft_model = "qwen2.5-coder-prep-v3:0.5b"
+    primary_model = "qwen2.5-coder-prep-v4:3b"
+    services.config["preprocessing"] = {"model": primary_model, "draft_model": draft_model}
+    services.model_policy = ModelExecutionPolicy(services.config)
+    requested_models = []
+    submitted_models = []
+
+    class Runtime:
+        def is_online(self):
+            return True
+
+        def request_stream(self, _endpoint, payload, _on_chunk, **_kwargs):
+            requested_models.append(str(payload.get("model", "")))
+            return {"response": '{"purpose":', "done": True, "done_reason": "length"}
+
+    class Scheduler:
+        def submit(self, model, *, execute, **_kwargs):
+            submitted_models.append(model)
+            if model == draft_model:
+                return execute()
+            # The fallback reached scheduler admission but its callback never
+            # started, so the completed primary truncation remains last attempt.
+            return {"success": False, "preempted": True, "error": "fallback not dispatched"}
+
+    services.runtime = Runtime()
+    services.scheduler = Scheduler()
+    services.inference_admission = lambda _action: nullcontext(None)
+    result = LocalAIServices._generate(
+        services, draft_model, "bounded facts", "", 64, 0.0,
+        source="preprocess:draft-card", priority=0, allow_model_fallback=True,
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "model_request_cancelled"
+    assert result["retry_count"] == 0
+    assert submitted_models == [draft_model, primary_model]
+    assert requested_models == [draft_model]
+
+
+@pytest.mark.parametrize("value", [True, -1, "2", 1.5, 1_000_001, None])
+def test_retry_count_metadata_accepts_only_bounded_nonnegative_integers(value):
+    from local_ai_hub.service_generation import _safe_retry_count
+
+    assert _safe_retry_count(value) == 0
+
+
+def test_unresolved_scheduler_result_bounds_retry_count_before_early_return():
+    from contextlib import nullcontext
+
+    services = _offline_services()
+    services.runtime = type("OnlineRuntime", (), {"is_online": lambda self: True})()
+
+    class Scheduler:
+        def submit(self, *_args, **_kwargs):
+            return {
+                "success": False,
+                "error": "worker still running",
+                "outcome_unknown": True,
+                "_lah_repetition_loop_detected": True,
+                "_lah_retry_count": 1_000_001,
+                "terminal": False,
+                "retryable": False,
+            }
+
+    services.scheduler = Scheduler()
+    services.inference_admission = lambda _action: nullcontext(None)
+    result = LocalAIServices._generate(
+        services, "fast", "bounded request", "", 64, 0.0,
+        source="delegate:general", priority=5,
+    )
+
+    assert result["outcome_unknown"] is True
+    assert result["retry_count"] == 0
+    assert result["terminal"] is False and result["retryable"] is False
+
+
 def test_preprocess_truncation_without_confirmed_backend_completion_does_not_fallback():
     from contextlib import nullcontext
 
@@ -567,7 +651,7 @@ def test_generate_exposes_retryable_scheduler_timeout_metadata() -> None:
     assert result["retryable"] is True
     assert result["terminal"] is False
     assert result["error_code"] == "model_request_timeout"
-    assert "scheduler_job_id" not in result  # final failure stays compact and safe
+    assert result["scheduler_job_id"] == 17  # retain the completed scheduler attempt identity
     assert services.scheduler.calls == 1  # do not start a fallback beside a timed-out job
     assert len(services.scheduler.cancel_events) == 1
     assert services.scheduler.cancel_events[0].is_set()

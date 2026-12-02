@@ -104,6 +104,22 @@ def final_payload(observed, **options):
         "native_backend_settings_hash": observed["provider_settings_hash"], **options}}
 
 
+def test_windows_stat_identity_uses_birthtime_when_ctime_views_differ():
+    path_info = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4,
+                                st_ctime_ns=5, st_birthtime_ns=6)
+    handle_info = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4,
+                                  st_ctime_ns=7, st_birthtime_ns=6)
+
+    assert module._stat_key(path_info, windows=True) == module._stat_key(handle_info, windows=True)
+    assert module._stat_key(path_info, windows=False) != module._stat_key(handle_info, windows=False)
+    for field in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_birthtime_ns"):
+        changed = vars(path_info) | {field: getattr(path_info, field) + 1}
+        assert module._stat_key(SimpleNamespace(**changed), windows=True) != module._stat_key(path_info, windows=True)
+    legacy_path_info = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_ctime_ns=5)
+    legacy_handle_info = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_ctime_ns=5)
+    assert module._stat_key(legacy_path_info, windows=True) == module._stat_key(legacy_handle_info, windows=True)
+
+
 def test_owned_native_identity_uses_actual_bytes_template_process_and_settings(native):
     observed = module.observe_llama_cpp_identity(native.runtime, "logical")
     assert observed is not None
@@ -119,8 +135,12 @@ def test_owned_native_identity_uses_actual_bytes_template_process_and_settings(n
 @pytest.mark.parametrize("options", [{"num_gpu": 1}, {"num_gpu": False}, {"num_thread": 2},
                                      {"num_ctx": 8192}, {"native_backend_settings_hash": "configured-label"}])
 def test_native_cpu_intent_requires_actual_matching_process_controls(native, options):
-    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
-    assert module.observe_llama_cpp_identity(native.runtime, "logical", payload=final_payload(observed, **options)) is None
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical", deadline=MonotonicDeadline(10))
+    assert observed is not None, "the synthetic owned CPU process should establish a baseline identity"
+    payload = final_payload(observed, **options)
+    assert module.observe_llama_cpp_identity(
+        native.runtime, "logical", payload=payload, deadline=MonotonicDeadline(10),
+    ) is None
 
 
 def test_default_sampler_change_invalidates_qualified_payload(native):

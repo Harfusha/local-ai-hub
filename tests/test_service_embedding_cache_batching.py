@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -95,16 +94,12 @@ def test_batch_embed_64_items_does_not_reuse_mutable_ollama_tag_cache(test_servi
     assert all(len(call.args[1]["input"]) == 32 for call in first_runtime.call_args_list + retargeted_runtime.call_args_list)
 
 
-def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services: LocalAIServices):
+def test_mutable_tag_cache_is_not_used_and_order_is_preserved(test_services: LocalAIServices):
     cache = test_services.embedding_cache
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
-
-    known_vectors = {
-        test_services._embedding_key(f"item_{i}", backend=backend, model=model, query=False): [float(i)] * 128
-        for i in range(10)
-    }
-    cache.set_many(known_vectors)
+    get_many = MagicMock(wraps=cache.get_many)
+    set_many = MagicMock(wraps=cache.set_many)
+    cache.get_many = get_many
+    cache.set_many = set_many
 
     texts: list[str] = []
     for i in range(10):
@@ -120,9 +115,11 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
         idx_new = i * 2 + 1
         expected = test_services.runtime.request("/api/embed", {"input": [f"item_{i}"]})["embeddings"][0]
         assert res["embeddings"][idx_known] == expected
-        assert res["embeddings"][idx_known] != [float(i)] * 128
         assert len(res["embeddings"][idx_new]) == 128
-        assert res["embeddings"][idx_new] != [float(i)] * 128
+    # Ollama tags do not establish an immutable model identity, so the
+    # cross-request embedding cache must not be consulted or populated.
+    assert get_many.call_count == 0
+    assert set_many.call_count == 0
 
 
 def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
@@ -138,35 +135,36 @@ def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
     assert res["embeddings"][3] != res["embeddings"][6]
 
 
-def test_query_flag_and_model_separation(test_services: LocalAIServices):
+def test_mutable_tag_requests_recompute_without_cache(test_services: LocalAIServices):
     text = "Machine learning representations"
     backend = test_services.config["models"]["embedding_backend"]
     model = test_services.config["models"]["embedding"]
 
-    key_doc = test_services._embedding_key(text, backend=backend, model=model, query=False)
-    key_query = test_services._embedding_key(text, backend=backend, model=model, query=True)
-    key_other_model = test_services._embedding_key(text, backend=backend, model="other-embed-model", query=False)
-
-    assert key_doc != key_query, "Document and query keys must not collide"
-    assert key_doc != key_other_model, "Different models must not collide"
-
-
-def test_corrupted_l2_entry_self_heals_as_miss(test_services: LocalAIServices, tmp_path: Path):
     cache = test_services.embedding_cache
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
+    get_many = MagicMock(wraps=cache.get_many)
+    set_many = MagicMock(wraps=cache.set_many)
+    cache.get_many = get_many
+    cache.set_many = set_many
 
+    document = test_services.embed([text], query=False)
+    query = test_services.embed([text], query=True)
+
+    assert document["success"] is query["success"] is True
+    assert document["embeddings"] == query["embeddings"]
+    assert get_many.call_count == set_many.call_count == 0
+    assert backend == "ollama" and model == "qwen3-embedding:0.6b"
+
+
+def test_mutable_tag_does_not_read_or_repair_embedding_cache(test_services: LocalAIServices):
+    cache = test_services.embedding_cache
     text = "Corrupt entry test text"
-    key = test_services._embedding_key(text, backend=backend, model=model, query=False)
-
-    with cache.l2._lock, closing(cache.l2._connect()) as con:
-        con.execute(
-            "INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits) VALUES(?,?,?,?,?,0)",
-            (cache.l2.namespace, key, "MALFORMED_NON_JSON_DATA", 1234567.0, 1234567.0),
-        )
-        con.commit()
+    get_many = MagicMock(wraps=cache.get_many)
+    set_many = MagicMock(wraps=cache.set_many)
+    cache.get_many = get_many
+    cache.set_many = set_many
 
     res = test_services.embed([text])
     assert res["success"] is True
     assert len(res["embeddings"]) == 1
     assert len(res["embeddings"][0]) == 128
+    assert get_many.call_count == set_many.call_count == 0

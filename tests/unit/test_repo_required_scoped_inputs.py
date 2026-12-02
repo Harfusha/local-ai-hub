@@ -8,10 +8,15 @@ from local_ai_hub import mcp_server
 
 def _activate_repo(monkeypatch):
     from local_ai_hub.operational_mode import OperationalModeSnapshot
+    from capability_evidence_support import execution_manifest_for_operations
 
     monkeypatch.setattr(mcp_server.FEATURES, "repo", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(
+        mcp_server.FEATURES, "execution_manifest",
+        execution_manifest_for_operations((("local_ai_repo", "solve"),)),
+    )
     snapshot = OperationalModeSnapshot("active", 1, None)
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: snapshot)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)

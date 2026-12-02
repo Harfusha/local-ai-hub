@@ -136,6 +136,41 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
         "message": {"role": "assistant", "content": "scheduled"},
         "prompt_eval_count": 1, "eval_count": 1,
     })
+    monkeypatch.setattr(app.runtime, "request_interruptible", lambda endpoint, payload, **_kwargs: {
+        "done": True, "model": model,
+        "message": {"role": "assistant", "content": "scheduled"},
+        "prompt_eval_count": 1, "eval_count": 1,
+    })
+    from capability_evidence_support import identity, write_generation_evidence
+
+    def execution_identity(_model, **_kwargs):
+        return identity() | {
+            "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+        }
+
+    monkeypatch.setattr(app.runtime, "execution_identity", execution_identity)
+    monkeypatch.setattr(app.runtime, "model_digest", lambda _model: "a" * 64)
+    original_qualified_proxy = app.services._qualified_proxy_request
+    app.services.config["_capability_host_id"] = "test-host"
+    app.services.config["_hardware"] = {"profile": "cpu"}
+
+    def qualified_proxy_with_evidence(endpoint, payload, *, source, timeout, cancel_event):
+        payload["options"] = dict(payload.get("options", {})) | {
+            "num_ctx": 8192, "num_gpu": 0, "num_thread": 1,
+        }
+        system = "\n".join(
+            str(row.get("content", "")) for row in payload.get("messages", [])
+            if isinstance(row, dict) and row.get("role") == "system"
+        )
+        write_generation_evidence(
+            app.services.config, model_name=model, source="delegate:general",
+            system=system, payload=payload,
+        )
+        return original_qualified_proxy(
+            endpoint, payload, source=source, timeout=timeout, cancel_event=cancel_event,
+        )
+
+    monkeypatch.setattr(app.services, "_qualified_proxy_request", qualified_proxy_with_evidence)
     scheduled = []
 
     def submit(model_name, *, source, execute, **_kwargs):
@@ -146,6 +181,7 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
 
     result = client.post("/api/chat/completions", {
         "model": "auto", "root": str(tmp_path),
+        "max_tokens": 64,
         "messages": [{"role": "user", "content": "Use Hub scheduling."}],
     })
 

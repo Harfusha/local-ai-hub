@@ -25,6 +25,27 @@ def _service(tmp_path, response):
         "token_saving": {"compact_responses": False},
     }
     set_operational_mode(tmp_path, "active")
+    config["_capability_host_id"] = "test-host"
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from tests.capability_evidence_support import write_generation_evidence
+    seed_payload, _profile = ModelExecutionPolicy(config).apply_payload(
+        "requested", {"model": "requested", "prompt": "prompt", "system": "system",
+                      "stream": False, "keep_alive": "-1",
+                      "options": {"num_predict": 64, "temperature": 0.0}},
+        role="test", output_tokens=64,
+    )
+    seed_payload["options"] = dict(seed_payload["options"]) | {"num_gpu": 0, "num_thread": 1}
+    write_generation_evidence(config, model_name="requested", source="delegate:test",
+                              system="system", payload=seed_payload)
+    code_payload, _profile = ModelExecutionPolicy(config).apply_payload(
+        "requested", {"model": "requested", "prompt": "", "system": "", "stream": False,
+                      "keep_alive": config.get("ollama", {}).get("keep_alive", "-1"),
+                      "options": {"num_predict": 64, "temperature": 0.0}},
+        role="complete_code", output_tokens=64,
+    )
+    code_payload["options"] = dict(code_payload["options"]) | {"num_gpu": 0, "num_thread": 1}
+    write_generation_evidence(config, model_name="requested", source="complete_code", route={"purpose": "complete_code"},
+                              system="", payload=code_payload)
 
     class Runtime:
         def __init__(self):
@@ -37,6 +58,14 @@ def _service(tmp_path, response):
             self.calls.append(payload["model"])
             return response
 
+        def execution_identity(self, _model, *, provider, payload):
+            return {"model_digest": "a" * 64, "provider": provider, "quantization": "Q4_K_M",
+                    "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+                    "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu"}
+
+        def model_digest(self, _model):
+            return "a" * 64
+
     class Scheduler:
         def status(self):
             return {}
@@ -46,10 +75,31 @@ def _service(tmp_path, response):
 
     runtime = Runtime()
     service = LocalAIServices(config, runtime, Scheduler(), MagicMock(), MagicMock(), MagicMock(), RepositoryTools(config))
-    # These portable fakes exercise legacy recovery, independently of the installed
-    # qualification gate covered by the execution-policy integration tests.
-    config.pop("_execution_manifest", None)
-    config.pop("_capability_evidence_path", None)
+    original_generate = service._generate
+    def generate(model, prompt, system, max_tokens, temperature, *args, **kwargs):
+        source = str(kwargs.get("source", "delegate:test"))
+        role = source.rsplit(":", 1)[-1].lower()
+        output_limit = max(64, int(max_tokens))
+        seed = {"model": model, "prompt": prompt, "system": system, "stream": False,
+                "keep_alive": config.get("ollama", {}).get("keep_alive", "-1"),
+                "options": {"num_predict": output_limit, "temperature": float(temperature)}}
+        if kwargs.get("raw") is True:
+            seed.update(raw=True, think=False)
+        if kwargs.get("stop") is not None:
+            seed["options"]["stop"] = list(kwargs["stop"])
+        if kwargs.get("format") is not None:
+            seed["format"] = kwargs["format"]
+        qualified_payload, _profile = service.model_policy.apply_payload(
+            model, seed, role=role, output_tokens=output_limit,
+        )
+        qualified_payload = dict(qualified_payload)
+        qualified_payload["options"] = dict(qualified_payload.get("options", {})) | {"num_gpu": 0, "num_thread": 1}
+        write_generation_evidence(
+            service.config, model_name=model, source=source,
+            system=system, payload=qualified_payload, route=kwargs.get("route"),
+        )
+        return original_generate(model, prompt, system, max_tokens, temperature, *args, **kwargs)
+    service._generate = generate
     service.stale_generation_cache = MagicMock()
     service.stale_generation_cache.get.return_value = {"success": True, "text": "STALE"}
     return service, runtime

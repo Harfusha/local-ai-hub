@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 from local_ai_hub import mcp_server
+from capability_evidence_support import execution_manifest_for_task_actions
 
 
 def _mode(monkeypatch, name: str) -> None:
@@ -21,6 +22,8 @@ def _mode(monkeypatch, name: str) -> None:
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest",
+                        execution_manifest_for_task_actions(("delegate",)))
 
 
 def _dispatch(name: str, arguments: dict[str, object]):

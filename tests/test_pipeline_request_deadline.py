@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import threading
 
 import pytest
 
+from capability_evidence_support import qualify_service_generation
 from local_ai_hub import monotonic_deadline
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
@@ -16,6 +19,23 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub.tool_agent import ToolAwareLocalAgent
 
 
+def qualify_deadline_test_generation(service):
+    """Use exact schema-v2 evidence with synthetic latency inside this test's budget."""
+    qualify_service_generation(service)
+    path = Path(service.config["_capability_evidence_path"])
+    apply_payload = service.model_policy.apply_payload
+
+    def apply_with_budgeted_synthetic_perf(*args, **kwargs):
+        result = apply_payload(*args, **kwargs)
+        records = json.loads(path.read_text(encoding="utf-8"))
+        for host in records["host_results"]:
+            host["p95_total_ms"] = 1
+        path.write_text(json.dumps(records), encoding="utf-8")
+        return result
+
+    service.model_policy.apply_payload = apply_with_budgeted_synthetic_perf
+
+
 @pytest.fixture
 def clock(monkeypatch):
     clock = SimpleNamespace(now=4096.0)
@@ -23,20 +43,6 @@ def clock(monkeypatch):
     # Generation's existing retry/scheduler deadline uses the same monotonic clock.
     monkeypatch.setattr("local_ai_hub.service_generation.time.monotonic", lambda: clock.now)
     return clock
-
-
-@pytest.fixture
-def qualified_boundary(monkeypatch):
-    """Isolate deadline/recovery tests from externally reviewed model evidence.
-
-    The real fail-closed qualification owner is covered with schema2 evidence
-    and live revocation in test_execution_admission; these fakes have no model.
-    """
-    def admit(_config, _runtime, *, model, **_kwargs):
-        return {"success": True, "strategy": {"strategy": "test_boundary"},
-                "qualification": {"qualification_id": "test-only", "model_digest": "a" * 64,
-                                  "provider": "test", "device": "test", "model": model, "p95_total_ms": 1}}
-    monkeypatch.setattr("local_ai_hub.service_generation.admit_generation", admit)
 
 
 def make_pipeline(tmp_path, clock, *, timeout=2.0):
@@ -275,7 +281,7 @@ def test_direct_exact_answer_still_uses_no_model(tmp_path, clock):
     assert calls == []
 
 
-def test_real_generation_handoff_reuses_parent_deadline(tmp_path, clock, qualified_boundary):
+def test_real_generation_handoff_reuses_parent_deadline(tmp_path, clock):
     seen = []
 
     class Runtime:
@@ -297,6 +303,7 @@ def test_real_generation_handoff_reuses_parent_deadline(tmp_path, clock, qualifi
         config, Runtime(), SimpleNamespace(submit=lambda _model, **kwargs: kwargs["execute"]()),
         MagicMock(), MagicMock(), MagicMock(), RepositoryTools(config),
     )
+    qualify_deadline_test_generation(service)
     service.semantic_cache = SimpleNamespace(get=lambda *_args: (None, 0), set=lambda *_args: None)
     parent = MonotonicDeadline.from_timeout(5)
     with deadline_scope(parent):
@@ -407,7 +414,7 @@ def test_direct_tool_agent_preserves_unresolved_recovery_state(tmp_path, source,
     ({"_lah_repetition_loop_detected": True}, True, 0),
 ])
 def test_real_generation_keeps_unresolved_state_without_fallback_or_cache_write(
-    tmp_path, clock, qualified_boundary, boundary, state, terminal, elapsed,
+    tmp_path, clock, boundary, state, terminal, elapsed,
 ):
     requested, fallback = "qwen2.5-coder:7b", "qwen2.5-coder:14b"
     recovery = {
@@ -447,6 +454,7 @@ def test_real_generation_keeps_unresolved_state_without_fallback_or_cache_write(
         config, Runtime(), SimpleNamespace(submit=submit), MagicMock(),
         ArtifactStore(tmp_path, max_inline_chars=1000), MagicMock(), RepositoryTools(config),
     )
+    qualify_service_generation(service)
     service.semantic_cache = SimpleNamespace(get=MagicMock(return_value=(None, 0)), set=MagicMock())
     service.stale_generation_cache = MagicMock()
     service.stale_generation_cache.get.return_value = {"success": True, "text": "stale answer"}

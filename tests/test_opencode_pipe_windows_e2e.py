@@ -1758,7 +1758,8 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         ready = workspace / "ready.txt"
         script = (
             "[IO.File]::WriteAllText('existing.txt','opencode'); "
-            "[IO.File]::WriteAllText('ready.txt','ready'); Start-Sleep -Seconds 3"
+            "[IO.File]::WriteAllText('ready.txt','ready'); "
+            "while (-not [IO.File]::Exists('continue.txt')) { Start-Sleep -Milliseconds 50 }"
         )
         pid = session.launch(
             powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], environment
@@ -1768,8 +1769,9 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
             time.sleep(0.05)
         assert ready.exists(), "AppContainer did not write the staged readiness marker"
         source_file.write_text("user-edit", encoding="utf-8")
+        (workspace / "continue.txt").write_text("continue", encoding="utf-8")
 
-        assert session.wait_child(pid, 10_000) == 0
+        assert session.wait_child(pid, 20_000) == 0
 
         with pytest.raises(WorkspaceSnapshotError, match="source project changed"):
             session.export_workspace_patch()

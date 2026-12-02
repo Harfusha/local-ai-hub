@@ -19,6 +19,12 @@ from .repository_scope import reject_retired_tenancy_fields
 from .trace_context import observer
 
 
+def _safe_retry_count(value: Any) -> int:
+    if type(value) is int and 0 <= value <= 1_000_000:
+        return value
+    return 0
+
+
 def compress(
     services: Any,
     args: dict[str, Any],
@@ -317,6 +323,20 @@ def complete_code(
                    "domain": "code", "prompt_contract": "qwen-fim-v1", "recipe_version": "direct-v1"},
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
+        if isinstance(result, dict) and result.get("_lah_repetition_loop_detected"):
+            retry_count = result.get("_lah_retry_count", result.get("retry_count", 0))
+            result = {
+                **result,
+                "success": False,
+                "error": str(result.get("error") or "model output repetition loop detected"),
+                "error_code": "model_repetition_loop",
+                "model": str(result.get("model") or model),
+                "validated": False,
+                "terminal": result.get("terminal", True),
+                "retryable": result.get("retryable", False),
+                "repetition_loop_detected": True,
+                "retry_count": _safe_retry_count(retry_count),
+            }
         if result.get("success") is not True or any(result.get(flag) for flag in (
                 "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled",
                 "preempted", "partial", "output_truncated", "_lah_partial_response")):
@@ -375,7 +395,7 @@ def complete_code(
                 "terminal": True,
                 "retryable": False,
                 "repetition_loop_detected": True,
-                "retry_count": int(res.get("_lah_retry_count", 0) or 0),
+                "retry_count": _safe_retry_count(res.get("_lah_retry_count")),
             }
             if res.get("outcome_unknown") is True:
                 failure["outcome_unknown"] = True

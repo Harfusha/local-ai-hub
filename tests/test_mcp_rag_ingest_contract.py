@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from local_ai_hub import mcp_server
+from local_ai_hub import mcp_instrumentation
 
 
 class _CapturingClient:
@@ -96,6 +97,13 @@ def test_rag_search_only_requests_reranking_when_capability_is_available(
     monkeypatch.setattr(mcp_server.FEATURES, "rag", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", profile)
     monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_qualified", qualified, raising=False)
+    services = mcp_instrumentation._get_services_module()
+    monkeypatch.setattr(services, "CLIENT", client)
+    original_capability_status = services.FEATURES.capability_status
+    monkeypatch.setattr(services.FEATURES, "capability_status", lambda: {
+        **original_capability_status(),
+        "reranking": {"available": expected},
+    })
 
     result = mcp_server.local_ai_rag(action="search", root=str(tmp_path.resolve()), query="needle")
 

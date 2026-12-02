@@ -127,10 +127,16 @@ def test_generation_reserves_system_and_schema_before_fitting_prompt(monkeypatch
 
 def test_background_generation_reserves_system_and_schema(monkeypatch):
     import json
+    import threading
     from local_ai_hub.background_gpu import IdleGPUWorker
     from local_ai_hub.budget import estimate_tokens
+    from types import SimpleNamespace
 
     worker = object.__new__(IdleGPUWorker)
+    worker.config = {"_hardware": {"profile": "high"}}
+    worker.scheduler = SimpleNamespace(foreground_busy=lambda: False, foreground_idle_seconds=lambda: 0)
+    worker._stop_unconfirmed = False
+    worker._cancel = threading.Event()
     worker.model = "model"
     worker.runtime = object()
     worker._bg_config = {}
@@ -145,7 +151,7 @@ def test_background_generation_reserves_system_and_schema(monkeypatch):
     system = "system " * 1000
     schema = {"type": "object", "description": "schema " * 200}
     with pytest.raises(RuntimeError, match="captured before inference"):
-        worker._generate_one({"prompt": "evidence " * 5000, "system": system,
+        worker._generate_one({"prompt": "evidence " * 1000, "system": system,
                               "schema": schema, "max_tokens": 512}, preemptible=False)
     used = (estimate_tokens(captured["payload"]["prompt"]) + estimate_tokens(system)
             + estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":"))))
@@ -198,7 +204,7 @@ def test_preprocess_fallback_reserves_system_and_schema(monkeypatch):
     assert result["prompt_budget"]["truncated"] is True
 
 
-@pytest.mark.parametrize("prompt,truncated", [("short task", False), ("evidence " * 5000, True)], ids=["complete", "truncated"])
+@pytest.mark.parametrize("prompt,truncated", [("short task", False), ("evidence " * 5000, True)], ids=["complete", "oversized"])
 def test_background_generation_reports_prompt_truncation(monkeypatch, prompt, truncated):
     from types import SimpleNamespace
     from local_ai_hub.background_gpu import IdleGPUWorker
@@ -206,18 +212,31 @@ def test_background_generation_reports_prompt_truncation(monkeypatch, prompt, tr
 
     worker = object.__new__(IdleGPUWorker)
     worker.model = "model"
-    worker.config = {"server": {"state_dir": "unused"}}
+    worker.config = {"_hardware": {"profile": "high"}, "server": {"state_dir": "unused"}}
+    import threading
+    worker.scheduler = SimpleNamespace(foreground_busy=lambda: False, foreground_idle_seconds=lambda: 0)
+    worker._stop_unconfirmed = False
+    worker._cancel = threading.Event()
     worker._bg_config = {}
     worker.request_timeout = 1
-    worker.runtime = SimpleNamespace(request_interruptible=lambda *_args, **_kwargs: {"response": '{"purpose":"x"}'})
+    backend_calls = []
+    worker.runtime = SimpleNamespace(request_interruptible=lambda *_args, **_kwargs: backend_calls.append(True) or {"response": '{"purpose":"x"}'})
     worker.policy = ModelExecutionPolicy({"model_execution": {"background": {
         "context_tokens": 8192, "background_context_tokens": 8192,
         "large_context_tokens": 8192, "max_context_tokens": 8192}}})
     monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _state: SimpleNamespace(degraded=False, mode="active"))
     result = worker._generate_one({"prompt": prompt, "system": "system", "max_tokens": 512}, preemptible=False)
-    assert result["success"] is True
-    assert result["prompt_budget"]["truncated"] is truncated
-    assert result["prompt_budget"]["estimated_tokens"] <= result["prompt_budget"]["original_estimated_tokens"]
+    if truncated:
+        assert result["success"] is False
+        assert result["error_code"] == "context_budget_exceeded"
+        assert result["terminal"] is True
+        assert result["retryable"] is False
+        assert backend_calls == []
+    else:
+        assert result["success"] is True
+        assert result["prompt_budget"]["truncated"] is False
+        assert result["prompt_budget"]["estimated_tokens"] <= result["prompt_budget"]["original_estimated_tokens"]
+        assert backend_calls == [True]
 
 
 def test_preprocessing_card_preserves_only_trusted_prompt_budget():

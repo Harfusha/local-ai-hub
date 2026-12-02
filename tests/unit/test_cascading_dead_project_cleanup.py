@@ -5,6 +5,7 @@ import shutil
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,7 +37,7 @@ def test_deleted_project_cleanup_prunes_only_its_rag_paths(
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
-        config, None, rag, None, None, None,
+        config, None, rag, SimpleNamespace(foreground_busy=lambda: False, background_allowed=lambda: True), None, None,
         code_index=code_index, deterministic=deterministic,
     )
 
@@ -234,7 +235,7 @@ def test_startup_repair_keeps_failed_cleanup_discoverable_after_restart(
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
-        config, None, rag, None, None, None,
+        config, None, rag, SimpleNamespace(foreground_busy=lambda: False, background_allowed=lambda: True), None, None,
         code_index=code_index, deterministic=deterministic,
     )
     dead_root = tmp_path / "restart-removed-project"
@@ -306,7 +307,9 @@ def test_startup_repair_keeps_failed_cleanup_discoverable_after_restart(
 
     monkeypatch.undo()
     restarted = ProjectPreprocessor(
-        config, None, rag, None, None, None,
+        config, None, rag,
+        SimpleNamespace(foreground_busy=lambda: False, background_allowed=lambda: True),
+        None, None,
         code_index=code_index, deterministic=deterministic,
     )
     with closing(sqlite3.connect(restarted.db_path)) as con:

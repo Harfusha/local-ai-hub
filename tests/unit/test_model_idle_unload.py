@@ -138,7 +138,10 @@ def test_idle_release_does_not_verify_unload_from_incomplete_inventory():
 
 
 def test_tiered_runtime_forwards_release_deadline_and_cancellation():
-    runtime = object.__new__(TieredOllamaRuntime)
+    runtime = TieredOllamaRuntime(
+        {"models": {"fast_code": "owned"}},
+        fast_runtime=SimpleNamespace(), smart_runtime=SimpleNamespace(),
+    )
     calls = []
     target = SimpleNamespace(unload_model=lambda model, **kwargs: calls.append((model, kwargs)) or True)
     runtime._runtime_for_model = lambda model: ("smart", target, model)

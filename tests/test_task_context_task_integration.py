@@ -5,12 +5,18 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_task_context_transport(monkeypatch):
     from local_ai_hub.operational_mode import OperationalModeSnapshot
+    from capability_evidence_support import execution_manifest_for_task_actions
 
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: OperationalModeSnapshot("active", 1, None))
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(
+        mcp_server.FEATURES,
+        "execution_manifest",
+        execution_manifest_for_task_actions(("reason",)),
+    )
 
 
 def test_local_ai_task_loads_unified_context_before_model_call(monkeypatch):

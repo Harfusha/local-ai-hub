@@ -152,7 +152,6 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
                 "action": "delete",
                 "record_id": scoped_record.record_id,
                 "scope": "worktree",
-                "scope_id": "worktree-one",
                 "worktree_id": "worktree-one",
             })
         assert denied.value.code == 403

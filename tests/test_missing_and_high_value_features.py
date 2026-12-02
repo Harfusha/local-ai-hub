@@ -331,77 +331,60 @@ def test_incident_webhooks(tmp_path: Path):
 
 
 def test_audio_transcription_service_without_whisper_is_not_false_success(tmp_path: Path, monkeypatch):
-    from unittest.mock import MagicMock
-    from types import SimpleNamespace
+    from local_ai_hub import whisper_execution
+    from local_ai_hub.service_transcription import transcribe
+    from local_ai_hub.whisper_policy import WhisperModelPolicy
+    from tests.test_whisper_bounded_execution import audio, installed
 
-    dummy_audio = tmp_path / "voice.wav"
-    dummy_audio.write_bytes(b"RIFFdummywaveheader12345678")
-    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: None)
-
-    srv = LocalAIServices(
-        config={
-            "server": {"state_dir": str(tmp_path / "state")},
-            "models": {"general": "qwen2.5-coder:7b"},
-        },
-        runtime=MagicMock(),
-        scheduler=MagicMock(),
-        embeddings=MagicMock(),
-        artifacts=MagicMock(),
-        telemetry=MagicMock(),
-        repo_tools=MagicMock(),
-        deterministic=None,
+    service, _receipt, _leases, _releases, _execution = installed(tmp_path, monkeypatch)
+    audio_path = audio(tmp_path)
+    monkeypatch.setattr(
+        whisper_execution, "prepare_whisper_model",
+        lambda *_args, **_kwargs: WhisperModelPolicy(
+            ok=False, model="base", model_dir=str(tmp_path), reason="model_missing",
+            error="qualified Whisper checkpoint unavailable",
+        ),
     )
-    res = srv.transcribe({"audio_path": str(dummy_audio)})
+    monkeypatch.setattr(
+        whisper_execution.process_utils, "run_hidden",
+        lambda *_args, **_kwargs: pytest.fail("must not invoke an unqualified CLI fallback"),
+    )
+    res = transcribe(service, {"audio_path": str(audio_path), "language": "en"})
     assert res["success"] is False
-    assert res["reason"] == "cli_missing"
-    assert res["degraded"] is True
+    assert res["error_code"] == "transcription_model_unavailable"
     assert not res.get("text")
 
 
 def test_audio_transcription_service(tmp_path: Path, monkeypatch):
-    from unittest.mock import MagicMock
-    from types import SimpleNamespace
-    import wave
+    import json
+    import subprocess
+    from pathlib import Path
+    from local_ai_hub import whisper_execution
+    from local_ai_hub.service_transcription import transcribe
     from local_ai_hub.whisper_policy import WhisperModelPolicy
+    from tests.test_whisper_bounded_execution import audio, installed
 
-    dummy_audio = tmp_path / "voice.wav"
-    with wave.open(str(dummy_audio), "wb") as audio:
-        audio.setnchannels(1)
-        audio.setsampwidth(2)
-        audio.setframerate(16000)
-        audio.writeframes(b"\x00\x00" * 160)
+    service, _receipt, _leases, _releases, _execution = installed(tmp_path, monkeypatch)
+    audio_path = audio(tmp_path)
     checkpoint = tmp_path / "base.pt"
     checkpoint.write_bytes(b"unit checkpoint")
     monkeypatch.setattr(
-        "local_ai_hub.service_transcription.prepare_whisper_model",
+        whisper_execution, "prepare_whisper_model",
         lambda *_args, **_kwargs: WhisperModelPolicy(
             ok=True, model="base", model_dir=str(tmp_path), cached_model=str(checkpoint),
         ),
     )
-    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper")
-    monkeypatch.setattr(
-        "local_ai_hub.process_utils.run_hidden",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=0,
-            stdout='{"text":"transcribed audio"}',
-            stderr="",
-        ),
-    )
 
-    srv = LocalAIServices(
-        config={
-            "server": {"state_dir": str(tmp_path / "state")},
-            "models": {"general": "qwen2.5-coder:7b"},
-        },
-        runtime=MagicMock(),
-        scheduler=MagicMock(),
-        embeddings=MagicMock(),
-        artifacts=MagicMock(),
-        telemetry=MagicMock(),
-        repo_tools=MagicMock(),
-        deterministic=None,
-    )
-    res = srv.transcribe({"audio_path": str(dummy_audio)})
+    def run_worker(argv, **_kwargs):
+        spec = json.loads(Path(argv[-1]).read_text(encoding="utf-8"))
+        Path(spec["output"]).write_text(json.dumps({
+            "success": True, "text": "transcribed audio", "eval_count": 2,
+            "output_truncated": False,
+        }), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(whisper_execution.process_utils, "run_hidden", run_worker)
+    res = transcribe(service, {"audio_path": str(audio_path), "language": "en"})
     assert res["success"] is True, res
     assert "audio_path" in res
     assert res["text"] == "transcribed audio"

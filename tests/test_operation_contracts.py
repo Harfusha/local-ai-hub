@@ -1620,10 +1620,6 @@ def test_aggregate_telemetry_is_not_a_status_tool_action():
 def _stub_registered_mcp_tool(monkeypatch, tool_name: str, value: Any):
     import local_ai_hub.mcp_server as mcp_server
 
-    if tool_name == "local_ai_task":
-        # A fake transport exercises the portable catalog, not real installed
-        # capability admission (covered by the installed-discovery tests).
-        monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     calls: list[dict[str, Any]] = []
     manager = mcp_server.mcp._tool_manager
     registered_tool = manager._tools.get(tool_name)
@@ -1727,8 +1723,19 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
         })
     calls = _stub_registered_mcp_tool(monkeypatch, tool_name, result)
     if tool_name == "local_ai_task" and arguments.get("action") == "reason":
+        from capability_evidence_support import execution_manifest_for_task_actions
         monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "high")
         monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
+        monkeypatch.setattr(
+            local_ai_mcp.FEATURES, "execution_manifest",
+            execution_manifest_for_task_actions(["reason", "compress"]),
+        )
+    elif tool_name == "local_ai_task" and arguments.get("action") == "compress":
+        from capability_evidence_support import execution_manifest_for_task_actions
+        monkeypatch.setattr(
+            local_ai_mcp.FEATURES, "execution_manifest",
+            execution_manifest_for_task_actions(["reason", "compress"]),
+        )
     response = asyncio.run(mcp_server.mcp.call_tool(tool_name, arguments))
 
     assert response[1]["success"] is True, response[1]

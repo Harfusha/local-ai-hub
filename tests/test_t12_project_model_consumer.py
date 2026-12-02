@@ -204,6 +204,8 @@ def _task_services(tmp_path: Path) -> LocalAIServices:
     )
     service.semantic_cache = _NoopSemanticCache()
     service.runtime = runtime
+    from capability_evidence_support import qualify_service_generation
+    qualify_service_generation(service)
     return service
 
 
@@ -320,7 +322,7 @@ def test_reason_and_review_use_project_profile_through_delegate(tmp_path: Path) 
         {"root": str(root), "problem": "Explain the issue.", "complexity": "heavy"},
     )
     review = service.review(
-        {"root": str(root), "instructions": "Review this code.", "code": "print(1)", "complexity": "heavy"},
+        {"root": str(root), "instructions": "Review this code.", "code": "print(1)", "complexity": "heavy", "max_tokens": 1024},
     )
     batch = service.batch_delegate(
         {
@@ -329,6 +331,8 @@ def test_reason_and_review_use_project_profile_through_delegate(tmp_path: Path) 
         },
     )
 
+    assert reason["success"] is True, reason
+    assert review["success"] is True, review
     assert reason["route"]["model"] == _profile_model("max", "reasoning")
     assert review["route"]["model"] == _profile_model("max", "heavy_code")
     assert batch["success"] is True, batch

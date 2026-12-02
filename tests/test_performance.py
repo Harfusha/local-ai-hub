@@ -290,21 +290,68 @@ class Services:
         return {"success": True, "symbols": [{"name":"A","path":"a.py"}]}
 
 
-def test_local_agent_checks_exact_cache_before_bootstrap_and_prompts_with_preprocessed_data(tmp_path: Path):
+def test_local_agent_does_not_use_tool_loop_cache_to_bypass_route_qualification(tmp_path: Path):
     config = cfg(tmp_path)
     repo = tmp_path / "repo"; repo.mkdir(); (repo / "a.py").write_text("class A: pass\n", encoding="utf-8")
     tools = RepositoryTools(config); pre = Pre(); services = Services(config, tools)
     class RR:
         def workspace_id(self, root): return "w"
     agent = ToolAwareLocalAgent(config, services, pre, RR(), deterministic=object(), code_index=object())
-    first = agent.run("qwen2.5-coder:3b-instruct-q5_K_M", "worker", "where is A", str(repo), 128, 5)
-    assert first["success"] is True
+    result = agent.run("qwen2.5-coder:3b-instruct-q5_K_M", "worker", "where is A", str(repo), 128, 5)
+    assert result["success"] is False
+    assert result["error_code"] == "model_task_not_qualified"
+    assert services.generation_cache.data == {}
+
+
+def test_qualified_local_agent_direct_synthesis_uses_preprocessed_evidence_without_cache(tmp_path: Path):
+    config = cfg(tmp_path)
+    repo = tmp_path / "repo"; repo.mkdir(); (repo / "a.py").write_text("class A: pass\n", encoding="utf-8")
+    tools = RepositoryTools(config); pre = Pre(); services = Services(config, tools)
+    services.runtime.model_digest = lambda model: "a" * 64
+    services.runtime.execution_identity = lambda model, **kwargs: {
+        "model_digest": "a" * 64, "provider": "ollama", "quantization": "Q4_K_M",
+        "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+        "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+    }
+    original_request = services.runtime.request
+    services.runtime.request = lambda path, payload, **kwargs: original_request(path, payload)
+    original_apply_payload = services.model_policy.apply_payload
+
+    def apply_payload(model, payload, **kwargs):
+        result = original_apply_payload(model, payload, **kwargs)
+        from tests.capability_evidence_support import write_generation_evidence
+
+        result[0]["options"] = dict(result[0].get("options", {})) | {"num_gpu": 0, "num_thread": 1}
+        system = "\n".join(message["content"] for message in result[0]["messages"]
+                            if message.get("role") == "system")
+        write_generation_evidence(config, model_name=model, source="pipeline:worker",
+                                  system=system, payload=result[0],
+                                  recipe_version="bounded-tool-loop-v1")
+        return result
+
+    services.model_policy.apply_payload = apply_payload
+
+    class RR:
+        def workspace_id(self, root): return "w"
+
+    agent = ToolAwareLocalAgent(config, services, pre, RR(), deterministic=object(), code_index=object())
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+    budget_limits = {"max_input_tokens_per_call": 56000, "max_input_tokens": 56000,
+                     "max_output_tokens": 8192}
+    with execution_budget_scope(ExecutionBudget.from_request(config, {"execution_budget": budget_limits})):
+        first = agent.run("qwen2.5-coder:3b-instruct-q5_K_M", "worker", "where is A", str(repo), 128, 5)
+    assert first["success"] is True, first
     assert first["tool_agent"]["direct_synthesis"] is True
     assert first["tool_agent"]["preprocessed"] is True
     assert services.det_calls == 1 and services.code_calls == 1 and pre.compact_calls == 1
-    second = agent.run("qwen2.5-coder:3b-instruct-q5_K_M", "worker", "where is A", str(repo), 128, 5)
-    assert second["tool_agent_cache"]["hit"] is True
-    assert services.det_calls == 1 and services.code_calls == 1 and pre.compact_calls == 1
+
+    with execution_budget_scope(ExecutionBudget.from_request(config, {"execution_budget": budget_limits})):
+        second = agent.run("qwen2.5-coder:3b-instruct-q5_K_M", "worker", "where is A", str(repo), 128, 5)
+    assert second["success"] is True, second
+    assert second["tool_agent"]["direct_synthesis"] is True
+    assert second["tool_agent"]["preprocessed"] is True
+    assert services.det_calls == 2 and services.code_calls == 2 and pre.compact_calls == 2
+    assert services.generation_cache.data == {}
 
 
 def test_git_grep_searches_source_files_when_rag_extensions_are_unconfigured(tmp_path: Path):

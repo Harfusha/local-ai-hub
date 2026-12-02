@@ -26,6 +26,11 @@ from local_ai_hub.vision_response import build_vision_request, vision_success_pa
 from local_ai_hub.vision_inputs import VisionInputs, prepare_vision_inputs
 
 
+class _InlineVisionScheduler:
+    def submit(self, _model, *, execute, **_kwargs):
+        return execute()
+
+
 def test_vision_success_payload_assembles_review_without_runtime() -> None:
     observation_sources = {
         "dom": {"button-1": {"text": "Continue", "tag": "button"}}
@@ -225,15 +230,32 @@ def _services(tmp_path: Path, *, models: dict[str, str] | None = None):
             }
         )
     }
-    def request(endpoint, payload=None, timeout=None):
+    def request(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion", "vision"]}
         return runtime.request.return_value
     runtime.request.side_effect = request
+    runtime.execution_identity = lambda _model, *, provider, payload: {
+        "model_digest": "a" * 64, "provider": provider, "quantization": "Q4_K_M",
+        "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+        "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+    }
+    runtime.model_digest = lambda _model: "a" * 64
     config = {
         "server": {"state_dir": str(tmp_path)},
         "models": models or {},
+        "features": {"local_vision": True},
+        "_capability_host_id": "test-host",
+        "_hardware": {"profile": "cpu"},
     }
+    seed_model = str(config["models"].get("vision") or "qwen3-vl:4b")
+    seed_payload, _profile = ModelExecutionPolicy(config).apply_payload(
+        seed_model, {"model": seed_model, "format": "json", "options": {"num_predict": 1200}},
+        role="vision", output_tokens=1200,
+    )
+    from tests.capability_evidence_support import write_generation_evidence
+    write_generation_evidence(config, model_name=seed_model, source="vision", system="",
+                              payload=seed_payload, modality="vision")
     services = LocalAIServices(
         config=config,
         runtime=runtime,
@@ -244,11 +266,19 @@ def _services(tmp_path: Path, *, models: dict[str, str] | None = None):
         repo_tools=MagicMock(),
         deterministic=None,
     )
-    # These are image/schema/output contract tests with a fake provider. The
-    # installed qualification boundary is exercised separately with v2 evidence.
-    services.config.pop("_execution_manifest", None)
-    services.config.pop("_capability_evidence_path", None)
-    services.scheduler = None
+    # Keep installed-policy admission enabled. Each fake request receives exact
+    # schema-v2 evidence for the final payload assembled by the service.
+    original_apply_payload = services.model_policy.apply_payload
+    def apply_payload(model, payload, **kwargs):
+        result = original_apply_payload(model, payload, **kwargs)
+        from tests.capability_evidence_support import write_generation_evidence
+        write_generation_evidence(
+            services.config, model_name=model, source="vision",
+            system=str(result[0].get("system", "")), payload=result[0], modality="vision",
+        )
+        return result
+    services.model_policy.apply_payload = apply_payload
+    services.scheduler = _InlineVisionScheduler()
     services.artifacts.put.return_value = "art_vision_raw"
     return services, runtime, image
 
@@ -312,7 +342,7 @@ def test_vision_cancellation_after_generation_discards_output(tmp_path: Path) ->
     services, runtime, image = _services(tmp_path, models={"vision": "qwen3-vl:4b"})
     cancelled = threading.Event()
 
-    def cancel_after_generation(endpoint, payload=None, timeout=None):
+    def cancel_after_generation(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion", "vision"]}
         cancelled.set()
@@ -776,7 +806,8 @@ def test_vision_bounds_requested_output_tokens(tmp_path: Path) -> None:
 
     services.vision({"image": str(image), "max_tokens": 999999})
 
-    assert runtime.request.call_args.args[1]["options"]["num_predict"] == 4096
+    # The qualified CPU request is also bounded by its per-request execution budget.
+    assert runtime.request.call_args.args[1]["options"]["num_predict"] == 256
 
 
 def test_vision_image_only_response_matches_golden_contract(tmp_path: Path) -> None:
@@ -802,7 +833,7 @@ def test_vision_image_only_response_matches_golden_contract(tmp_path: Path) -> N
     assert payload["prompt"] == result["prompt"]
     assert payload["prompt"].startswith("Review UI")
     assert "Image 0 dimensions are 640 x 360 pixels" in payload["prompt"]
-    assert result == {
+    assert {key: value for key, value in result.items() if key != "execution_budget"} == {
         "success": True,
         "model": "qwen3-vl:4b",
         "response": raw_output,
@@ -834,7 +865,7 @@ def test_vision_non_multimodal_model_matches_golden_error_contract(tmp_path: Pat
 
     result = services.vision({"image": str(image)})
 
-    assert result == {
+    assert {key: value for key, value in result.items() if key != "execution_budget"} == {
         "success": False,
         "model": "text-only:latest",
         "unsupported": True,

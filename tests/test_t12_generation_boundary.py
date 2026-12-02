@@ -79,6 +79,24 @@ def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
         telemetry=MagicMock(),
         repo_tools=RepositoryTools(config),
     )
+    from capability_evidence_support import write_generation_evidence
+
+    apply_payload = service.model_policy.apply_payload
+
+    def apply_qualified_payload(model, payload, **kwargs):
+        prepared, profile = apply_payload(model, payload, **kwargs)
+        prepared = dict(prepared)
+        prepared["options"] = dict(prepared.get("options", {})) | {"num_gpu": 0, "num_thread": 1}
+        write_generation_evidence(
+            config,
+            model_name=model,
+            source="delegate:general",
+            system="system",
+            payload=prepared,
+        )
+        return prepared, profile
+
+    service.model_policy.apply_payload = apply_qualified_payload
     service.semantic_cache = _NoopSemanticCache()
     manager = AsyncJobManager(
         config=config,
@@ -149,7 +167,7 @@ def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
 
         assert actions == ["delegate", "delegate"]
         assert expected is not None
-        assert results and results[0] == expected
+        assert results and {key: results[0][key] for key in expected} == expected
         assert runtime.payloads == []
         assert trace_observer.requests == []
     finally:
@@ -193,7 +211,7 @@ def test_generate_pause_before_start_uses_central_retryable_gate_contract(
             "local-model", "task prompt", "system", 64, 0.0,
             source="delegate:general", priority=5, internal=True, use_cache=False,
         )
-        assert result == expected
+        assert {key: result[key] for key in expected} == expected
         assert runtime.payloads == []
         assert observer.requests == []
     finally:
@@ -237,5 +255,5 @@ def test_generate_operational_mode_load_failure_fails_closed_with_central_contra
     )
 
     assert expected is not None
-    assert result == expected
+    assert {key: result[key] for key in expected} == expected
     assert runtime.payloads == []

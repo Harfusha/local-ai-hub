@@ -1555,8 +1555,9 @@ def test_unqualified_background_card_does_not_load_or_reserve_gpu(tmp_path):
     assert result[0]["error_code"] == "model_task_not_qualified"
 
 
-def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
-    import local_ai_hub.execution_admission as admission
+def _cpu_capacity_worker(tmp_path, *, admitted=True):
+    from capability_evidence_support import write_generation_evidence
+
     worker = object.__new__(IdleGPUWorker)
     worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
     worker.model = "qualified-cpu-model"
@@ -1570,6 +1571,17 @@ def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
     worker._cpu_threads = 2
     worker._cpu_retry_after, worker._cpu_retry_interval = 0.0, 60.0
     worker._cpu_pending_task = {"prompt": "source", "system": "qualified card contract", "max_tokens": 32}
+    evidence_path = write_generation_evidence(
+        worker.config, model_name=worker.model, source="preprocess:file-card",
+        system=worker._cpu_pending_task["system"], payload={
+            "model": worker.model, "prompt": worker._cpu_pending_task["prompt"],
+            "system": worker._cpu_pending_task["system"],
+            "options": {"num_predict": 32, "num_gpu": 0, "num_thread": 2},
+        },
+    )
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    evidence["host_results"][-1]["peak_memory_bytes"] = 4000
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
     loaded, released, reservations = [], [], []
     stopped = [False]
     worker.cpu_runtime = SimpleNamespace(
@@ -1589,16 +1601,11 @@ def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
         release_background_cpu=lambda lease, owner: released.append((lease, owner)) or True,
     )
 
-    def qualified(*args, **kwargs):
-        assert kwargs["route"]["device_kind"] == "cpu"
-        return {"success": True, "qualification": {"performance": {"peak_memory_bytes": 4000}}}
-
-    monkeypatch.setattr(admission, "admit_generation", qualified)
     return worker, loaded, released, reservations, stopped
 
 
-def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_confirmed_stop(tmp_path, monkeypatch):
-    worker, loaded, released, reservations, stopped = _cpu_capacity_worker(tmp_path, monkeypatch)
+def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_confirmed_stop(tmp_path):
+    worker, loaded, released, reservations, stopped = _cpu_capacity_worker(tmp_path)
     assert worker._acquire_cpu_session() is True
     assert loaded == ["start", "load"]
     assert reservations == [("cpu-test-owner", 4000, {"cpu_threads": 2, "allow_during_foreground": False})]
@@ -1613,8 +1620,8 @@ def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_conf
     assert worker._cpu_lease is False
 
 
-def test_cpu_capacity_denial_prevents_backend_start_or_model_load(tmp_path, monkeypatch):
-    worker, loaded, released, reservations, _stopped = _cpu_capacity_worker(tmp_path, monkeypatch, admitted=False)
+def test_cpu_capacity_denial_prevents_backend_start_or_model_load(tmp_path):
+    worker, loaded, released, reservations, _stopped = _cpu_capacity_worker(tmp_path, admitted=False)
     assert worker._acquire_cpu_session() is False
     assert loaded == released == []
     assert len(reservations) == 1

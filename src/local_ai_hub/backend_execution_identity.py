@@ -61,8 +61,18 @@ def _hash(value: Any) -> str:
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def _stat_key(info: os.stat_result) -> tuple:
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+def _stat_key(info: os.stat_result, *, windows: bool | None = None) -> tuple:
+    # Windows st_ctime is deprecated and represents creation time; Path.stat
+    # and fstat can expose different values for it on supported runtimes. Use
+    # the explicit birth time there while retaining ctime's metadata-change
+    # semantics on platforms where ctime is a change timestamp.
+    windows = os.name == "nt" if windows is None else windows
+    change_marker = info.st_ctime_ns
+    if windows:
+        birthtime_ns = getattr(info, "st_birthtime_ns", None)
+        if type(birthtime_ns) is int:
+            change_marker = birthtime_ns
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change_marker)
 
 
 class _GGUFReader:

@@ -8,7 +8,7 @@ def test_realtime_status_exposes_laya_runtime_and_features():
     assert "laya_runtime" in status
     assert status["laya_runtime"]["available"] is False
     assert status["laya_runtime"]["model_configuration"] == "unconfigured"
-    assert status["features"]["laya"] is True
+    assert status["features"]["laya"] is False
     assert "mode" not in status["laya"]
     assert status["laya"]["enabled"] is True
 

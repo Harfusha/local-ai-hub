@@ -20,7 +20,7 @@ class _Runtime:
         self.cancel_on_show = cancel_on_show
         self.calls: list[tuple[str, dict[str, Any], float]] = []
 
-    def request(self, endpoint: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+    def request(self, endpoint: str, payload: dict[str, Any], *, timeout: float, **_kwargs: Any) -> dict[str, Any]:
         self.calls.append((endpoint, payload, timeout))
         if endpoint == "/api/show":
             if self.cancel_on_show and self.cancel_event is not None:
@@ -38,6 +38,14 @@ class _Runtime:
                 }
             )
         }
+
+    def execution_identity(self, _model: str, *, provider: str, payload: dict[str, Any]) -> dict[str, str]:
+        return {"model_digest": "a" * 64, "provider": provider, "quantization": "Q4_K_M",
+                "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+                "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu"}
+
+    def model_digest(self, _model: str) -> str:
+        return "a" * 64
 
 
 class _Artifacts:
@@ -57,7 +65,9 @@ class _ModelPolicy:
         self, model: str, payload: dict[str, Any], **_kwargs: Any
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         self.models.append(model)
-        return payload, {"model": model}
+        qualified_payload = dict(payload)
+        qualified_payload["options"] = dict(payload.get("options", {})) | {"num_ctx": 8192}
+        return qualified_payload, {"model": model}
 
 
 def _service(runtime: _Runtime, artifacts: _Artifacts) -> VisionService:
@@ -149,7 +159,18 @@ def test_public_vision_boundary_observes_replaced_call_time_dependencies(tmp_pat
     initial_config = {
         "server": {"state_dir": str(tmp_path)},
         "models": {"vision": "original-vl"},
+        "features": {"local_vision": True},
+        "_capability_host_id": "test-host",
+        "_hardware": {"profile": "cpu"},
     }
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from tests.capability_evidence_support import write_generation_evidence
+    seed_payload, _profile = ModelExecutionPolicy(initial_config).apply_payload(
+        "original-vl", {"model": "original-vl", "format": "json", "options": {"num_predict": 1200}},
+        role="vision", output_tokens=1200,
+    )
+    write_generation_evidence(initial_config, model_name="original-vl", source="vision", system="",
+                              payload=seed_payload, modality="vision")
     services = LocalAIServices(
         config=initial_config,
         runtime=original_runtime,
@@ -161,10 +182,17 @@ def test_public_vision_boundary_observes_replaced_call_time_dependencies(tmp_pat
         deterministic=None,
     )
 
-    # Select the portable fake-runtime contract for this dependency-binding test.
-    initial_config.pop("_execution_manifest", None)
-    initial_config.pop("_capability_evidence_path", None)
-    services.scheduler = None
+    original_apply_payload = services.model_policy.apply_payload
+    def apply_payload(model, payload, **kwargs):
+        result = original_apply_payload(model, payload, **kwargs)
+        from tests.capability_evidence_support import write_generation_evidence
+        write_generation_evidence(
+            services.config, model_name=model, source="vision",
+            system=str(result[0].get("system", "")), payload=result[0], modality="vision",
+        )
+        return result
+    services.model_policy.apply_payload = apply_payload
+    services.scheduler.submit.side_effect = lambda *args, execute, **kwargs: execute()
     first = services.vision(
         {"image": "data:image/png;base64,ZmFrZQ=="}
     )
@@ -172,6 +200,11 @@ def test_public_vision_boundary_observes_replaced_call_time_dependencies(tmp_pat
         **initial_config,
         "models": {"vision": "replacement-vl"},
     }
+    write_generation_evidence(
+        services.config, model_name="replacement-vl", source="vision", system="",
+        payload={"model": "replacement-vl", "format": "json", "options": {"num_predict": 1200}},
+        modality="vision",
+    )
     services.runtime = replacement_runtime
     services.artifacts = replacement_artifacts
     services.model_policy = replacement_policy
@@ -187,7 +220,7 @@ def test_public_vision_boundary_observes_replaced_call_time_dependencies(tmp_pat
     )
 
     assert first["success"] is True
-    assert second["success"] is True
+    assert second["success"] is True, second
     assert [call[0] for call in original_runtime.calls] == ["/api/show", "/api/generate"]
     assert [call[0] for call in replacement_runtime.calls] == ["/api/show", "/api/generate"]
     assert replacement_runtime.calls[0][1] == {"name": "replacement-vl"}

@@ -31,12 +31,12 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
     def fake_git(command, *, timeout, **_kwargs):
         if timeout < 3.0:
             raise subprocess.TimeoutExpired(command, timeout)
-        if "--revs-only" in command:
-            output = f"{revision}\nmain"
+        if command[3] == "config":
+            output = project_id
+        elif "--show-toplevel" in command:
+            output = f"{root}\n.git\n{revision}\n{revision}\nrefs/heads/main"
         else:
-            output = {
-                "config": project_id, "symbolic-ref": "main", "rev-parse": f"{root}\n.git\n{revision}",
-            }[command[3]]
+            output = f"{revision}\nmain"
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
     monkeypatch.setattr(subprocess, "run", fake_git)

@@ -80,7 +80,7 @@ def test_semantic_services_reject_retired_dispatch_aliases_before_work(method, p
         resolution_calls.append(True)
         return None, "", "", ""
 
-    result = method(SimpleNamespace(_resolve_local_task_project=resolve_project), payload)
+    result = method(SimpleNamespace(config={}, _resolve_local_task_project=resolve_project), payload)
 
     assert result["success"] is False
     assert alias in result["error"]

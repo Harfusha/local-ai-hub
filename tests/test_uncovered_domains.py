@@ -13,10 +13,10 @@ def test_vision_service(tmp_path: Path) -> None:
 
     runtime = MagicMock()
     runtime.request = MagicMock(return_value={
-        "response": '{"summary":"visual inspection","findings":[]}',
+        "response": '{"summary":"visual inspection","findings":[],"unknowns":[],"recommended_checks":[]}',
     })
     generation_response = runtime.request.return_value
-    def request(endpoint, payload=None, timeout=None):
+    def request(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion", "vision"]}
         return generation_response
@@ -32,6 +32,25 @@ def test_vision_service(tmp_path: Path) -> None:
         repo_tools=MagicMock(),
         deterministic=None,
     )
+    from tests.capability_evidence_support import identity, write_generation_evidence
+
+    apply_payload = services.model_policy.apply_payload
+
+    def apply_qualified_payload(model, payload, **kwargs):
+        result = apply_payload(model, payload, **kwargs)
+        write_generation_evidence(
+            services.config, model_name=model, source="vision",
+            system=str(result[0].get("system", "")), payload=result[0], modality="vision",
+            max_output_tokens=2048,
+        )
+        return result
+
+    services.model_policy.apply_payload = apply_qualified_payload
+    services.scheduler.submit.side_effect = lambda _model, *, execute, **_kwargs: execute()
+    runtime.execution_identity.return_value = {
+        **identity(), "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+    }
+    runtime.model_digest.return_value = "a" * 64
 
     res = services.vision(
         {
@@ -40,9 +59,9 @@ def test_vision_service(tmp_path: Path) -> None:
         },
     )
 
-    assert res["success"] is True
+    assert res["success"] is True, res
     assert res["review"]["summary"] == "visual inspection"
-    assert res["response"] == '{"summary":"visual inspection","findings":[]}'
+    assert res["response"] == '{"summary":"visual inspection","findings":[],"unknowns":[],"recommended_checks":[]}'
     assert runtime.request.called
     req_payload = runtime.request.call_args[0][1]
     assert len(req_payload["images"]) == 1

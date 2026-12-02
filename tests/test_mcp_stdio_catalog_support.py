@@ -36,7 +36,7 @@ def _transport(monkeypatch, *, exit_code=0, list_error=False):
         async def send_request(self, request, _result_type):
             calls.append("initialize")
             assert request.root.params.protocolVersion == "2025-06-18"
-            return SimpleNamespace(model_dump=lambda **_kwargs: {"protocolVersion": "2025-06-18"})
+            return SimpleNamespace(nextCursor=None, model_dump=lambda **_kwargs: {"protocolVersion": "2025-06-18"})
 
         async def send_notification(self, notification):
             assert notification.root.method == "notifications/initialized"
@@ -46,7 +46,7 @@ def _transport(monkeypatch, *, exit_code=0, list_error=False):
             calls.append("tools/list")
             if list_error:
                 raise RuntimeError("catalog unavailable")
-            return SimpleNamespace(model_dump=lambda **_kwargs: {"tools": []})
+            return SimpleNamespace(nextCursor=None, model_dump=lambda **_kwargs: {"tools": []})
 
     monkeypatch.setattr(support.stdio, "_create_platform_compatible_process", spawn)
     monkeypatch.setattr(support, "stdio_client", client)

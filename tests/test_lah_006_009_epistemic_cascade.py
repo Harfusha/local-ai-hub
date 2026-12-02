@@ -7,8 +7,10 @@ from contextlib import closing
 
 import pytest
 
+from local_ai_hub.cache import stable_hash
 from local_ai_hub.preprocess import (
     CARD_SCHEMA,
+    FILE_CARD_PROMPT_VERSION,
     PREPROCESS_ANALYZER_VERSION,
     ProjectPreprocessor,
 )
@@ -23,7 +25,16 @@ class _Noop:
         return lambda *args, **kwargs: None
 
 
-def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
+@pytest.mark.parametrize(
+    ("primary_succeeds", "expected_model", "expected_class", "expected_confidence"),
+    [
+        (False, "test-draft-model", "llm_draft", 0.5),
+        (True, "test-target-model", "llm_enriched", 0.95),
+    ],
+)
+def test_lah_006_adversarial_draft_model_symbols_rejected(
+    tmp_path, primary_succeeds, expected_model, expected_class, expected_confidence,
+):
     root = tmp_path / "project"
     root.mkdir()
     source = b"class RealService:\n    def process(self):\n        return True\n"
@@ -73,7 +84,8 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
 
         def generate(model, *args, **kwargs):
             if model == target_model:
-                return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+                if not primary_succeeds:
+                    return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
             return {**adversarial_draft, "model": model}
 
         prep._run_background_generate = generate
@@ -93,20 +105,21 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
             assert stub_data["epistemic_class"] == "deterministic_fact"
             assert stub_data["confidence"] == 1.0
 
-            # Verify draft card was stored under draft model, NOT deterministic-stub
-            draft_card = con.execute(
+            # Preserve draft identity and confidence after fallback. A successful
+            # primary model remains a genuinely enriched card.
+            generated_card = con.execute(
                 "SELECT card_key, model, card_json FROM content_cards WHERE content_hash=? AND model=?",
-                (content_hash, draft_model),
+                (content_hash, expected_model),
             ).fetchone()
-            assert draft_card is not None
-            draft_data = json.loads(draft_card["card_json"])
-            assert draft_data["epistemic_class"] == "llm_enriched"
-            assert draft_card["model"] == draft_model
-            assert draft_data["confidence"] == 0.95
+            assert generated_card is not None
+            generated_data = json.loads(generated_card["card_json"])
+            assert generated_data["epistemic_class"] == expected_class
+            assert generated_card["model"] == expected_model
+            assert generated_data["confidence"] == expected_confidence
             # Crucial: FAKE_NOT_IN_SOURCE_SYMBOL and fake_nonexistent_import must be filtered out!
-            assert "FAKE_NOT_IN_SOURCE_SYMBOL" not in draft_data["symbols"]
-            assert "fake_nonexistent_import" not in draft_data["dependencies"]
-            assert "RealService" in draft_data["symbols"]
+            assert "FAKE_NOT_IN_SOURCE_SYMBOL" not in generated_data["symbols"]
+            assert "fake_nonexistent_import" not in generated_data["dependencies"]
+            assert "RealService" in generated_data["symbols"]
     finally:
         prep.close()
 
@@ -181,6 +194,58 @@ def test_lah_008_pipeline_fingerprint_selective_invalidation():
     }
     prep_base = ProjectPreprocessor(cfg_base, _Noop(), _Noop(), _Noop(), _Noop(), RepositoryTools(cfg_base))
     fp_base = prep_base._file_card_pipeline_version()
+
+    # Cards produced before model-role classification used this same identity
+    # without a classification policy version. They must be rejected by the new
+    # fingerprint, while cards created with the new fingerprint stay reusable.
+    legacy_identity = prep_base._file_card_pipeline_identity()
+    legacy_identity.pop("classification_policy_version")
+    legacy_pipeline = stable_hash(legacy_identity)
+    content_hash = hashlib.sha256(b"def cached(): return True\n").hexdigest()
+    model = prep_base._configured_preprocessing_model()
+    draft_model = prep_base._configured_preprocessing_draft_model()
+    card_data = {
+        "purpose": "cached source card",
+        "symbols": ["cached"],
+        "dependencies": [],
+        "side_effects": [],
+        "risks": [],
+        "tests": [],
+        "keywords": [],
+        "evidence": [],
+        "epistemic_class": "llm_draft",
+        "confidence": 0.5,
+    }
+    legacy_row = {
+        "content_hash": content_hash,
+        "model": draft_model,
+        "card_key": stable_hash({
+            "analyzer": PREPROCESS_ANALYZER_VERSION,
+            "sha": content_hash,
+            "model": model,
+            "prompt_version": FILE_CARD_PROMPT_VERSION,
+            "schema": CARD_SCHEMA,
+            "pipeline_version": legacy_pipeline,
+        }),
+        "card_json": json.dumps({**card_data, "epistemic_class": "llm_enriched", "confidence": 0.95}),
+    }
+    current_row = {
+        **legacy_row,
+        "card_key": prep_base._content_card_key(content_hash),
+        "card_json": json.dumps(card_data),
+    }
+    reusable_models = {model, draft_model}
+    assert not prep_base._reusable_file_card(legacy_row, reusable_models)
+    assert prep_base._reusable_file_card(current_row, reusable_models)
+    deterministic_row = {
+        **legacy_row,
+        "model": "deterministic-stub",
+        "card_key": "content-addressed-deterministic-card",
+        "card_json": json.dumps({"epistemic_class": "deterministic_fact", "confidence": 1.0}),
+    }
+    assert prep_base._reusable_file_card(
+        deterministic_row, reusable_models, allow_deterministic=True,
+    )
 
     # Changing cascade_enabled invalidates enrichment pipeline version
     cfg_cascade_off = {**cfg_base, "preprocessing": {**cfg_base["preprocessing"], "cascade_enabled": False}}

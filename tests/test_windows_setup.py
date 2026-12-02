@@ -167,7 +167,9 @@ def test_advanced_controls_change_the_review_and_staged_config(paths):
     plan = windows_setup.review_installation(requested, scratch)
     assert plan["settings"]["semantic_search"] is False
     assert plan["settings"]["codex_http_port"] == 12601
-    assert any(model["model"] == "custom-coder:7b" and model["selected"] for model in plan["models"])
+    # A configured role is only a candidate until it has current qualification
+    # evidence. Setup may persist the choice without promising a model pull.
+    assert not any(model["model"] == "custom-coder:7b" for model in plan["models"])
     cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
     assert cfg["models"]["fast_code"] == "custom-coder:7b"
     assert cfg["mcp_http"]["enabled"] is True
@@ -236,7 +238,9 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
     plan = windows_setup.review_installation(request, scratch)
     names = {item["model"] for item in plan["models"]}
     assert plan["hardware"]["profile"] == "high"
-    assert "qwen2.5-coder-prep-v4:3b" in names
+    assert "qwen2.5-coder-prep-v4:3b" not in names
+    assert not any(item["source"] == "Ollama" and item["selected"] for item in plan["models"])
+    assert plan["choices"]["pull_ollama_models"] is True
     assert any(item["source"] == "Hugging Face" for item in plan["models"])
 
 
@@ -284,13 +288,14 @@ def test_install_uses_reviewed_options_and_reports_partial_setup(paths, monkeypa
     home, scratch = paths
     root = home / ".local-ai-hub"
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
-        "profile": "cpu", "gpus": [], "ram": {"total_gb": 8},
+        "profile": "high", "gpus": [], "ram": {"total_gb": 32},
     })
     request = {
         "backend": "ollama", "desktop": False, "skip_ollama_install": True,
         "choices": {"pull_ollama_models": True, "download_hf_models": False},
-        "ollama_models": ["qwen2.5-coder-prep-v3:1.5b"],
     }
+    with pytest.raises(ValueError, match="outside the configured profile"):
+        windows_setup.review_installation({**request, "ollama_models": ["qwen2.5-coder-prep-v3:1.5b"]}, scratch)
     request["review_id"] = windows_setup.review_installation(request, scratch)["review_id"]
 
     def run_setup(command, **_kwargs):
@@ -299,11 +304,9 @@ def test_install_uses_reviewed_options_and_reports_partial_setup(paths, monkeypa
         assert "--skip-ollama-install" in command
         revision_index = command.index("--expected-install-config") + 1
         windows_setup.setup.verify_install_config_revision(root, command[revision_index])
-        assert [flag for flag in command if flag.startswith("--ollama-model=")] == [
-            "--ollama-model=qwen2.5-coder-prep-v3:1.5b",
-        ]
+        assert [flag for flag in command if flag.startswith("--ollama-model=")] == []
         choices = json.loads((scratch / "choices.json").read_text(encoding="utf-8"))
-        assert choices["pull_ollama_models"] is True
+        assert choices["pull_ollama_models"] is False
         assert choices["download_hf_models"] is False
         root.mkdir()
         (root / "setup-report.json").write_text(json.dumps({

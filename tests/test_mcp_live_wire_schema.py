@@ -264,7 +264,10 @@ def test_stdio_auto_profile_exposes_resolved_hardware_actions(tmp_path: Path) ->
 
     tools = {tool["name"]: tool for tool in catalog["tools"]}
     actions = tools["local_ai_task"]["inputSchema"]["properties"]["action"]["enum"]
-    assert {"review", "reason", "second_opinion"} <= set(actions)
+    # Hardware auto-detection selects the high profile, but that alone is not
+    # task-specific qualification for semantic inference routes.
+    assert not ({"review", "reason", "second_opinion"} & set(actions))
+    assert "hardware_benchmark" in actions
 
 
 def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None:

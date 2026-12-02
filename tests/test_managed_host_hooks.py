@@ -132,7 +132,7 @@ def test_codex_user_prompt_hook_adds_guidance_without_persisting_or_echoing_prom
     assert first == second
     output = first["hookSpecificOutput"]
     assert output["hookEventName"] == "UserPromptSubmit"
-    assert "Laya output as advisory" in output["additionalContext"]
+    assert "host permissions and deterministic validation remain authoritative" in output["additionalContext"]
     assert "private-prompt-marker" not in json.dumps(first)
     assert probe_host_capabilities("codex", tmp_path).support_level != "enforced"
     assert not (tmp_path / ".local-ai-hub").exists()
@@ -150,7 +150,7 @@ def test_gemini_before_agent_adds_static_laya_guidance_without_prompt_access(tmp
 
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "BeforeAgent"
-    assert "typed Laya advice" in output["additionalContext"]
+    assert "host permissions and deterministic validation remain authoritative" in output["additionalContext"]
     assert "private-prompt-marker" not in json.dumps(result)
     assert not (tmp_path / ".local-ai-hub").exists()
 
@@ -167,7 +167,7 @@ def test_codex_subagent_start_receives_laya_guidance_without_transcript_access(t
     })
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "SubagentStart"
-    assert "Laya output as advisory" in output["additionalContext"]
+    assert "host permissions and deterministic validation remain authoritative" in output["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
     assert not (tmp_path / ".local-ai-hub").exists()
 
@@ -185,7 +185,7 @@ def test_claude_subagent_start_receives_laya_guidance_without_transcript_access(
     })
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "SubagentStart"
-    assert "typed Laya advice" in output["additionalContext"]
+    assert "host permissions and deterministic validation remain authoritative" in output["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
 
 
@@ -201,7 +201,7 @@ def test_claude_user_prompt_hook_adds_guidance_without_echoing_or_deciding(tmp_p
 
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "UserPromptSubmit"
-    assert "typed Laya advice" in output["additionalContext"]
+    assert "host permissions and deterministic validation remain authoritative" in output["additionalContext"]
     assert "private-prompt-marker" not in json.dumps(result)
     assert "decision" not in result
     assert not (tmp_path / ".local-ai-hub").exists()
@@ -222,7 +222,7 @@ def test_claude_session_start_receives_static_laya_guidance_without_hub_call(tmp
 
     assert warmups == [tmp_path]
     assert "additionalContext" in result["hookSpecificOutput"]
-    assert "typed Laya advice" in result["hookSpecificOutput"]["additionalContext"]
+    assert "host permissions and deterministic validation remain authoritative" in result["hookSpecificOutput"]["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
 
 
@@ -685,7 +685,7 @@ def test_gemini_before_tool_keeps_native_small_reads_when_hub_is_offline(tmp_pat
     assert result == {}
 
 
-def test_gemini_session_start_injects_static_laya_context_without_prompt(tmp_path, monkeypatch):
+def test_gemini_session_start_injects_static_host_guidance_without_prompt(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan import host_hooks
 
     monkeypatch.setattr(host_hooks, "_trigger_repo_warmup", lambda root: None)
@@ -699,8 +699,7 @@ def test_gemini_session_start_injects_static_laya_context_without_prompt(tmp_pat
 
     context = result["hookSpecificOutput"]["additionalContext"]
     assert "Local AI Hub MCP" in context
-    assert "Laya" in context
-    assert "host permissions" in context
+    assert "host permissions and deterministic validation remain authoritative" in context
     assert "private-prompt-marker" not in json.dumps(result)
     assert "private-transcript-marker" not in json.dumps(result)
 

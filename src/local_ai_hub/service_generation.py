@@ -44,6 +44,13 @@ from .services import (
 )
 
 
+def _safe_retry_count(value: Any) -> int:
+    """Accept only bounded integer retry metadata from a model response."""
+    if type(value) is int and 0 <= value <= 1_000_000:
+        return value
+    return 0
+
+
 class ServiceGenerationMixin:
     @request_budgeted
     def _generate(
@@ -387,6 +394,8 @@ class ServiceGenerationMixin:
                 "terminal": not response.get("in_progress") and response.get("terminal") is not False,
                 "retryable": False, "_cacheable": False,
             }
+            if "_lah_retry_count" in response:
+                failure["retry_count"] = _safe_retry_count(response.get("_lah_retry_count"))
             if repetition_loop and not repetition_completed:
                 failure["outcome_unknown"] = True
             return failure
@@ -733,7 +742,7 @@ class ServiceGenerationMixin:
                             "success": False, "error": response["error"], "model": candidate_model,
                             "retryable": retryable, "terminal": not retryable,
                             "error_code": "local_backend_transport" if retryable else "local_model_error",
-                            "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
+                            "_lah_retry_count": _safe_retry_count(response.get("_lah_retry_count")),
                             "_lah_partial_response": bool(response.get("_lah_partial_response")) and not completed_repetition(response),
                             "_lah_repetition_loop_detected": response.get("_lah_repetition_loop_detected") is True,
                             "outcome_unknown": bool(response.get("outcome_unknown")),
@@ -760,7 +769,7 @@ class ServiceGenerationMixin:
                             "requested_model": requested_model, "text": "", "thinking": thinking,
                             "final_response_produced": False, "final_response_status": "empty",
                             "terminal": False, "retryable": True, "_cacheable": False,
-                            "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
+                            "_lah_retry_count": _safe_retry_count(response.get("_lah_retry_count")),
                             **_backend_completion_metadata(response),
                         }
                     return {
@@ -774,7 +783,7 @@ class ServiceGenerationMixin:
                         "backend_prompt_eval_count": measured_usage(response, "prompt_eval_count"),
                         "prompt_eval_duration_ns": response.get("prompt_eval_duration", 0),
                         "eval_duration_ns": response.get("eval_duration", 0), "total_duration_ns": response.get("total_duration", 0),
-                        "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
+                        "_lah_retry_count": _safe_retry_count(response.get("_lah_retry_count")),
                         "execution_profile": candidate_profile.cache_scope(),
                         **({"context_recovery": response["context_recovery"]} if response.get("context_recovery") is not None else {}),
                         "_lah_provider": response.get("_lah_provider", "ollama"),
@@ -911,6 +920,7 @@ class ServiceGenerationMixin:
                             "error_type": str(result.get("error_type") or "ModelOutputTruncated"),
                             "error_code": "model_output_truncated",
                             "retryable": False,
+                            "retry_count": _safe_retry_count(result.get("_lah_retry_count")),
                             "_lah_backend_completed": True,
                             "_lah_repetition_loop_detected": False,
                             "admission": {},
@@ -936,7 +946,7 @@ class ServiceGenerationMixin:
                     timeout_error = True
                 self.breakers.failure(breaker_key, probe_generation=probe_generation)
                 attempt_error = str(result.get("error", "failed"))
-                attempt_retries = int(result.get("_lah_retry_count", 0) or 0)
+                attempt_retries = _safe_retry_count(result.get("_lah_retry_count"))
                 self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate, success=False, degraded=index > 0, retry_count=attempt_retries, error_type="model_attempt_failed")
                 attempt_failures.append({
                     "model": candidate,
@@ -944,6 +954,7 @@ class ServiceGenerationMixin:
                     "error_type": str(result.get("error_type", "")),
                     "error_code": str(result.get("error_code", "")),
                     "retryable": bool(result.get("retryable", True)),
+                    "retry_count": attempt_retries,
                     "_lah_backend_completed": result.get("_lah_backend_completed") is True,
                     "_lah_repetition_loop_detected": repetition_loop,
                     "admission": result.get("admission") if isinstance(result.get("admission"), dict) else {},
@@ -973,6 +984,7 @@ class ServiceGenerationMixin:
                 last_failure = attempt_failures[-1]
                 failure["error_type"] = last_failure["error_type"]
                 failure["error_code"] = last_failure["error_code"]
+                failure["retry_count"] = _safe_retry_count(last_failure.get("retry_count"))
                 for key in ("scheduler_job_id", "scheduler_state"):
                     if key in last_failure:
                         failure[key] = last_failure[key]
@@ -1133,7 +1145,7 @@ class ServiceGenerationMixin:
         result = copy.deepcopy(raw)
         queue_wait_ms = float(result.get("_lah_scheduler_queue_wait_ms", 0) or 0) if cache_layer == "ollama" else 0.0
         service_ms = float(result.get("_lah_scheduler_service_ms", 0) or 0) if cache_layer == "ollama" else 0.0
-        retry_count = int(result.get("_lah_retry_count", 0) or 0) if cache_layer == "ollama" else 0
+        retry_count = _safe_retry_count(result.get("_lah_retry_count")) if cache_layer == "ollama" else 0
         for internal_key in ["_lah_cache_origin", "_lah_semantic_similarity", "_lah_scheduler_queue_wait_ms", "_lah_scheduler_service_ms", "_lah_scheduler_background", "_lah_retry_count"]:
             result.pop(internal_key, None)
         effective_cache_hit = cache_hit or cache_layer in {"semantic", "stale-on-error"}

@@ -107,10 +107,30 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
                 return {"eval_count": 5, "message": {"role": "assistant", "content": "inspection FACT-FROM-TOOL"}}
 
         execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
+        from capability_evidence_support import write_generation_evidence
+
+        def apply_payload(model, payload, **kwargs):
+            # Bind synthetic evidence to the exact final tool-loop envelope. The
+            # tool agent's recipe is distinct from ordinary direct generation.
+            payload = {**payload, "options": dict(payload.get("options", {})) | {
+                "num_ctx": 16384, "num_gpu": 0, "num_thread": 1,
+            }}
+            system = "\n".join(str(message.get("content", "")) for message in payload.get("messages", ())
+                                if isinstance(message, dict) and message.get("role") == "system")
+            evidence_path = write_generation_evidence(
+                app.config, model_name=model, source="pipeline:worker", system=system, payload=payload)
+            evidence_doc = json.loads(evidence_path.read_text(encoding="utf-8"))
+            for collection in ("installed", "qualifications", "host_results"):
+                for row in evidence_doc[collection]:
+                    if row.get("model") == model:
+                        row["recipe_version"] = "bounded-tool-loop-v1"
+            evidence_path.write_text(json.dumps(evidence_doc), encoding="utf-8")
+            return payload, execution
+
         monkeypatch.setattr(app.services, "runtime", Runtime())
         monkeypatch.setattr(app.services, "model_policy", SimpleNamespace(
             profile=lambda *a, **k: execution,
-            apply_payload=lambda model, payload, **kwargs: (payload, execution)))
+            apply_payload=apply_payload))
         monkeypatch.setattr(app.services, "scheduler", SimpleNamespace(submit=lambda model, execute, **kwargs: execute()))
         agent = ToolAwareLocalAgent(app.config, app.services, app.preprocessor, SimpleNamespace(workspace_id=lambda value: "test"))
         actual_execute_tool = agent._execute_tool
@@ -119,8 +139,11 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             tool_calls.append((name, bound_root))
             return result
         agent._execute_tool = observe_tool
-        # This test covers the separately qualified tool loop, not model-route admission.
-        monkeypatch.setattr("local_ai_hub.tool_agent.installed_policy", lambda _config: False)
+        monkeypatch.setattr(agent.services.runtime, "execution_identity", lambda model, **kwargs: {
+            "model_digest": "a" * 64, "provider": "ollama", "quantization": "Q4_K_M",
+            "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+            "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+        }, raising=False)
         monkeypatch.setattr(app.services, "tool_agent", agent)
 
     def delegate(*_args, **_kwargs):

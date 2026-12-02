@@ -1602,12 +1602,17 @@ def test_scoped_reaper_does_not_report_store_failure_as_empty_success(scoped_rea
 
 
 def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monkeypatch):
+    from local_ai_hub.agent_task_models import TaskScopeSnapshot, _canonical_repository_root
+
     root = tmp_path / "allowed"
-    root.mkdir()
+    _bootstrap_shared_project(root)
     list_calls = []
     count_calls = []
+    observed_scopes = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False):
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None,
+                   include_counts=False, observed_scope=None):
+        observed_scopes.append(observed_scope)
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
@@ -1629,7 +1634,8 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
             count=count_tasks,
         ),
     )
-    canonical_root = str(root.resolve())
+    canonical_root = _canonical_repository_root(str(root))
+    expected_scope = TaskScopeSnapshot.capture(canonical_root)
     path = (f"/api/agent-state/tasks?root={canonical_root}"
             "&offset=3&limit=7&include_stale=true&query=security")
 
@@ -1640,13 +1646,18 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
         authenticate=True,
     )
 
-    assert responses[0][0] == 200
+    assert responses[0][0] == 200, responses[0]
     assert responses[0][1]["tasks"] == []
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
         "repo_root": canonical_root, "include_counts": True,
     }]
+    assert len(observed_scopes) == 1
+    assert observed_scopes[0].root == expected_scope.root == canonical_root
+    assert observed_scopes[0].project_id == expected_scope.project_id
+    assert observed_scopes[0].worktree_id == expected_scope.worktree_id
+    assert observed_scopes[0].snapshot_id == expected_scope.snapshot_id
     assert count_calls == [
         None,
         http_server.TaskStatus.ACTIVE,

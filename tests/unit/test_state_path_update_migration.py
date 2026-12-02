@@ -61,7 +61,8 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
     assert ScopeLeaseStore(state).path == state / "agent_state.sqlite"
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         assert con.execute("SELECT payload FROM agent_events WHERE stream_id='history:task-legacy'").fetchone()
-        assert con.execute("SELECT content, author, version FROM agent_blackboard").fetchone() == (
+        assert con.execute("SELECT content, author, version FROM agent_blackboard").fetchone() is None
+        assert con.execute("SELECT content, author, version FROM agent_blackboard_unscoped_archive").fetchone() == (
         '"keep"', "agent-a", 3,
         )
         assert con.execute("SELECT lease_id, owner, path FROM leases").fetchone() == (

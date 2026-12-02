@@ -9,10 +9,14 @@ from local_ai_hub import mcp_server
 
 @pytest.fixture(autouse=True)
 def qualified_review_actions(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
+
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest",
+                        execution_manifest_for_operations([("local_ai_repo", "review_diff")]))
 
 
 def test_mcp_timeout_defaults_are_in_the_consumed_section_and_user_override_wins(tmp_path):
@@ -152,6 +156,9 @@ def test_review_transport_timeout_reports_unknown_without_duplicate_dispatch(tmp
 
 
 def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_path):
+    from capability_evidence_support import evidence
+    from local_ai_hub.model_capability_matrix import current_host_identity
+
     import json
     import os
     import subprocess
@@ -201,9 +208,27 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
     config = tmp_path / "client.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n'
-        f'[server]\nport = {server.server_port}\nauto_start_ollama = false\n'
+        f'[server]\nport = {server.server_port}\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        'auto_start_ollama = false\n'
         '[hardware]\nprofile = "balanced"\n[features]\nlocal_semantic_analysis = true\n'
         '[mcp]\nlong_timeout_seconds = 1\n', encoding="utf-8"
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    from local_ai_hub.state_lifecycle import write_state_version
+    write_state_version(state_dir)
+    synthetic_evidence = evidence()
+    host_id = current_host_identity()
+    synthetic_evidence["installed"][0]["host_id"] = host_id
+    synthetic_evidence["host_results"][0]["host_id"] = host_id
+    synthetic_evidence["qualifications"] = [
+        synthetic_evidence["qualifications"][0] | {
+            "task_kind": "repository_review",
+            "purpose": "local_ai_repo.review_diff",
+        }
+    ]
+    (state_dir / "model-capability-evidence.json").write_text(
+        json.dumps(synthetic_evidence), encoding="utf-8"
     )
     env.update(LOCAL_AI_CONFIG=str(config), PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
                PYTHONDONTWRITEBYTECODE="1")
@@ -219,7 +244,7 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
 
     try:
         result = anyio.run(call)
-        assert started.is_set()
+        assert started.is_set(), json.dumps(result, indent=2)
         assert not finished.is_set()
         assert result["success"] is False
         assert result["outcome_unknown"] is True

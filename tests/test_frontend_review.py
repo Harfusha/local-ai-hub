@@ -308,6 +308,25 @@ def test_service_passes_screenshot_and_dom_bundle_to_vision_model(tmp_path: Path
         repo_tools=MagicMock(),
         deterministic=None,
     )
+    from tests.capability_evidence_support import identity, write_generation_evidence
+
+    apply_payload = services.model_policy.apply_payload
+
+    def apply_qualified_payload(model, payload, **kwargs):
+        result = apply_payload(model, payload, **kwargs)
+        write_generation_evidence(
+            services.config, model_name=model, source="vision",
+            system=str(result[0].get("system", "")), payload=result[0], modality="vision",
+            max_output_tokens=2048,
+        )
+        return result
+
+    services.model_policy.apply_payload = apply_qualified_payload
+    services.scheduler.submit.side_effect = lambda _model, *, execute, **_kwargs: execute()
+    runtime.execution_identity.return_value = {
+        **identity(), "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+    }
+    runtime.model_digest.return_value = "a" * 64
 
     result = services.vision(
         {
@@ -319,7 +338,7 @@ def test_service_passes_screenshot_and_dom_bundle_to_vision_model(tmp_path: Path
         },
     )
 
-    assert result["success"] is True
+    assert result["success"] is True, result
     assert result["review"]["findings"][0]["element_ids"] == ("el-1",)
     assert result["review"]["unknowns"] == ("runtime visibility after hydration",)
     payload = runtime.request.call_args_list[-1].args[1]

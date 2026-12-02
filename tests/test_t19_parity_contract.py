@@ -65,13 +65,5 @@ def test_generated_policy_routes_match_each_supported_hardware_profile():
         }
 
         generated = generate_skill_markdown(config)
-        expected_tiers = (
-            f"- **Tiered local models:** `{models['background_code']}` for preprocessing, "
-            f"`{models['fast_code']}` for quick/simple requests, "
-            f"`{models['general']}` for ordinary tasks, "
-            f"`{models['heavy_code']}` for more involved work, and "
-            f"`{models['reasoning']}` for the hardest or highest-risk reasoning."
-        )
-
-        assert expected_tiers in generated, profile
-        assert f"`{models['vision']}`" in generated, profile
+        assert "use the qualified task routes in the active capability manifest" in generated, profile
+        assert "Role names, parameter counts and hardware tiers do not establish competence." in generated, profile

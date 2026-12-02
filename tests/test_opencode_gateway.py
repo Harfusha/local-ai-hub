@@ -326,7 +326,6 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
 
     model = "gemma4:12b-128k"
     cancel_event = threading.Event()
-    cancel_event.set()
     observed = {}
 
     class Cache:
@@ -347,12 +346,14 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
     def submit(_model, *, source, execute, cancel_event, **_kwargs):
         observed["scheduler_cancel_event"] = cancel_event
         observed["source"] = source
+        cancel_event.set()
         return execute()
 
     service.scheduler = SimpleNamespace(submit=submit)
     result = service.proxy_request(
         "/api/chat",
-        {"model": model, "messages": [{"role": "user", "content": "Check this repository."}]},
+        {"model": model, "messages": [{"role": "user", "content": "Check this repository."}],
+         "options": {"num_predict": 64}},
         source="proxy:opencode",
         cancel_event=cancel_event,
     )

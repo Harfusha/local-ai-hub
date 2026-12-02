@@ -83,7 +83,7 @@ def test_task_description_keeps_feature_routing_contracts() -> None:
     assert "Semantic contract enabled=True; status=True." in lean
     assert "Actions: review, second_opinion, compress." in lean
     assert "call `result` only after the job is terminal" in lean
-    assert "prep-model" in full and "reasoning-model" in full
+    assert "prep-model" not in full and "reasoning-model" not in full
     assert "call `result` only after the job is terminal" in full
     assert "trigger" in full
 
@@ -194,6 +194,10 @@ def test_repo_description_keeps_disabled_and_lean_contracts() -> None:
         def supported_repo_actions() -> tuple[str, ...]:
             return ("code_index", "search", "solve")
 
+        @staticmethod
+        def supported_task_actions() -> tuple[str, ...]:
+            return ("review", "reason", "second_opinion", "compress")
+
     tier = lambda description: f"TIER[{description}]"
     actions = lambda values: f" Actions: {', '.join(values)}."
     semantic = lambda enabled, status: f" semantic={enabled},status={status}."
@@ -208,7 +212,7 @@ def test_repo_description_keeps_disabled_and_lean_contracts() -> None:
     assert "adaptive context fuses deterministic/indexed evidence" in lean
     assert "fragment exceeds the 512-token review budget" in lean
     assert "exclude generated/minified files" in lean
-    assert "`solve` accepts only `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, and optional real Agent OS `task_id`" in lean
+    assert "`solve` accepts `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, optional real Agent OS `task_id`/`session_id`, and execution_budget" in lean
     assert "Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`" in lean
     assert "Actions: search, code_index, context, solve, review_diff" in lean
 

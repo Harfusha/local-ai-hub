@@ -317,12 +317,29 @@ def export_workspace_patch(snapshot: GitWorkspaceSnapshot) -> bytes:
         if len(paths) > snapshot.max_files:
             raise WorkspaceSnapshotError("managed workspace file count exceeds the configured limit")
         total_bytes = 0
+        existing_paths: list[tuple[str, ...]] = []
         for parts in paths:
             path = _git_workspace_source_file(workspace, parts, allow_missing=True)
             if path is not None:
                 total_bytes += path.stat().st_size
                 if total_bytes > snapshot.max_bytes:
                     raise WorkspaceSnapshotError("managed workspace size exceeds the configured limit")
-        _git(workspace, "add", "--intent-to-add", "--force", "-A", env=env)
-        return _git(workspace, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                existing_paths.append(parts)
+        # Rebuild the isolated index from the already-validated project path
+        # allowlist. Git's stat cache may miss same-size edits whose mtime lands
+        # in the same filesystem tick as the baseline, so an intent-to-add over
+        # the copied baseline index is not sufficient to discover content.
+        # Starting from an empty index forces Git to hash each current file.
+        _git(workspace, "read-tree", "--empty", env=env)
+        pathspec_file = temp_root / "workspace-paths.nul"
+        pathspec_file.write_bytes(b"".join(
+            b":(literal)" + os.fsencode("/".join(parts)) + b"\0"
+            for parts in existing_paths
+        ))
+        if existing_paths:
+            _git(
+                workspace, "add", "--force", "-A",
+                f"--pathspec-from-file={pathspec_file}", "--pathspec-file-nul", env=env,
+            )
+        return _git(workspace, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv",
                     snapshot.baseline_commit, "--", env=env)

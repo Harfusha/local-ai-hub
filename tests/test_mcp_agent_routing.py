@@ -25,9 +25,21 @@ def isolated_profile_catalog(monkeypatch):
     config = {key: value for key, value in local_ai_mcp.CFG.items() if key not in {"_defaults_path", "_config_path", "_runtime_override_path"}}
     config["debug_traces"] = {"enabled": True}
     monkeypatch.setattr(local_ai_mcp, "CFG", config)
-    # These are transport/catalog tests with stubbed providers. Installed
-    # qualification admission is covered separately with schema-v2 evidence.
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
+    # Transport spies still need qualified routes so the real admission gate runs.
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub.model_capability_matrix import TASK_ACTIONS
+
+    operations = dict.fromkeys(
+        operation
+        for routes in TASK_ACTIONS.values()
+        for operation in routes
+        if operation not in {("local_ai_rag", "rerank"), ("local_ai_coord", "laya_decision")}
+    )
+    monkeypatch.setattr(
+        local_ai_mcp.FEATURES,
+        "execution_manifest",
+        execution_manifest_for_operations(operations),
+    )
     # Routing tests must not inherit a developer's disabled installed profiles or backend.
     monkeypatch.setattr(local_ai_mcp, 'PROFILE_CATALOG', local_ai_mcp.OllamaSubagentCatalog({}))
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)

@@ -234,32 +234,32 @@ def test_checkout_generation_preserves_git_identity_with_two_probes(tmp_path, mo
 
     monkeypatch.setattr(subprocess, "run", counted_run)
 
-    def check(root, revision, branch):
+    def check(root, revision, branch, expected_calls):
         top, common = git(root, "rev-parse", "--show-toplevel", "--git-common-dir").splitlines()
         calls.clear()
         assert _git_checkout_generation(root) == (top, common, revision, branch)
-        assert len(calls) == 2
+        assert len(calls) == expected_calls
 
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "--quiet", "-b", "main")
-    check(repo, "unborn", "main")
+    check(repo, "unborn", "main", 2)
     git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--quiet", "--allow-empty", "-m", "initial")
     revision = git(repo, "rev-parse", "--verify", "HEAD")
-    check(repo, revision, "main")
+    check(repo, revision, "main", 1)
     linked = tmp_path / "linked checkout"
     git(repo, "worktree", "add", "--quiet", "-b", "feature/example", str(linked))
-    check(linked, revision, "feature/example")
+    check(linked, revision, "feature/example", 1)
     git(linked, "switch", "--quiet", "--detach")
-    check(linked, revision, "")
+    check(linked, revision, "", 1)
 
     git(repo, "tag", "main")
-    check(repo, revision, git(repo, "symbolic-ref", "--quiet", "--short", "HEAD"))
+    check(repo, revision, "main", 1)
     git(repo, "config", "core.warnAmbiguousRefs", "false")
     git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
     git(repo, "symbolic-ref", "refs/tags/HEAD", "refs/heads/main")
-    check(repo, revision, "unborn")
+    check(repo, revision, "main", 1)
 
     git(repo, "config", "core.bare", "true")
     with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):

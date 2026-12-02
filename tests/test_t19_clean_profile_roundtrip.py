@@ -97,7 +97,25 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         )
         retained = {path: path.read_bytes() for path in (installed_config, runtime)}
         stale_schema = install / "generated/schemas/retired-fixture.json"
-        stale_schema.write_text("{}", encoding="utf-8")
+        stale_schema_bytes = b"{}"
+        stale_schema.write_bytes(stale_schema_bytes)
+        # Model a schema owned by the previous generated-assets manifest. An
+        # unrelated generated-directory file remains operator data and must be
+        # preserved during publication.
+        generation_path = install / "generated/capability-generation.json"
+        generation = json.loads(generation_path.read_text(encoding="utf-8"))
+        generation["files"]["generated/schemas/retired-fixture.json"] = hashlib.sha256(
+            stale_schema_bytes
+        ).hexdigest()
+        identity = {key: generation[key] for key in ("generator_contract", "capability_generation", "files")}
+        generation["generation_id"] = hashlib.sha256(
+            (json.dumps(identity, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        ).hexdigest()
+        generation_path.write_text(
+            json.dumps(generation, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        unowned_schema = install / "generated/schemas/operator-fixture.json"
+        unowned_schema.write_text("{\"operator\":true}", encoding="utf-8")
         # Installed setup's no-explicit-config branch, without reading real user config.
         with patch.object(setup, "SOURCE_ROOT", install):
             selected, updated, target = setup.select_config_source(None)
@@ -114,6 +132,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         )
         assert all(path.read_bytes() == content for path, content in retained.items())
         assert not stale_schema.exists()
+        assert json.loads(unowned_schema.read_text(encoding="utf-8")) == {"operator": True}
         new_policy = (install / "generated/agent-policy.md").read_text(encoding="utf-8")
         assert new_policy == old_policy
         assert "`qwen3.5:9b` for ordinary tasks" not in new_policy
@@ -146,9 +165,14 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         assert claude["user_fixture"] == {"keep": True}
         assert claude["mcpServers"]["external"] == {"command": "keep"}
         schemas = {path.stem: json.loads(path.read_text(encoding="utf-8"))
-                   for path in (install / "generated/schemas").glob("*.json")}
+                   for path in (install / "generated/schemas").glob("*.json")
+                   if path != unowned_schema}
         # Operation metadata uses tuples; persisted JSON necessarily uses arrays.
-        assert schemas == json.loads(json.dumps(generator.generate_mcp_tool_schemas(updated)))
+        expected_schemas = json.loads(json.dumps(generator.generate_mcp_tool_schemas(updated)))
+        capability_generation = json.loads(generation_path.read_text(encoding="utf-8"))["capability_generation"]
+        for schema in expected_schemas.values():
+            schema["x-capability-generation"] = capability_generation
+        assert schemas == expected_schemas
         snapshot = {path.relative_to(home): path.read_bytes() for path in home.rglob("*") if path.is_file()}
         # Deliberate idempotency assertion, not a retry of a failed operation.
         setup.configure_agents(

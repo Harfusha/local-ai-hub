@@ -9,11 +9,18 @@ if TYPE_CHECKING:
 
 ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")
 ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_MODELS)
+FILE_CARD_CLASSIFICATION_POLICY_VERSION = "grounded-model-role-v2"
 DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     *ENRICHABLE_DETERMINISTIC_MODELS,
     "deterministic-oversized",
     "deterministic-unreadable",
 })
+
+
+class _GeneratedCardData(dict[str, Any]):
+    def __init__(self, data: dict[str, Any], model: str) -> None:
+        super().__init__(data)
+        self.generated_model = model
 
 
 class PreprocessCardStoreMixin:
@@ -106,7 +113,7 @@ class PreprocessCardStoreMixin:
             return ()
         return tuple(candidate for candidate in graph.fallback_models if candidate != model)
 
-    def _file_card_pipeline_version(self) -> str:
+    def _file_card_pipeline_identity(self) -> dict[str, Any]:
         from . import preprocess as services_module
         graph = self._role_graph()
         from .execution_admission import installed_policy
@@ -130,10 +137,11 @@ class PreprocessCardStoreMixin:
                            if route.get("model") in models and route.get("purpose") == "file_card"
                            and route.get("domain") == "code" and route.get("language") == "en"],
             }
-        return services_module.stable_hash({
+        return {
             "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
             "schema": services_module.CARD_SCHEMA,
+            "classification_policy_version": FILE_CARD_CLASSIFICATION_POLICY_VERSION,
             "primary_model": graph.primary_model,
             "cascade_enabled": graph.cascade_enabled,
             "draft_model": graph.draft_model,
@@ -147,7 +155,11 @@ class PreprocessCardStoreMixin:
             "max_chars": int(self.cfg.get("file_card_max_chars", 18000)),
             "evidence_policy": "source_quote_required",
             "qualified_preprocessing": qualification,
-        })
+        }
+
+    def _file_card_pipeline_version(self) -> str:
+        from . import preprocess as services_module
+        return services_module.stable_hash(self._file_card_pipeline_identity())
 
     def _reusable_file_card(self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False) -> bool:
         from . import preprocess as services_module
@@ -359,6 +371,7 @@ class PreprocessCardStoreMixin:
     def _generated_card_data(result: dict[str, Any]) -> Any:
         data = result.get("data", {})
         budget = result.get("prompt_budget")
+        generated_model = str(result.get("model") or "")
         if not isinstance(data, dict):
             return data
         data = {key: value for key, value in data.items() if key != "_input_prompt_budget"}
@@ -368,18 +381,18 @@ class PreprocessCardStoreMixin:
                 or type(budget.get("original_estimated_tokens")) is not int
                 or budget["estimated_tokens"] < 0
                 or budget["original_estimated_tokens"] < budget["estimated_tokens"]):
-            return data
-        return {**data, "_input_prompt_budget": {
+            return _GeneratedCardData(data, generated_model)
+        return _GeneratedCardData({**data, "_input_prompt_budget": {
             "truncated": budget["truncated"],
             "estimated_tokens": budget["estimated_tokens"],
             "original_estimated_tokens": budget["original_estimated_tokens"],
-        }}
+        }}, generated_model)
 
-    @staticmethod
-    def _ground_card_data(data: Any, path: str, source_text: str, deterministic: Any = None) -> Any:
+    def _ground_card_data(self, data: Any, path: str, source_text: str, deterministic: Any = None) -> Any:
         from . import preprocess as services_module
         if not isinstance(data, dict):
             return data
+        generated_model = str(getattr(data, "generated_model", ""))
         raw_evidence = data.get("evidence")
         if not isinstance(raw_evidence, list):
             raw_evidence = []
@@ -508,8 +521,10 @@ class PreprocessCardStoreMixin:
                 data.pop("process_flow", None)
             if not evidence_by_field.get("process_flow"):
                 data.pop("process_flow", None)
-        data["epistemic_class"] = "llm_enriched"
-        data["confidence"] = 0.95
+        draft_model = self._configured_preprocessing_draft_model()
+        is_draft = bool(draft_model) and generated_model == draft_model
+        data["epistemic_class"] = "llm_draft" if is_draft else "llm_enriched"
+        data["confidence"] = 0.5 if is_draft else 0.95
         try:
             from .preprocess_ast import extract_ast_symbol_chunks, enrich_card_with_ast_symbols
             chunks = extract_ast_symbol_chunks(path, source_text)

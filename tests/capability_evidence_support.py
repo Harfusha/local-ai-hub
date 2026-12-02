@@ -1,6 +1,10 @@
 """Synthetic v2 evidence for decision tests, never a shipped qualification."""
 from __future__ import annotations
 
+import threading
+
+_GENERATION_EVIDENCE_LOCK = threading.Lock()
+
 
 def config():
     return {"_capability_host_id": "test-host", "_hardware": {"profile": "cpu"}}
@@ -60,6 +64,68 @@ def evidence():
             "qualifications": [receipt()], "host_results": [perf()]}
 
 
+def write_generation_evidence(config, *, model_name, source, system, payload, modality=None,
+                              recipe_version="direct-v1", max_output_tokens=None, route=None):
+    """Write exact synthetic v2 evidence for one final generation envelope."""
+    import hashlib
+    import json
+    from pathlib import Path
+    from local_ai_hub.model_capability_matrix import execution_settings_identity
+    from local_ai_hub.planner import generation_task
+
+    task = generation_task(source, route if isinstance(route, dict) else {})
+    modality = modality or task.modality
+    path = Path(config["server"]["state_dir"]) / "model-capability-evidence.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = evidence()
+    config.setdefault("_capability_host_id", "test-host")
+    config.setdefault("_hardware", {"profile": "cpu"})
+    qualified_payload = dict(payload)
+    qualified_payload["options"] = dict(payload.get("options", {})) | {"num_gpu": 0, "num_thread": 1}
+    requested_output = qualified_payload["options"].get("num_predict")
+    output_limit = (max_output_tokens if type(max_output_tokens) is int and max_output_tokens > 0
+                    else min(8192, requested_output if type(requested_output) is int and requested_output > 0 else 8192))
+    execution_identity = globals()["identity"]()
+    requested_contract = route.get("prompt_contract") if isinstance(route, dict) else None
+    execution_identity["prompt_contract"] = str(requested_contract or hashlib.sha256(system.encode("utf-8")).hexdigest())
+    execution_identity["execution_settings_hash"] = execution_settings_identity(qualified_payload)
+    execution_identity["recipe_version"] = recipe_version
+    installed = rows["installed"][0] | execution_identity | {
+        "model": model_name, "max_context_tokens": 65536,
+        "provider_max_context_tokens": 65536,
+    }
+    qualification = rows["qualifications"][0] | execution_identity | {
+        "model": model_name, "task_kind": task.task_kind, "purpose": task.purpose,
+        "language": task.language, "domain": task.domain, "modality": modality,
+        "max_input_tokens": 56000, "max_output_tokens": output_limit,
+        "max_context_tokens": 65536,
+    }
+    qualification["execution_parameters"] = {"options": qualified_payload["options"]}
+    if modality == "vision":
+        qualification["max_images"] = 8
+    host = rows["host_results"][0] | execution_identity | {
+        "model": model_name, "max_context_tokens": 65536, "max_output_tokens": output_limit,
+    }
+    host.update(max_input_tokens=56000, max_images=8, p95_total_ms=1)
+    with _GENERATION_EVIDENCE_LOCK:
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+            if current.get("schema_version") != 2:
+                current = {"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}
+        except (OSError, ValueError):
+            current = {"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}
+        for key, row in (("installed", installed), ("qualifications", qualification), ("host_results", host)):
+            rows_now = current.setdefault(key, [])
+            identity_key = (row.get("model"), row.get("execution_settings_hash"), row.get("prompt_contract"),
+                            row.get("task_kind"), row.get("purpose"))
+            rows_now[:] = [existing for existing in rows_now if
+                           (existing.get("model"), existing.get("execution_settings_hash"), existing.get("prompt_contract"),
+                            existing.get("task_kind"), existing.get("purpose")) != identity_key]
+            rows_now.append(row)
+        path.write_text(json.dumps(current), encoding="utf-8")
+    return path
+
+
 def execution_manifest_for_operations(operations):
     from local_ai_hub.model_capability_matrix import TASK_ACTIONS, resolve_execution_manifest
 
@@ -94,3 +160,50 @@ def execution_manifest_for_operations(operations):
 
 def execution_manifest_for_task_actions(actions):
     return execution_manifest_for_operations(("local_ai_task", action) for action in actions)
+
+
+def qualify_service_generation(service):
+    """Install exact synthetic admission evidence for each real service payload."""
+    from copy import deepcopy
+    from threading import local
+
+    active = local()
+    original_generate = service._generate
+    original_apply_payload = service.model_policy.apply_payload
+
+    def generate(model, prompt, system, max_tokens, temperature, **kwargs):
+        active.source = str(kwargs.get("source", "delegate"))
+        active.format = kwargs.get("format")
+        try:
+            return original_generate(model, prompt, system, max_tokens, temperature, **kwargs)
+        finally:
+            active.source = ""
+            active.format = None
+
+    def apply_payload(model, payload, *args, **kwargs):
+        actual, profile = original_apply_payload(model, payload, *args, **kwargs)
+        source = getattr(active, "source", "")
+        if source:
+            actual = deepcopy(actual)
+            actual["options"] = dict(actual.get("options", {})) | {"num_gpu": 0, "num_thread": 1}
+            if getattr(active, "format", None) is not None:
+                actual["format"] = active.format
+            write_generation_evidence(
+                service.config,
+                model_name=model,
+                source=source,
+                system=str(actual.get("system", "")),
+                payload=actual,
+            )
+        return actual, profile
+
+    service._generate = generate
+    service.model_policy.apply_payload = apply_payload
+    runtime = service.runtime
+    runtime.model_digest = lambda _model: "a" * 64
+    runtime.execution_identity = lambda _model, **_kwargs: {
+        "model_digest": "a" * 64, "provider": "ollama", "quantization": "Q4_K_M",
+        "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+        "runtime_version": "test-runtime.1", "device": "cpu", "device_kind": "cpu",
+    }
+    return service

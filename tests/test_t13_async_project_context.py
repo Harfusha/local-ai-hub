@@ -263,6 +263,8 @@ def test_async_reason_review_batch_use_current_project_config_for_generation(tmp
         telemetry=MagicMock(),
         repo_tools=RepositoryTools(config),
     )
+    from capability_evidence_support import qualify_service_generation
+    qualify_service_generation(services)
     services.semantic_cache = _NoopSemanticCache()
     project_root = tmp_path / "project"
     project_root.mkdir()
@@ -284,7 +286,7 @@ def test_async_reason_review_batch_use_current_project_config_for_generation(tmp
         outputs = []
         jobs = (
             ("reason", {"root": str(project_root), "task": "Explain issue", "complexity": "heavy"}),
-            ("review", {"root": str(project_root), "task": "Review code", "context": "print(1)", "complexity": "heavy"}),
+            ("review", {"root": str(project_root), "task": "Review code", "context": "print(1)", "complexity": "heavy", "max_tokens": 1024}),
             ("batch", {"root": str(project_root), "tasks": [{"task": "Explain project", "task_type": "code", "complexity": "fast"}]}),
         )
         for action, payload in jobs:

@@ -16,6 +16,14 @@ from local_ai_hub.repo_tools import RepositoryTools
 def isolated_review_diff_environment(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", {
+        "schema_version": 2,
+        "generation_id": "review-diff-test",
+        "tasks": {"repository_review": {
+            "state": "green",
+            "routes": [{"purpose": "local_ai_repo.review_diff"}],
+        }},
+    })
 
 
 def test_review_diff_mcp_forwards_explicit_path(monkeypatch, tmp_path):

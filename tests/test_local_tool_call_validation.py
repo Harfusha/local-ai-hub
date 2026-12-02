@@ -33,46 +33,55 @@ def test_parent_tool_scope_rejects_invalid_or_expanded_lists_before_dispatch(tmp
     assert "allowed_tool_names" in result["error"]
 
 
-def test_parent_model_step_budget_is_part_of_cache_identity(tmp_path):
-    keys = []
-    profile = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
+def _uncached_tool_agent(tmp_path, cache):
+    execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
+    requests = []
+
+    def request(endpoint, payload, **kwargs):
+        if endpoint == "/api/show":
+            return {"capabilities": ["tools"]}
+        requests.append(payload)
+        return {"message": {"role": "assistant", "content": "done"}}
+
     services = SimpleNamespace(
-        model_policy=SimpleNamespace(profile=lambda *a, **k: profile),
-        runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
+        config={},
+        model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
+                                     apply_payload=lambda model, payload, **kwargs: (payload, execution)),
+        runtime=SimpleNamespace(request=request, model_digest=lambda model: "a" * 64),
+        scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
         repo_tools=SimpleNamespace(_root=lambda root: root),
         _repo_cache_state=lambda root: {"fingerprint": "same"},
-        generation_cache=SimpleNamespace(get_or_compute=lambda key, compute: (keys.append(key) or {"success": False}, False, False)),
+        generation_cache=cache,
     )
-    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same")
+    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same",
+                                   compact_context=lambda *args: "")
     agent = ToolAwareLocalAgent({}, services, preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, max_model_steps=2)
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, max_model_steps=3)
-    assert len(keys) == 2 and keys[0] != keys[1]
+    return agent, requests
 
 
-def test_tool_cache_identity_binds_system_and_bootstrap_context(tmp_path):
-    keys = []
-    profile = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(
-        model_policy=SimpleNamespace(profile=lambda *a, **k: profile),
-        runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
-        repo_tools=SimpleNamespace(_root=lambda root: root),
-        _repo_cache_state=lambda root: {"fingerprint": "same"},
-        generation_cache=SimpleNamespace(get_or_compute=lambda key, compute: (keys.append(key) or {"success": False}, False, False)),
-    )
-    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same")
-    agent = ToolAwareLocalAgent({}, services, preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, system_suffix="scope A", bootstrap={"facts": ["A"]})
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, system_suffix="scope B", bootstrap={"facts": ["A"]})
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, system_suffix="scope A", bootstrap={"facts": ["B"]})
-    other = ToolAwareLocalAgent({"local_tools": {"bootstrap_deterministic_tools": False}}, services,
-                                preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
-    other.run("model", "worker", "task", str(tmp_path), 128, 5, system_suffix="scope A", bootstrap={"facts": ["A"]})
-    services.runtime.model_digest = lambda model: "b" * 64
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, system_suffix="scope A", bootstrap={"facts": ["A"]})
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, allowed_tool_names=["repo_search"])
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, allowed_tool_names=["file_slice"])
-    assert len(set(keys)) == 7
+def test_parent_model_step_budget_does_not_cache_request_specific_tool_loops(tmp_path):
+    cache = SimpleNamespace(get_or_compute=lambda *a, **k: pytest.fail("whole tool loops must not be cached"))
+    agent, requests = _uncached_tool_agent(tmp_path, cache)
+    first = agent.run("model", "worker", "task", str(tmp_path), 128, 5, max_model_steps=2)
+    second = agent.run("model", "worker", "task", str(tmp_path), 128, 5, max_model_steps=3)
+    assert first["success"] is second["success"] is True
+    assert first["tool_agent_cache"]["bypass_reason"] == second["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
+    assert len(requests) == 2
+
+
+def test_tool_loop_never_uses_generation_cache_for_request_specific_context(tmp_path):
+    cache = SimpleNamespace(get_or_compute=lambda *a, **k: pytest.fail("whole tool loops must not be cached"))
+    agent, requests = _uncached_tool_agent(tmp_path, cache)
+    for suffix, bootstrap, allowed in (("A", {"facts": ["A"]}, None),
+                                      ("B", {"facts": ["A"]}, None),
+                                      ("A", {"facts": ["B"]}, ["repo_search"])):
+        result = agent.run("model", "worker", "task", str(tmp_path), 128, 5,
+                           system_suffix=f"scope {suffix}", bootstrap=bootstrap,
+                           **({"allowed_tool_names": allowed} if allowed else {}))
+        assert result["success"] is True
+        assert result["tool_agent_cache"]["hit"] is False
+        assert result["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
+    assert len(requests) == 3
 
 
 def test_parent_tool_scope_also_limits_automatic_bootstrap(tmp_path):
@@ -129,33 +138,25 @@ def test_tool_cache_is_bypassed_when_model_identity_is_unknown(tmp_path, digest,
                                 preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
     result = agent.run("model", "worker", "task", str(tmp_path), 128, 5)
     assert result["success"] is True and len(requests) == 1
-    assert result["tool_agent_cache"]["bypass_reason"] == "model_identity_unavailable"
+    assert result["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
 
 
-def test_tool_cache_identity_binds_full_profile_contract(tmp_path):
+def test_tool_loop_skips_generation_cache_for_profile_contract(tmp_path):
     from dataclasses import replace
     from local_ai_hub.ollama_subagents import OllamaSubagentProfile
 
-    keys = []
-    execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(
-        model_policy=SimpleNamespace(profile=lambda *a, **k: execution),
-        runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
-        repo_tools=SimpleNamespace(_root=lambda root: root),
-        _repo_cache_state=lambda root: {"fingerprint": "same"},
-        generation_cache=SimpleNamespace(get_or_compute=lambda key, compute: (keys.append(key) or {"success": False}, False, False)),
-    )
-    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same")
-    agent = ToolAwareLocalAgent({}, services, preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
+    cache = SimpleNamespace(get_or_compute=lambda *a, **k: pytest.fail("whole tool loops must not be cached"))
+    agent, _requests = _uncached_tool_agent(tmp_path, cache)
     profile = OllamaSubagentProfile(name="same", role="worker", model="model", tools=("repo_search",),
                                     max_steps=3, max_tool_calls=2, max_tokens=128, temperature=0.2)
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5, profile=profile)
-    agent.run("model", "worker", "task", str(tmp_path), 128, 5,
-              profile=replace(profile, tools=("file_slice",)))
-    assert len(keys) == 2 and keys[0] != keys[1]
+    first = agent.run("model", "worker", "task", str(tmp_path), 128, 5, profile=profile)
+    second = agent.run("model", "worker", "task", str(tmp_path), 128, 5,
+                       profile=replace(profile, tools=("file_slice",)))
+    assert first["success"] is second["success"] is True
+    assert first["tool_agent_cache"]["bypass_reason"] == second["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
 
 
-def test_tool_loop_uses_same_bootstrap_snapshot_as_cache_key(tmp_path):
+def test_tool_loop_includes_supplied_bootstrap_without_cache(tmp_path):
     supplied = {"facts": ["ORIGINAL_FACT"]}
     prompts = []
     execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
@@ -166,16 +167,15 @@ def test_tool_loop_uses_same_bootstrap_snapshot_as_cache_key(tmp_path):
         prompts.append(payload["messages"])
         return {"message": {"role": "assistant", "content": "done"}}
 
-    def get_or_compute(key, compute):
-        supplied["facts"].append("LATE_MUTATION")
-        return compute(), False, False
+    def forbidden_cache(*args):
+        pytest.fail("whole tool loops must not be cached")
 
     services = SimpleNamespace(
         config={}, model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
                                                 apply_payload=lambda model, payload, **kwargs: (payload, execution)),
         runtime=SimpleNamespace(request=request, model_digest=lambda model: "a" * 64), scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "same"},
-        generation_cache=SimpleNamespace(get_or_compute=get_or_compute),
+        generation_cache=SimpleNamespace(get_or_compute=forbidden_cache),
     )
     preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same",
                                    compact_context=lambda *args: "")
@@ -183,7 +183,7 @@ def test_tool_loop_uses_same_bootstrap_snapshot_as_cache_key(tmp_path):
     result = agent.run("model", "worker", "task", str(tmp_path), 128, 5, bootstrap=supplied)
     assert result["success"] is True
     assert "ORIGINAL_FACT" in str(prompts[0])
-    assert "LATE_MUTATION" not in str(prompts[0])
+    assert result["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
 
 
 def test_valid_tool_call_accepts_native_and_json_arguments():
@@ -282,7 +282,7 @@ def test_laya_tool_output_callback_records_only_successful_known_tool_results(tm
     assert captured == [("repo_search", {"success": True, "text": "verified excerpt"})]
 
 
-def test_tool_cache_key_excludes_old_completion_contract(tmp_path, monkeypatch):
+def test_tool_loop_does_not_build_a_completion_cache_key(tmp_path, monkeypatch):
     import local_ai_hub.tool_agent as module
     original_hash = module.stable_hash
     seen = []
@@ -291,17 +291,12 @@ def test_tool_cache_key_excludes_old_completion_contract(tmp_path, monkeypatch):
             seen.append(value)
         return original_hash(value)
     monkeypatch.setattr(module, "stable_hash", observed_hash)
-    execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(model_policy=SimpleNamespace(profile=lambda *a, **k: execution),
-        runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
-        repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "1"},
-        generation_cache=SimpleNamespace(get_or_compute=lambda key, compute: ({"success": False}, False, False)))
-    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "1")
-    agent = ToolAwareLocalAgent({}, services, preprocessor, SimpleNamespace(workspace_id=lambda root: "test"))
-    agent.run("model", "critic", "review", str(tmp_path), 128, 5)
-    assert len(seen) == 1 and seen[0]["tool_completion_version"] == 1
-    old = {key: value for key, value in seen[0].items() if key != "tool_completion_version"}
-    assert original_hash(old) != original_hash(seen[0])
+    cache = SimpleNamespace(get_or_compute=lambda *a, **k: pytest.fail("whole tool loops must not be cached"))
+    agent, _requests = _uncached_tool_agent(tmp_path, cache)
+    result = agent.run("model", "critic", "review", str(tmp_path), 128, 5)
+    assert result["success"] is True
+    assert result["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
+    assert seen == []
 
 
 @pytest.mark.parametrize("name, expected_calls, success", [("repo_search", 1, True), ("rag_search", 0, False), (None, 0, False), ("overflow", 0, False), ("steps", 2, False), ("parent_two", 1, False), ("parent_one", 0, False), ("parent_denied", 0, False), ("duplicate", 1, False), ("unsupported", 0, True), ("unsupported_tool", 0, False), ("empty", 0, False), ("tool_failure", 1, False), ("tool_unknown", 1, False), ("tool_uncertain", 1, False), ("tool_conflict", 1, False)])
