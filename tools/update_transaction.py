@@ -10,7 +10,7 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -192,27 +192,60 @@ def _preserve_generated_skills(install_dir: Path, payload_root: Path) -> bool:
     """Carry generated skills through package replacement for the publisher to reconcile."""
     manifest_path = install_dir / "generated" / "capability-generation.json"
     if _has_link_component(manifest_path):
+        raise ValueError("managed generation manifest contains a link; payload update refused")
+    if not manifest_path.exists():
+        generated = install_dir / "generated"
+        if _has_link_component(generated):
+            raise ValueError("generated data contains a link without an ownership manifest; payload update refused")
+        if generated.exists():
+            if not generated.is_dir():
+                raise ValueError("generated data is not a directory; payload update refused")
+            for path in generated.rglob("*"):
+                if _has_link_component(path):
+                    raise ValueError("generated data contains a link without an ownership manifest; payload update refused")
+                if path.is_file() and path.name != ".gitkeep":
+                    raise ValueError("generated data exists without an ownership manifest; payload update refused")
+        for name in ("skills", "plugins"):
+            current = install_dir / name
+            staged = payload_root / name
+            if _has_link_component(current):
+                raise ValueError(f"existing {name} data contains a link without an ownership manifest; payload update refused")
+            if current.exists() and not current.is_dir():
+                raise ValueError(f"existing {name} data is not a directory; payload update refused")
+            if current.is_dir() and _tree_digest(current) != _tree_digest(staged):
+                raise ValueError(f"existing {name} data has no ownership manifest; payload update refused")
         return False
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return False
-    files = manifest.get("files") if isinstance(manifest, dict) and manifest.get("schema_version") == 1 else None
-    if not isinstance(files, dict):
-        return False
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("managed generation manifest is unreadable; payload update refused") from exc
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    identity = {
+        "generator_contract": manifest.get("generator_contract") if isinstance(manifest, dict) else None,
+        "capability_generation": manifest.get("capability_generation") if isinstance(manifest, dict) else None,
+        "files": files,
+    }
+    expected_id = hashlib.sha256(
+        (json.dumps(identity, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    ).hexdigest()
+    if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
+            or not isinstance(files, dict) or manifest.get("generation_id") != expected_id):
+        raise ValueError("managed generation manifest is invalid; payload update refused")
 
     preserved = False
     for name, digest in files.items():
-        relative = Path(name) if isinstance(name, str) else Path()
-        if (not isinstance(name, str) or relative.is_absolute() or ".." in relative.parts
-                or not relative.parts or relative.parts[0] not in {"skills", "plugins"}
+        relative = PurePosixPath(name) if isinstance(name, str) else PurePosixPath(".")
+        if (not isinstance(name, str) or not name or "\\" in name
+                or relative.is_absolute() or ".." in relative.parts or not relative.parts
                 or not isinstance(digest, str) or len(digest) != 64
                 or any(char not in "0123456789abcdef" for char in digest)):
+            raise ValueError("managed generation manifest is invalid; payload update refused")
+        if relative.parts[0] not in {"skills", "plugins"}:
             continue
-        current = install_dir / relative
+        current = install_dir.joinpath(*relative.parts)
         if _has_link_component(current) or not current.is_file():
-            continue
-        staged = payload_root / relative
+            raise ValueError(f"managed generated file is missing or linked: {name}; payload update refused")
+        staged = payload_root.joinpath(*relative.parts)
         staged.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(current, staged)
         preserved = True

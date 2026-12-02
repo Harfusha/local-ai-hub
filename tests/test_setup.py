@@ -62,17 +62,6 @@ def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_pa
     assert "package.json" in calls[0][1]["retired_file_digests"]
 
 
-def test_state_migration_bootstraps_core_runtime_before_importing_migration_dependencies(tmp_path, monkeypatch):
-    python = tmp_path / ".venv" / "Scripts" / "python.exe"
-    calls = []
-    monkeypatch.setattr(setup, "ensure_venv", lambda path: (calls.append("venv"), python)[1])
-    monkeypatch.setattr(setup, "install_requirements", lambda *args: calls.append("requirements"))
-    monkeypatch.setattr(setup, "_add_runtime_site_packages", lambda path: calls.append("site-packages"))
-
-    assert setup.prepare_state_migration_runtime(tmp_path) == python
-    assert calls == ["venv", "requirements", "site-packages"]
-
-
 @pytest.mark.parametrize(
     "config_text,expected",
     [
@@ -1824,7 +1813,7 @@ def test_codex_plugin_packages_skills_and_all_configured_hook_surfaces():
 @pytest.mark.parametrize("existing_state", [
     None, "agent_state.sqlite", "agent_state.sqlite3", "agent_project_projection.sqlite", "created_during_stop",
 ])
-def test_setup_skip_service_does_not_restart_global_hub_without_registering_service(
+def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependency_import(
     tmp_path, monkeypatch, existing_state,
 ):
     config_source = tmp_path / "config.toml"
@@ -1856,6 +1845,8 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     restart_timeouts = []
     project_migrations = []
     migration_dependency_versions = []
+    migration_runtime_bootstrap = []
+    candidate_site_packages = []
 
     if existing_state:
         state_dir = install_dir / "state"
@@ -1893,6 +1884,12 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     def migrate_release_state(_state, **kwargs):
         migrate_project = kwargs["migrate_project_state"]
         project_migrations.append(migrate_project)
+        from importlib import import_module
+
+        try:
+            migration_runtime_bootstrap.append(import_module("_migration_runtime_bootstrap_probe").VALUE)
+        finally:
+            sys.modules.pop("_migration_runtime_bootstrap_probe", None)
         if migrate_project:
             from importlib import import_module
 
@@ -1922,7 +1919,23 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
 
     monkeypatch.setattr(setup, "copy_install_tree", copy_install_tree)
     monkeypatch.setattr(setup, "load_hub_config", lambda _path: config)
-    monkeypatch.setattr(setup, "ensure_venv", lambda _path: tmp_path / "python.exe")
+
+    def ensure_candidate_runtime(venv):
+        python = setup.venv_python(venv)
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.touch(exist_ok=True)
+        if os.name == "nt":
+            site_packages = venv / "Lib" / "site-packages"
+        else:
+            site_packages = venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        site_packages.mkdir(parents=True, exist_ok=True)
+        (site_packages / "_migration_runtime_bootstrap_probe.py").write_text(
+            'VALUE = "candidate-runtime"\n', encoding="utf-8",
+        )
+        candidate_site_packages.append(str(site_packages))
+        return python
+
+    monkeypatch.setattr(setup, "ensure_venv", ensure_candidate_runtime)
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
@@ -1942,6 +1955,7 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
 
     assert setup.main() == 0
     assert project_migrations == [bool(existing_state)]
+    assert migration_runtime_bootstrap == ["candidate-runtime"]
     assert migration_dependency_versions == (["installed-venv"] if existing_state else [])
     assert restart_timeouts == []
     assert sum(

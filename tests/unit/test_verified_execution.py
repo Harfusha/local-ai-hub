@@ -1025,57 +1025,46 @@ def test_inventory_check_metadata_amendment_preserves_scope_and_retires_generate
 
 
 def test_ci_provider_assets_restores_instructions_and_cleans_generated(tmp_path):
-    import subprocess
-
-    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup
+    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup, prepare
 
     for relative in INSTRUCTION_PATHS:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"original")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base"],
-        cwd=tmp_path, check=True,
-    )
+        path.write_bytes(b"local working-copy edit")
 
     generated = tmp_path / "generated"
     generated.mkdir()
     (generated / ".gitkeep").touch()
+    preexisting = generated / "operator.json"
+    preexisting.write_bytes(b"preexisting generated-tree data")
+    prepared = prepare(tmp_path)
     asset = generated / "instructions.md"
     asset.write_bytes(b"expected")
     for relative in INSTRUCTION_PATHS:
         (tmp_path / relative).write_bytes(b"generated")
-    baseline = capture(tmp_path)
+    baseline = capture(tmp_path, prepared)
     cleanup(tmp_path, baseline)
     assert not asset.exists()
     assert (generated / ".gitkeep").exists()
-    assert all((tmp_path / relative).read_bytes() == b"original" for relative in INSTRUCTION_PATHS)
+    assert preexisting.read_bytes() == b"preexisting generated-tree data"
+    assert all((tmp_path / relative).read_bytes() == b"local working-copy edit" for relative in INSTRUCTION_PATHS)
 
 
 def test_ci_provider_assets_rejects_instruction_mutation_without_cleanup(tmp_path):
-    import subprocess
-
-    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup
+    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup, prepare
 
     for relative in INSTRUCTION_PATHS:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"original")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base"],
-        cwd=tmp_path, check=True,
-    )
     generated = tmp_path / "generated"
     generated.mkdir()
+    prepared = prepare(tmp_path)
     asset = generated / "instructions.md"
     asset.write_bytes(b"expected")
     for relative in INSTRUCTION_PATHS:
         (tmp_path / relative).write_bytes(b"generated")
-    baseline = capture(tmp_path)
+    baseline = capture(tmp_path, prepared)
     (tmp_path / INSTRUCTION_PATHS[0]).write_bytes(b"test mutation")
     with pytest.raises(ValueError, match="provider instruction changed during tests"):
         cleanup(tmp_path, baseline)
@@ -1084,28 +1073,21 @@ def test_ci_provider_assets_rejects_instruction_mutation_without_cleanup(tmp_pat
 
 
 def test_ci_provider_assets_cleanup_rejects_changed_or_added_assets(tmp_path):
-    import subprocess
-
-    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup
+    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup, prepare
 
     for relative in INSTRUCTION_PATHS:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"original")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base"],
-        cwd=tmp_path, check=True,
-    )
     generated = tmp_path / "generated"
     generated.mkdir()
     (generated / ".gitkeep").touch()
+    prepared = prepare(tmp_path)
     asset = generated / "instructions.md"
     asset.write_bytes(b"expected")
     for relative in INSTRUCTION_PATHS:
         (tmp_path / relative).write_bytes(b"generated")
-    baseline = capture(tmp_path)
+    baseline = capture(tmp_path, prepared)
     asset.write_text("changed", encoding="utf-8")
     with pytest.raises(ValueError, match="changed during tests"):
         cleanup(tmp_path, baseline)

@@ -45,6 +45,7 @@ class UpdateTransactionTests(unittest.TestCase):
         (self.install / "models" / "user.gguf").write_text("model\n", encoding="utf-8")
         (self.install / ".venv").mkdir()
         (self.install / ".venv" / "marker").write_text("runtime\n", encoding="utf-8")
+        publish_generation(self.install, {}, capability_generation="transaction-test-baseline")
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -160,6 +161,72 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual(installed_skill.read_text(encoding="utf-8"), "operator edit\n")
         with self.assertRaisesRegex(ValueError, "managed generation conflict"):
             publish_generation(self.install, {relative: b"next skill\n"}, capability_generation="three")
+
+    def test_missing_manifest_refuses_existing_skills_or_plugins_data(self) -> None:
+        (self.install / "generated" / "capability-generation.json").unlink()
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertFalse(success)
+        self.assertIn("ownership manifest", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "old skills\n")
+        self.assertEqual((self.install / "plugins" / "payload.txt").read_text(encoding="utf-8"), "old plugins\n")
+
+    def test_missing_manifest_allows_fresh_install_without_existing_payload(self) -> None:
+        fresh = self.root / "fresh-install"
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, fresh, self.config, (),
+        )
+
+        self.assertTrue(success, detail)
+        self.assertEqual((fresh / "skills" / "payload.txt").read_text(encoding="utf-8"), "new skills\n")
+
+    def test_invalid_manifest_refuses_payload_replacement(self) -> None:
+        manifest = self.install / "generated" / "capability-generation.json"
+        manifest.write_text("{invalid", encoding="utf-8")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertFalse(success)
+        self.assertIn("manifest is unreadable", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "old skills\n")
+
+    def test_linked_manifest_refuses_payload_replacement(self) -> None:
+        manifest = self.install / "generated" / "capability-generation.json"
+        external = self.root / "external-manifest.json"
+        external.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
+        manifest.unlink()
+        try:
+            manifest.symlink_to(external)
+        except OSError as exc:
+            self.skipTest(f"file symlinks unavailable: {exc}")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertFalse(success)
+        self.assertIn("manifest contains a link", detail)
+        self.assertEqual((self.install / "plugins" / "payload.txt").read_text(encoding="utf-8"), "old plugins\n")
+
+    def test_manifest_link_detection_fails_closed(self) -> None:
+        manifest = self.install / "generated" / "capability-generation.json"
+        with patch.object(
+            update_transaction, "_has_link_component",
+            side_effect=lambda path: Path(path) == manifest,
+        ):
+            success, detail = update_transaction.replace_install_payload(
+                self.source, self.install, self.config, (),
+            )
+
+        self.assertFalse(success)
+        self.assertIn("manifest contains a link", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_text(encoding="utf-8"), "old skills\n")
 
     def test_swap_failure_rolls_back_prior_targets_and_preserves_user_state(self) -> None:
         real_replace = update_transaction.os.replace

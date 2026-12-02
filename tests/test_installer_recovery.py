@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from local_ai_hub.generated_assets import publish_generation
 from tools import setup_report, update_transaction
 
 
@@ -23,6 +24,7 @@ def payload(tmp_path):
             directory.mkdir(parents=True)
             (directory / "payload.txt").write_text(value, encoding="utf-8")
     (install / "config.toml").write_text("old config", encoding="utf-8")
+    publish_generation(install, {}, capability_generation="transaction-test-baseline")
     return source, install, config
 
 

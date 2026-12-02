@@ -16,11 +16,14 @@ from tools import state_migrations, update_install
 
 
 def layout(root, version):
+    from local_ai_hub.generated_assets import publish_generation
+
     for name in ("src", "tools", "skills", "plugins"):
         directory = root / name
         directory.mkdir(parents=True)
         (directory / "version.txt").write_text(version, encoding="utf-8")
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
+    publish_generation(root, {}, capability_generation=f"test-layout-{version}")
 
 
 @pytest.mark.parametrize(
