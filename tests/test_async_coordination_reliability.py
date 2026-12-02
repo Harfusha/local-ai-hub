@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 
 import pytest
 
@@ -17,7 +18,7 @@ from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.leases import ScopeLeaseStore, _norm_rel
 from local_ai_hub.services import LocalAIServices
 import local_ai_hub.mcp_server as mcp_mod
-from local_ai_hub.agent_blackboard import BlackboardStore
+from local_ai_hub.agent_blackboard import BlackboardStore, scoped_board_id
 
 
 class _Job:
@@ -350,14 +351,27 @@ def test_leases_release_and_renew_require_actual_task_owner(tmp_path: Path):
     assert claim3["success"] is True
 
 
-def test_agent_blackboard_retry_busy(tmp_path: Path):
+def test_agent_blackboard_retry_busy(tmp_path: Path, monkeypatch):
     board = BlackboardStore(tmp_path / "blackboard.sqlite3")
+    board_id = scoped_board_id("task", tmp_path, "task-1")
+    assert not board.has_board(board_id)
+    connect = MagicMock(wraps=board._connect)
+    connect.side_effect = [
+        sqlite3.OperationalError("database is locked"), DEFAULT,
+        sqlite3.OperationalError("database is locked"), DEFAULT,
+    ]
+    monkeypatch.setattr(board, "_connect", connect)
 
-    # Update works smoothly
-    r1 = board.update("board-1", "plan", {"step": 1}, author="agent-a")
+    r1 = board.update(board_id, "plan", {"step": 1}, author="agent-a")
     assert r1["success"] is True
+    assert connect.call_count == 2
 
-    # Merge works smoothly
-    r2 = board.merge("board-1", {"plan": {"section": "plan", "content": {"step": 2}, "author": "agent-b", "clock": {"agent-b": 1}, "timestamp": time.time(), "version": 2}})
+    r2 = board.merge(board_id, {"plan": {
+        "section": "plan",
+        "content": {"step": 2}, "author": "agent-b", "clock": {"agent-a": 1, "agent-b": 1}, "version": 2,
+    }})
     assert r2["success"] is True
-    assert board.get("board-1", "plan")["section"]["content"] == {"step": 2}
+    assert r2["merged_count"] == 1
+    assert r2["sections"][0]["content"] == {"step": 2}
+    assert connect.call_count == 4
+    assert board.get(board_id, "plan")["section"]["content"] == {"step": 2}

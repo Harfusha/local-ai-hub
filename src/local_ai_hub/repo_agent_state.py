@@ -10,7 +10,7 @@ import hashlib
 import json
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -161,6 +161,13 @@ def _projection_generation(root: Path) -> tuple[Any, ...]:
     )
 
 
+def _projection_cache_key(
+    generation: tuple[Any, ...], records: Iterable[tuple[str, str, int]],
+) -> str:
+    coverage = hashlib.sha256(json_dumps(sorted(records)).encode("utf-8")).hexdigest()
+    return json_dumps((generation, coverage))
+
+
 def ensure_agent_os_layout(repo_root: Path | str) -> None:
     """Ensure directory structure exists under `.local-ai-hub/agent-os/`."""
     base = Path(repo_root) / ".local-ai-hub" / "agent-os"
@@ -287,7 +294,9 @@ def rebuild_agent_state_projection(
                 try:
                     existing_checkpoint = json.loads(existing[0] or "{}")
                     existing_scope = existing_checkpoint.get("state_data", {}).get("_agent_task_scope", {})
-                except (TypeError, ValueError):
+                    if not isinstance(existing_scope, dict):
+                        existing_scope = {}
+                except (AttributeError, TypeError, ValueError):
                     existing_scope = {}
                 existing_root = existing_scope.get("repo_root")
                 existing_project_id = existing_scope.get("project_id")
@@ -299,8 +308,18 @@ def rebuild_agent_state_projection(
                     (str(root), task_id),
                 ).fetchone()
                 if not owned and existing[1] != "canonical-git":
-                    if existing_scope.get("version") == 4 and existing_project_id == project_id:
-                        # Keep a local attempt and its lease even when another checkout projects the same task.
+                    existing_worktree_id = existing_scope.get("worktree_id")
+                    if (
+                        type(existing_scope.get("version")) is int
+                        and existing_scope["version"] == 4
+                        and existing_project_id == project_id
+                        and isinstance(existing_root, str)
+                        and Path(existing_root).is_absolute()
+                        and Path(existing_root) != root
+                        and isinstance(existing_worktree_id, str)
+                        and existing_worktree_id
+                        and existing_worktree_id != worktree_id
+                    ):
                         retained_runtime_tasks.add(task_id)
                         continue
                     con.rollback()
@@ -644,10 +663,16 @@ def rebuild_agent_state_projection(
         if current_generation != checkout_generation:
             con.rollback()
             return {"success": False, "error": "Git checkout changed during projection rebuild"}
-        con.execute(
-            "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
-            (str(root), json.dumps(checkout_generation, separators=(",", ":"))),
-        )
+        if not retained_runtime_tasks:
+            expected_records = (
+                (record_kind, record_id, 1)
+                for record_kind, record_ids in current_ids.items()
+                for record_id in record_ids
+            )
+            con.execute(
+                "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
+                (str(root), _projection_cache_key(checkout_generation, expected_records)),
+            )
 
         con.commit()
 
@@ -676,6 +701,7 @@ def ensure_agent_state_projection_current(
         return rebuild_agent_state_projection(root, state_dir)
     try:
         with closing(sqlite3.connect(str(projection_db), timeout=2.0)) as con:
+            con.execute("BEGIN")
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             required = {
                 "agent_project_projection_snapshots", "agent_project_projection_records",
@@ -685,19 +711,19 @@ def ensure_agent_state_projection_current(
                 row = con.execute(
                     "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
                 ).fetchone()
-                if row and row[0] == json.dumps(generation, separators=(",", ":")):
-                    missing = con.execute(
-                        """SELECT 1 FROM agent_project_projection_records AS r WHERE repo_root=? AND (
-                            (record_kind='task' AND NOT EXISTS (
+                if row:
+                    records = con.execute(
+                        """SELECT record_kind, record_id, (
+                            (record_kind='task' AND EXISTS (
                                 SELECT 1 FROM agent_tasks_projection WHERE task_id=r.record_id)) OR
-                            (record_kind='memory' AND NOT EXISTS (
+                            (record_kind='memory' AND EXISTS (
                                 SELECT 1 FROM agent_memory_records WHERE record_id=r.record_id)) OR
-                            (record_kind='incident' AND NOT EXISTS (
+                            (record_kind='incident' AND EXISTS (
                                 SELECT 1 FROM agent_incidents WHERE incident_id=r.record_id))
-                        ) LIMIT 1""",
+                        ) FROM agent_project_projection_records AS r WHERE repo_root=?""",
                         (str(root),),
-                    ).fetchone()
-                    if missing is None:
+                    )
+                    if row[0] == _projection_cache_key(generation, records):
                         store.require_read_epoch(publication_epoch)
                         return {"success": True, "rebuilt": False, "repo_root": str(root)}
     except (sqlite3.Error, OSError, ValueError, RuntimeError, RepoPlanError) as exc:

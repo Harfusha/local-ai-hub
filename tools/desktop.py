@@ -41,6 +41,8 @@ VIEWS = {
     "Process sessions": "/api/metrics?scope=process",
     "Recent errors": "/api/live/status?light=1&scope=process",
     "Models & search": "/api/live/status?light=1&scope=process",
+    "Search runtimes": "/api/live/status?light=1&scope=process",
+    "Optimization": "/api/live/status?light=1&scope=process",
     "Model statistics": "/api/live/status?light=1&scope=process",
     "Execution profiles": "/api/live/status?light=1&scope=process",
     "Cache layers": "/api/live/status?light=1&scope=process",
@@ -51,6 +53,7 @@ VIEWS = {
     "Settings": "/api/config",
     "Trace index": "/api/debug-traces?limit=100",
     "Projects": "/api/preprocess/projects",
+    "Project and diagnostics archives": "/api/preprocess/status",
     "Tasks": "/api/agent-state/tasks?limit=100&include_stale=true",
     "Memory": "/api/agent-state/memory",
     "Activity": "/api/live",
@@ -72,7 +75,7 @@ VIEWS = {
     "Audit": "/api/audit/tail",
 }
 
-SCOPED = frozenset({"Tasks", "Memory", "Incidents", "File leases"})
+SCOPED = frozenset({"Tasks", "Memory", "Incidents", "File leases", "Project and diagnostics archives"})
 MAINTENANCE = {
     "Optimize databases": ("/api/maintenance/optimize_db", {}),
     "Purge expired cache (7 days)": ("/api/maintenance/purge_cache", {"days": 7}),
@@ -217,7 +220,7 @@ class HubControl:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
             data = client.get(path, timeout=15.0, requires_heavy_work=False)
-            if view == "Projects" and (
+            if view in {"Projects", "Project and diagnostics archives"} and (
                 data.get("success") is not True or not isinstance(data.get("projects"), list)
             ):
                 raise RuntimeError(str(data.get("error") or "Project inventory unavailable"))
@@ -225,13 +228,17 @@ class HubControl:
             # its failure and dependency evidence for the health workspace.
             # Transport failures and unidentifiable responses remain errors.
             degraded_health = (
-                view in {"Overview", "Runtime health"}
+                view in {"Overview", "Runtime health", "Search runtimes", "Optimization"}
                 and data.get("hub_online") is True
                 and data.get("degraded") is True
                 and isinstance(data.get("dependency_status"), dict)
             )
             if (data.get("success") is False and not degraded_health) or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
+            if view == "Project and diagnostics archives":
+                data["desktop_project_scope"] = {
+                    "selected_root": root, "resolved_root": str(root_path),
+                }
             if view == "Search workspaces" and isinstance(data.get("workspaces"), list):
                 data["workspaces"] = [
                     {key: value for key, value in item.items() if key != "workspace"}
@@ -604,19 +611,26 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
                     # upload/receipt is not evidence that replay is safe.
                     raise DesktopOutcomeUnknownError("Import upload or response was interrupted") from exc
             if len(raw) > 8_000_000:
-                raise DesktopOutcomeUnknownError("Import response too large")
+                raise DesktopOutcomeUnknownError("Import outcome unknown: response too large")
             try:
                 result = json.loads(raw)
             except (ValueError, UnicodeError, RecursionError) as exc:
-                raise DesktopOutcomeUnknownError("Invalid import response") from exc
+                raise DesktopOutcomeUnknownError("Import outcome unknown: invalid response") from exc
             if not isinstance(result, dict) or type(result.get("success")) is not bool:
-                raise DesktopOutcomeUnknownError("Import was not confirmed")
+                raise DesktopOutcomeUnknownError("Import outcome unknown: Hub did not confirm the result")
             if result.get("outcome_unknown"):
-                raise DesktopOutcomeUnknownError(str(result.get("error") or "Import was not confirmed"))
-            if result["success"] is False:
-                raise RuntimeError(str(result.get("error") or "Import not confirmed"))
-            if response.status != 200:
-                raise DesktopOutcomeUnknownError("Import receipt conflicts with its HTTP status")
+                detail = str(result.get("error") or "Hub did not confirm the result")
+                raise DesktopOutcomeUnknownError(f"Import outcome unknown: {detail}")
+            if response.status != 200 and result["success"] is not False:
+                raise DesktopOutcomeUnknownError(
+                    f"Import outcome unknown: receipt conflicts with HTTP {response.status}"
+                )
+            # A failed import may have applied earlier phases; retain the explicit
+            # recovery receipt and the identity of this single attempt.
+            result["desktop_transfer"] = {
+                "operation": op, "file": str(file.resolve()), "root": root,
+                "bytes": length, "http_status": response.status,
+            }
             return result
         if file.exists() or file.is_symlink():
             raise ValueError("Destination exists; select a new filename.")
@@ -625,7 +639,22 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         headers.update({"Content-Type": "application/json", "Accept": "application/zip"})
         connection.request("POST", route, json.dumps({"root": root} if root else {}).encode(), headers)
         response = connection.getresponse()
-        if response.status != 200 or response.getheader("Content-Type", "").split(";")[0] != "application/zip":
+        content_type = response.getheader("Content-Type", "").split(";")[0].strip().lower()
+        if response.status != 200 or content_type != "application/zip":
+            if content_type == "application/json":
+                raw = response.read(65_537)
+                try:
+                    result = json.loads(raw) if len(raw) <= 65_536 else None
+                except (ValueError, UnicodeDecodeError):
+                    result = None
+                if isinstance(result, dict) and result.get("success") is False:
+                    result["desktop_transfer"] = {
+                        "operation": op, "file": str(file.resolve()),
+                        "bytes": 0, "http_status": response.status,
+                    }
+                    if root is not None:
+                        result["desktop_transfer"]["root"] = root
+                    return result
             raise RuntimeError(f"Archive export rejected (HTTP {response.status}).")
         password = response.getheader("X-Local-AI-Export-Password")
         if op == "diagnostics_export" and not password:
@@ -654,6 +683,12 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         if not zipfile.is_zipfile(file):
             raise RuntimeError("Server returned an invalid ZIP archive.")
         result = {"success": True, "file": str(file.resolve()), "bytes": received}
+        result["desktop_transfer"] = {
+            "operation": op, "file": result["file"], "bytes": received,
+            "http_status": response.status,
+        }
+        if root is not None:
+            result["desktop_transfer"]["root"] = root
         if password:
             result["archive_password"] = password
         return result

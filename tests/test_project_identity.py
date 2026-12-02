@@ -25,6 +25,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 @pytest.mark.parametrize("unborn", [False, True])
 def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_path, unborn):
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     project_id = str(uuid4())
     revision = "f" * 40
     root = str(tmp_path)

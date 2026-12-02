@@ -10,6 +10,7 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tools.desktop import HubControl
 from tools import desktop_smoke
 
 
@@ -200,6 +201,16 @@ def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="Initial native Projects read did not return a successful inventory"):
         desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
     verify.assert_not_called()
+
+def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
+    with desktop_smoke.isolated_hub(tmp_path) as (config, _, _, observed):
+        control = HubControl(str(config))
+
+        assert control.read("Overview")["hub_online"] is True
+        assert not observed.is_set()
+
+        assert control.read("Projects")["success"] is True
+        assert observed.wait(timeout=2)
 
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):

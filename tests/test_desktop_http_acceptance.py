@@ -299,6 +299,16 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
             finally:
                 con.close()
         missing_root.rmdir()
+        overview = call("read", view="Overview")
+        assert overview["ok"], overview
+        aggregate = overview["result"]
+        missing_project = next(
+            project for project in aggregate["preprocessing"]["projects"]
+            if project["root"] == str(missing_root)
+        )
+        assert missing_project["root_available"] is False
+        assert aggregate["scheduler"]["inflight"] == 0
+        assert aggregate["scheduler"]["pending_jobs_total"] == 0
         rejected_cleanup = call("global_preprocess", action="cleanup_deleted")
         assert rejected_cleanup["ok"] is False, rejected_cleanup
         cleanup = call("global_preprocess", action="cleanup_deleted", confirmed=True)

@@ -99,6 +99,8 @@ _classify("agent_outcomes", "agent_verification.py:VerificationStore", "verifica
           portable="outcome_id change_id task_id kind", curated="actor details created_at")
 _classify("agent_blackboard", "agent_blackboard.py:BlackboardStore", "ContextCompiler; swarm; board HTTP/MCP",
           curated="board_id section content author", local="vector_clock timestamp version")
+_classify("agent_blackboard_unscoped_archive", "tools/state_migrations.py:state 22->23",
+          "offline recovery", local="board_id section content author vector_clock timestamp version")
 _classify("agent_budgets", "agent_policy.py:PolicyEngine", "TaskStore and command policy",
           curated="task_id max_tokens max_compute_seconds max_external_calls",
           local="used_tokens used_compute_seconds used_external_calls updated_at")

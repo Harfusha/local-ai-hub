@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import closing
 from pathlib import Path
+from time import time
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -89,6 +90,35 @@ def local_services(tmp_path: Path) -> LocalAIServices:
     services.config = config
     services.embeddings = model
     return services
+
+
+def _activate_model(
+    service: LocalAIServices, state_dir: Path, model_name: str, *, value: float = 1.0,
+) -> EmbeddingModel:
+    service.config = {
+        **service.config,
+        "server": {"state_dir": str(state_dir)},
+        "models": {
+            "embedding_backend": "sentence-transformers",
+            "embedding": model_name,
+            "embedding_dimension": 2,
+        },
+    }
+    model = EmbeddingModel(service.config)
+    model._model = object()
+    model.active_backend = "sentence-transformers"
+    model.active_device = "cpu"
+    identity = f"sentence-transformers:cpu:{model_name}"
+    model._active_cache_identity = identity
+    model._record_model_provenance(identity, revision="a" * 40)
+
+    def encode(texts, *, query, priority):
+        vector = [0.0, value] if query else [value, 0.0]
+        return [vector for _ in texts], "sentence-transformers"
+
+    model._encode_st_batch = encode
+    service.embeddings = model
+    return model
 
 
 def test_batch_embed_64_items_does_not_reuse_mutable_ollama_tag_cache(test_services: LocalAIServices):
@@ -234,6 +264,17 @@ def test_corrupt_l2_entry_is_repaired_per_record(test_services: LocalAIServices)
                            (cache.l2.namespace, corrupt_key)).fetchone() is None
         assert con.execute("SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
                            (cache.l2.namespace, good_key)).fetchone() is not None
+
+
+def test_provenance_identity_prevents_reuse_across_models(test_services: LocalAIServices, tmp_path: Path):
+    text = "Machine learning representations"
+    _activate_model(test_services, tmp_path, "first-model")
+    first = test_services.embed([text])
+    assert first["embeddings"] == [[1.0, 0.0]] and first["cache_hits"] == 0
+    assert test_services.embed([text])["cache_hits"] == 1
+    _activate_model(test_services, tmp_path, "other-model", value=2.0)
+    other = test_services.embed([text])
+    assert other["embeddings"] == [[2.0, 0.0]] and other["cache_hits"] == 0
 
 
 def test_corrupted_embedding_vector_self_heals_as_miss(local_services: LocalAIServices):

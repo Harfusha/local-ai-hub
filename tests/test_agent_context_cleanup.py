@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import agent_context
+from local_ai_hub.agent_blackboard import scoped_board_id
 from local_ai_hub.agent_context import ContextCompiler
 from local_ai_hub.agent_events import AgentStateStore
 
@@ -52,8 +53,11 @@ def test_rollback_failure_is_visible_without_masking_primary_error(
 def test_blackboard_lookup_failure_is_logged_without_exception_details(
     tmp_path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    lookups = []
+
     class _BrokenBlackboard:
         def get(self, board_id: str) -> dict:
+            lookups.append(board_id)
             raise RuntimeError("private-blackboard-payload")
 
     compiler = ContextCompiler(
@@ -62,8 +66,11 @@ def test_blackboard_lookup_failure_is_logged_without_exception_details(
     )
     caplog.set_level(logging.WARNING, logger=agent_context.__name__)
 
-    context = compiler.compile(agent_context.ContextRequest(root=str(tmp_path), task_id="task-1"))
+    context = compiler.compile(
+        agent_context.ContextRequest(task_id="task-1", root=str(tmp_path), scoped_task_only=True)
+    )
 
+    assert lookups == [scoped_board_id("task", tmp_path, "task-1")]
     assert all(item.source_kind != "blackboard" for item in context.elements)
     assert "blackboard lookup failed" in caplog.text.lower()
     assert "RuntimeError" in caplog.text

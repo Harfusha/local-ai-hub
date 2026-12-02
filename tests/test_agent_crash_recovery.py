@@ -664,7 +664,8 @@ def test_committed_swarm_step_and_blackboard_survive_restart_before_publish(
     assert status["state"] == SwarmState.TESTING.value
     assert status["version"] == 2
     assert len(status["history"]) == 2
-    section = restarted_board.get(scoped_board_id("swarm", tmp_path, swarm_id), "code")["section"]
+    board_id = scoped_board_id("swarm", tmp_path, swarm_id)
+    section = restarted_board.get(board_id, "code")["section"]
     assert section["content"] == {"patch": "durable"}
     assert [event.kind for event in restarted_store.events(f"swarm:{swarm_id}")].count(
         "swarm.step"
@@ -677,6 +678,9 @@ def test_committed_swarm_step_and_blackboard_survive_restart_before_publish(
         idempotency_key="coder-step-restart",
     )
     assert duplicate["success"] is True and duplicate["duplicate"] is True
+    assert [event.kind for event in restarted_store.events(f"blackboard:{board_id}:code")] == [
+        "blackboard.updated"
+    ]
 
 
 def test_committed_blackboard_update_survives_restart_before_publish(tmp_path, monkeypatch):

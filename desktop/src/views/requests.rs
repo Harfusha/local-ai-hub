@@ -1013,7 +1013,38 @@ impl Desktop {
             }
         }
         if self.current() == "Trace index" {
+            ui.horizontal_wrapped(|ui| {
+                for (state, label) in [
+                    ("", "All traces"),
+                    ("running", "Running"),
+                    ("failed", "Failed"),
+                ] {
+                    if theme::tab(ui, label, self.trace_state == state).clicked() {
+                        self.trace_state = state.into();
+                        self.trace_offset = 0;
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
+                }
+                ui.label(
+                    egui::RichText::new("Open a trace to follow output, thinking and tools.")
+                        .small()
+                        .weak(),
+                );
+            });
             ui.small(TRACE_SEARCH_SCOPE_NOTICE);
+            let mut telemetry_settings = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.small("Input, output and thinking depend on telemetry recording.")
+                    .on_hover_text("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
+                telemetry_settings = theme::quiet_button(ui, "Telemetry settings").clicked();
+            });
+            if telemetry_settings {
+                let (page, view) =
+                    view_destination("Settings").expect("telemetry settings destination");
+                self.open_destination(ctx, page, view);
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Kind");
                 egui::ComboBox::from_label("Trace kind")
@@ -1134,21 +1165,59 @@ impl Desktop {
                         .unwrap_or_else(|| "unknown".into())
                 ));
             });
-            ui.small("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
+            if !self.shell.expanded_actions {
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label("Trace ID");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.entity)
+                            .desired_width(240.0)
+                            .hint_text("Or choose a trace below…"),
+                    )
+                    .labelled_by(label.id);
+                    if ui
+                        .add_enabled(
+                            !self.entity.trim().is_empty(),
+                            egui::Button::new("Open trace"),
+                        )
+                        .clicked()
+                    {
+                        self.open_linked_trace(ctx, self.entity.trim().to_owned());
+                    }
+                    if theme::quiet_button(ui, "Trace tools")
+                        .on_hover_text("Event cursors, stored content pages, metrics and export")
+                        .clicked()
+                    {
+                        self.shell.expanded_actions = true;
+                    }
+                });
+                return;
+            }
+            ui.add_space(12.0);
+            theme::section_heading(
+                ui,
+                "Trace tools",
+                "Inspect retained event pages, read stored content or export this trace.",
+            );
+            ui.small("Recorded content is available when detailed telemetry was enabled for the request.");
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Selected trace (click a row or enter its ID)");
-                if ui.text_edit_singleline(&mut self.entity).labelled_by(label.id).changed() { self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; self.clear_response(); }
+                if ui.text_edit_singleline(&mut self.entity).labelled_by(label.id).changed() {
+                    self.trace_cursor = 0;
+                    self.trace_before = 0;
+                    self.trace_content_offset = 0;
+                    if self.snapshot_view != "Trace index" { self.clear_response(); }
+                }
                 ui.label("After sequence");
                 ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX));
                 ui.label("Before sequence (0 = unset)");
                 ui.add(egui::DragValue::new(&mut self.trace_before).range(0..=i64::MAX));
-                if ui.button("Load trace events").clicked() {
+                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new("Load trace events")).clicked() {
                     self.submit(ctx, "Trace detail".into(), request("trace_detail",
                         json!({"id": self.entity, "after": self.trace_cursor, "before": self.trace_before})));
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Trace metrics").clicked() {
+                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new("Trace metrics")).clicked() {
                     self.submit(ctx, "Trace metrics".into(), request("trace_metrics", json!({"id": self.entity})));
                 }
                 let previous_field = self.trace_content_field.clone();
@@ -1173,7 +1242,7 @@ impl Desktop {
                 if self.trace_content_field != previous_field { self.trace_content_offset = 0; }
                 ui.label("Offset");
                 ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX));
-                if ui.button("Read stored content page").clicked() {
+                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new("Read stored content page")).clicked() {
                     self.confirm("Read sensitive locally retained content", request("trace_content",
                         json!({"id": self.entity, "field": self.trace_content_field, "offset": self.trace_content_offset, "confirmed": true})));
                 }
@@ -1181,7 +1250,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Redacted export file");
                 ui.text_edit_singleline(&mut self.archive_path).labelled_by(label.id);
-                if ui.button("Export redacted trace page").clicked() {
+                if ui.add_enabled(!self.entity.trim().is_empty() && !self.archive_path.trim().is_empty(), egui::Button::new("Export redacted trace page")).clicked() {
                     self.confirm("Export server-redacted trace page to a new file", request("trace_export",
                         json!({"id": self.entity, "after": self.trace_cursor, "file": self.archive_path, "confirmed": true})));
                 }

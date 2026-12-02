@@ -8,9 +8,11 @@ import sqlite3
 import pytest
 
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+from local_ai_hub.agent_state_inventory import inspect_agent_state_inventory
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.repo_agent_state import _ensure_projection_schema
+from local_ai_hub.sqlite_support import DurableSchemaMismatchError
 from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, ensure_state_version, read_state_version
 from tools.state_migrations import StateMigrationError, run_state_migrations
 
@@ -59,6 +61,8 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
     assert not (state / "agent_state.sqlite3").exists()
     assert (state / "archives/agent-state-filename-v1/agent_state.sqlite3").is_file()
     assert ScopeLeaseStore(state).path == state / "agent_state.sqlite"
+    events = AgentStateStore(state / "agent_state.sqlite").events("history:task-legacy")
+    assert [event.payload for event in events] == [{"record_id": "task-legacy"}]
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         assert con.execute("SELECT payload FROM agent_events WHERE stream_id='history:task-legacy'").fetchone()
         # State 23 archives boards without a provable task/swarm scope. Keep the
@@ -75,6 +79,26 @@ def test_update_migrates_legacy_durable_paths_to_one_canonical_database(tmp_path
             "agent-a", "agent-b", "root-1", "src/b.py",
         )
         assert con.execute("PRAGMA quick_check").fetchone() == ("ok",)
+    with closing(sqlite3.connect(Path(result["backups"][0]) / "agent_blackboard.sqlite3")) as con:
+        assert con.execute("SELECT * FROM agent_blackboard").fetchall() == [
+            ("team", "plan", "keep", "agent-a", "{}", 12.0, 3),
+        ]
+    assert run_state_migrations(state)["status"] == "current"
+    archive = next(
+        row for row in inspect_agent_state_inventory(state)["tables"]
+        if row["table"] == "agent_blackboard_unscoped_archive"
+    )
+    assert archive["state"] == "classified"
+    assert {field["classification"] for field in archive["fields"]} == {"L"}
+
+
+def test_agent_state_rejects_an_unrecognized_board_archive_schema(tmp_path):
+    database = tmp_path / "agent_state.sqlite"
+    _legacy_agent_db(database, "task-legacy")
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("CREATE TABLE agent_blackboard_unscoped_archive (board_id TEXT)")
+    with pytest.raises(DurableSchemaMismatchError, match="unsupported agent_state schema object definition"):
+        AgentStateStore(database).events("history:task-legacy")
 
 
 def test_update_migration_invalidates_untyped_verification_receipts_and_preserves_history(tmp_path):

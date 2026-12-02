@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -83,7 +84,7 @@ def test_checked_post_preserves_server_outcome_knowledge(monkeypatch, unknown):
     b'{"success":',
     b'{"unexpected":"receipt"}',
     b"x" * 1_000_001,
-])
+], ids=["unknown_outcome", "malformed_json", "missing_receipt", "oversized_receipt"])
 def test_knowledge_receipt_failure_preserves_uncertain_write(monkeypatch, body):
     control = MagicMock()
     connection = MagicMock()
@@ -194,6 +195,9 @@ def bundle_import_transport(tmp_path, monkeypatch):
     b'{"success":false,"outcome_unknown":true,"error":"interrupted"}',
     b'{"success":true,"outcome_unknown":true}',
     b"x" * 8_000_001,
+], ids=[
+    "malformed_json", "non_object_json", "missing_success", "unknown_failure",
+    "unknown_success", "oversized_response",
 ])
 def test_bundle_import_without_verified_receipt_is_unknown(monkeypatch, bundle_import_transport, body):
     control, connection, args = bundle_import_transport
@@ -258,7 +262,17 @@ def test_bundle_import_verified_outcome_is_preserved(monkeypatch, bundle_import_
         lambda *_args, **_kwargs: desktop.transfer(control, "bundle_import", args),
     )
 
-    assert receipt == ({"ok": True, "result": result} if success else {"ok": False, "error": result["error"]})
+    assert receipt["ok"] is True
+    observed = receipt["result"]
+    assert {key: observed[key] for key in result} == result
+    archive = Path(args["file"]).resolve()
+    assert observed["desktop_transfer"] == {
+        "operation": "bundle_import",
+        "file": str(archive),
+        "root": str(Path(args["root"]).resolve()),
+        "bytes": archive.stat().st_size,
+        "http_status": 200 if success else 400,
+    }
     connection.request.assert_called_once()
 
 

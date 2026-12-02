@@ -735,8 +735,8 @@ def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, ena
     config = tmp_path / "catalog.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
-        '[hardware]\nprofile = "high"\n\n'
-        f'[features]\nbatch_replacement = {str(enabled).lower()}\n\n'
+        f'[hardware]\nprofile = "{"balanced" if enabled else "low"}"\n\n'
+        f'[features]\nbatch_replacement = {str(enabled).lower()}\nlocal_semantic_analysis = {str(enabled).lower()}\n\n'
         '[server]\nstate_dir = ' + json.dumps(state_dir.as_posix()) + '\n'
         'auto_start_ollama = true\n\n[models]\nfast_code = "test-model"\n',
         encoding="utf-8",
@@ -757,6 +757,7 @@ tools = mcp_server.mcp._tool_manager._tools
 action = get_type_hints(mcp_server.local_ai_repo)["action"]
 print(json.dumps({
     "state_dir": mcp_server.CFG["server"]["state_dir"],
+    "profile": mcp_server.FEATURES.hardware_profile,
     "repo": tools["local_ai_repo"].parameters["properties"],
     "coord": tools["local_ai_coord"].parameters["properties"],
     "task": tools["local_ai_task"].parameters["properties"],
@@ -778,6 +779,8 @@ print(json.dumps({
         assert (field in catalog["parameters"]) is enabled
     assert catalog["literal_action"] is True
     assert ("batch_replace" in catalog["actions"]) is enabled
+    if not enabled:
+        assert "review_diff" not in schema["action"].get("enum", [])
     assert "request_id" in catalog["task"]
     assert not {"memory_reap", "relation_record", "relation_find", "relation_traverse"}.intersection(
         catalog["coord"]["action"].get("enum", [])

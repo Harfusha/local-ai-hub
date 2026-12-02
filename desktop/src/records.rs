@@ -160,14 +160,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         "Diagnostics" => (&["/checks"], &["component", "status", "detail"]),
         "Active requests" => (
             &["/observability/active_requests"],
-            &[
-                "request_id",
-                "agent",
-                "action",
-                "project",
-                "duration_ms",
-                "state",
-            ],
+            &["request_id", "agent", "action", "age_ms"],
         ),
         "Scheduler queue" => (
             &["/scheduler/pending_jobs"],
@@ -628,7 +621,7 @@ pub fn workspace_matches_availability(item: &Value, filter: &str) -> bool {
 
 pub fn selection_id<'a>(view: &str, item: &'a Value) -> Option<&'a str> {
     let key = match view {
-        "Requests" => "request_id",
+        "Requests" | "Active requests" => "request_id",
         "Recovery journal" => "request_id",
         "Trace index" => "trace_id",
         "Tasks" | "Run history" => "task_id",

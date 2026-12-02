@@ -727,6 +727,8 @@ class DebugTraceStore:
         page_chars = max(64, min(self.CONTENT_PAGE_MAX_CHARS, (self.max_detail_response_bytes - 2048) // 8))
         try:
             with closing(self._connect()) as con:
+                # The output can be replaced while a retained page is read.
+                con.execute("BEGIN")
                 metadata = con.execute(
                     "SELECT encoding,total_chars,storage_truncated FROM trace_content_meta "
                     "WHERE trace_id=? AND content_field=? AND event_seq=?",
@@ -820,6 +822,38 @@ class DebugTraceStore:
         except sqlite3.Error:
             return {"success": False, "error": "trace store unavailable", "trace_id": trace_id, "retryable": True}
 
+    def _stream_tail(
+        self,
+        con: sqlite3.Connection,
+        trace_id: str,
+        field: str,
+        total_chars: int,
+    ) -> str | None:
+        """Read the newest bounded stream window without rebuilding its history.
+
+        Output uses event_seq=0; thinking chunks retain their exact event order.
+        The indexed reverse scan reads only enough chunks for the preview.
+        """
+        remaining = min(total_chars, self.CONTENT_PREVIEW_CHARS)
+        parts: list[str] = []
+        if remaining:
+            rows = con.execute(
+                "SELECT chunk_text FROM trace_content_chunks "
+                "WHERE trace_id=? AND content_field=? "
+                "ORDER BY event_seq DESC,chunk_index DESC",
+                (trace_id, field),
+            )
+            for chunk in rows:
+                text = str(chunk[0])
+                part = text[-remaining:]
+                parts.append(part)
+                remaining -= len(part)
+                if remaining == 0:
+                    break
+        if remaining:
+            return None
+        return "".join(reversed(parts))
+
     def detail(
         self,
         trace_id: str,
@@ -861,6 +895,9 @@ class DebugTraceStore:
         try:
             with closing(self._connect()) as con:
                 con.row_factory = sqlite3.Row
+                # Counts, stream tails and event cursors must describe one
+                # captured instant while another connection appends output.
+                con.execute("BEGIN")
                 row = con.execute("SELECT * FROM traces WHERE trace_id=?", (trace_id,)).fetchone()
                 if not row:
                     return {"success": False, "error": "trace not found", "trace_id": trace_id, "terminal": True}
@@ -894,45 +931,73 @@ class DebugTraceStore:
                 if first_retained_seq and effective_cursor < first_retained_seq - 1:
                     gap_ranges.append({"from_seq": effective_cursor + 1, "to_seq": first_retained_seq - 1})
                     effective_cursor = first_retained_seq - 1
-                thinking_parts = []
-                thinking_rows = con.execute(
-                    "SELECT payload_json FROM trace_events WHERE trace_id=? AND event_type=? ORDER BY seq ASC",
-                    (trace_id, "thinking"),
-                )
-                for thinking_row in thinking_rows:
-                    payload = self._decode(thinking_row[0], {})
-                    if isinstance(payload, dict):
-                        text = str(payload.get("text") or "")
-                        if not text:
-                            continue
-                        thinking_parts.append(text)
                 session = self._session(row)
-                session["thinking"] = "".join(thinking_parts)
                 session_payload_truncated = False
+                stream_previews: dict[str, dict[str, Any]] = {}
+                thinking_meta = con.execute(
+                    "SELECT COALESCE(SUM(total_chars),0),COALESCE(MAX(storage_truncated),0) "
+                    "FROM trace_content_meta WHERE trace_id=? AND content_field='thinking'",
+                    (trace_id,),
+                ).fetchone()
+                for field, metadata in (
+                    ("output", session_content_meta.get("output")),
+                    ("thinking", (int(thinking_meta[0]), bool(thinking_meta[1]))),
+                ):
+                    if metadata is None:
+                        continue
+                    total_chars, storage_truncated = metadata
+                    tail = self._stream_tail(con, trace_id, field, total_chars)
+                    if tail is None:
+                        return {
+                            "success": False,
+                            "error": "trace stream preview is incomplete",
+                            "error_code": "trace_content_incomplete",
+                            "trace_id": trace_id,
+                            "retryable": True,
+                        }
+                    offset = max(0, total_chars - len(tail))
+                    stream_previews[field] = {
+                        "offset": offset,
+                        "shown_chars": len(tail),
+                        "total_chars": total_chars,
+                        "has_earlier": offset > 0,
+                        "storage_truncated": storage_truncated,
+                    }
+                    session[field] = tail
+                    session_payload_truncated |= storage_truncated
+                    if full_payload and field == "output" and offset > 0:
+                        session[field] = {
+                            "preview": tail,
+                            "preview_position": "tail",
+                            "offset": offset,
+                            "has_more": not storage_truncated,
+                            "original_chars": total_chars,
+                        }
+                        if storage_truncated:
+                            session[field]["truncated"] = True
+                session["content_previews"] = stream_previews
                 preview_columns = {
                     "request": "request_json",
                     "effective_payload": "effective_payload_json",
-                    "output": "output_text",
                     "response": "response_json",
                 }
-                for field in ("request", "effective_payload", "output", "response", "thinking"):
-                    if field in preview_columns:
-                        raw_preview = str(row[preview_columns[field]] or "")
-                        meta = session_content_meta.get(field)
-                        if full_payload and meta and meta[0] > len(raw_preview):
-                            if meta[1]:
-                                session[field] = {
-                                    "truncated": True,
-                                    "preview": raw_preview,
-                                    "original_chars": meta[0],
-                                }
-                                session_payload_truncated = True
-                            else:
-                                session[field] = {
-                                    "preview": raw_preview,
-                                    "has_more": True,
-                                    "original_chars": meta[0],
-                                }
+                for field, column in preview_columns.items():
+                    raw_preview = str(row[column] or "")
+                    meta = session_content_meta.get(field)
+                    if full_payload and meta and meta[0] > len(raw_preview):
+                        if meta[1]:
+                            session[field] = {
+                                "truncated": True,
+                                "preview": raw_preview,
+                                "original_chars": meta[0],
+                            }
+                            session_payload_truncated = True
+                        else:
+                            session[field] = {
+                                "preview": raw_preview,
+                                "has_more": True,
+                                "original_chars": meta[0],
+                            }
                 events: list[dict[str, Any]] = []
                 result: dict[str, Any] = {
                     "success": True,

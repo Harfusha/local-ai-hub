@@ -223,6 +223,14 @@ class ProjectConfigResolution:
     config_digest: str
 
 
+def _config_file_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+        return (info.st_mtime_ns, info.st_size)
+    except (OSError, RuntimeError):
+        return None
+
+
 @dataclass(frozen=True)
 class ProjectContext:
     """Resolved project settings and repo-scoped hint access for adapters."""
@@ -231,6 +239,14 @@ class ProjectContext:
     resolution: ProjectConfigResolution
     _hint_store: ProjectPathHintStore = field(repr=False, compare=False)
     _coordination_ready: bool = field(default=True, repr=False)
+    _config_snapshot: tuple[tuple[Path, tuple[int, int] | None], ...] = field(
+        default=(), repr=False, compare=False
+    )
+
+    def config_is_current(self) -> bool:
+        return all(
+            _config_file_signature(path) == signature for path, signature in self._config_snapshot
+        )
 
     @property
     def settings(self) -> ProjectSettings:
@@ -1277,9 +1293,7 @@ def _resolve_project_config(
 
 
 _PROJECT_CONTEXT_CACHE_LOCK = threading.Lock()
-_PROJECT_CONTEXT_CACHE: dict[
-    tuple[str, str], tuple[tuple[Any, ...], ProjectContext, Path | None, Path | None]
-] = {}
+_PROJECT_CONTEXT_CACHE: dict[tuple[str, str], ProjectContext] = {}
 
 
 def invalidate_project_context_cache(root: str | os.PathLike[str] | None = None) -> None:
@@ -1309,58 +1323,25 @@ def resolve_project_context(
     state_path = Path(state_dir).expanduser().resolve(strict=False)
     cache_key = (str(project_root), str(state_path))
 
-    def _file_sig(p: Path | None) -> tuple[int, int] | None:
-        if p is None:
-            return None
-        try:
-            st = p.stat()
-            return (st.st_mtime_ns, st.st_size)
-        except (OSError, RuntimeError):
-            return None
-
     git_marker = project_root / ".git"
     with _PROJECT_CONTEXT_CACHE_LOCK:
         cached = _PROJECT_CONTEXT_CACHE.get(cache_key)
-    if cached is not None:
-        cached_config_sig, cached_context, cached_common_dir, cached_primary_root = cached
-        primary_config = (
-            cached_primary_root / _PROJECT_CONFIG
-            if cached_primary_root is not None and cached_primary_root != project_root
-            else None
-        )
-        machine_config = (
-            cached_common_dir / "info" / "local-ai.toml" if cached_common_dir else None
-        )
-        cached_files_sig = (
-            _file_sig(primary_config),
-            _file_sig(project_root / _PROJECT_CONFIG),
-            _file_sig(machine_config),
-            _file_sig(project_root / ".local-ai.worktree.toml"),
-            _file_sig(git_marker),
-        )
-        if cached_config_sig == cached_files_sig:
-            return cached_context
+    if cached is not None and cached.config_is_current():
+        return cached
 
     common_dir = _git_common_dir(project_root)
     primary_root = _git_primary_worktree_root(project_root, common_dir)
-    primary_config = (
-        primary_root / _PROJECT_CONFIG
-        if primary_root is not None and primary_root != project_root
-        else None
-    )
-    machine_config = common_dir / "info" / "local-ai.toml" if common_dir else None
-    config_sig = (
-        _file_sig(primary_config),
-        _file_sig(project_root / _PROJECT_CONFIG),
-        _file_sig(machine_config),
-        _file_sig(project_root / ".local-ai.worktree.toml"),
-        _file_sig(git_marker),
-    )
+    config_paths = [project_root / _PROJECT_CONFIG, project_root / _WORKTREE_OVERRIDE, git_marker]
+    if primary_root is not None and primary_root != project_root:
+        config_paths.append(primary_root / _PROJECT_CONFIG)
+    if common_dir is not None:
+        config_paths.append(common_dir / "info" / "local-ai.toml")
+    config_snapshot = tuple((path, _config_file_signature(path)) for path in config_paths)
 
     with _PROJECT_CONTEXT_CACHE_LOCK:
         cached = _PROJECT_CONTEXT_CACHE.get(cache_key)
-        if cached is not None and cached[0] == config_sig:
-            return cached[1]
+        if cached is not None and cached._config_snapshot == config_snapshot:
+            return cached
 
     resolution = _resolve_project_config(project_root, common_dir)
     hint_store = ProjectPathHintStore(
@@ -1370,12 +1351,15 @@ def resolve_project_context(
         git_common_dir=common_dir,
     )
     coordination_ready = common_dir is not None or not (git_marker.exists() or git_marker.is_symlink())
-    context = ProjectContext(project_root, resolution, hint_store, _coordination_ready=coordination_ready)
+    context = ProjectContext(
+        project_root, resolution, hint_store,
+        _coordination_ready=coordination_ready, _config_snapshot=config_snapshot,
+    )
 
     # A Git probe can fail temporarily. Avoid persisting a path-local namespace for its checkout.
     if coordination_ready:
         with _PROJECT_CONTEXT_CACHE_LOCK:
-            _PROJECT_CONTEXT_CACHE[cache_key] = (config_sig, context, common_dir, primary_root)
+            _PROJECT_CONTEXT_CACHE[cache_key] = context
 
     return context
 

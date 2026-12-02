@@ -4,7 +4,96 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from typing import Any
+
+
+def _compare_route(control: Any, prompt: str, tier: str) -> dict[str, Any]:
+    """Retain the actual result of one independent, non-replayed inference."""
+    started = time.monotonic()
+    client = None
+    sent = False
+    try:
+        client = control._client()
+        if not client._online(timeout=2.0):
+            result = {
+                "success": False,
+                "error": "Hub is not reachable. Start Hub first.",
+                "request_not_sent": True,
+                "terminal": True,
+                "retryable": False,
+            }
+        else:
+            sent = True
+            # /api/delegate is not replay-safe in HubClient. Two bounded calls
+            # fit inside the desktop's existing 900-second comparison deadline.
+            result = client.post(
+                "/api/delegate", {"task": prompt, "complexity": tier}, timeout=360.0,
+            )
+            if not isinstance(result, dict):
+                result = {
+                    "success": False, "outcome_unknown": True,
+                    "error": "The Hub returned an invalid comparison response.",
+                    "retryable": False,
+                }
+    except Exception as exc:
+        result = {
+            "success": False,
+            "error": str(exc)[:4000] or type(exc).__name__,
+            "outcome_unknown": sent,
+            "request_not_sent": not sent,
+            "retryable": False,
+        }
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                # Closing a client must not discard an already completed arm.
+                pass
+    if result.get("outcome_unknown") is True or result.get("in_progress") is True:
+        state = "unknown"
+    elif result.get("request_not_sent") is True:
+        state = "not_sent"
+    elif result.get("success") is True:
+        state = "succeeded"
+    elif result.get("success") is False:
+        state = "failed"
+    else:
+        state = "unknown"
+    return {"state": state, "elapsed_seconds": time.monotonic() - started, "result": result}
+
+
+def _result_post(control: Any, route: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """Keep a bounded operation's structured outcome for the native result view."""
+    client = None
+    sent = False
+    try:
+        client = control._client()
+        if not client._online(timeout=2.0):
+            return {
+                "success": False, "error": "Hub is not reachable. Start Hub first.",
+                "request_not_sent": True, "terminal": True, "retryable": False,
+            }
+        sent = True
+        result = client.post(route, payload, timeout=timeout)
+        if isinstance(result, dict):
+            return result
+        return {
+            "success": False, "error": "The Hub returned an invalid operation response.",
+            "outcome_unknown": True, "retryable": False,
+        }
+    except Exception as exc:
+        return {
+            "success": False, "error": str(exc)[:4000] or type(exc).__name__,
+            "outcome_unknown": sent, "request_not_sent": not sent, "retryable": False,
+        }
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass  # Cleanup cannot erase an operation's captured outcome.
 
 
 def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
@@ -42,14 +131,18 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required before running two inference requests")
         prompt = bridge.text_field(args, "prompt", 12000)
-        results = {}
-        for tier in ("auto", "high"):
-            import time
-            start = time.monotonic()
-            result = bridge.checked_post(control, "/api/delegate", {"task": prompt, "complexity": tier},
-                                  timeout=360.0)
-            results[tier] = {"elapsed_seconds": time.monotonic() - start, "result": result}
-        return results
+        # Read raw outcomes instead of checked_post, which intentionally raises
+        # on failure and would discard the other arm's completed response.
+        results = {tier: _compare_route(control, prompt, tier) for tier in ("auto", "high")}
+        successes = sum(arm["state"] == "succeeded" for arm in results.values())
+        unknown = any(arm["state"] == "unknown" for arm in results.values())
+        return {
+            "kind": "model_comparison", "prompt": prompt,
+            "success": successes == 2, "partial": successes == 1,
+            "outcome_unknown": unknown, "retryable": False,
+            "state": "unknown" if unknown else "completed" if successes == 2 else "partial" if successes else "failed",
+            **results,
+        }
 
     if op == "benchmark_run":
         if args.get("confirmed") is not True:
@@ -68,7 +161,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
             raise ValueError("num_tokens must be an integer from 1 to 1000")
         if type(context_tokens) is not int or not 4096 <= context_tokens <= 32768:
             raise ValueError("context_tokens must be an integer from 4096 to 32768")
-        return bridge.checked_post(control, "/api/benchmark/run", {
+        return _result_post(control, "/api/benchmark/run", {
             "model": model, "prompt": prompt, "num_tokens": num_tokens,
             "context_tokens": context_tokens,
         }, timeout=900.0)
@@ -92,7 +185,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
                 raise ValueError("Invalid evaluation model")
             if model:
                 payload["model"] = model
-        return bridge.checked_post(control, route, payload, timeout=timeout)
+        return _result_post(control, route, payload, timeout=timeout)
 
     if op == "prompt_eval":
         if args.get("confirmed") is not True:
@@ -114,7 +207,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
                        or (isinstance(value, float) and not math.isfinite(value))
                        for key, value in variables.items())):
             raise ValueError("Prompt variables must be a bounded JSON object of scalar values")
-        return bridge.checked_post(control, "/api/task/prompt_eval",
+        return _result_post(control, "/api/task/prompt_eval",
                             {"template": template, "variables": variables}, timeout=60.0)
 
     if op == "evaluation_report":

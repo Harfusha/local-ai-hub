@@ -1013,7 +1013,8 @@ def _project_repo_batch_schema(mcp_runtime: Any, tool: Any) -> None:
     action_type = _repo_action_type(FEATURES)
     annotations = getattr(tool, "__annotations__", None)
     if isinstance(annotations, dict):
-        annotations["action"] = action_type
+        # functools.wraps shares the source function's annotations.
+        tool.__annotations__ = {**annotations, "action": action_type}
     parameters = []
     for parameter in inspect.signature(tool).parameters.values():
         if not FEATURES.batch_replacement and parameter.name in {"edits", "dry_run"}:

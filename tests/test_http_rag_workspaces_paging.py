@@ -81,7 +81,9 @@ def test_default_page_has_the_same_shape_as_an_explicit_page(workspace_handler: 
     assert status == 200
     assert page["limit"] == 20
     assert page["total"] == 4
-    assert [row["workspace"] for row in page["workspaces"]] == ["a", "b", "c", workspace_handler.registered_workspace]
+    assert [row["workspace_id"] for row in page["workspaces"]] == [
+        "a", "b", "c", workspace_handler.registered_workspace,
+    ]
 
 
 def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: Handler) -> None:
@@ -91,9 +93,9 @@ def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: H
         (200, {
             "success": True,
             "workspaces": [
-                {"workspace": "c", "chunks": 1, "files": 1, "registration_status": "unregistered"},
+                {"workspace_id": "c", "chunks": 1, "files": 1, "registration_status": "unregistered"},
                 {
-                    "workspace": workspace_handler.registered_workspace,
+                    "workspace_id": workspace_handler.registered_workspace,
                     "chunks": 1,
                     "files": 1,
                     "root": str(workspace_handler.root),
@@ -114,14 +116,17 @@ def test_page_joins_registered_root_and_keeps_stable_workspace_ids(workspace_han
 
     _, response = workspace_handler.responses[0]
     registered = next(item for item in response["workspaces"] if item["registration_status"] == "registered")
+    assert registered["workspace_id"] == workspace_handler.registered_workspace
     assert registered["root"].endswith("registered-project")
     assert registered["project"] == "registered-project"
     assert registered["root_available"] is False
-    assert registered["workspace"] == canonical_workspace_id(registered["root"])
-    assert registered["workspace"] == workspace_handler.registered_workspace
-    unregistered = next(item for item in response["workspaces"] if item["chunks"] == 1 and "root" not in item)
+    assert registered["workspace_id"] == canonical_workspace_id(registered["root"])
+    assert registered["workspace_id"] == workspace_handler.registered_workspace
+    unregistered = next(item for item in response["workspaces"] if item["workspace_id"] == "b")
     assert unregistered["registration_status"] == "unregistered"
-    assert unregistered["workspace"] in {"a", "b", "c"}
+    assert "root" not in unregistered
+    assert all("workspace" not in item for item in response["workspaces"])
+    assert unregistered["workspace_id"] in {"a", "b", "c"}
 
 
 def test_page_marks_registry_failure_unknown(
@@ -137,7 +142,9 @@ def test_page_marks_registry_failure_unknown(
     # Simulate an unavailable registry without requiring a filesystem probe.
     workspace_handler._handle_get_rag_workspaces({"limit": ["2"], "offset": ["0"]})
     _, response = workspace_handler.responses[0]
-    assert response["workspaces"] == [{"workspace": "a", "chunks": 2, "files": 1, "registration_status": "unknown"}]
+    assert response["workspaces"] == [
+        {"workspace_id": "a", "chunks": 2, "files": 1, "registration_status": "unknown"},
+    ]
 
 
 def test_empty_page_keeps_total(workspace_handler: Handler) -> None:

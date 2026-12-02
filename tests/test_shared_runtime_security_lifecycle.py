@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -1601,18 +1602,21 @@ def test_scoped_reaper_does_not_report_store_failure_as_empty_success(scoped_rea
     assert store.get("target") == before
 
 
-def test_task_list_accepts_local_owner_and_explicit_root(tmp_path, monkeypatch):
+def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
+    from local_ai_hub.agent_task_models import TaskScopeSnapshot
+
     root = tmp_path / "allowed"
     root.mkdir()
     list_calls = []
     count_calls = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False, observed_scope):
-        assert observed_scope.root == str(root.resolve())
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root, include_counts, observed_scope):
+        assert observed_scope.root == canonical_root
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
-            "repo_root": repo_root, "include_counts": include_counts, "scope_root": observed_scope.root,
+            "repo_root": repo_root, "include_counts": include_counts,
+            "observed_scope": observed_scope, "scope_root": observed_scope.root,
         })
         return http_server.TaskPage(total_count=0, active_count=0)
 
@@ -1631,12 +1635,13 @@ def test_task_list_accepts_local_owner_and_explicit_root(tmp_path, monkeypatch):
         ),
     )
     canonical_root = str(root.resolve())
-    path = (f"/api/agent-state/tasks?root={canonical_root}"
-            "&offset=3&limit=7&include_stale=true&query=security")
+    query = urllib.parse.urlencode({
+        "root": canonical_root, "offset": 3, "limit": 7, "include_stale": "true", "query": "security",
+    })
 
     responses = _dispatch_get(
         monkeypatch,
-        path,
+        f"/api/agent-state/tasks?{query}",
         app,
         authenticate=True,
     )
@@ -1646,7 +1651,8 @@ def test_task_list_accepts_local_owner_and_explicit_root(tmp_path, monkeypatch):
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
-        "repo_root": canonical_root, "include_counts": True, "scope_root": canonical_root,
+        "repo_root": canonical_root, "include_counts": True,
+        "observed_scope": TaskScopeSnapshot.capture(canonical_root), "scope_root": canonical_root,
     }]
     assert count_calls == [
         None,

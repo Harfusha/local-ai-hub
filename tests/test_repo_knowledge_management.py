@@ -217,6 +217,7 @@ def test_checkout_generation_preserves_git_identity_with_bounded_probes(tmp_path
 
     from local_ai_hub.repo_knowledge import _git_checkout_generation
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+    from local_ai_hub.repo_plan.storage import get_git_context
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
@@ -234,7 +235,7 @@ def test_checkout_generation_preserves_git_identity_with_bounded_probes(tmp_path
 
     monkeypatch.setattr(subprocess, "run", counted_run)
 
-    def check(root, revision, branch):
+    def check(root, revision, branch, probe_count=1):
         top, common = git(root, "rev-parse", "--show-toplevel", "--git-common-dir").splitlines()
         calls.clear()
         assert _git_checkout_generation(root) == (top, common, revision, branch)
@@ -243,7 +244,7 @@ def test_checkout_generation_preserves_git_identity_with_bounded_probes(tmp_path
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "--quiet", "-b", "main")
-    check(repo, "unborn", "main")
+    check(repo, "unborn", "main", probe_count=3)
     git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--quiet", "--allow-empty", "-m", "initial")
     revision = git(repo, "rev-parse", "--verify", "HEAD")
@@ -260,6 +261,13 @@ def test_checkout_generation_preserves_git_identity_with_bounded_probes(tmp_path
     git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
     git(repo, "symbolic-ref", "refs/tags/HEAD", "refs/heads/main")
     check(repo, "unborn", "unborn")
+    assert get_git_context(repo) == ("unborn", "unborn")
+
+    git(repo, "symbolic-ref", "--delete", "refs/tags/HEAD")
+    (repo / ".git/refs/heads/unborn").write_text("a" * 40 + "\n", encoding="ascii")
+    with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):
+        _git_checkout_generation(repo)
+    assert get_git_context(repo) == (None, None)
 
     git(repo, "config", "core.bare", "true")
     with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):
