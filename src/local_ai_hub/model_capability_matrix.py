@@ -103,6 +103,7 @@ def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
         and type(receipt.get("purpose")) is str and bool(receipt["purpose"].strip())
         and type(receipt.get("language")) is str and bool(receipt["language"].strip())
         and receipt.get("output_schema_id") == ASSIST_OUTPUT_SCHEMAS.get(task_kind)
+        and receipt.get("prompt_contract_id") == ASSIST_PROMPT_CONTRACT_ID
     )
 
 
@@ -115,6 +116,8 @@ def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
     if not expected_host or host.get("host_fingerprint") != expected_host:
         return False
     if host.get("output_schema_id") != receipt.get("output_schema_id"):
+        return False
+    if host.get("prompt_contract_id") != receipt.get("prompt_contract_id"):
         return False
     if any(host.get(key) != receipt.get(key) for key in ("task_kind", "purpose", "language")):
         return False
@@ -186,10 +189,6 @@ def resolve_assist_manifest(
                 else:
                     incomplete = True
                 continue
-            if (kind == "summarize" and record.get("purpose") == REPOSITORY_SEARCH_PURPOSE
-                    and record.get("prompt_contract_id") != ASSIST_PROMPT_CONTRACT_ID):
-                incomplete = True
-                continue
             context = _positive_int(model.get("max_context_tokens"))
             need = _positive_int(record["max_input_tokens"]) + _positive_int(record["max_output_tokens"])
             if context < need or context < _positive_int(record["max_context_tokens"]):
@@ -200,9 +199,7 @@ def resolve_assist_manifest(
                 continue
             matched_host = next(
                 (h for h in host_results if isinstance(h, Mapping) and
-                 h.get("model") == model_name and _measured_host_eligible(h, model, record, current_host)
-                 and not (kind == "summarize" and record.get("purpose") == REPOSITORY_SEARCH_PURPOSE
-                          and h.get("prompt_contract_id") != ASSIST_PROMPT_CONTRACT_ID)),
+                 h.get("model") == model_name and _measured_host_eligible(h, model, record, current_host)),
                 None,
             )
             if matched_host is None:

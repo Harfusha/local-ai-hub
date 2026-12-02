@@ -29,7 +29,8 @@ def receipt():
             "passed": True, "critical_failures": 0, "case_count": 40,
             "max_input_tokens": 256, "max_output_tokens": 64,
             "max_context_tokens": 1024, "max_labels": 6,
-            "output_schema_id": "bounded_assist.classify.v1", "valid_until": "2099-01-01T00:00:00Z"}
+            "output_schema_id": "bounded_assist.classify.v1", "prompt_contract_id": "bounded_assist.prompt.v1",
+            "valid_until": "2099-01-01T00:00:00Z"}
 
 
 def perf():
@@ -40,6 +41,7 @@ def perf():
             "host_fingerprint": host_fingerprint(HOST), "output_schema_id": "bounded_assist.classify.v1",
             "task_kind": "classify", "purpose": "log_level", "language": "en",
             "qualification_receipt_id": "reviewed-case-set", "max_context_tokens": 1024,
+            "prompt_contract_id": "bounded_assist.prompt.v1",
             "valid_until": "2099-01-01T00:00:00Z"}
 
 
@@ -119,10 +121,17 @@ def test_missing_host_measurement_keeps_candidate_grey():
 def test_host_measurement_must_match_task_and_qualification_envelope():
     for changed in ({"task_kind": "extract"}, {"purpose": "other"}, {"language": "cs"},
                     {"qualification_receipt_id": "different"}, {"max_context_tokens": 512},
-                    {"memory_budget_bytes": None}):
+                    {"memory_budget_bytes": None}, {"prompt_contract_id": "old-prompt"}):
         m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()],
                                     host_results=[{**perf(), **changed}])
         assert m["tasks"]["classify"]["state"] == "grey"
+
+
+def test_unknown_prompt_contract_is_not_qualified_for_any_assistance_kind():
+    m = resolve_assist_manifest(config(), installed=[model()],
+                                qualifications=[{**receipt(), "prompt_contract_id": "old-prompt"}],
+                                host_results=[perf()])
+    assert m["tasks"]["classify"]["state"] == "grey"
 
 
 def test_unknown_backend_state_is_not_green():

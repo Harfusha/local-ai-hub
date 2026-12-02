@@ -19,6 +19,7 @@ class Fake(ServiceBoundedAssistMixin):
 
 ROUTE = {
     "model": "small:1.5b", "model_digest": "a" * 64, "receipt_id": "reviewed",
+    "prompt_contract_id": "bounded_assist.prompt.v1",
     "provider": "ollama", "quantization": "Q4_K_M",
     "purpose": "log_level", "language": "en", "limits": {
         "max_input_tokens": 4000, "max_output_tokens": 256, "max_context_tokens": 4096,

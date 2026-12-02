@@ -186,6 +186,7 @@ def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_ca
         "passed": True, "critical_failures": 0, "case_count": 40,
         "max_input_tokens": 256, "max_output_tokens": 64, "max_context_tokens": 1024,
         "max_labels": 6, "output_schema_id": "bounded_assist.classify.v1",
+        "prompt_contract_id": "bounded_assist.prompt.v1",
         "valid_until": "2099-01-01T00:00:00Z",
     }
     measurement = {
@@ -196,6 +197,7 @@ def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_ca
         "host_fingerprint": host_fingerprint(host), "output_schema_id": "bounded_assist.classify.v1",
         "task_kind": "classify", "purpose": "log_level", "language": "en",
         "qualification_receipt_id": "reviewed-case-set", "max_context_tokens": 1024,
+        "prompt_contract_id": "bounded_assist.prompt.v1",
         "valid_until": "2099-01-01T00:00:00Z",
     }
     evidence_path = tmp_path / "model-capability-evidence.json"

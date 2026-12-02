@@ -1164,6 +1164,10 @@ invalid or expired dates cannot enable a route. This describes the current
 reader only; it does not establish a supported calibration workflow or verified
 model qualification.
 
+Every bounded-assistance route also requires the current prompt contract ID in
+both its qualification and host measurement. A receipt for an earlier prompt
+does not qualify the current task, even when the model digest is unchanged.
+
 Host measurements must also identify the exact task kind, purpose, language,
 qualification receipt and context envelope. Measurements for a different task
 or a smaller context cannot qualify the route. Older incomplete evidence stays

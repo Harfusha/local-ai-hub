@@ -162,7 +162,7 @@ class ServiceBoundedAssistMixin:
             manifest, kind, purpose=purpose, language=language, input_tokens=input_tokens,
             output_tokens=max_tokens, variant=model, label_count=len(labels),
             field_count=len(fields),
-            prompt_contract_id=(ASSIST_PROMPT_CONTRACT_ID if purpose == REPOSITORY_SEARCH_PURPOSE else ""),
+            prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
         )
         if route is None:
             return _error("assist_not_qualified",
