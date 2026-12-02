@@ -974,6 +974,9 @@ class HTTPPostRoutesMixin:
                 reranking_available = reranker_qualification is not None
                 use_reranker = payload.get("use_reranker") is True and reranking_available
                 query = str(payload.get("query", ""))
+                language = payload.get("language")
+                if type(language) is not str:
+                    language = None
                 explicit_semantic_only = payload.get("semantic_only") is True
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 laya_strategy = None
@@ -991,6 +994,8 @@ class HTTPPostRoutesMixin:
                            "use_reranker": use_reranker,
                            "semantic_only": explicit_semantic_only or laya_strategy != "lexical_bm25",
                            "deadline": deadline}
+                if language is not None:
+                    options["language"] = language
                 if use_reranker and isinstance(reranker_qualification, dict):
                     options["reranker_qualification"] = reranker_qualification
                 if laya_strategy == "lexical_bm25" and not explicit_semantic_only:

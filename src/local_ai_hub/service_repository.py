@@ -283,7 +283,8 @@ class ServiceRepositoryMixin:
     def embed(self, texts: list[str], *, priority: int = 3, query: bool = False,
               background: bool | None = None, wait_timeout: float | None = None,
               cancel_event: threading.Event | None = None,
-              _embedding_operation: str | None = None) -> dict[str, Any]:
+              _embedding_operation: str | None = None,
+              language: str | None = None) -> dict[str, Any]:
         backend = self.config["models"].get("embedding_backend", "sentence-transformers")
         model = str(self.config.get("models", {}).get("embedding", "qwen3-embedding:0.6b"))
         if not texts:
@@ -307,9 +308,10 @@ class ServiceRepositoryMixin:
             }
         from .model_capability_matrix import current_embedding_retrieval_route
 
-        qualification = current_embedding_retrieval_route(
-            self.config, operation=expected_operation,
-        )
+        qualification_args = {"operation": expected_operation}
+        if language is not None:
+            qualification_args["language"] = language
+        qualification = current_embedding_retrieval_route(self.config, **qualification_args)
         if qualification is None:
             return {
                 "success": False, "degraded": True,

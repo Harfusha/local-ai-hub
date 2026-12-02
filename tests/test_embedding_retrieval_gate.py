@@ -107,18 +107,19 @@ def test_embedding_selector_rejects_auto_identity_and_missing_artifact_pin():
     route = {
         "purpose": "embedding_retrieval.query.v1", "model": "embed-v1",
         "model_digest": digest, "backend": "sentence-transformers", "device": "cpu",
-        "language": "*", "receipt_id": "receipt", "host_fingerprint": "host",
+        "language": "en", "receipt_id": "receipt", "host_fingerprint": "host",
         "runtime_fingerprint": "runtime",
         "artifact_attestation": {
             "artifact_digest": digest, "pin_mode": "immutable_digest", "attestation_id": "pin-1",
         },
     }
 
-    def select(candidate, *, backend=None, device=None):
+    def select(candidate, *, backend=None, device=None, language="en"):
         manifest = {"capabilities": {"embedding_retrieval": {"state": "green", "routes": [candidate]}}}
         return select_embedding_retrieval_route(
             manifest, operation="query", model="embed-v1",
             backend=backend or candidate["backend"], device=device or candidate["device"],
+            language=language,
         )
 
     assert select({**route, "backend": "auto"}, backend="auto") is None
@@ -126,6 +127,9 @@ def test_embedding_selector_rejects_auto_identity_and_missing_artifact_pin():
     assert select({**route, "backend": "ollama"}, backend="ollama") is None
     assert select({key: value for key, value in route.items() if key != "artifact_attestation"}) is None
     assert select(route) == route
+    assert select(route, language=None) is None
+    assert select(route, language="*") is None
+    assert select(route, language=" auto ") is None
 
 
 def test_current_embedding_route_rejects_auto_config_before_dispatch(monkeypatch):
@@ -135,7 +139,7 @@ def test_current_embedding_route_rejects_auto_config_before_dispatch(monkeypatch
     route = {
         "purpose": "embedding_retrieval.document.v1", "model": "embed-v1",
         "model_digest": digest, "backend": "sentence-transformers", "device": "cpu",
-        "language": "*", "receipt_id": "receipt", "host_fingerprint": "host",
+        "language": "en", "receipt_id": "receipt", "host_fingerprint": "host",
         "runtime_fingerprint": "runtime",
         "artifact_attestation": {
             "artifact_digest": digest, "pin_mode": "immutable_digest", "attestation_id": "pin-1",
@@ -150,8 +154,12 @@ def test_current_embedding_route_rejects_auto_config_before_dispatch(monkeypatch
                              "embedding_device": "cpu"}}
         config["models"][key] = "auto"
         assert matrix.current_embedding_retrieval_route(
-            config, operation="document",
+            config, operation="document", language="en",
         ) is None
+    config = {"models": {"embedding": "embed-v1", "embedding_backend": "sentence-transformers",
+                         "embedding_device": "cpu"}}
+    assert matrix.current_embedding_retrieval_route(config, operation="document") is None
+    assert matrix.current_embedding_retrieval_route(config, operation="document", language="en") == route
 
 
 def test_app_capabilities_projects_embedding_retrieval_once_as_grey(tmp_path):
@@ -321,11 +329,13 @@ def test_search_cache_does_not_reuse_semantic_result_after_route_revocation(tmp_
     route = {
         "purpose": "embedding_retrieval.query.v1", "model": "test-embedding",
         "model_digest": "a" * 64, "backend": "sentence-transformers", "device": "cpu",
-        "language": "*", "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
+        "language": "en", "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
         "runtime_fingerprint": "r" * 64,
     }
     available = True
-    store._embedding_retrieval_route = lambda operation: route if available and operation == "query" else None
+    store._embedding_retrieval_route = lambda operation, *, language=None: (
+        route if available and operation == "query" and language == "en" else None
+    )
     monkeypatch.setattr(store, "_embedding_space_cache_identity_known", lambda: True)
     calls = []
 
@@ -336,13 +346,54 @@ def test_search_cache_does_not_reuse_semantic_result_after_route_revocation(tmp_
 
     monkeypatch.setattr(store, "_search_uncached", search_uncached)
     workspace = store.workspace_id("test-root")
-    semantic = store.search("same query", workspace=workspace, use_reranker=False)
+    semantic = store.search("same query", workspace=workspace, use_reranker=False, language="en")
     available = False
-    lexical = store.search("same query", workspace=workspace, use_reranker=False)
+    lexical = store.search("same query", workspace=workspace, use_reranker=False, language="en")
 
     assert semantic["mode_marker"] == "semantic"
     assert lexical["mode_marker"] == "lexical"
     assert calls == ["semantic", "lexical"]
+
+
+def test_search_cache_isolated_by_explicit_language(tmp_path, monkeypatch):
+    store = RAGStore(_config(tmp_path / "state"), services=None)
+    def select_route(operation, *, language=None):
+        return ({"purpose": "embedding_retrieval.query.v1", "language": language}
+                if operation == "query" and language in {"en", "cs"} else None)
+
+    store._embedding_retrieval_route = select_route
+    monkeypatch.setattr(store, "_embedding_space_cache_identity_known", lambda: True)
+    seen = []
+
+    def search_uncached(*_args, **kwargs):
+        seen.append(kwargs.get("embedding_language"))
+        return {"success": True, "results": []}
+
+    monkeypatch.setattr(store, "_search_uncached", search_uncached)
+    workspace = store.workspace_id("test-root")
+    store.search("same query", workspace=workspace, use_reranker=False, language="en")
+    store.search("same query", workspace=workspace, use_reranker=False, language="cs")
+    assert seen == ["en", "cs"]
+
+
+def test_search_language_mismatch_falls_back_to_lexical(tmp_path, monkeypatch):
+    store = RAGStore(_config(tmp_path / "state"), services=None)
+    route = {"purpose": "embedding_retrieval.query.v1", "language": "en"}
+    store._embedding_retrieval_route = lambda operation, *, language=None: (
+        route if operation == "query" and language == route["language"] else None
+    )
+    monkeypatch.setattr(store, "_embedding_space_cache_identity_known", lambda: False)
+    calls = []
+
+    def search_uncached(*_args, **kwargs):
+        calls.append(kwargs)
+        return {"success": True, "results": []}
+
+    monkeypatch.setattr(store, "_search_uncached", search_uncached)
+    result = store.search("same query", workspace=store.workspace_id("test-root"),
+                          use_reranker=False, language="cs")
+    assert result["fallback"] == "embedding_qualification_unavailable"
+    assert calls[0]["lexical_only"] is True
 
 
 def test_direct_http_embed_cannot_supply_internal_qualification_operation(tmp_path, monkeypatch):

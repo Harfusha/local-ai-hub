@@ -1114,7 +1114,7 @@ def current_transcription_route(
 
 def select_embedding_retrieval_route(
     manifest: Mapping[str, Any], *, operation: str, model: str, backend: str,
-    device: str, language: str = "*",
+    device: str, language: str | None = None,
 ) -> dict[str, Any] | None:
     """Select an exact query/document embedding route from its own evidence cell."""
     capabilities = manifest.get("capabilities", {})
@@ -1122,7 +1122,10 @@ def select_embedding_retrieval_route(
     purpose = EMBEDDING_RETRIEVAL_PURPOSES.get(operation)
     if not isinstance(cell, Mapping) or cell.get("state") != "green" or purpose is None:
         return None
-    if not all(type(value) is str and value.strip() for value in (model, backend, device, language)):
+    if not all(type(value) is str and value.strip() for value in (model, backend, device)):
+        return None
+    if (type(language) is not str or not language.strip() or language != language.strip()
+            or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
         return None
     unresolved = {"auto", "default", "unknown", "unspecified", "none"}
     if any(value.strip().casefold() in unresolved for value in (backend, device)):
@@ -1156,7 +1159,7 @@ def select_embedding_retrieval_route(
 
 
 def current_embedding_retrieval_route(
-    config: Mapping[str, Any], *, operation: str, language: str = "*",
+    config: Mapping[str, Any], *, operation: str, language: str | None = None,
 ) -> dict[str, Any] | None:
     models = config.get("models", {})
     models = models if isinstance(models, Mapping) else {}

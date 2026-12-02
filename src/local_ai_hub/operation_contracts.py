@@ -456,6 +456,9 @@ _ACTION_SCOPED_FIELDS = {
             for name in ("phase", "focus", "preload_profile", "repository_revision", "changed_paths")
         },
     },
+    "local_ai_rag": {
+        "language": frozenset({"search"}),
+    },
     "local_ai_repo": {
         **{
             name: frozenset({"git_history_search", "git_log"})
@@ -977,6 +980,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         properties={
             "action": {"type": "string"},
             "query": {"type": "string", "default": ""},
+            "language": {"type": "string", "description": "Optional explicit language identifier for search only; never inferred."},
             "root": {"type": "string", "description": "Explicit absolute authorized repository root required for index, search, docset_index, ingest_document and ingest_diagram; never inferred from adapter cwd."},
             "top_k": {"type": "integer", "default": 6},
             "workspace": {"type": "string", "default": ""},

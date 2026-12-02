@@ -38,12 +38,13 @@ RAGStore = None
 
 
 class RAGIndexMixin:
-    def _embedding_retrieval_route(self, operation: str) -> dict[str, Any] | None:
+    def _embedding_retrieval_route(
+        self, operation: str, *, language: str | None = None,
+    ) -> dict[str, Any] | None:
         from .model_capability_matrix import current_embedding_retrieval_route
 
-        return current_embedding_retrieval_route(
-            self.config, operation=operation,
-        )
+        route_options = {"language": language} if language is not None else {}
+        return current_embedding_retrieval_route(self.config, operation=operation, **route_options)
 
     @staticmethod
     def _get_ts_language(language: str) -> Any:

@@ -236,12 +236,13 @@ class RAGSearchMixin:
             result["deterministic_postprocess"] = {"deduplicated": removed}
         return result
 
-    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
         clean_query = normalize_query(query)
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
-        embedding_route = None if lexical_only else self._embedding_retrieval_route("query")
+        route_options = {"language": language} if language is not None else {}
+        embedding_route = None if lexical_only else self._embedding_retrieval_route("query", **route_options)
         embedding_unqualified = not lexical_only and embedding_route is None
         effective_lexical_only = lexical_only or embedding_unqualified
         embedding_route_identity = (
@@ -265,6 +266,8 @@ class RAGSearchMixin:
             {"semantic_only": True, "embedding_query": embedding_query}
             if semantic_only else {}
         )
+        if language is not None:
+            retrieval_options["embedding_language"] = language
         if isinstance(reranker_qualification, dict):
             retrieval_options["reranker_qualification"] = reranker_qualification
         cache_identity_known = self._embedding_space_cache_identity_known()
@@ -288,6 +291,7 @@ class RAGSearchMixin:
                 "reranker_digest": ((reranker_qualification or {}).get("model_digest")
                                      if isinstance(reranker_qualification, dict) else None),
                 "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
+                "language": language,
                 "embedding_retrieval_route": embedding_route_identity,
                 "semantic_query": embedding_query,
                 "scope_path": scope_path,

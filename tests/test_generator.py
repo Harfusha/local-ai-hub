@@ -453,6 +453,22 @@ class TestMcpSchemasGeneration:
         assert "local_ai_task" not in schemas
         assert "local_ai_repo" in schemas
 
+    def test_generated_rag_schema_describes_search_only_language(self, tmp_path):
+        from local_ai_hub.operation_contracts import operation_input_schema
+
+        write_all_generated({"ollama": {"enabled": True}}, tmp_path)
+        schema_path = tmp_path / "generated" / "schemas" / "local_ai_rag.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        properties = schema["parameters"]["properties"]
+
+        assert properties["language"] == {
+            "type": "string",
+            "description": "Optional explicit language identifier for search only; never inferred.",
+        }
+        assert "language" not in schema["parameters"].get("required", [])
+        assert "language" in operation_input_schema("local_ai_rag", "search")["properties"]
+        assert "language" not in operation_input_schema("local_ai_rag", "index")["properties"]
+
     def test_repo_schema_actions_dynamically_filtered(self):
         schemas_full = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "hardware": {"profile": "high"}})
         repo_actions_full = schemas_full["local_ai_repo"]["parameters"]["properties"]["action"]["enum"]
