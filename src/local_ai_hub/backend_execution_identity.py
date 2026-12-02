@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import platform
 import stat
+import sys
 import struct
 import threading
 from typing import Any
@@ -63,6 +64,18 @@ def _hash(value: Any) -> str:
 
 def _stat_key(info: os.stat_result) -> tuple:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _path_descriptor_key(info: os.stat_result) -> tuple:
+    # Windows path stat and handle fstat can report different change times for the same file.
+    if os.name == "nt":
+        birth_time = getattr(info, "st_birthtime_ns", None)
+        if sys.version_info >= (3, 12) and type(birth_time) is not int:
+            raise ValueError("stable Windows file birth time is unavailable")
+        change_time = info.st_ctime_ns if birth_time is None else birth_time
+    else:
+        change_time = info.st_ctime_ns
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change_time)
 
 
 class _GGUFReader:
@@ -139,7 +152,8 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
             return dict(cached)
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as handle:
-        if _stat_key(os.fstat(handle.fileno())) != _stat_key(info):
+        opened_info = os.fstat(handle.fileno())
+        if _path_descriptor_key(opened_info) != _path_descriptor_key(info):
             raise ValueError("native artifact changed before reading")
         details: dict[str, Any] = {}
         digest = hashlib.sha256()
@@ -185,7 +199,8 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
             if total > maximum:
                 raise ValueError("native artifact grew beyond the byte bound")
             digest.update(chunk)
-        if total != info.st_size or _stat_key(os.fstat(handle.fileno())) != _stat_key(info) or _stat_key(path.stat()) != _stat_key(info):
+        if (total != info.st_size or _stat_key(os.fstat(handle.fileno())) != _stat_key(opened_info)
+                or _stat_key(path.stat()) != _stat_key(info)):
             raise ValueError("native artifact changed while hashing")
     result = {**details, "digest": digest.hexdigest(), "size_bytes": info.st_size,
               "modified_ns": max(info.st_mtime_ns, info.st_ctime_ns), "file_identity": _stat_key(info)}

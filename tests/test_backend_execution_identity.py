@@ -163,6 +163,85 @@ def test_actual_file_change_and_split_model_do_not_reuse_cached_identity(native)
     assert observed["model_digest"] == hashlib.sha256(gguf_bytes()).hexdigest()
 
 
+@pytest.mark.skipif(sys.platform != "win32" or sys.version_info < (3, 12),
+                    reason="Windows path/fd change-time split requires st_birthtime_ns")
+def test_windows_path_descriptor_change_time_difference_is_safe(tmp_path, monkeypatch):
+    path = tmp_path / "actual.gguf"
+    path.write_bytes(gguf_bytes())
+    real_fstat = module.os.fstat
+
+    def fake_fstat(fd):
+        info = real_fstat(fd)
+        return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino, st_size=info.st_size,
+                               st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns + 1,
+                               st_birthtime_ns=info.st_birthtime_ns)
+
+    monkeypatch.setattr(module.os, "fstat", fake_fstat)
+    identity = module._file_identity(path, MonotonicDeadline(1), gguf=True)
+    assert identity["digest"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.skipif(sys.platform != "win32" or sys.version_info < (3, 12),
+                    reason="Windows birthtime requirement applies to Python 3.12+")
+def test_windows_missing_birthtime_or_replaced_descriptor_fails_closed(tmp_path, monkeypatch):
+    stat_info = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_ctime_ns=5)
+    with pytest.raises(ValueError, match="birth time"):
+        module._path_descriptor_key(stat_info)
+
+    path = tmp_path / "replacement.gguf"
+    path.write_bytes(gguf_bytes())
+    real_fstat = module.os.fstat
+
+    def replaced_fstat(fd):
+        info = real_fstat(fd)
+        return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino + 1, st_size=info.st_size,
+                               st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns + 1,
+                               st_birthtime_ns=info.st_birthtime_ns)
+
+    monkeypatch.setattr(module.os, "fstat", replaced_fstat)
+    with pytest.raises(ValueError, match="changed before reading"):
+        module._file_identity(path, MonotonicDeadline(1), gguf=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32" or sys.version_info < (3, 12),
+                    reason="Windows path/fd change-time split requires st_birthtime_ns")
+@pytest.mark.parametrize("source", ["path", "descriptor"])
+def test_windows_same_source_stat_change_still_fails_closed(tmp_path, monkeypatch, source):
+    path = tmp_path / "changed.gguf"
+    path.write_bytes(gguf_bytes())
+
+    def changed(info):
+        return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino, st_size=info.st_size,
+                               st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns + 1,
+                               st_birthtime_ns=info.st_birthtime_ns)
+
+    if source == "descriptor":
+        real_fstat, calls = module.os.fstat, 0
+
+        def fake_fstat(fd):
+            nonlocal calls
+            info = real_fstat(fd)
+            calls += 1
+            return changed(info) if calls == 2 else info
+
+        monkeypatch.setattr(module.os, "fstat", fake_fstat)
+    else:
+        real_stat, calls = module.Path.stat, 0
+
+        def fake_stat(candidate, *args, **kwargs):
+            nonlocal calls
+            info = real_stat(candidate, *args, **kwargs)
+            if candidate == path and kwargs.get("follow_symlinks", True):
+                calls += 1
+                return changed(info) if calls == 2 else info
+            return info
+
+        monkeypatch.setattr(module.Path, "stat", fake_stat)
+
+    with pytest.raises(ValueError, match="changed while hashing"):
+        module._file_identity(path, MonotonicDeadline(1), gguf=True)
+
+
 def test_context_slots_bind_total_allocation_separately_from_per_call_context(native):
     native.props["total_slots"] = 2
     observed = module.observe_llama_cpp_identity(native.runtime, "logical")
