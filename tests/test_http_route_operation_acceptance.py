@@ -21,6 +21,7 @@ import pyzipper
 import pytest
 
 from local_ai_hub import diagnostics_export, http_server
+from local_ai_hub.agent_blackboard import scoped_board_id
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskPage
@@ -103,7 +104,7 @@ def running_http_hub(tmp_path):
         app.close()
 
 
-def test_http_get_agent_state_blackboard_forwards_board_and_section(
+def test_http_get_agent_state_blackboard_forwards_scoped_board_and_section(
     running_http_hub, monkeypatch, tmp_path
 ):
     base_url, app = running_http_hub
@@ -126,7 +127,7 @@ def test_http_get_agent_state_blackboard_forwards_board_and_section(
     assert request.get_method() == "GET"
     assert url == f"{base_url}/api/agent-state/blackboard?board_id=task-31&task_id=task-31&section=plan&root={quote(str(tmp_path))}"
     assert status == 200
-    assert calls == [("task-31", "plan")]
+    assert calls == [(scoped_board_id("task", tmp_path, "task-31"), "plan")]
     assert result["success"] is True
     assert result["content"] == "value"
 

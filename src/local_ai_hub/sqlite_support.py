@@ -789,7 +789,8 @@ def incremental_vacuum(
                     deadline = time.monotonic() + timeout
                     con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                     try:
-                        con.execute(f"PRAGMA incremental_vacuum({max(1, int(pages))})").fetchall()
+                        # Step to completion even when the pragma reports no result columns.
+                        con.executescript(f"PRAGMA incremental_vacuum({max(1, int(pages))})")
                     finally:
                         con.set_progress_handler(None, 0)
                     after_row = con.execute("PRAGMA freelist_count").fetchone()
@@ -1002,7 +1003,7 @@ def optimize_db(
                 freelist_before = int(freelist_row[0]) if freelist_row else 0
                 auto_vac_row = con.execute("PRAGMA auto_vacuum").fetchone()
                 if auto_vac_row and int(auto_vac_row[0]) == 2 and freelist_before > 0:
-                    con.execute(f"PRAGMA incremental_vacuum({max(1, int(incremental_vacuum_pages))})").fetchall()
+                    con.executescript(f"PRAGMA incremental_vacuum({max(1, int(incremental_vacuum_pages))})")
                 result["freelist_pages"] = freelist_before
             con.execute("PRAGMA optimize")
             if vacuum:

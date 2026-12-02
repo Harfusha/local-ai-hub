@@ -242,6 +242,36 @@ def compute_file_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
+def _verify_git_head_ref(repo_root: Path, head_path: str, observed_ref: str | None) -> tuple[str, bool] | None:
+    """Return the exact HEAD ref and whether it is unborn."""
+    if observed_ref == "HEAD":
+        return "HEAD", False
+    if observed_ref and observed_ref.startswith("refs/heads/") and observed_ref != "refs/heads/":
+        # rev-parse can follow a ref named HEAD when the actual HEAD is unborn.
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(repo_root / head_path, flags), "rb") as stream:
+                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    expected = f"ref: {observed_ref}".encode("utf-8")
+                    if stream.read(len(expected) + 3) in {expected, expected + b"\n", expected + b"\r\n"}:
+                        return observed_ref, False
+        except OSError:
+            pass
+
+    git = ["git", "-C", str(repo_root)]
+    options = dict(capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True))
+    symbolic = subprocess.run([*git, "symbolic-ref", "--quiet", "HEAD"], **options)
+    ref = symbolic.stdout.strip()
+    if symbolic.returncode != 0 or not ref.startswith("refs/heads/") or ref == "refs/heads/":
+        return None
+    if ref == observed_ref:
+        return ref, False
+    existing = subprocess.run([*git, "show-ref", "--verify", "--quiet", ref], **options)
+    if existing.returncode == 1:
+        return ref, True
+    return None
+
+
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
     """Return the checkout identity, using ``unborn`` before its first commit."""
     try:
@@ -251,27 +281,22 @@ def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
         git = ["git", "-C", str(repo_root)]
         options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
         observed = subprocess.run(
-            [*git, "rev-parse", "--revs-only", "HEAD^{commit}", "--abbrev-ref", "HEAD"],
+            [*git, "rev-parse", "--revs-only", "--git-path", "HEAD", "HEAD^{commit}",
+             "--symbolic-full-name", "HEAD", "--abbrev-ref", "HEAD"],
             timeout=4.0, **options,
         )
         fields = observed.stdout.splitlines()
-        if observed.returncode == 0 and len(fields) == 2:
-            head, branch = fields
-            if branch and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
-                return branch, head
-        if observed.returncode != 0 or fields:
+        if observed.returncode != 0 or len(fields) not in {1, 4} or not all(fields):
             return None, None
-
-        # An absent commit is only unborn when HEAD names a branch that does not exist.
-        symbolic = subprocess.run([*git, "symbolic-ref", "--quiet", "HEAD"], timeout=2.0, **options)
-        ref = symbolic.stdout.strip()
-        if symbolic.returncode == 0 and ref.startswith("refs/heads/"):
-            existing = subprocess.run(
-                [*git, "show-ref", "--verify", "--quiet", ref], timeout=2.0, **options,
-            )
-            if existing.returncode == 1:
-                return ref.removeprefix("refs/heads/"), "unborn"
-        return None, None
+        if len(fields) == 4 and not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fields[1]):
+            return None, None
+        result = _verify_git_head_ref(repo_root, fields[0], fields[2] if len(fields) == 4 else None)
+        if result is None:
+            return None, None
+        ref, unborn = result
+        if unborn:
+            return ref.removeprefix("refs/heads/"), "unborn"
+        return fields[3], fields[1]
     except Exception as exc:
         logger.debug("Failed to read git context: %s", exc)
         return None, None

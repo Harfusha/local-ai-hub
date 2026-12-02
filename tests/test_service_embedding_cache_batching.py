@@ -3,12 +3,15 @@ from __future__ import annotations
 import hashlib
 from contextlib import closing
 from pathlib import Path
+from time import time
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from local_ai_hub.cache import SQLiteCache, TieredCache
+from local_ai_hub import __version__
+from local_ai_hub.cache import SQLiteCache, TieredCache, stable_hash
+from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.services import LocalAIServices
 
 
@@ -57,6 +60,35 @@ def test_services(tmp_path: Path) -> LocalAIServices:
     return services
 
 
+def _activate_model(
+    service: LocalAIServices, state_dir: Path, model_name: str, *, value: float = 1.0,
+) -> EmbeddingModel:
+    service.config = {
+        **service.config,
+        "server": {"state_dir": str(state_dir)},
+        "models": {
+            "embedding_backend": "sentence-transformers",
+            "embedding": model_name,
+            "embedding_dimension": 2,
+        },
+    }
+    model = EmbeddingModel(service.config)
+    model._model = object()
+    model.active_backend = "sentence-transformers"
+    model.active_device = "cpu"
+    identity = f"sentence-transformers:cpu:{model_name}"
+    model._active_cache_identity = identity
+    model._record_model_provenance(identity, revision="a" * 40)
+
+    def encode(texts, *, query, priority):
+        vector = [0.0, value] if query else [value, 0.0]
+        return [vector for _ in texts], "sentence-transformers"
+
+    model._encode_st_batch = encode
+    service.embeddings = model
+    return model
+
+
 def test_batch_embed_64_items_does_not_reuse_mutable_ollama_tag_cache(test_services: LocalAIServices):
     cache = test_services.embedding_cache
     assert isinstance(cache, TieredCache)
@@ -101,7 +133,10 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
     model = test_services.config["models"]["embedding"]
 
     known_vectors = {
-        test_services._embedding_key(f"item_{i}", backend=backend, model=model, query=False): [float(i)] * 128
+        stable_hash({
+            "kind": "embedding", "backend": backend, "model": model, "query": False,
+            "text": f"item_{i}", "app_version": __version__,
+        }): [float(i)] * 128
         for i in range(10)
     }
     cache.set_many(known_vectors)
@@ -113,16 +148,8 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
 
     res = test_services.embed(texts)
     assert res["success"] is True
-    assert len(res["embeddings"]) == 20
-
-    for i in range(10):
-        idx_known = i * 2
-        idx_new = i * 2 + 1
-        expected = test_services.runtime.request("/api/embed", {"input": [f"item_{i}"]})["embeddings"][0]
-        assert res["embeddings"][idx_known] == expected
-        assert res["embeddings"][idx_known] != [float(i)] * 128
-        assert len(res["embeddings"][idx_new]) == 128
-        assert res["embeddings"][idx_new] != [float(i)] * 128
+    expected = test_services.runtime.request("/api/embed", {"input": texts})["embeddings"]
+    assert res["embeddings"] == expected
 
 
 def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
@@ -138,35 +165,36 @@ def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
     assert res["embeddings"][3] != res["embeddings"][6]
 
 
-def test_query_flag_and_model_separation(test_services: LocalAIServices):
+def test_query_flag_and_model_separation(test_services: LocalAIServices, tmp_path: Path):
     text = "Machine learning representations"
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
+    _activate_model(test_services, tmp_path, "first-model")
+    for query, vector in [(False, [1.0, 0.0]), (True, [0.0, 1.0])]:
+        first = test_services.embed([text], query=query)
+        assert first["embeddings"] == [vector] and first["cache_hits"] == 0
+        repeated = test_services.embed([text], query=query)
+        assert repeated["embeddings"] == [vector] and repeated["cache_hits"] == 1
 
-    key_doc = test_services._embedding_key(text, backend=backend, model=model, query=False)
-    key_query = test_services._embedding_key(text, backend=backend, model=model, query=True)
-    key_other_model = test_services._embedding_key(text, backend=backend, model="other-embed-model", query=False)
-
-    assert key_doc != key_query, "Document and query keys must not collide"
-    assert key_doc != key_other_model, "Different models must not collide"
+    _activate_model(test_services, tmp_path, "other-model", value=2.0)
+    other = test_services.embed([text])
+    assert other["embeddings"] == [[2.0, 0.0]] and other["cache_hits"] == 0
 
 
 def test_corrupted_l2_entry_self_heals_as_miss(test_services: LocalAIServices, tmp_path: Path):
-    cache = test_services.embedding_cache
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
-
+    model = _activate_model(test_services, tmp_path, "test-model")
+    cache = model.cache.l2
     text = "Corrupt entry test text"
-    key = test_services._embedding_key(text, backend=backend, model=model, query=False)
+    identity = model._active_cache_identity
+    key = model._embedding_cache_key(identity, False, text)
+    now = time()
 
-    with cache.l2._lock, closing(cache.l2._connect()) as con:
+    with cache._lock, closing(cache._connect()) as con:
         con.execute(
             "INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits) VALUES(?,?,?,?,?,0)",
-            (cache.l2.namespace, key, "MALFORMED_NON_JSON_DATA", 1234567.0, 1234567.0),
+            (cache.namespace, key, "MALFORMED_NON_JSON_DATA", now, now),
         )
         con.commit()
 
     res = test_services.embed([text])
     assert res["success"] is True
-    assert len(res["embeddings"]) == 1
-    assert len(res["embeddings"][0]) == 128
+    assert res["embeddings"] == [[1.0, 0.0]] and res["cache_hits"] == 0
+    assert cache.get(key) == {"identity": identity, "dimension": 2, "vector": [1.0, 0.0]}

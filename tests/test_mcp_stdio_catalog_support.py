@@ -46,7 +46,7 @@ def _transport(monkeypatch, *, exit_code=0, list_error=False):
             calls.append("tools/list")
             if list_error:
                 raise RuntimeError("catalog unavailable")
-            return SimpleNamespace(model_dump=lambda **_kwargs: {"tools": []})
+            return support.types.ListToolsResult(tools=[])
 
     monkeypatch.setattr(support.stdio, "_create_platform_compatible_process", spawn)
     monkeypatch.setattr(support, "stdio_client", client)

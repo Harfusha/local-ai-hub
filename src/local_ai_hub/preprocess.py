@@ -33,6 +33,7 @@ from .preprocess_status import (
     derive_preprocess_status,
 )
 from .project_config import (
+    ProjectContext,
     ProjectPathPolicy,
     path_is_allowed,  # noqa: F401
     phase_is_allowed,  # noqa: F401
@@ -477,7 +478,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         # full repository inventory nor one SQLite write per editor event.
         self._dirty_lock = threading.RLock()
         self._watch_cache_lock = threading.Lock()
-        self._watch_extensions_cache: dict[str, tuple[tuple[Any, ...], set[str]]] = {}
+        self._watch_extensions_cache: dict[str, tuple[ProjectContext, set[str]]] = {}
         self._dirty_paths: dict[str, set[str]] = {}
         self._watch_revisions: dict[str, int] = {}
         self._recent_watch_events: dict[tuple[str, str], tuple[float, str]] = {}
