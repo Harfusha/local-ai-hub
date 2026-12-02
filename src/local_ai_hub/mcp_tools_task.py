@@ -325,7 +325,7 @@ def local_ai_task(
                     "error": "assist is synchronous supplied-text work, not an agent or repository workflow"}
         payload = {
             "task_kind": task_kind, "purpose": purpose, "text": text,
-            "labels": labels or [], "fields": fields or {}, "language": language if language != "auto" else "en",
+            "labels": labels or [], "fields": fields or {}, "language": language if language != "auto" else "*",
             "max_tokens": max_tokens or 256, "model": model,
         }
         error = services_module.validate_operation_arguments(

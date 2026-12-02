@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from local_ai_hub.model_capability_matrix import (
+    ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+)
 from local_ai_hub.operation_contracts import (
     HARDWARE_PROFILE_ORDER,
     OPERATION_CONTRACTS,
@@ -123,9 +126,10 @@ class FeatureSet:
             and rollout_feature_enabled(clean_cfg, "bounded_local_work")
         )
         self.search_summaries_opt_in: bool = rollout_feature_enabled(clean_cfg, "search_summaries")
-        self.search_summaries: bool = self.tasks and self.search_summaries_opt_in and capability_profile_available(
+        self.search_summaries_tier_enabled: bool = self.tasks and self.search_summaries_opt_in and capability_profile_available(
             self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries")
         )
+        self.search_summaries: bool = False
 
         # Cost-bearing rollout capabilities start disabled. Use strict identity so
         # malformed config values cannot accidentally enable writes or persistence.
@@ -182,6 +186,20 @@ class FeatureSet:
         self.vision_model: str = vision_model if self.vision else ""
         self.embedding_model: str = _model_str(mdl.get("embedding"), "BAAI/bge-small-en-v1.5")
         self.reranker_model: str = _model_str(mdl.get("reranker"), "BAAI/bge-reranker-v2-m3")
+        summarize_cell = manifest_tasks.get("summarize", {})
+        summarize_routes = summarize_cell.get("routes", []) if isinstance(summarize_cell, dict) else []
+        self.repository_search_summary_qualified: bool = bool(
+            self.tasks and isinstance(summarize_cell, dict) and summarize_cell.get("state") == "green"
+            and any(
+                isinstance(route, dict)
+                and route.get("purpose") == REPOSITORY_SEARCH_PURPOSE
+                and route.get("language") == "*"
+                and route.get("output_schema_id") == ASSIST_OUTPUT_SCHEMAS["summarize"]
+                and route.get("prompt_contract_id") == ASSIST_PROMPT_CONTRACT_ID
+                for route in summarize_routes
+            )
+        )
+        self.search_summaries: bool = self.search_summaries_tier_enabled and self.repository_search_summary_qualified
 
         # Named advisory subagent profiles defined in config
         profiles_cfg = sub.get("profiles")
@@ -236,7 +254,7 @@ class FeatureSet:
     def capability_status(self) -> dict[str, dict[str, Any]]:
         """Return public, configuration-only capability decisions and reasons."""
         declarations = {
-            "search_summaries": ("local_ai_repo", "search_summaries", self.tasks and self.search_summaries_opt_in),
+            "search_summaries": ("local_ai_repo", "search_summaries", self.search_summaries),
             "semantic_analysis": ("local_ai_task", "reason", self.tasks and self.local_semantic_analysis),
             "repository_review": ("local_ai_repo", "review_diff", self.repo and self.tasks and self.local_semantic_analysis),
             "cross_file_design": ("local_ai_repo", "solve", self.repo and self.tasks and self.local_semantic_analysis),
@@ -269,6 +287,13 @@ class FeatureSet:
                 "quality_gate": definition.get("quality_gate", "task_specific_review"),
                 "generation_id": self.capability_generation,
             }
+        if (self.tasks and self.search_summaries_opt_in and capability_profile_available(
+                self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries"))
+                and not self.repository_search_summary_qualified):
+            result["search_summaries"].update(
+                available=False, state="unqualified",
+                reason="no_qualified_repository_search_summary_route",
+            )
         result["bounded_assistance"] = {
             "available": bool(self.tasks and self.assist_kinds),
             "state": "qualified" if self.tasks and self.assist_kinds else "unqualified",

@@ -468,6 +468,8 @@ class ServiceGenerationMixin:
             preempted_error = False
             cancel_requested = False
             scheduler_state = ""
+            work_budget_exhausted = False
+            from .work_contracts import reserve_work_model_attempt
 
             def record_attempt_failures(*, recovered: bool) -> None:
                 for failed in attempt_failures:
@@ -490,6 +492,13 @@ class ServiceGenerationMixin:
                     self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate, success=False, degraded=True, error_type="circuit_open")
                     continue
                 probe_generation = breaker_admission.probe_generation
+                work_attempt_admitted = reserve_work_model_attempt()
+                if work_attempt_admitted is False:
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    work_budget_exhausted = True
+                    errors.append(f"{candidate}: work model-call budget exhausted")
+                    break
 
                 def run(candidate_model: str = candidate) -> dict[str, Any]:
                     nonlocal mode_pause_result
@@ -952,6 +961,14 @@ class ServiceGenerationMixin:
                 errors.append(f"{candidate}: {attempt_error}")
                 if timeout_error:
                     break
+
+            if work_budget_exhausted:
+                record_attempt_failures(recovered=False)
+                return {
+                    "success": False, "error": "; ".join(errors), "model": requested_model,
+                    "error_code": "work_model_call_budget_exhausted", "terminal": True,
+                    "retryable": False, "_cacheable": False,
+                }
 
             # Same exact prompt may be served stale only as a resilience fallback.
             if use_cache and not execution_scope["independent_assessment"] and not preempted_error and not cancel_requested and not timeout_error and bool(resilience.get("serve_stale_on_error", True)):

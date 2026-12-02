@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 
-def config():
-    return {"_capability_host_id": "test-host", "_hardware": {"profile": "cpu"}}
+def config(profile="cpu", **extra):
+    return {**extra, "_capability_host_id": "test-host", "_hardware": {
+        "profile": profile, "platform": "Windows", "os": "windows", "arch": "amd64",
+        "cpu": {"name": "Test CPU", "logical_cores": 8}, "ram": {"total_gb": 16},
+        "gpus": [], "npus": [],
+    }}
 
 
 def identity():

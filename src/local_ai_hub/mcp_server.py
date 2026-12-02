@@ -314,6 +314,7 @@ mcp = FastMCP("Local AI Hub (compact)") if FastMCP is not None else _MissingMCP(
 from local_ai_hub.mcp_repo_input import (
     _bounded_search_summary_input as _bounded_search_summary_input,  # noqa: F401
     _normalize_repo_search_path_hints as _normalize_repo_search_path_hints,  # noqa: F401
+    _repository_search_assist_input as _repository_search_assist_input,  # noqa: F401
     _validate_search_summary_citations as _validate_search_summary_citations,  # noqa: F401
 )
 
@@ -1260,6 +1261,7 @@ __all__ = [
     '_batch_items_retained',
     '_bound_context_json',
     '_bounded_search_summary_input',
+    '_repository_search_assist_input',
     '_budget_rejection',
     '_build_mcp_budget_payload',
     '_build_mcp_client',

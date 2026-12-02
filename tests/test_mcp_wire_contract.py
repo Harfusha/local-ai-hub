@@ -167,13 +167,28 @@ def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_ca
     import json
 
     from capability_evidence_support import config as qualified_config, evidence as qualified_evidence
+    from local_ai_hub.model_capability_matrix import host_fingerprint
 
     evidence_path = tmp_path / "model-capability-evidence.json"
     cfg = {**qualified_config(), "server": {"state_dir": str(tmp_path)},
            "_assist_evidence_path": str(evidence_path)}
 
     def write_green_evidence() -> None:
-        evidence_path.write_text(json.dumps(qualified_evidence()), encoding="utf-8")
+        snapshot = qualified_evidence()
+        receipt = {
+            **snapshot["qualifications"][0], "output_schema_id": "bounded_assist.classify.v1",
+            "prompt_contract_id": "bounded_assist.prompt.v1", "valid_until": "2099-01-01T00:00:00Z",
+        }
+        measurement = {
+            **snapshot["host_results"][0], "backend_ready": True, "task_kind": "classify",
+            "purpose": "log_level", "language": "en", "output_schema_id": "bounded_assist.classify.v1",
+            "prompt_contract_id": "bounded_assist.prompt.v1", "qualification_receipt_id": receipt["receipt_id"],
+            "valid_until": "2099-01-01T00:00:00Z",
+            "host_fingerprint": host_fingerprint(qualified_config()["_hardware"]),
+        }
+        snapshot["qualifications"] = [receipt]
+        snapshot["host_results"] = [measurement]
+        evidence_path.write_text(json.dumps(snapshot), encoding="utf-8")
 
     initial = mcp_server.FeatureSet.from_config(cfg)
     assert initial.assist_kinds == ()

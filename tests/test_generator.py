@@ -302,8 +302,20 @@ class TestGlobalPolicyGeneration:
         assert "Do not copy a static catalog or a hardware-profile model table" in install
 
     def test_tiered_instructions_promote_only_exposed_actions(self):
+        from local_ai_hub.model_capability_matrix import (
+            ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+        )
+
         low = generate_skill_markdown({"hardware": {"profile": "low"}})
-        balanced = generate_skill_markdown({"features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})
+        balanced = generate_skill_markdown({
+            "features": {"search_summaries": True, "local_semantic_analysis": True},
+            "hardware": {"profile": "balanced"},
+            "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
+                "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+                "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+                "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+            }]}}},
+        })
         high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
         assert 'local_ai_task(action="compress")' in low
@@ -464,8 +476,19 @@ class TestMcpSchemasGeneration:
 
         assert "summarize_results" not in schemas["local_ai_repo"]["parameters"]["properties"]
 
-    def test_search_summary_option_is_exposed_from_balanced(self):
-        schemas = generate_mcp_tool_schemas({"features": {"search_summaries": True}, "hardware": {"profile": "balanced"}})
+    def test_search_summary_option_is_exposed_from_cpu_with_exact_qualification(self):
+        from local_ai_hub.model_capability_matrix import (
+            ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
+        )
+
+        schemas = generate_mcp_tool_schemas({
+            "features": {"search_summaries": True}, "hardware": {"profile": "cpu"},
+            "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
+                "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+                "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+                "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+            }]}}},
+        })
 
         assert schemas["local_ai_repo"]["parameters"]["properties"]["summarize_results"]["type"] == "boolean"
 

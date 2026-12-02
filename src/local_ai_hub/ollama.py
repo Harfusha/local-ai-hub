@@ -51,6 +51,16 @@ logger = logging.getLogger(__name__)
 _HTTP_ERROR_BODY_LIMIT = 65_536
 
 
+def _admit_nested_model_retry(attempt: int, endpoint: str = "/api/generate") -> bool:
+    """Charge additional physical provider attempts to an enclosing work budget."""
+    if attempt <= 1 or endpoint not in {"/api/chat", "/api/generate"}:
+        return True
+    from .work_contracts import reserve_work_model_attempt
+
+    admitted = reserve_work_model_attempt()
+    return admitted is not False
+
+
 def _oom_context_request(payload: dict[str, Any], default_context: int) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Halve KV allocation only when retained input fits a conservative byte bound."""
     raw_options = payload.get("options")
@@ -383,6 +393,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         request_deadline = time.monotonic() + total_timeout
         last_error = "unknown Ollama error"
         for attempt in range(1, attempts + 1):
+            if not _admit_nested_model_retry(attempt, endpoint):
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_retry_count": attempt - 1}
             remaining = request_deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -455,6 +468,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         attempts_used = 0
         for attempt in range(1, attempts + 1):
             attempts_used = attempt
+            if not _admit_nested_model_retry(attempt, endpoint):
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_retry_count": attempt - 1, "_lah_provider": "ollama"}
             if _stop_requested(should_stop):
                 return {"success": False, "preempted": True, "error": "request cancelled during Ollama request", "_lah_retry_count": attempt - 1, "_lah_provider": "ollama"}
             if time.monotonic() >= request_deadline:
@@ -825,6 +841,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         thinking_parts: list[str] = []
         emitted_output = False
         for attempt in range(1, attempts + 2):
+            if not _admit_nested_model_retry(attempt):
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_retry_count": attempt - 1,
+                        "_lah_provider": provider}
             remaining = request_deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
