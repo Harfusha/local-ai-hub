@@ -263,6 +263,7 @@ def test_e2e_completion_gate_enforcement(tmp_path: Path):
             "repo_root": str(repo_root),
             "repository_revision": revision,
             "mutation_generation": 0,
+            "memory_audit": {"used_ids": [], "not_used_reason": "Task used no checkpoint memory."},
         }),
         actor="agent",
         idempotency_key="g-root",
