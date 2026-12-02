@@ -2786,12 +2786,13 @@ print(json.dumps(result))
 def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_path: Path, monkeypatch):
     source = tmp_path / "source"
     install = tmp_path / "installed"
+    state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=false\ninstall_optional_tools=false\n"
-        "[server]\nauto_start_ollama=false\n"
+        f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
     )
@@ -2837,6 +2838,7 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
 def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatch, service_ok: bool, restart_ok: bool):
     source = tmp_path / "source"
     install = tmp_path / "installed"
+    state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
@@ -2844,7 +2846,7 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
         "install_agent_configs=true\ninstall_service=true\ninstall_optional_tools=false\n"
         "[agents]\ncodex=true\n"
         "[headless]\nenabled=true\n"
-        "[server]\nauto_start_ollama=false\n"
+        f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
     )
@@ -3065,13 +3067,14 @@ def test_setup_skip_service_does_not_restart_hub_without_service_registration_on
 def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: Path, monkeypatch):
     source = tmp_path / "source"
     install = tmp_path / "installed"
+    state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=false\ninstall_optional_tools=false\n"
-        "[server]\nauto_start_ollama=false\n"
+        f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
     )
