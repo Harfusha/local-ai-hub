@@ -37,7 +37,7 @@ def isolated_hub(temp: Path):
             super().do_GET()
             if self.path == "/ready":
                 observed_ready.set()
-            elif self.path.startswith("/api/live/status?"):
+            elif self.path == "/api/preprocess/projects":
                 observed_refresh.set()
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), SmokeHandler)
@@ -399,6 +399,8 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
+                if not observed_refresh.wait(timeout=15):
+                    raise RuntimeError("Real desktop adapter did not complete its initial Projects request")
                 _verified_refresh(process, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
@@ -406,7 +408,7 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
             idle = _sample_resources(process, monitored, sample_seconds)
             if online is not None:
                 active_activity = lambda: _verified_refresh(process, observed_refresh)
-                active_verification = "each F5 followed by isolated Hub status request"
+                active_verification = "each F5 followed by isolated Hub Projects request"
             else:
                 active_activity = lambda: _send_refresh_key(process)
                 active_verification = "foreground F5 input injected; Hub absent"
