@@ -56,6 +56,17 @@ def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_pa
     assert "package.json" in calls[0][1]["retired_file_digests"]
 
 
+def test_state_migration_bootstraps_core_runtime_before_importing_migration_dependencies(tmp_path, monkeypatch):
+    python = tmp_path / ".venv" / "Scripts" / "python.exe"
+    calls = []
+    monkeypatch.setattr(setup, "ensure_venv", lambda path: (calls.append("venv"), python)[1])
+    monkeypatch.setattr(setup, "install_requirements", lambda *args: calls.append("requirements"))
+    monkeypatch.setattr(setup, "_add_runtime_site_packages", lambda path: calls.append("site-packages"))
+
+    assert setup.prepare_state_migration_runtime(tmp_path) == python
+    assert calls == ["venv", "requirements", "site-packages"]
+
+
 @pytest.mark.parametrize(
     "config_text,expected",
     [

@@ -364,6 +364,14 @@ def _add_runtime_site_packages(python: Path) -> None:
         sys.path.insert(0, resolved)
 
 
+def prepare_state_migration_runtime(install_dir: Path) -> Path:
+    """Make core dependencies available to setup-time state migrations."""
+    python = ensure_venv(install_dir / ".venv")
+    install_requirements(python, install_dir / "requirements-core.txt")
+    _add_runtime_site_packages(python)
+    return python
+
+
 def copy_install_tree(
     install_dir: Path, config_source: Path, *,
     before_commit: Callable[[], tuple[bool, str]] | None = None,
@@ -5432,10 +5440,13 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     migration_result: dict[str, Any] = {}
     migration_error: Exception | None = None
     embedding_reset_backup: str | None = None
+    core_runtime_ready = False
 
     def migrate_state_after_swap() -> tuple[bool, str]:
-        nonlocal migration_result, migration_error, embedding_reset_backup
+        nonlocal migration_result, migration_error, embedding_reset_backup, core_runtime_ready
         try:
+            prepare_state_migration_runtime(install_dir)
+            core_runtime_ready = True
             migration_result = migrate_release_state(state_dir, config=cfg)
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))
@@ -5511,7 +5522,8 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     install_phase(args, "Installing the Hub runtime")
     try:
         hub_python = ensure_venv(install_dir / ".venv")
-        install_requirements(hub_python, install_dir / "requirements-core.txt")
+        if not core_runtime_ready:
+            install_requirements(hub_python, install_dir / "requirements-core.txt")
         # Register the package and console entry points inside the managed runtime.
         # Otherwise the global CLI wrappers only work with an explicit PYTHONPATH.
         run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
