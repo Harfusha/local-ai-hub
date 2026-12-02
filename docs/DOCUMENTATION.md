@@ -29,6 +29,12 @@ defaults. An actual installation regenerates its instructions for its effective
 configuration. Do not hand-edit a copied skill or action list and leave its
 generator unchanged.
 
+Use `tools/sync_provider_docs.py` and `tools/check_provider_assets.py` for the
+portable repository snapshots. The runtime generator loads effective hardware
+and capability evidence, so CI smoke runs write to a temporary output directory
+instead of the checkout; this keeps host-specific generation separate from the
+versioned portable bundles.
+
 From the repository root:
 
 ```bash

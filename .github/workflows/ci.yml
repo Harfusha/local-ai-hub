@@ -393,7 +393,11 @@ jobs:
         run: python tools/ci_provider_assets.py cleanup "${{ runner.temp }}/provider-assets.json"
       - name: Reject test/runtime side effects
         run: python tools/release_check.py --post-test
-      - run: python -m local_ai_hub.generator --config src/local_ai_hub/defaults.toml --output-dir .
+      - name: Smoke-test host-aware generation in the isolated runner temp directory
+        run: >-
+          python -m local_ai_hub.generator
+          --config src/local_ai_hub/defaults.toml
+          --output-dir "${{ runner.temp }}/platform-smoke-generated"
       - run: python tools/check_desktop_cutover.py
       - name: Reject tracked test mutations
         run: git diff --exit-code

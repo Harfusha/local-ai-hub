@@ -613,7 +613,10 @@ def test_generated_policy_fits_antigravity_rule_cap(tmp_path: Path, profile: str
 def test_ci_generation_does_not_deploy_agent_configs():
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
-    assert "python -m local_ai_hub.generator --config src/local_ai_hub/defaults.toml --output-dir ." in workflow
+    assert "python -m local_ai_hub.generator" in workflow
+    assert "--config src/local_ai_hub/defaults.toml" in workflow
+    assert '--output-dir "${{ runner.temp }}/platform-smoke-generated"' in workflow
+    assert "--output-dir ." not in workflow
     assert "python tools/hubctl.py generate" not in workflow
 
 
