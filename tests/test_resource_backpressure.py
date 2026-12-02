@@ -16,8 +16,10 @@ class _Runtime:
     def __init__(self, resource: dict[str, object] | None = None, cache_stats: dict[str, int] | None = None) -> None:
         self.resource = fresh_gpu_resource() if resource is None else resource
         self.cache = cache_stats or {}
+        self.resource_status_calls: list[bool] = []
 
-    def resource_status(self) -> dict[str, object]:
+    def resource_status(self, *, force: bool = False) -> dict[str, object]:
+        self.resource_status_calls.append(force)
         return dict(self.resource)
 
     def cache_stats(self) -> dict[str, int]:
@@ -94,16 +96,17 @@ def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_pa
 
         assert exc_info.value.admission["reason"] == "vram_telemetry_unavailable"
         assert exc_info.value.admission["vram_admission"] == "unknown"
+        assert scheduler.runtime.resource_status_calls == [False]
         assert executed == []
     finally:
         scheduler.close()
 
 
-def test_cpu_profile_does_not_require_gpu_capacity_telemetry(tmp_path) -> None:
+def test_cpu_profile_preserves_missing_gpu_sample_behavior(tmp_path) -> None:
     scheduler = _scheduler(tmp_path, {
         "available": False,
         "pressure_level": "unknown",
-        "telemetry_error": "sample_unavailable",
+        "telemetry_error": "sample_pending",
     })
     scheduler.config["hardware"] = {"profile": "cpu"}
     scheduler.config["_hardware"] = {"profile": "cpu"}
@@ -111,6 +114,38 @@ def test_cpu_profile_does_not_require_gpu_capacity_telemetry(tmp_path) -> None:
         admission = scheduler._admission(background=False, model="cpu-model")
         assert admission["state"] == "accepted"
         assert admission["reason"] == "capacity_available"
+        assert scheduler.runtime.resource_status_calls == [False]
+    finally:
+        scheduler.close()
+
+
+def test_cpu_profile_does_not_bypass_stale_gpu_sample(tmp_path) -> None:
+    resource = fresh_gpu_resource()
+    resource.update(telemetry_stale=True, sample_age_seconds=9.0)
+    scheduler = _scheduler(tmp_path, resource)
+    scheduler.config["hardware"] = {"profile": "cpu"}
+    scheduler.config["_hardware"] = {"profile": "cpu"}
+    try:
+        admission = scheduler._admission(background=False, model="cpu-model")
+        assert admission["state"] == "rejected"
+        assert admission["reason"] == "vram_telemetry_stale"
+        assert scheduler.runtime.resource_status_calls == [False]
+    finally:
+        scheduler.close()
+
+
+def test_stale_gpu_sample_is_rejected_without_forced_refresh(tmp_path) -> None:
+    resource = fresh_gpu_resource()
+    resource.update(telemetry_stale=True, sample_age_seconds=9.0)
+    scheduler = _scheduler(tmp_path, resource)
+    scheduler.config["hardware"] = {"profile": "high"}
+    scheduler.config["_hardware"] = {"profile": "high"}
+    try:
+        with pytest.raises(QueueFullError) as exc_info:
+            scheduler.submit("fast", source="test", execute=lambda: {"success": True})
+
+        assert exc_info.value.admission["reason"] == "vram_telemetry_stale"
+        assert scheduler.runtime.resource_status_calls == [False]
     finally:
         scheduler.close()
 

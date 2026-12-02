@@ -648,13 +648,6 @@ class AffinityScheduler:
                 continue
             try:
                 value = candidate()
-                if isinstance(value, dict) and value.get("telemetry_stale") is True:
-                    try:
-                        fresh = candidate(force=True)
-                        if isinstance(fresh, dict) and fresh.get("telemetry_stale") is not True:
-                            value = fresh
-                    except TypeError:
-                        pass
             except Exception:
                 continue
             if isinstance(value, dict):
@@ -841,15 +834,16 @@ class AffinityScheduler:
     def _admission(self, *, background: bool, model: str | None = None) -> dict[str, Any]:
         resource = self._resource_status()
         pressure = str(resource.get("pressure_level", "nominal") or "nominal").lower()
+        hardware = self.config.get("_hardware", {})
+        requested_hardware = self.config.get("hardware", {})
+        detected_profile = hardware.get("profile") if isinstance(hardware, dict) else None
+        requested_profile = requested_hardware.get("profile") if isinstance(requested_hardware, dict) else None
+        profile = detected_profile if isinstance(detected_profile, str) and detected_profile.lower() != "auto" else requested_profile
+        cpu_profile = isinstance(profile, str) and profile.strip().lower() == "cpu"
         if resource.get("available") is not True:
             from .execution_admission import installed_policy
 
-            hardware = self.config.get("_hardware", {})
-            requested_hardware = self.config.get("hardware", {})
-            detected_profile = hardware.get("profile") if isinstance(hardware, dict) else None
-            requested_profile = requested_hardware.get("profile") if isinstance(requested_hardware, dict) else None
-            profile = detected_profile if isinstance(detected_profile, str) and detected_profile.lower() != "auto" else requested_profile
-            if installed_policy(self.config) or not isinstance(profile, str) or profile.lower() != "cpu":
+            if installed_policy(self.config) or not cpu_profile:
                 return {
                     "state": "rejected",
                     "reason": "vram_telemetry_unavailable",
@@ -871,7 +865,11 @@ class AffinityScheduler:
             }
         vram_fields: dict[str, int] = {}
         shared_capacity_enforced = False
-        freshness_reason = _gpu_telemetry_freshness_reason(resource)
+        # Existing CPU-profile behavior allows a missing GPU sample, but the
+        # profile does not prove a specific model's actual backend/device.
+        # Stale samples therefore remain fail-closed for every profile.
+        missing_cpu_sample = resource.get("available") is not True and cpu_profile
+        freshness_reason = None if missing_cpu_sample else _gpu_telemetry_freshness_reason(resource)
         if freshness_reason is not None:
             return {
                 "state": "rejected",

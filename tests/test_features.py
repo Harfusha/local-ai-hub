@@ -172,6 +172,21 @@ def test_high_profile_does_not_promote_unqualified_capabilities():
     assert fs.capability_status()["semantic_analysis"]["state"] == "feature_disabled"
 
 
+def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():
+    from local_ai_hub.operation_contracts import CAPABILITY_REGISTRY
+
+    high = FeatureSet({"hardware": {"profile": "high"}})
+    maximum = FeatureSet({"hardware": {"profile": "max"}})
+
+    assert high.supported_repo_actions() == maximum.supported_repo_actions()
+    assert high.supported_task_actions() == maximum.supported_task_actions()
+    assert high.supported_rag_actions() == maximum.supported_rag_actions()
+    assert high.supported_work_actions() == maximum.supported_work_actions()
+    assert high.capability_status() == maximum.capability_status()
+    assert all(capability["minimum_profile"] != "max" for capability in CAPABILITY_REGISTRY.values())
+    assert all(not capability["available"] for capability in high.capability_status().values())
+
+
 class TestVisionConfig:
     @pytest.mark.parametrize("vision_model", [None, 17, ["qwen3-vl:4b"], {"name": "qwen3-vl:4b"}, " qwen3-vl:4b", "qwen3-vl:4b\x00"])
     def test_malformed_vision_model_fails_closed(self, vision_model):
