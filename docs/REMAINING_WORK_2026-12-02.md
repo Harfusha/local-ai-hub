@@ -10,6 +10,8 @@
 
 **Účel:** podrobný, na zdrojích založený přehled nedokončené práce a chybějících důkazů. Nejde o nový plán, autoritativní task board, release approval ani tvrzení, že každý historický nález stále existuje.
 
+**Sjednocený přehled:** Oddíl 10 je křížový registr statusu všech verzovaných file-backed plánů, specifikací, textových implementačních plánů a dokumentačních handoffů. Zdroje zůstávají zachované jako datované důkazy; pro nové řízení práce platí pouze file-backed plán a jeho podporované planner rozhraní.
+
 ## 1. Rozsah a pravidla čtení
 
 Tento soupis navazuje na [plán dokončení](FINAL_COMPLETION_PLAN.md), [audit sjednoceného masteru](audits/2026-12-01-public-master-audit.md), [akceptaci desktop parity](DESKTOP_PARITY.md), aktivní file-backed plány v `.local-ai-hub/plans/` a jejich specifikace. Tyto zdroje mají různé revize a různý účel. Otevřený plán potvrzuje, že jeho akceptace ještě nebyla zaznamenána; sám o sobě nedokazuje aktuální chybu. Historický nález naopak nelze označit za opravený jen proto, že v novější revizi už nebyl reprodukován.
@@ -135,4 +137,148 @@ Audit z 1. prosince zaznamenal v době svého běhu různé dílčí kompilace, 
 
 ## 9. Co tento snapshot neuzavírá
 
-Tento soubor nemění plánovací stav, neuděluje oprávnění ke stažení modelů, benchmarku, trainingu, live dashboardu, restartu klientů, instalaci, migraci uživatelských dat, pushi ani merge. Neprovádí nové testy ani security scan. Je časově omezeným soupisem evidence, kterou se podařilo dohledat; tam, kde současný planner vrací nekonzistentní nebo částečné údaje, to uvádí jako nedořešený fakt.
+Původní auditní snapshot v oddílech 1–9 neměnil plánovací stav, neprováděl testy ani security scan a popisoval jen tehdejší revizi. Tento dodatek aktualizuje přehled dokumentů a uložených plánových stavů k výše uvedenému kontrolnímu SHA; neuzavírá živý planner ani runtime akceptaci.
+
+## 10. Sjednocený status dokumentů, plánů a handoffů
+
+**Kontrolní revize:** `a5a99ec9101690b962b4f95f395d0aa2c5bbcdd9` (`master`, před touto dokumentační změnou); `origin/master` byl `ba1551efee09f75ac27b64eded36f643c9ba9c6b`. Přehled zachycuje metadata verzovaných souborů při této revizi. Live Local AI Hub planner akce v hostu nebyly dostupné, takže nejde o potvrzení aktuálního boardu, bindingů ani receipts. Plánová JSON data zůstávají autoritativním uloženým plánem a nebyla upravena.
+
+**Pravidlo:** „Dokončeno“ znamená `lifecycle=completed` a všechny tasky `done` nebo `completed`. Vše ostatní je „Částečně / neověřeno“ (včetně blokovaných, draft, archived s otevřenými tasky a plánů bez tasků). Specifikace dědí stav všech odkazujících plánů; bez odkazu nebo bez plně dokončeného plánu zůstává částečná. Textové implementační plány jsou dokončené jen tam, kde to podporuje uzavřený odpovídající file-backed plán. Stav textu sám o sobě nedokazuje runtime akceptaci.
+
+### File-backed plány (43; 11 dokončeno, 32 částečně / neověřeno)
+
+| Stav | Plán | Uložený task status |
+|---|---|---|
+| Dokončeno | [Deterministic Local AI Hub installer](../.local-ai-hub/plans/plan_39c6482fb93b.plan.json) | completed |
+| Dokončeno | [Preprocessing correctness and cache reuse audit](../.local-ai-hub/plans/plan_4eaec0889497.plan.json) | done |
+| Dokončeno | [Exclusive preprocessing mode](../.local-ai-hub/plans/plan_537b2483a0ca.plan.json) | done |
+| Dokončeno | [Antigravity automatic setup](../.local-ai-hub/plans/plan_antigravity_auto_setup.plan.json) | done |
+| Dokončeno | [Caveman instruction compression](../.local-ai-hub/plans/plan_caveman_instructions.plan.json) | done |
+| Dokončeno | [Local AI Hub: Fourth delta audit and implementation plan (HUB-076-112)](../.local-ai-hub/plans/plan_fourth_audit_20261114.plan.json) | done |
+| Dokončeno | [Local AI Hub: fix completion, installation and release](../.local-ai-hub/plans/plan_lah_5_1_0_release_finalization.plan.json) | done |
+| Dokončeno | [Local AI Hub 8.1.0 Completion & Verification](../.local-ai-hub/plans/plan_lah_8_1_0_completion.plan.json) | completed |
+| Dokončeno | [Plan-led work skill and Hub installation](../.local-ai-hub/plans/plan_plan_led_work_skill.plan.json) | done |
+| Dokončeno | [Agent prompt stress suite: complete audit and second iteration](../.local-ai-hub/plans/plan_prompt_stress_coverage_followup_20261107.plan.json) | completed |
+| Dokončeno | [Prevent telemetry summary timeout from degrading Hub status](../.local-ai-hub/plans/plan_telemetry_summary_health.plan.json) | done |
+| Částečně / neověřeno | [Pre-checked FP4 capability catalog](../.local-ai-hub/plans/plan_382d8377f040.plan.json) | in_progress |
+| Částečně / neověřeno | [Local AI Hub endpoint reliability audit](../.local-ai-hub/plans/plan_3a1fdfc49ddf.plan.json) | in_progress |
+| Částečně / neověřeno | [Make applicable Local AI Hub endpoints default in Codex and Antigravity](../.local-ai-hub/plans/plan_4fc62af31642.plan.json) | blocked |
+| Částečně / neověřeno | [Laya decision service: safe staged integration](../.local-ai-hub/plans/plan_5edb272644b5.plan.json) | in_progress |
+| Částečně / neověřeno | [Complete GCI requirements and PR #11 acceptance](../.local-ai-hub/plans/plan_7022c137eeae.plan.json) | in_progress |
+| Částečně / neověřeno | [PR #9 integration, repair, verification and publication](../.local-ai-hub/plans/plan_764751f56a60.plan.json) | in_progress |
+| Částečně / neověřeno | [Local AI Hub HUB-001–030 Audit Roadmap Implementation](../.local-ai-hub/plans/plan_8a8d211b8ccc.plan.json) | blocked, done, in_progress |
+| Částečně / neověřeno | [Implement 2026-11-12 second audit HUB-031–048](../.local-ai-hub/plans/plan_951fb1e76b30.plan.json) | blocked, done |
+| Částečně / neověřeno | [Encrypted Local AI Hub diagnostic export](../.local-ai-hub/plans/plan_a169449339bc.plan.json) | in_progress |
+| Částečně / neověřeno | [Implement 2026-11-12 audit roadmap](../.local-ai-hub/plans/plan_a543955bee5d.plan.json) | in_progress, planned |
+| Částečně / neověřeno | [Cross-vendor retrieval acceleration](../.local-ai-hub/plans/plan_ad8164af4995.plan.json) | no task rows |
+| Částečně / neověřeno | [Audit Round 3: findings and remediation plan (commit 2176b0e)](../.local-ai-hub/plans/plan_audit_round3_fixes_20261108.plan.json) | no task rows |
+| Částečně / neověřeno | [Audit Round 4: fixes (commit 2176b0e)](../.local-ai-hub/plans/plan_audit_round4_fixes_20261108.plan.json) | blocked, done |
+| Částečně / neověřeno | [Audit Round 5: fixes and regression tests (commit 2176b0e)](../.local-ai-hub/plans/plan_audit_round5_fixes_20261108.plan.json) | blocked, done |
+| Částečně / neověřeno | [Audit Round 6: fixes and regression tests (commit 2176b0e)](../.local-ai-hub/plans/plan_audit_round6_fixes_20261108.plan.json) | done, in_progress |
+| Částečně / neověřeno | [Local AI Hub canonical cleanup](../.local-ai-hub/plans/plan_canonical_cleanup_20261124.plan.json) | in_progress, planned |
+| Částečně / neověřeno | [Unified Local AI Hub completion plan](../.local-ai-hub/plans/plan_e2840d6c5f47.plan.json) | blocked, done, in_progress |
+| Částečně / neověřeno | [Preprocessing file-card fine-tuning pilot](../.local-ai-hub/plans/plan_eed2783af553.plan.json) | done |
+| Částečně / neověřeno | [Close missing evaluation prompt scenarios](../.local-ai-hub/plans/plan_eval_prompt_gaps_20261108.plan.json) | in_progress |
+| Částečně / neověřeno | [Installer FP4 model audit and routing](../.local-ai-hub/plans/plan_f0c6b798eaa8.plan.json) | no task rows |
+| Částečně / neověřeno | [Preprocessing progress overview](../.local-ai-hub/plans/plan_f0cdfd4d6330.plan.json) | blocked, in_progress |
+| Částečně / neověřeno | [Git Change Intelligence & Commit Orchestration](../.local-ai-hub/plans/plan_git_change_intelligence.plan.json) | in_progress |
+| Částečně / neověřeno | [Git Change Intelligence end-to-end](../.local-ai-hub/plans/plan_git_change_intelligence_completion.plan.json) | in_progress |
+| Částečně / neověřeno | [Git-first unified project intelligence V4](../.local-ai-hub/plans/plan_git_first_project_intelligence_v4.plan.json) | in_progress |
+| Částečně / neověřeno | [Publish selected models and auto-provision on demand](../.local-ai-hub/plans/plan_hf_model_provision_20261123.plan.json) | in_progress |
+| Částečně / neověřeno | [Bound stale RAG cleanup and restore MCP responsiveness](../.local-ai-hub/plans/plan_hub_mcp_responsiveness.plan.json) | in_progress |
+| Částečně / neověřeno | [Local AI Hub automatic releases and updates](../.local-ai-hub/plans/plan_managed_autoupdates.plan.json) | completed, in_progress |
+| Částečně / neověřeno | [PR #10 — Native desktop replacement](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json) | completed, in_progress |
+| Částečně / neověřeno | [Smart, Fast and Polyglot Preprocessing Pipeline](../.local-ai-hub/plans/plan_smart_polyglot_preprocessing.plan.json) | no task rows |
+| Částečně / neověřeno | [SQLite factory and performance optimization](../.local-ai-hub/plans/plan_sqlite_unify_and_performance_20261108.plan.json) | completed, in_progress |
+| Částečně / neověřeno | [Technical audit v6.0.0 and prioritized fix plan (commit 2176b0e)](../.local-ai-hub/plans/plan_technical_audit_v6_20261108.plan.json) | cancelled, completed, done, in_progress |
+| Částečně / neověřeno | [Verified Execution Engine completion](../.local-ai-hub/plans/plan_vee_completion.plan.json) | blocked, completed, in_progress |
+
+### Specifikace (37; 3 dokončeno podle plánů, 34 částečně / neověřeno)
+
+| Stav | Specifikace |
+|---|---|
+| Dokončeno podle uzavřeného plánu | [2026-11-09-exclusive-preprocessing-mode.md](../docs/superpowers/specs/2026-11-09-exclusive-preprocessing-mode.md) |
+| Dokončeno podle uzavřeného plánu | [2026-11-12-deterministic-installer-design.md](../docs/superpowers/specs/2026-11-12-deterministic-installer-design.md) |
+| Dokončeno podle uzavřeného plánu | [2026-11-24-lah-8-1-0-completion-design.md](../docs/superpowers/specs/2026-11-24-lah-8-1-0-completion-design.md) |
+| Částečně / neověřeno | [2026-11-07-next-gen-preprocessing-improvements-design.md](../docs/superpowers/specs/2026-11-07-next-gen-preprocessing-improvements-design.md) |
+| Částečně / neověřeno | [2026-11-07-smart-polyglot-preprocessing-design.md](../docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md) |
+| Částečně / neověřeno | [2026-11-08-remove-hub-api-token-design.md](../docs/superpowers/specs/2026-11-08-remove-hub-api-token-design.md) |
+| Částečně / neověřeno | [2026-11-09-cross-vendor-embedding-acceleration-design.md](../docs/superpowers/specs/2026-11-09-cross-vendor-embedding-acceleration-design.md) |
+| Částečně / neověřeno | [2026-11-09-encrypted-diagnostic-export-design.md](../docs/superpowers/specs/2026-11-09-encrypted-diagnostic-export-design.md) |
+| Částečně / neověřeno | [2026-11-09-laya-decision-service.md](../docs/superpowers/specs/2026-11-09-laya-decision-service.md) |
+| Částečně / neověřeno | [2026-11-09-trace-inspector-history-and-output.md](../docs/superpowers/specs/2026-11-09-trace-inspector-history-and-output.md) |
+| Částečně / neověřeno | [2026-11-10-existing-hub-cards-data-export.md](../docs/superpowers/specs/2026-11-10-existing-hub-cards-data-export.md) |
+| Částečně / neověřeno | [2026-11-10-laya-active-decision-service-training-capture.md](../docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md) |
+| Částečně / neověřeno | [2026-11-10-local-model-finetuning-scaffold.md](../docs/superpowers/specs/2026-11-10-local-model-finetuning-scaffold.md) |
+| Částečně / neověřeno | [2026-11-10-preprocessing-card-model-evaluation.md](../docs/superpowers/specs/2026-11-10-preprocessing-card-model-evaluation.md) |
+| Částečně / neověřeno | [2026-11-11-c10-negative-knowledge-fts-ranking.md](../docs/superpowers/specs/2026-11-11-c10-negative-knowledge-fts-ranking.md) |
+| Částečně / neověřeno | [2026-11-11-gpu-capacity-coadmission.md](../docs/superpowers/specs/2026-11-11-gpu-capacity-coadmission.md) |
+| Částečně / neověřeno | [2026-11-19-managed-autoupdates-design.md](../docs/superpowers/specs/2026-11-19-managed-autoupdates-design.md) |
+| Částečně / neověřeno | [2026-11-21-complete-modular-decomposition-design.md](../docs/superpowers/specs/2026-11-21-complete-modular-decomposition-design.md) |
+| Částečně / neověřeno | [2026-11-23-high-max-model-routing-design.md](../docs/superpowers/specs/2026-11-23-high-max-model-routing-design.md) |
+| Částečně / neověřeno | [2026-11-23-huggingface-model-auto-provisioning-design.md](../docs/superpowers/specs/2026-11-23-huggingface-model-auto-provisioning-design.md) |
+| Částečně / neověřeno | [2026-11-23-installer-fp4-model-audit.md](../docs/superpowers/specs/2026-11-23-installer-fp4-model-audit.md) |
+| Částečně / neověřeno | [2026-11-23-laya-full-provider-integration.md](../docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md) |
+| Částečně / neověřeno | [2026-11-23-preprocessor-stale-rag-cleanup.md](../docs/superpowers/specs/2026-11-23-preprocessor-stale-rag-cleanup.md) |
+| Částečně / neověřeno | [2026-11-23-v8-embedding-reset.md](../docs/superpowers/specs/2026-11-23-v8-embedding-reset.md) |
+| Částečně / neověřeno | [2026-11-24-local-ai-hub-canonical-cleanup-design.md](../docs/superpowers/specs/2026-11-24-local-ai-hub-canonical-cleanup-design.md) |
+| Částečně / neověřeno | [2026-11-24-preprocess-qwen3b-default.md](../docs/superpowers/specs/2026-11-24-preprocess-qwen3b-default.md) |
+| Částečně / neověřeno | [2026-11-25-git-first-unified-project-intelligence-v4.md](../docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md) |
+| Částečně / neověřeno | [2026-11-25-opencode-max-integration.md](../docs/superpowers/specs/2026-11-25-opencode-max-integration.md) |
+| Částečně / neověřeno | [2026-11-26-agent-facing-response-signal-cleanup-design.md](../docs/superpowers/specs/2026-11-26-agent-facing-response-signal-cleanup-design.md) |
+| Částečně / neověřeno | [2026-11-26-pr9-practical-business-acceptance.md](../docs/superpowers/specs/2026-11-26-pr9-practical-business-acceptance.md) |
+| Částečně / neověřeno | [2026-11-27-gci-large-snapshot-sessions-design.md](../docs/superpowers/specs/2026-11-27-gci-large-snapshot-sessions-design.md) |
+| Částečně / neověřeno | [2026-11-27-git-change-intelligence-commit-orchestration.md](../docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md) |
+| Částečně / neověřeno | [2026-11-27-pr10-native-desktop-design.md](../docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md) |
+| Částečně / neověřeno | [2026-11-27-verified-execution-engine-design.md](../docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md) |
+| Částečně / neověřeno | [2026-11-28-agent-usable-mcp-responses-design.md](../docs/superpowers/specs/2026-11-28-agent-usable-mcp-responses-design.md) |
+| Částečně / neověřeno | [2026-11-30-integrate-all-branches-and-prs.md](../docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md) |
+| Částečně / neověřeno | [2026-12-01-windows-setup-wizard-design.md](../docs/superpowers/specs/2026-12-01-windows-setup-wizard-design.md) |
+
+### Textové implementační plány (27; 2 dokončeno podle plánu, 25 částečně / neověřeno)
+
+| Stav | Plán |
+|---|---|
+| Částečně / neověřeno | [2026-11-07-next-gen-preprocessing-improvements.md](../docs/superpowers/plans/2026-11-07-next-gen-preprocessing-improvements.md) |
+| Částečně / neověřeno | [2026-11-07-smart-polyglot-preprocessing.md](../docs/superpowers/plans/2026-11-07-smart-polyglot-preprocessing.md) |
+| Částečně / neověřeno | [2026-11-07-v6-clean-slate-release.md](../docs/superpowers/plans/2026-11-07-v6-clean-slate-release.md) |
+| Částečně / neověřeno | [2026-11-09-cross-vendor-embedding-acceleration.md](../docs/superpowers/plans/2026-11-09-cross-vendor-embedding-acceleration.md) |
+| Dokončeno podle plánu | [2026-11-09-exclusive-preprocessing-mode.md](../docs/superpowers/plans/2026-11-09-exclusive-preprocessing-mode.md) |
+| Částečně / neověřeno | [2026-11-10-local-model-finetuning-scaffold.md](../docs/superpowers/plans/2026-11-10-local-model-finetuning-scaffold.md) |
+| Částečně / neověřeno | [2026-11-13-second-audit-hub031-048.md](../docs/superpowers/plans/2026-11-13-second-audit-hub031-048.md) |
+| Částečně / neověřeno | [2026-11-15-laya-extended-integration.md](../docs/superpowers/plans/2026-11-15-laya-extended-integration.md) |
+| Částečně / neověřeno | [2026-11-18-antigravity-policy-size.md](../docs/superpowers/plans/2026-11-18-antigravity-policy-size.md) |
+| Částečně / neověřeno | [2026-11-19-managed-autoupdates.md](../docs/superpowers/plans/2026-11-19-managed-autoupdates.md) |
+| Částečně / neověřeno | [2026-11-21-complete-modular-decomposition.md](../docs/superpowers/plans/2026-11-21-complete-modular-decomposition.md) |
+| Částečně / neověřeno | [2026-11-23-fp4-q4-model-evaluation.md](../docs/superpowers/plans/2026-11-23-fp4-q4-model-evaluation.md) |
+| Částečně / neověřeno | [2026-11-23-hf-model-auto-provisioning.md](../docs/superpowers/plans/2026-11-23-hf-model-auto-provisioning.md) |
+| Částečně / neověřeno | [2026-11-23-high-max-model-routing.md](../docs/superpowers/plans/2026-11-23-high-max-model-routing.md) |
+| Částečně / neověřeno | [2026-11-23-laya-full-provider-integration.md](../docs/superpowers/plans/2026-11-23-laya-full-provider-integration.md) |
+| Částečně / neověřeno | [2026-11-23-preprocessor-stale-rag-cleanup.md](../docs/superpowers/plans/2026-11-23-preprocessor-stale-rag-cleanup.md) |
+| Částečně / neověřeno | [2026-11-23-v8-embedding-reset.md](../docs/superpowers/plans/2026-11-23-v8-embedding-reset.md) |
+| Dokončeno podle plánu | [2026-11-24-lah-8-1-0-completion.md](../docs/superpowers/plans/2026-11-24-lah-8-1-0-completion.md) |
+| Částečně / neověřeno | [2026-11-24-local-ai-hub-canonical-cleanup.md](../docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md) |
+| Částečně / neověřeno | [2026-11-24-preprocess-qwen3b-default.md](../docs/superpowers/plans/2026-11-24-preprocess-qwen3b-default.md) |
+| Částečně / neověřeno | [2026-11-25-git-first-unified-project-intelligence-v4.md](../docs/superpowers/plans/2026-11-25-git-first-unified-project-intelligence-v4.md) |
+| Částečně / neověřeno | [2026-11-25-opencode-max-integration.md](../docs/superpowers/plans/2026-11-25-opencode-max-integration.md) |
+| Částečně / neověřeno | [2026-11-27-git-change-intelligence-completion.md](../docs/superpowers/plans/2026-11-27-git-change-intelligence-completion.md) |
+| Částečně / neověřeno | [2026-11-27-pr10-native-desktop.md](../docs/superpowers/plans/2026-11-27-pr10-native-desktop.md) |
+| Částečně / neověřeno | [2026-11-28-agent-usable-mcp-responses.md](../docs/superpowers/plans/2026-11-28-agent-usable-mcp-responses.md) |
+| Částečně / neověřeno | [2026-11-28-gci-bounded-graph-finalization.md](../docs/superpowers/plans/2026-11-28-gci-bounded-graph-finalization.md) |
+| Částečně / neověřeno | [2026-12-01-windows-setup-wizard.md](../docs/superpowers/plans/2026-12-01-windows-setup-wizard.md) |
+
+### Dokumentační handoffy (4; 0 dokončeno, 4 historické / částečné)
+
+| Stav | Handoff |
+|---|---|
+| Částečně / vyžaduje revalidaci | [PR9_REMAINING_HANDOFF_2026-11-30.md](../docs/PR9_REMAINING_HANDOFF_2026-11-30.md) |
+| Částečně / vyžaduje revalidaci | [PREPROCESSING_REPAIR_HANDOFF_2026-11-17.md](../docs/PREPROCESSING_REPAIR_HANDOFF_2026-11-17.md) |
+| Částečně / vyžaduje revalidaci | [2026-11-15-fifth-audit-agent-remaining.md](../docs/handoffs/2026-11-15-fifth-audit-agent-remaining.md) |
+| Částečně / vyžaduje revalidaci | [2026-11-15-fifth-audit-followup.md](../docs/handoffs/2026-11-15-fifth-audit-followup.md) |
+
+### Ostatní dokumentace
+
+- Udržované návody a reference z `docs/README.md` zůstávají pracovní dokumentací; jejich přítomnost ani kontrola odkazů neznamená uzavření všech projektových požadavků.
+- Dated audity, reports, history snapshots a completion reports zůstávají dokončenými historickými záznamy, ale jejich nálezy a validační výsledky jsou platné jen pro uvedenou revizi. Relevantní neuzavřené oblasti jsou shrnuté v oddílech 5–8 tohoto soupisu.
+- Názvy `handoff` ve zdrojovém kódu a testech nejsou dokumentační handoffy a do počtu výše nevstupují.
+- Tato křížová tabulka sjednocuje status a navigaci; zachovává specifikace a historické důkazy. Nevytváří druhý task board a nenahrazuje živý planner.

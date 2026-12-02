@@ -59,7 +59,10 @@ for the exact source revision and pre-existing validation blockers found during
 this refresh. Runtime repair work in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13)
 must be assessed on its own resulting revision. The [December 2 canonical cleanup
 residual-gap ledger](audits/2026-12-02-local-ai-hub-cleanup-residual-gaps.md) is
-a dated focused snapshot, not full-suite, package, update-install, or host-runtime acceptance.
+a dated focused snapshot, not full-suite, package, update-install, or host-runtime
+acceptance. The [consolidated December 2 status crosswalk](REMAINING_WORK_2026-12-02.md#10-sjednocený-status-dokumentů-plánů-a-handoffů)
+brings plan/spec/handoff dispositions into one overview; it does not replace the
+file-backed planner.
 
 ## History, proposals and evidence
 
