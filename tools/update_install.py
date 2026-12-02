@@ -131,7 +131,8 @@ def start_service(install: Path, python: Path, version: str, *, restoring: bool 
             raise RuntimeError(f"service did not report readiness at version {version}: {ready}")
 
 
-def install_candidate(source: Path, install: Path, state: Path, wheel: Path, version: str, previous: str) -> dict:
+def install_candidate(source: Path, install: Path, state: Path, wheel: Path, version: str, previous: str,
+                     *, verified_source_revision: str | None = None) -> dict:
     with installation_update_lock(install):
         if installed_version(install) != previous or version_parts(version) <= version_parts(previous):
             raise ValueError("installation changed while preparing the update or candidate is not newer")
@@ -155,21 +156,46 @@ def install_candidate(source: Path, install: Path, state: Path, wheel: Path, ver
             if has_unexpected_python_link(install, python):
                 raise ValueError("installed runtime contains a linked Python path")
             prepare_dependencies(python, source / "requirements-core.txt", wheel, wheelhouse)
-            return _activate(source, install, state, wheel, wheelhouse, version, previous, int(plan["version"]), recovery)
+            return _activate(
+                source, install, state, wheel, wheelhouse, version, previous,
+                int(plan["version"]), recovery,
+                verified_source_revision=verified_source_revision,
+            )
 
 
 def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse: Path,
-              version: str, previous: str, previous_state_version: int, recovery: Path) -> dict:
+              version: str, previous: str, previous_state_version: int, recovery: Path,
+              *, verified_source_revision: str | None = None) -> dict:
     with _prepared_update_config(install, defaults_root=source) as prepared:
         return _activate_prepared(
             source, install, state, wheel, wheelhouse, version, previous,
             previous_state_version, recovery, prepared,
+            verified_source_revision=verified_source_revision,
         )
 
 
 def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wheelhouse: Path,
                        version: str, previous: str, previous_state_version: int, recovery: Path,
-                       config_source: Path) -> dict:
+                       config_source: Path, *, verified_source_revision: str | None = None) -> dict:
+    from local_ai_hub.generated_assets import validate_payload_replacement
+
+    payload_roots = tuple(
+        name for name in PAYLOAD_DIRECTORIES
+        if name in ("src", "skills", "tools", "plugins")
+        or (source / name).exists()
+        or (source / name).is_symlink()
+    )
+
+    def verify_generated_assets() -> None:
+        if verified_source_revision is not None:
+            verify_source_revision(verified_source_revision, source_root=source)
+        validate_payload_replacement(
+            install, source, payload_roots,
+            incoming_verified=verified_source_revision is not None,
+        )
+
+    # Validate before creating a recovery transaction or doing runtime work.
+    verify_generated_assets()
     venv = install / ".venv"
     previous_venv = recovery / ".venv"
     python = venv_python(venv)
@@ -208,6 +234,10 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
 
     def stop_before_swap() -> tuple[bool, str]:
         nonlocal payload_unchanged_or_restored
+        try:
+            verify_generated_assets()
+        except (OSError, ValueError) as exc:
+            return False, str(exc)
         stopped, detail = stop()
         payload_unchanged_or_restored = not stopped
         return stopped, detail
@@ -361,13 +391,16 @@ def main() -> int:
     try:
         install = args.install.absolute()
         managed_target(install)
-        verify_source_revision(args.revision, source_root=SOURCE)
+        verified_revision = verify_source_revision(args.revision, source_root=SOURCE)
         if installed_version(SOURCE) != args.version or _has_link_component(args.wheel):
             raise ValueError("source version or wheel path is inconsistent with the verified release")
         with args.wheel.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != args.wheel_digest:
                 raise ValueError("release wheel digest changed before installation")
-        result = install_candidate(SOURCE, install, configured_state(install), args.wheel, args.version, args.previous_version)
+        result = install_candidate(
+            SOURCE, install, configured_state(install), args.wheel, args.version, args.previous_version,
+            verified_source_revision=verified_revision,
+        )
         if result.get("success") is True and (install / ".desktop-disabled").exists():
             result["desktop"] = {"skipped": True, "reason": "headless installation preference"}
         elif result.get("success") is True:

@@ -23,6 +23,53 @@ def layout(root, version):
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("staged_bytes", "expected_success"),
+    [(b"verified portable snapshot", True), (b"operator edit during update staging", False)],
+)
+def test_direct_update_rechecks_verified_payload_before_stopping_service(
+    tmp_path, monkeypatch, staged_bytes, expected_success,
+):
+    from local_ai_hub import generated_assets
+
+    source, install = tmp_path / "release", tmp_path / "install"
+    asset = "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    (source / Path(asset).parent).mkdir(parents=True)
+    (source / asset).write_bytes(b"verified portable snapshot")
+    target = install / asset
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"managed generation")
+    previous = generated_assets.publish_generation(
+        install, {asset: b"managed generation"}, capability_generation="one",
+    )
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    recovery = tmp_path / "recovery"
+    stops = []
+    monkeypatch.setattr(update_install, "verify_source_revision", lambda revision, *, source_root: revision)
+    monkeypatch.setattr(
+        update_install, "stop_existing_runtime",
+        lambda *_args, **_kwargs: (stops.append(True) is None, "stopped"),
+    )
+
+    def replace_before_commit(_source, _install, _config, _files, **callbacks):
+        target.write_bytes(staged_bytes)
+        return callbacks["before_commit"]()
+
+    monkeypatch.setattr(update_install, "replace_install_payload", replace_before_commit)
+    result = update_install._activate_prepared(
+        source, install, tmp_path / "state", tmp_path / "wheel.whl", tmp_path / "wheelhouse",
+        "8.2.2", "8.2.1", 1, recovery, config,
+        verified_source_revision="a" * 40,
+    )
+
+    assert result["success"] is expected_success
+    assert stops == ([True] if expected_success else [])
+    assert target.read_bytes() == staged_bytes
+    assert generated_assets.read_generation(install)["generation_id"] == previous["generation_id"]
+    assert not recovery.exists()
+
+
 @pytest.mark.parametrize("failure", [None, "projection", "restore"])
 def test_update_migrates_projection_ownership_and_restores_current_state_on_failure(tmp_path, monkeypatch, failure):
     install, source = tmp_path / "install", tmp_path / "source"
@@ -718,12 +765,13 @@ def test_update_main_installs_desktop_only_after_service_success(
 
     events, reports, desktop_calls = [], [], []
     monkeypatch.setattr(update_install, "managed_target", lambda _: None)
-    monkeypatch.setattr(update_install, "verify_source_revision", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_install, "verify_source_revision", lambda revision, **_kw: revision)
     monkeypatch.setattr(update_install, "installed_version", lambda _: version)
     monkeypatch.setattr(update_install, "_has_link_component", lambda _: False)
     monkeypatch.setattr(update_install, "configured_state", lambda _: install / "state")
 
-    def install_candidate(*args):
+    def install_candidate(*args, **kwargs):
+        assert kwargs["verified_source_revision"] == revision
         events.append("service")
         return {"success": service_success}
 

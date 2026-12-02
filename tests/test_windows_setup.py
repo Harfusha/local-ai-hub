@@ -64,7 +64,7 @@ def test_setup_applies_custom_native_mcp_targets_only(paths, monkeypatch):
         "agent_paths": {"codex": str(codex), "cursor": str(cursor)},
         "tool_policy": {"install_global_instructions": False},
     }
-    monkeypatch.setattr(setup, "write_all_generated", lambda *_args: None)
+    monkeypatch.setattr(setup, "write_all_generated", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args: None)
     selected = {"agent_codex_skills": False, "agent_cursor_skills": False, "agent_cursor_hooks": False}
     setup._configure_agents_impl(scratch, scratch / "python.exe", None, cfg, include_companion=False, agent_components=selected)
@@ -90,7 +90,7 @@ def test_gemini_and_antigravity_can_use_distinct_custom_profiles(paths, monkeypa
     def capture(directory, *_args, agent_components, **_kwargs):
         configured[directory.name] = agent_components
 
-    monkeypatch.setattr(setup, "write_all_generated", lambda *_args: None)
+    monkeypatch.setattr(setup, "write_all_generated", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args: None)
     monkeypatch.setattr(setup, "configure_gemini_instance", capture)
     setup._configure_agents_impl(scratch, scratch / "python.exe", None, cfg, include_companion=False)

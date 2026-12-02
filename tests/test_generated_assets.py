@@ -57,6 +57,93 @@ def test_user_modified_managed_file_is_preserved_as_conflict(tmp_path, retire):
     assert assets.read_generation(tmp_path)["generation_id"] == first["generation_id"]
 
 
+@pytest.mark.parametrize("retire", [False, True])
+def test_exact_portable_snapshot_can_cross_generation_swap(tmp_path, retire):
+    root = tmp_path / "install"
+    portable = tmp_path / "portable"
+    name = "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    target = root / name
+    shipped = portable / name
+    shipped.parent.mkdir(parents=True)
+    shipped.write_bytes(b"shipped portable snapshot")
+    retained = "generated/keep.json"
+    first = assets.publish_generation(
+        root, {name: b"previous generated content", retained: b'{"keep":true}'}, capability_generation="one",
+    )
+
+    # A payload swap replaces the shipped plugin tree, while generated/ remains
+    # in place with ownership hashes from the previous release.
+    target.write_bytes(shipped.read_bytes())
+    if retire:
+        second = assets.publish_generation(
+            root, {retained: b'{"keep":true}'}, capability_generation="two", portable_root=portable,
+        )
+        assert not target.exists()
+    else:
+        second = assets.publish_generation(
+            root, {name: b"new generated content"}, capability_generation="two", portable_root=portable,
+        )
+        assert target.read_bytes() == b"new generated content"
+    assert second["generation_id"] != first["generation_id"]
+    assert assets.generation_matches(root, second["generation_id"])
+
+
+def test_portable_baseline_never_blesses_a_user_edit(tmp_path):
+    root = tmp_path / "install"
+    portable = tmp_path / "portable"
+    name = "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    target = root / name
+    shipped = portable / name
+    shipped.parent.mkdir(parents=True)
+    shipped.write_bytes(b"shipped portable snapshot")
+    first = assets.publish_generation(root, {name: b"previous generated content"}, capability_generation="one")
+    target.write_bytes(b"operator edit")
+
+    with pytest.raises(ValueError, match="managed generation conflict"):
+        assets.publish_generation(
+            root, {name: b"new generated content"}, capability_generation="two", portable_root=portable,
+        )
+
+    assert target.read_bytes() == b"operator edit"
+    assert assets.read_generation(root)["generation_id"] == first["generation_id"]
+
+
+def test_payload_swap_ownership_guard_accepts_only_previous_or_exact_shipped_bytes(tmp_path):
+    root = tmp_path / "install"
+    incoming = tmp_path / "incoming"
+    name = "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    target = root / name
+    shipped = incoming / name
+    shipped.parent.mkdir(parents=True)
+    shipped.write_bytes(b"portable update")
+    assets.publish_generation(root, {name: b"generated previous"}, capability_generation="one")
+
+    assets.validate_payload_replacement(root, incoming, {"plugins"}, incoming_verified=True)
+    target.write_bytes(shipped.read_bytes())
+    assets.validate_payload_replacement(root, incoming, {"plugins"}, incoming_verified=True)
+    target.write_bytes(b"operator edit")
+    with pytest.raises(ValueError, match="managed generation conflict"):
+        assets.validate_payload_replacement(root, incoming, {"plugins"})
+
+
+def test_payload_swap_requires_verified_source_for_portable_replacement(tmp_path):
+    root = tmp_path / "install"
+    incoming = tmp_path / "incoming"
+    name = "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    target = root / name
+    shipped = incoming / name
+    shipped.parent.mkdir(parents=True)
+    shipped.write_bytes(b"portable snapshot")
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"managed generation")
+    assets.publish_generation(root, {name: b"managed generation"}, capability_generation="one")
+
+    with pytest.raises(ValueError, match="managed generation conflict"):
+        assets.validate_payload_replacement(root, incoming, {"plugins"})
+
+    assert target.read_bytes() == b"managed generation"
+
+
 def test_invalid_json_and_path_are_validated_before_any_mutation(tmp_path):
     for data in ({"rules/a.md": b"new", "bad.json": b"{"}, {"../outside.md": b"bad"}):
         with pytest.raises((ValueError, json.JSONDecodeError)):
