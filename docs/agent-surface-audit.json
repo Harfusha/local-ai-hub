@@ -1020,6 +1020,21 @@
         "action_literals": []
       }
     },
+    "GET /api/preprocess/projects": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Operator-only read of preprocessing project status; it reports state without starting or mutating indexing.",
+      "response_policy": "Preserve scoped per-project status, progress, failure and incomplete metadata from the preprocessor status producer.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_admin_get",
+        "literal_response_fields": [],
+        "response_producers": [
+          "app.preprocessor.status"
+        ],
+        "action_literals": []
+      }
+    },
     "GET /api/preprocess/status": {
       "decision": "retain",
       "role": "readiness_or_control",
@@ -5374,6 +5389,28 @@
         ]
       }
     },
+    "MCP local_ai_task.assist": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Qualified bounded classify, extract or summarize work over supplied text only; it is not repository workflow execution and has no tool or file API.",
+      "response_policy": "Preserve the bounded result, task kind, purpose, qualification evidence and terminal error or cancellation state; suppress internal observations outside enabled operator diagnostics.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
     "MCP local_ai_task.automation": {
       "decision": "retain",
       "role": "agent",
@@ -6455,6 +6492,23 @@
         ],
         "response_producers": [
           "self._handle_post_artifact_list"
+        ],
+        "action_literals": []
+      }
+    },
+    "POST /api/assist": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Direct HTTP surface for qualified synchronous classify, extract or summarize work over supplied text; the service enforces input, task-kind and output-token limits.",
+      "response_policy": "Preserve the bounded result, qualification evidence and terminal error or cancellation state; caller text remains opaque and internal observations are removed outside enabled operator diagnostics.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_assist_1",
+        "literal_response_fields": [],
+        "response_producers": [
+          "_invoke_cancellable_request",
+          "local:result",
+          "service_method"
         ],
         "action_literals": []
       }
@@ -9401,7 +9455,12 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_rerank_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "error_code",
+          "results",
+          "success"
+        ],
         "response_producers": [
           "APP.reranker.rerank"
         ],
