@@ -134,6 +134,27 @@ def test_cached_stats_update_busy_counter_without_an_extra_database_read(tmp_pat
     assert result["hits"] == original["hits"] == 0
 
 
+def test_stats_caller_cannot_corrupt_a_shared_successful_snapshot(tmp_path, monkeypatch):
+    cache = SQLiteCache(tmp_path / "cache.sqlite", "stats", busy_retries=1)
+    cache.set("kept", {"value": 1})
+    tick = [0.0]
+    monkeypatch.setattr(cache_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: tick[0]))
+    first = cache.stats()
+    first["entries"] = 999
+    first["degraded"] = True
+
+    cached = cache.stats()
+    assert cached["entries"] == 1
+    assert cached.get("degraded", False) is False
+
+    tick[0] = 4.0
+    monkeypatch.setattr(cache, "_connect", Mock(side_effect=sqlite3.OperationalError("database is locked")))
+    unavailable = cache.stats()
+    assert unavailable["entries"] == 1
+    assert unavailable["degraded"] is True
+    assert unavailable["stale"] is True
+
+
 @pytest.mark.parametrize("column", ["created_at", "accessed_at"])
 @pytest.mark.parametrize("timestamp", ["invalid-timestamp", "NaN", float("inf")])
 @pytest.mark.parametrize("has_snapshot", [False, True])

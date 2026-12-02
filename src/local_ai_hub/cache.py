@@ -850,7 +850,7 @@ class SQLiteCache:
                 "busy_fallbacks": self.busy_fallbacks,
             }
             self._cached_stats = (now, res)
-            return res
+            return dict(res)
 
         result = self._safe(op, None)
         if result is not None:
