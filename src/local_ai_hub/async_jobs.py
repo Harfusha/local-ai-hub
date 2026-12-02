@@ -1105,6 +1105,10 @@ class AsyncJobManager:
             result_value = json.loads(result_json or "{}")
         except (TypeError, ValueError):
             return {}
+        return AsyncJobManager._failure_metadata(result_value)
+
+    @staticmethod
+    def _failure_metadata(result_value: Any) -> dict[str, Any]:
         if not isinstance(result_value, dict):
             return {}
         metadata: dict[str, Any] = {}
@@ -1114,7 +1118,83 @@ class AsyncJobManager:
         status_code = result_value.get("status_code")
         if type(status_code) is int and 400 <= status_code <= 599:
             metadata["status_code"] = status_code
+        for field in (
+            "partial", "recovery_required", "cleanup_unconfirmed", "cancelled",
+            "receipt_serialization_failed",
+        ):
+            value = result_value.get(field)
+            if type(value) is bool:
+                metadata[field] = value
+
+        def valid_identifier(value: Any) -> bool:
+            return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", value) is not None
+
+        for field in (
+            "request_id", "operation_id", "recovery_id", "receipt_id", "evidence_id",
+            "artifact_id", "partial_artifact_id", "recovery_artifact_id",
+        ):
+            value = result_value.get(field)
+            if valid_identifier(value):
+                metadata[field] = value
+        for field in ("evidence_ids", "artifact_ids"):
+            values = result_value.get(field)
+            if isinstance(values, (list, tuple)):
+                metadata[field] = [value for value in values[:32] if valid_identifier(value)]
+                if len(values) > 32 or result_value.get(f"{field}_truncated") is True:
+                    metadata[f"{field}_truncated"] = True
         return metadata
+
+    @staticmethod
+    def _terminal_failure(
+        result: dict[str, Any], *, state: str, cleanup_unconfirmed: bool,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        """Retain the executor receipt while making the manager's disposition authoritative."""
+        cause = error if error is not None else result.get("error")
+        if not isinstance(cause, str) or not cause.strip():
+            cause = (
+                "async process cleanup unconfirmed" if cleanup_unconfirmed
+                else "async job cancelled" if state == "cancelled"
+                else "async job outcome unknown"
+            )
+        final = {
+            **result,
+            "success": False,
+            "state": state,
+            "outcome_unknown": state == "outcome_unknown",
+            "error": cause,
+            "terminal": True,
+            "retryable": False,
+            "in_progress": False,
+            "cleanup_unconfirmed": cleanup_unconfirmed,
+        }
+        if state == "cancelled":
+            final["cancelled"] = True
+        if "cleanup_confirmed" in final:
+            final["cleanup_confirmed"] = not cleanup_unconfirmed
+        return final
+
+    @classmethod
+    def _prepare_terminal_failure(
+        cls, result: dict[str, Any], *, state: str, cleanup_unconfirmed: bool,
+        error: str | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        final = cls._terminal_failure(
+            result, state=state, cleanup_unconfirmed=cleanup_unconfirmed, error=error,
+        )
+        try:
+            encoded = json_dumps(final, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError, RecursionError):
+            # Invalid executor fields cannot be retained as JSON. Keep the
+            # bounded reconciliation identifiers without representing them as
+            # a complete receipt or replaying already performed work.
+            final = cls._terminal_failure(
+                cls._failure_metadata(result), state=state,
+                cleanup_unconfirmed=cleanup_unconfirmed, error=final["error"],
+            )
+            final["receipt_serialization_failed"] = True
+            encoded = json_dumps(final, ensure_ascii=False, separators=(",", ":"))
+        return final, encoded
 
     @staticmethod
     def _safe_retry_allowed(action: str, state: str, failure: dict[str, Any]) -> bool:
@@ -1190,12 +1270,14 @@ class AsyncJobManager:
                                 str(job_id), str(old_state), str(old_error or ""), str(old_result_json or ""),
                             )
                         if state == "outcome_unknown":
-                            return {"success": False, "job_id": str(job_id), "state": state, "error": str(old_error or "async job outcome unknown"), "outcome_unknown": True, "terminal": True, "retryable": False}
+                            return {**self._safe_failure_metadata(str(old_result_json or "")), "success": False, "job_id": str(job_id), "state": state, "error": str(old_error or "async job outcome unknown"), "outcome_unknown": True, "terminal": True, "retryable": False}
                         self._stats["coalesced"] += 1
                         replay = {"success": True, "job_id": str(job_id), "trace_id": str(trace_id or ""), "task_id": str(old_task_id or ""), "state": state, "coalesced": state in {"queued", "running"}, "idempotent_replay": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
-                        if state == "failed":
+                        if state in {"failed", "cancelled"}:
                             replay.update(terminal=True, retryable=False)
                             replay.update(self._safe_failure_metadata(str(old_result_json or "")))
+                            if state == "cancelled" and old_error:
+                                replay["error"] = str(old_error)
                             error_detail = self._safe_failure_detail(str(old_result_json or ""))
                             if error_detail:
                                 replay["error_detail"] = error_detail
@@ -1579,6 +1661,30 @@ class AsyncJobManager:
                 except Exception:
                     pass
 
+        # A cancelled or uncertain operation can still have partial output and
+        # reconciliation evidence. Prepare its retained receipt before taking
+        # the writer fence, just as for successful result publication above.
+        cleanup_unconfirmed = not cleanup_confirmed or bool(result.get("cleanup_unconfirmed"))
+        outcome_uncertain = cleanup_unconfirmed or bool(result.get("outcome_unknown"))
+        unknown_final: dict[str, Any] = {}
+        unknown_result_json = ""
+        if (
+            outcome_uncertain
+            or (result.get("success") is True and not pre_artifact_available)
+            or (result.get("success") is False and result.get("retryable", True))
+        ):
+            unknown_final, unknown_result_json = self._prepare_terminal_failure(
+                result, state="outcome_unknown", cleanup_unconfirmed=cleanup_unconfirmed,
+                error=(
+                    "async job result artifact unavailable"
+                    if result.get("success") is True and not outcome_uncertain
+                    else None
+                ),
+            )
+        cancelled_final: dict[str, Any] | None = None
+        cancelled_result_json = ""
+        cancelled = False
+
         # N06 Phase 2: Short atomic SQLite update transaction
         task_failure_reason: str | None = None
         stats_counter: str | None = None
@@ -1586,14 +1692,32 @@ class AsyncJobManager:
 
         @contextmanager
         def _finalization_transaction(con: sqlite3.Connection) -> Iterator[None]:
-            with write_transaction(
-                con,
-                max_duration_seconds=2.0,
-                rollback_label="async job finalization",
-            ):
-                yield
-            if notify_expiration_after_commit:
-                self._event(job_id).set()
+            nonlocal cancelled, cancelled_final, cancelled_result_json
+            # Cancellation may arrive after artifact publication. Prepare its
+            # receipt only when needed, outside the writer fence, then recheck
+            # the owned attempt under a fresh transaction. Preparation can
+            # happen at most once; healthy completion takes the first path.
+            for _ in range(2):
+                needs_cancelled_receipt = False
+                with write_transaction(
+                    con,
+                    max_duration_seconds=2.0,
+                    rollback_label="async job finalization",
+                ):
+                    cur_cancel = con.execute(
+                        "SELECT cancel_requested FROM async_jobs WHERE job_id=?", (job_id,),
+                    ).fetchone()
+                    cancelled = bool(cur_cancel[0]) if cur_cancel else False
+                    needs_cancelled_receipt = cancelled and not outcome_uncertain and cancelled_final is None
+                    if not needs_cancelled_receipt:
+                        yield
+                if not needs_cancelled_receipt:
+                    if notify_expiration_after_commit:
+                        self._event(job_id).set()
+                    return
+                cancelled_final, cancelled_result_json = self._prepare_terminal_failure(
+                    result, state="cancelled", cleanup_unconfirmed=False,
+                )
 
         with self._lock, closing(self._connect_for_finalization()) as con, _finalization_transaction(con):
             # Hold the SQLite writer fence through validation and final persistence.
@@ -1608,44 +1732,34 @@ class AsyncJobManager:
                     and float(owner[3]) <= now):
                 # TTL expiry is terminal for this owned attempt. Rejecting its
                 # result alone would leave a completed worker reported running.
-                cleanup_unknown = (
-                    not cleanup_confirmed or result.get("cleanup_unconfirmed")
-                    or result.get("outcome_unknown")
-                )
                 notify_expiration_after_commit = True
                 return self._expire_owned_attempt(
                     con, job_id=job_id, attempt=int(row["attempts"]) + 1,
-                    now=now, cleanup_unknown=bool(cleanup_unknown),
+                    now=now,
+                    uncertain_outcome=(unknown_final, unknown_result_json) if outcome_uncertain else None,
                 )
             if (owner is None or owner[0] != "running"
                     or int(owner[1]) != int(row["attempts"]) + 1
                     or float(owner[2]) <= now or float(owner[3]) <= now):
                 return {"success": False, "job_id": job_id, "error": "async job attempt ownership lost", "error_code": "stale_attempt", "terminal": True, "retryable": False}
-            cur_cancel = con.execute("SELECT cancel_requested FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
-            cancelled = bool(cur_cancel[0]) if cur_cancel else False
-            if not cleanup_confirmed or result.get("cleanup_unconfirmed") or result.get("outcome_unknown"):
-                final = {
-                    "success": False,
-                    "state": "outcome_unknown",
-                    "outcome_unknown": True,
-                    "error": "async process cleanup unconfirmed",
-                    "terminal": True,
-                    "retryable": False,
-                }
-                if not cleanup_confirmed or result.get("cleanup_unconfirmed") is True:
-                    final["cleanup_unconfirmed"] = True
+            if outcome_uncertain:
+                final = unknown_final
                 con.execute(
                     "UPDATE async_jobs SET state='outcome_unknown',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?",
-                    (json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"], time.time(), job_id),
+                    (unknown_result_json, final["error"][:500], time.time(), job_id),
                 )
                 if task_id and self.task_store is not None:
                     task_failure_reason = str(final.get("error", "async job outcome unknown"))
             elif cancelled:
-                con.execute("UPDATE async_jobs SET state='cancelled',lease_until=0,updated_at=? WHERE job_id=?", (time.time(), job_id))
+                assert cancelled_final is not None
+                final = cancelled_final
+                con.execute(
+                    "UPDATE async_jobs SET state='cancelled',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?",
+                    (cancelled_result_json, final["error"][:500], time.time(), job_id),
+                )
                 stats_counter = "cancelled"
-                final = {"success": False, "error": "async job cancelled", "terminal": True, "retryable": False}
                 if task_id and self.task_store is not None:
-                    task_failure_reason = "async job cancelled"
+                    task_failure_reason = final["error"][:500]
             elif result.get("error_code") == "resource_release_in_progress":
                 final = {
                     **result,
@@ -1737,8 +1851,8 @@ class AsyncJobManager:
                 if now >= float(owner[2]):
                     return {"success": False, "job_id": job_id, "error": "async job attempt expired during finalization", "error_code": "stale_attempt", "terminal": True, "retryable": False}
                 if not pre_artifact_available:
-                    final = {"success": False, "state": "outcome_unknown", "outcome_unknown": True, "error": "async job result artifact unavailable", "terminal": True, "retryable": False}
-                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,artifact_id='',error=?,lease_until=0,updated_at=? WHERE job_id=?", (json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"], time.time(), job_id))
+                    final = unknown_final
+                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,artifact_id='',error=?,lease_until=0,updated_at=? WHERE job_id=?", (unknown_result_json, final["error"][:500], time.time(), job_id))
                     if task_id and self.task_store is not None:
                         task_failure_reason = "async job result artifact unavailable"
                 else:
@@ -1761,9 +1875,8 @@ class AsyncJobManager:
                     con.execute("UPDATE async_jobs SET state='queued',result_json=?,error=?,lease_until=0,dispatch_not_before=0,updated_at=? WHERE job_id=?", (json_dumps(result, ensure_ascii=False, separators=(",", ":")), str(result.get("error", "async job failed"))[:500], time.time(), job_id))
                     final = result
                 elif retryable:
-                    detail = str(result.get("error", "async job interrupted without a durable outcome"))[:400]
-                    final = {"success": False, "state": "outcome_unknown", "outcome_unknown": True, "error": f"async job outcome unknown: {detail}", "terminal": True, "retryable": False}
-                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?", (json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"][:500], time.time(), job_id))
+                    final = unknown_final
+                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?", (unknown_result_json, final["error"][:500], time.time(), job_id))
                     if task_id and self.task_store is not None:
                         task_failure_reason = final["error"][:500]
                 else:
@@ -1833,21 +1946,24 @@ class AsyncJobManager:
 
     def _expire_owned_attempt(
         self, con: sqlite3.Connection, *, job_id: str, attempt: int,
-        now: float, cleanup_unknown: bool = False,
+        now: float, uncertain_outcome: tuple[dict[str, Any], str] | None = None,
     ) -> dict[str, Any]:
         """Persist TTL expiry only while the caller holds this attempt's writer fence."""
-        state = "outcome_unknown" if cleanup_unknown else "expired"
-        final = {
-            "success": False, "state": state,
-            "error": "async process cleanup unconfirmed" if cleanup_unknown else "async job expired before finalization",
-            "error_code": "stale_attempt", "terminal": True, "retryable": False,
-        }
-        if cleanup_unknown:
-            final["outcome_unknown"] = True
+        if uncertain_outcome is not None:
+            state = "outcome_unknown"
+            final, result_json = uncertain_outcome
+        else:
+            state = "expired"
+            final = {
+                "success": False, "state": state,
+                "error": "async job expired before finalization",
+                "error_code": "stale_attempt", "terminal": True, "retryable": False,
+            }
+            result_json = json_dumps(final, ensure_ascii=False, separators=(",", ":"))
         changed = con.execute(
             "UPDATE async_jobs SET state=?,result_json=?,artifact_id='',error=?,lease_until=0,dispatch_not_before=0,updated_at=? "
             "WHERE job_id=? AND state='running' AND attempts=? AND expires_at<=?",
-            (state, json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"],
+            (state, result_json, final["error"][:500],
              now, job_id, attempt, now),
         ).rowcount
         if changed != 1:
@@ -1942,13 +2058,8 @@ class AsyncJobManager:
             "next_action": "wait" if state in {"queued", "running"} else "inspect_result",
             "admission": self._admission("accepted", "job_persisted", retryable=False, queue_age_ms=(time.time() - float(row["created_at"])) * 1000.0),
         }
-        if state == "outcome_unknown":
-            try:
-                retained = json.loads(str(row["result_json"] or "{}"))
-                if isinstance(retained, dict) and retained.get("cleanup_unconfirmed") is True:
-                    result["cleanup_unconfirmed"] = True
-            except (TypeError, ValueError):
-                pass
+        if state in {"outcome_unknown", "cancelled"}:
+            result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
         progress_percent, current_stage = 0.0, state
         progress_available = True
         try:
@@ -1970,6 +2081,8 @@ class AsyncJobManager:
             result["error"] = "async job result artifact unavailable"
         elif state == "outcome_unknown":
             result["error"] = str(row["error"] or "async job outcome unknown")
+        elif state == "cancelled" and row["error"]:
+            result["error"] = str(row["error"])
         elif state == "failed":
             result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
             error_detail = self._safe_failure_detail(str(row["result_json"] or ""))
@@ -2145,27 +2258,28 @@ class AsyncJobManager:
                 job_id, state, str(row["error"] or ""), str(row["result_json"] or ""),
             )
         if state == "cancelled":
-            return {"success": True, "job_id": job_id, "state": state, "cancel_requested": True, "terminal": True, "retryable": False}
+            result = {
+                **self._safe_failure_metadata(str(row["result_json"] or "")),
+                "success": True, "job_id": job_id, "state": state, "cancel_requested": True,
+                "terminal": True, "retryable": False,
+            }
+            if row["error"]:
+                result["error"] = str(row["error"])
+            return result
         if row["state"] != "done":
             result = {"success": False, "job_id": job_id, "state": state, "error": str(row["error"] or "async job is not complete"), "outcome_unknown": state == "outcome_unknown", "in_progress": state in {"queued", "running"}, "terminal": state in self.TERMINAL_STATES, "retryable": False}
             if state in {"queued", "running"}:
                 result.update(waiting=True, next_action="wait")
-            if state == "outcome_unknown":
-                try:
-                    retained = json.loads(str(row["result_json"] or "{}"))
-                    if isinstance(retained, dict) and retained.get("cleanup_unconfirmed") is True:
-                        result["cleanup_unconfirmed"] = True
-                except (TypeError, ValueError):
-                    pass
-            elif state == "failed":
+            if state in {"outcome_unknown", "failed"}:
                 result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
+            if state == "failed":
                 error_detail = self._safe_failure_detail(str(row["result_json"] or ""))
                 if error_detail:
                     result["error_detail"] = error_detail
             return result
         artifact_id = str(row["artifact_id"] or "").strip()
         if not self._result_artifact_available(artifact_id):
-            return {"success": False, "job_id": job_id, "state": "outcome_unknown", "error": "async job result artifact unavailable", "outcome_unknown": True, "terminal": True, "retryable": False}
+            return {**self._safe_failure_metadata(str(row["result_json"] or "")), "success": False, "job_id": job_id, "state": "outcome_unknown", "error": "async job result artifact unavailable", "outcome_unknown": True, "terminal": True, "retryable": False}
         try:
             value = json.loads(str(row["result_json"]))
         except Exception:
