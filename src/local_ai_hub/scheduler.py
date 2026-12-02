@@ -2586,7 +2586,9 @@ class AffinityScheduler:
                         ), None)
                     self._perform_switch(
                         target_switch,
-                        should_stop=lambda target=target_switch, resource=execution_resource: not self._has_active_preparation_waiter(target, resource),
+                        should_stop=lambda target=target_switch, resource=execution_resource: not self._has_active_preparation_waiter(
+                            target, resource,
+                        ),
                         deadline=preparation_job.deadline if preparation_job is not None else None,
                         execution_resource=execution_resource,
                         preparation_context=preparation_job.context.copy() if preparation_job is not None else None,
@@ -2932,14 +2934,14 @@ class AffinityScheduler:
                     prepare_kwargs.update(should_stop=should_stop, deadline=deadline)
                 prepare_started = time.perf_counter()
                 try:
-                    def prepare_with_route() -> Any:
+                    def prepare_model_with_route() -> Any:
                         with scoped_required_inference_device(required_inference_device):
                             return self.runtime.prepare_model(target, **prepare_kwargs)
 
-                    if preparation_context is not None:
-                        prepared = preparation_context.run(prepare_with_route)
-                    else:
-                        prepared = prepare_with_route()
+                    prepared = (
+                        preparation_context.run(prepare_model_with_route)
+                        if preparation_context is not None else prepare_model_with_route()
+                    )
                 finally:
                     prepare_duration_ms = (time.perf_counter() - prepare_started) * 1000
                 # Runtime adapters historically returned either a list of evicted models
@@ -3255,7 +3257,7 @@ class AffinityScheduler:
                         timing.observe_concurrency(concurrency)
                     job.execution_timing = _ExecutionTiming(job, concurrency)
 
-                def execute_with_timing() -> dict[str, Any]:
+                def execute_with_timing_and_route() -> dict[str, Any]:
                     token = _CURRENT_EXECUTION_TIMING.set(job.execution_timing)
                     try:
                         with scoped_required_inference_device(job.required_inference_device):
@@ -3263,7 +3265,7 @@ class AffinityScheduler:
                     finally:
                         _CURRENT_EXECUTION_TIMING.reset(token)
 
-                job.result = job.context.run(execute_with_timing)
+                job.result = job.context.run(execute_with_timing_and_route)
                 if not isinstance(job.result, dict):
                     job.result = {"success": True, "result": job.result}
                 with self._cond:

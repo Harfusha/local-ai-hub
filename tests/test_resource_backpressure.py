@@ -267,14 +267,35 @@ def test_host_pressure_degrades_foreground_and_rejects_background_under_cpu_rout
 def test_host_sampler_reads_live_ram_without_inventory_cache_and_keeps_cpu_unknown(monkeypatch):
     import local_ai_hub.gpu_monitor as gpu_monitor
 
+    monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+    monkeypatch.setattr(gpu_monitor.sys, "platform", "linux")
     monkeypatch.setattr(gpu_monitor, "_memory_bytes", lambda: (16 * 1024**3, 3 * 1024**3))
-    monkeypatch.setattr(gpu_monitor, "_windows_sample", lambda: {})
+    monkeypatch.setattr(gpu_monitor, "_cpu_counters", lambda _platform: None)
     monkeypatch.setattr(gpu_monitor, "detect_hardware", lambda: pytest.fail("must not use cached hardware inventory"))
     sample = gpu_monitor.get_host_resource_telemetry()
     assert sample["host_ram_total_bytes"] == 16 * 1024**3
     assert sample["host_ram_available_bytes"] == 3 * 1024**3
     assert sample["host_ram_sample_timestamp"] > 0
     assert "host_cpu_utilization_pct" not in sample
+
+
+def test_linux_host_cpu_sampler_emits_only_valid_counter_deltas(monkeypatch):
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+    monkeypatch.setattr(gpu_monitor.sys, "platform", "linux")
+    monkeypatch.setattr(gpu_monitor, "_memory_bytes", lambda: (8 * 1024**3, 4 * 1024**3))
+    monkeypatch.setattr(gpu_monitor, "_CPU_COUNTER_BASELINES", {})
+    samples = iter([(100, 200), (130, 300), None])
+    monkeypatch.setattr(gpu_monitor, "_cpu_counters", lambda _platform: next(samples))
+
+    first = gpu_monitor.get_host_resource_telemetry()
+    assert "host_cpu_utilization_pct" not in first
+    second = gpu_monitor.get_host_resource_telemetry()
+    assert second["host_cpu_utilization_pct"] == 30.0
+    assert second["host_cpu_sample_timestamp"] > 0
+    missing = gpu_monitor.get_host_resource_telemetry()
+    assert "host_cpu_utilization_pct" not in missing
 
 
 def test_cpu_counter_requires_two_distinct_samples_before_pressure_use():
@@ -296,6 +317,99 @@ def test_cpu_counter_requires_two_distinct_samples_before_pressure_use():
     })
     assert second["host_cpu_utilization_pct"] == 97.0
     assert second["host_cpu_sample_state"] == "available"
+
+
+def test_linux_cpu_counter_parser_reads_only_aggregate_bounded_line(monkeypatch):
+    import builtins
+    from io import BytesIO
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    monkeypatch.setattr(builtins, "open", lambda *_args, **_kwargs: BytesIO(
+        b"cpu 10 2 3 80 5 1 1 0 99 99\ncpu0 1 0 0 8\n"
+    ))
+    # Guest fields (after the first eight counters) are excluded to avoid
+    # double-counting; iowait is idle.
+    assert gpu_monitor._linux_cpu_counters() == (17, 102, 10, 2, 3, 80, 5, 1, 1, 0)
+
+
+def test_macos_cpu_states_aggregate_and_reject_incomplete_or_invalid_samples():
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    assert gpu_monitor._aggregate_macos_cpu_states([10, 5, 80, 5, 20, 10, 60, 10], 2) == (
+        60, 200, 10, 5, 80, 5, 20, 10, 60, 10,
+    )
+    assert gpu_monitor._aggregate_macos_cpu_states([10, 5, 80], 1) is None
+    assert gpu_monitor._aggregate_macos_cpu_states([10, -1, 80, 5], 1) is None
+
+
+@pytest.mark.parametrize(("return_code", "expected"), [
+    (0, (30, 100, 10, 20, 70, 0)),
+    (5, None),
+])
+def test_macos_mach_counter_call_releases_allocated_buffer_on_success_and_error(
+    monkeypatch, return_code, expected,
+):
+    import ctypes
+    from types import SimpleNamespace
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    lib = SimpleNamespace()
+    released = []
+    lib.mach_host_self = lambda: 1
+
+    def host_processor_info(_host, _flavor, cpu_count_out, info_out, info_count_out):
+        ctypes.cast(cpu_count_out, ctypes.POINTER(ctypes.c_uint32))[0] = 1
+        states = (ctypes.c_uint32 * 4)(10, 20, 70, 0)
+        lib.states = states
+        ctypes.cast(info_out, ctypes.POINTER(ctypes.POINTER(ctypes.c_uint32)))[0] = ctypes.cast(
+            states, ctypes.POINTER(ctypes.c_uint32),
+        )
+        ctypes.cast(info_count_out, ctypes.POINTER(ctypes.c_uint32))[0] = 4
+        return return_code
+
+    def vm_deallocate(task, address, size):
+        released.append((task, address.value, size))
+        return 0
+
+    lib.host_processor_info = host_processor_info
+    lib.vm_deallocate = vm_deallocate
+    monkeypatch.setattr(gpu_monitor.ctypes, "CDLL", lambda _path: lib)
+    monkeypatch.setattr(gpu_monitor, "_macos_task_self_port", lambda _lib: 77)
+
+    assert gpu_monitor._macos_cpu_counters() == expected
+    assert len(released) == 1
+    assert released[0][0] == 77
+    assert released[0][1] == ctypes.addressof(lib.states)
+    assert released[0][2] == 4 * ctypes.sizeof(ctypes.c_uint32)
+
+
+def test_cpu_delta_counter_warmup_reset_missing_and_platform_absence(monkeypatch):
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    monkeypatch.setattr(gpu_monitor, "_CPU_COUNTER_BASELINES", {})
+    assert gpu_monitor._cpu_delta_percent("linux", (100, 200)) is None  # first sample
+    assert gpu_monitor._cpu_delta_percent("linux", (130, 300)) == 30.0
+    assert gpu_monitor._cpu_delta_percent("linux", (130, 300)) is None  # no delta
+    assert gpu_monitor._cpu_delta_percent("linux", (5, 10)) is None  # counter reset/rebase
+    assert gpu_monitor._cpu_delta_percent("linux", (10, 30)) == 25.0
+    assert gpu_monitor._cpu_delta_percent("linux", None) is None
+    assert gpu_monitor._cpu_delta_percent("linux", (20, 50)) == 50.0
+    assert gpu_monitor._cpu_counters("win32") is None
+
+
+def test_cpu_delta_rejects_busy_over_total_and_rebases_after_component_reset(monkeypatch):
+    import local_ai_hub.gpu_monitor as gpu_monitor
+
+    monkeypatch.setattr(gpu_monitor, "_CPU_COUNTER_BASELINES", {})
+    assert gpu_monitor._cpu_delta_percent("linux", (10, 100)) is None
+    assert gpu_monitor._cpu_delta_percent("linux", (30, 110)) is None  # busy delta exceeds total
+    assert gpu_monitor._cpu_delta_percent("linux", (35, 120)) == 50.0  # rebased at prior sample
+
+    monkeypatch.setattr(gpu_monitor, "_CPU_COUNTER_BASELINES", {})
+    assert gpu_monitor._cpu_delta_percent("darwin", (100, 200, 60, 40, 90, 10)) is None
+    # Aggregate totals still rise, but an individual cumulative state rolled back.
+    assert gpu_monitor._cpu_delta_percent("darwin", (110, 210, 40, 70, 90, 10)) is None
+    assert gpu_monitor._cpu_delta_percent("darwin", (120, 230, 50, 80, 90, 10)) == 50.0
 
 
 def test_vram_status_does_not_wait_for_host_resource_probe():
