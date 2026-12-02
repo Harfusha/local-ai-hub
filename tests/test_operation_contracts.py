@@ -1480,6 +1480,34 @@ def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
     assert "assist" not in unavailable["properties"]["action"]["enum"]
 
 
+def test_generated_assist_schema_tracks_capability_generation_after_cache_hit():
+    from local_ai_hub.operation_contracts import _cached_operation_parameters_schema
+
+    config = _config()
+    config["features"]["tasks"] = True
+
+    def activate(generation_id, kind, model):
+        tasks = {
+            name: {"state": "grey", "routes": []}
+            for name in ("classify", "extract", "summarize")
+        }
+        tasks[kind] = {"state": "green", "routes": [{"model": model}]}
+        config["_assist_manifest"] = {"generation_id": generation_id, "tasks": tasks}
+        parameters = generate_mcp_tool_schemas(config)["local_ai_task"]["parameters"]
+        gate = next(
+            rule for rule in parameters["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+            and "task_kind" in rule.get("then", {}).get("properties", {})
+        )
+        return gate["then"]["properties"]["task_kind"]["enum"]
+
+    misses = _cached_operation_parameters_schema.cache_info().misses
+    assert activate("assist-generation-test-a", "classify", "model-a") == ["classify"]
+    assert activate("assist-generation-test-b", "classify", "model-b") == ["classify"]
+    assert activate("assist-generation-test-c", "extract", "model-c") == ["extract"]
+    assert _cached_operation_parameters_schema.cache_info().misses >= misses + 3
+
+
 def test_repo_schema_rejects_file_and_symbol_aliases():
     from local_ai_hub.operation_contracts import operation_tool_input_schema
 

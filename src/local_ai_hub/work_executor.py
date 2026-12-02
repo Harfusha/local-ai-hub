@@ -9,7 +9,7 @@ import sys
 import threading
 import time as _real_time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -253,6 +253,18 @@ class WorkExecutorMixin:
                 raise InterruptedError("work order cancelled")
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
+        def inspect_result(future: Any) -> Any:
+            while True:
+                assert_active()
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("work time budget exhausted during inspection")
+                try:
+                    return future.result(timeout=min(0.1, remaining))
+                except FutureTimeoutError:
+                    if future.done():
+                        return future.result()
+                    continue
         def validation_commands() -> list[str]:
             if mode == "bounded":
                 return approved_commands
@@ -496,14 +508,29 @@ class WorkExecutorMixin:
                 if kind == "inspect":
                     if self.parallel_deterministic > 1:
                         if self.execution_pool is None:
-                            with ThreadPoolExecutor(max_workers=min(2, self.parallel_deterministic), thread_name_prefix="work-inspect") as pool:
+                            pool = ThreadPoolExecutor(max_workers=min(2, self.parallel_deterministic), thread_name_prefix="work-inspect")
+                            det_future = code_future = None
+                            try:
                                 det_future = pool.submit(self.services.deterministic_query, root_s, step["task"], 24)
                                 code_future = pool.submit(self.services.code_query, root_s, step["task"], 20)
-                                det, code = det_future.result(), code_future.result()
+                                det, code = inspect_result(det_future), inspect_result(code_future)
+                            except BaseException:
+                                if det_future is not None:
+                                    det_future.cancel()
+                                if code_future is not None:
+                                    code_future.cancel()
+                                raise
+                            finally:
+                                pool.shutdown(wait=False, cancel_futures=True)
                         else:
                             det_future = self.execution_pool.submit("cpu", self.services.deterministic_query, root_s, step["task"], 24)
                             code_future = self.execution_pool.submit("cpu", self.services.code_query, root_s, step["task"], 20)
-                            det, code = det_future.result(), code_future.result()
+                            try:
+                                det, code = inspect_result(det_future), inspect_result(code_future)
+                            except BaseException:
+                                det_future.cancel()
+                                code_future.cancel()
+                                raise
                     else:
                         det = self.services.deterministic_query(root_s, step["task"], 24)
                         code = self.services.code_query(root_s, step["task"], 20)

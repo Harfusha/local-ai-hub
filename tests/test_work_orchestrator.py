@@ -974,6 +974,62 @@ def test_cancel_during_edit_context_prevents_nested_retry_call(tmp_path, monkeyp
         wo.close()
 
 
+def test_cancel_during_parallel_inspection_does_not_wait_for_nested_future(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    inspect_started = threading.Event()
+    release_inspect = threading.Event()
+
+    def blocked_query(root, query, limit=24):
+        inspect_started.set()
+        release_inspect.wait(timeout=20)
+        return {"success": True, "facts": []}
+
+    monkeypatch.setattr(services, "deterministic_query", blocked_query)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "inspect before editing",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        assert inspect_started.wait(timeout=10)
+        assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
+        result = wait_terminal(wo, submitted["work_id"], timeout=5)
+
+        assert result["status"] == "cancelled"
+    finally:
+        release_inspect.set()
+        wo.close()
+
+
+def test_parallel_inspection_preserves_timeout_raised_by_query(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+
+    def failed_query(root, query, limit=24):
+        raise TimeoutError("inspection query timed out")
+
+    monkeypatch.setattr(services, "deterministic_query", failed_query)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "inspect before editing",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "failed"
+        assert "inspection query timed out" in result["error"]
+    finally:
+        wo.close()
+
+
 def test_patch_failure_retry_includes_exact_current_file_contents(tmp_path):
     root = init_repo(tmp_path)
     bad_patch = "--- a/a.txt\n+++ b/a.txt\n@@ -4 +4 @@\n-nope\n+new\n"
