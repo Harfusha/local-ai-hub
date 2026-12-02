@@ -1142,6 +1142,13 @@ impl Desktop {
         }
     }
     fn submit(&mut self, ctx: &egui::Context, label: String, payload: Value) {
+        // The reviewed technical form and direct workspace reader share the
+        // same bounded content receipt; captured text never becomes generic rows.
+        let label = if payload["op"] == "trace_content" {
+            "Trace content".into()
+        } else {
+            label
+        };
         if self.pending.is_some() || self.installation_open {
             self.deferred_read_refresh = None;
             return;
@@ -1178,11 +1185,18 @@ impl Desktop {
         self.remember_draft_submission(request_id, &payload);
         let scope_id = self.scope_id;
         let view_id = self.view_id;
+        let trace_content_read = label == "Trace content" && payload["op"] == "trace_content";
+        if trace_content_read {
+            self.trace_workspace
+                .prepare_content_request(scope_id, &payload);
+            self.shell.expanded_actions = false;
+        }
         // Filters and page cursors can change without navigation. A later
         // read owns the primary result area even if an earlier read finishes
         // last. Auxiliary reads populate independent state and must not
         // supersede the selected page.
         if !mutating
+            && !trace_content_read
             && !matches!(
                 payload["op"].as_str(),
                 Some("probe" | "log_sources" | "operator_catalog")
@@ -1192,6 +1206,10 @@ impl Desktop {
         }
         self.trace_workspace
             .record_request(request_id, scope_id, &payload);
+        if trace_content_read {
+            self.trace_workspace
+                .record_content_request(request_id, scope_id, &payload);
+        }
         self.logs.record_request(request_id, scope_id, &payload);
         self.operation_views.insert(request_id, view_id);
         let install = self.install.clone();
@@ -1317,6 +1335,9 @@ impl Desktop {
         let Some((index, done)) = ready else { return };
         let operation = self.operations.remove(index);
         let trace_read = self.trace_workspace.take_request(operation.request_id);
+        let trace_content_read = self
+            .trace_workspace
+            .take_content_request(operation.request_id);
         let log_read = self.logs.take_request(operation.request_id);
         let operation_view_id = self
             .operation_views
@@ -1389,6 +1410,33 @@ impl Desktop {
                 Err(_) => "failed",
             };
             self.status = retained_result_status(&done.label, outcome, false);
+            return;
+        }
+        if operation.label == "Trace content" {
+            let receipt = trace_content_read.as_ref().map_or(
+                trace_workspace::ContentReceipt::Rejected,
+                |read| {
+                    self.trace_workspace.observe_content(
+                        read,
+                        self.scope_id,
+                        &self.entity,
+                        &done.result,
+                    )
+                },
+            );
+            match receipt {
+                trace_workspace::ContentReceipt::Loaded => {
+                    self.status =
+                        "Retained trace content loaded. Live trace selection is unchanged.".into();
+                }
+                trace_workspace::ContentReceipt::Failed => {
+                    self.status = "Retained content could not be loaded. The selected trace and last readable page are kept.".into();
+                }
+                trace_workspace::ContentReceipt::Rejected => {
+                    self.retain_background_result(done);
+                    self.status = "Retained content response kept in history because its trace or page changed.".into();
+                }
+            }
             return;
         }
         if !operation.mutating

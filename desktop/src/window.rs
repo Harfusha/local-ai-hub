@@ -268,7 +268,7 @@ impl Desktop {
                 self.shell.open_plan_editor = false;
                 return;
             }
-            let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board");
+            let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board" | "Diagnostics");
             if !form_first && !self.is_task_result() && has_controls {
                 if self.current() == "Tasks" {
                     ui.add_enabled_ui(self.can_edit_context(), |ui| self.operations(ui, ctx));
@@ -326,7 +326,16 @@ impl Desktop {
             }
             egui::ScrollArea::vertical().id_salt(("results_content", self.page, self.view))
                 .auto_shrink([false, false]).show(ui, |ui| {
+            if self.render_diagnostic_result(ui, ctx) {
+                return;
+            }
+            if self.render_archive_result(ui, ctx) {
+                return;
+            }
             if self.render_model_comparison(ui, ctx) {
+                return;
+            }
+            if self.render_benchmark_result(ui, ctx) {
                 return;
             }
             if self.render_model_evaluation(ui) {
@@ -376,22 +385,6 @@ impl Desktop {
                     });
                 }
                 return;
-            }
-            if self.snapshot_view == "Export encrypted diagnostics" {
-                if let Some(receipt) = self.snapshot.as_ref() {
-                    ui.heading("Encrypted support archive");
-                    ui.label(format!("File: {}", records::display(&receipt["file"])));
-                    ui.label(format!("Size: {} bytes", records::display(&receipt["bytes"])));
-                    ui.small("Keep the password separately from the archive. It is available only until another response or navigation replaces this receipt.");
-                    if let Some(password) = receipt["archive_password"].as_str() {
-                        ui.checkbox(&mut self.reveal_trace, "Reveal archive password");
-                        if self.reveal_trace {
-                            ui.label(egui::RichText::new(password).monospace());
-                            if ui.button("Copy archive password").clicked() { ui.ctx().copy_text(password.to_owned()); }
-                        }
-                    } else { ui.colored_label(ui.visuals().warn_fg_color, "Archive password not supplied; do not assume the archive is recoverable."); }
-                    return;
-                }
             }
             if self.snapshot_view == "Trace content" {
                 if let Some(page) = self.snapshot.as_ref().and_then(|response| response.get("content_page")) {

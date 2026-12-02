@@ -577,8 +577,17 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
             if len(raw) > 8_000_000:
                 raise RuntimeError("Import response too large; verify outcome before retrying.")
             result = json.loads(raw)
-            if response.status != 200 or result.get("success") is not True:
-                raise RuntimeError(str(result.get("error") or "Import not confirmed"))
+            if not isinstance(result, dict) or type(result.get("success")) is not bool:
+                raise RuntimeError("Import outcome unknown: the Hub did not return a confirmed result. Check the project before trying again.")
+            if response.status != 200 and result.get("success") is not False:
+                raise RuntimeError(f"Import outcome unknown: conflicting HTTP {response.status} response. Check the project before trying again.")
+            # An incomplete import can already have applied individual phases.
+            # Preserve the Hub's explicit failure/recovery receipt instead of
+            # discarding it into a generic transport error or retrying it.
+            result["desktop_transfer"] = {
+                "operation": op, "file": str(file.resolve()), "root": root,
+                "bytes": length, "http_status": response.status,
+            }
             return result
         if file.exists() or file.is_symlink():
             raise ValueError("Destination exists; select a new filename.")
@@ -587,7 +596,22 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         headers.update({"Content-Type": "application/json", "Accept": "application/zip"})
         connection.request("POST", route, json.dumps({"root": root} if root else {}).encode(), headers)
         response = connection.getresponse()
-        if response.status != 200 or response.getheader("Content-Type", "").split(";")[0] != "application/zip":
+        content_type = response.getheader("Content-Type", "").split(";")[0].strip().lower()
+        if response.status != 200 or content_type != "application/zip":
+            if content_type == "application/json":
+                raw = response.read(65_537)
+                try:
+                    result = json.loads(raw) if len(raw) <= 65_536 else None
+                except (ValueError, UnicodeDecodeError):
+                    result = None
+                if isinstance(result, dict) and result.get("success") is False:
+                    result["desktop_transfer"] = {
+                        "operation": op, "file": str(file.resolve()),
+                        "bytes": 0, "http_status": response.status,
+                    }
+                    if root is not None:
+                        result["desktop_transfer"]["root"] = root
+                    return result
             raise RuntimeError(f"Archive export rejected (HTTP {response.status}).")
         password = response.getheader("X-Local-AI-Export-Password")
         if op == "diagnostics_export" and not password:
@@ -616,6 +640,12 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         if not zipfile.is_zipfile(file):
             raise RuntimeError("Server returned an invalid ZIP archive.")
         result = {"success": True, "file": str(file.resolve()), "bytes": received}
+        result["desktop_transfer"] = {
+            "operation": op, "file": result["file"], "bytes": received,
+            "http_status": response.status,
+        }
+        if root is not None:
+            result["desktop_transfer"]["root"] = root
         if password:
             result["archive_password"] = password
         return result

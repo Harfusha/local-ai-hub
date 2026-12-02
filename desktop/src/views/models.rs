@@ -533,45 +533,30 @@ impl Desktop {
             "Benchmarks and evaluations",
             "Measure speed, inspect quality and compare your model routes.",
         );
-        ui.small("Inference runs only after explicit confirmation. Prompts may reach the configured model provider.");
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::section(ui, "Operation");
-            ui.horizontal_wrapped(|ui| {
-                for operation in [
-                    "Hardware benchmark",
-                    "Evaluation suite",
-                    "Prompt evaluation",
-                    "Evaluation drift",
-                    "Compare model routes",
-                    "Evaluation report",
-                    "Record evaluation result",
-                ] {
-                    ui.selectable_value(&mut self.benchmark_operation, operation.into(), operation);
-                }
-            });
-        });
+        self.benchmark_operation_chooser(ui);
         theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(&self.benchmark_operation).size(18.0).strong());
+        ui.label(egui::RichText::new(super::benchmark_results::operation_title(&self.benchmark_operation)).size(18.0).strong());
         ui.add_space(6.0);
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
+                ui.small("The prompt is sent to the configured model provider after confirmation.");
                 let label = ui.label("Model (empty uses the configured default)");
-                ui.text_edit_singleline(&mut self.benchmark_model)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text("Configured default"))
                     .labelled_by(label.id);
                 let label = ui.label("Prompt sent to the benchmark model");
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.horizontal(|ui| {
-                    ui.label("Output tokens");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Output token limit");
                     ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000));
-                    ui.label("Context tokens");
+                    ui.label("Requested context tokens");
                     ui.add(
                         egui::DragValue::new(&mut self.benchmark_context_tokens)
                             .range(4096..=32768),
                     );
                 });
+                ui.small("The Hub checks the requested context against its current memory budget.");
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
                 if ui
                     .add_enabled(enabled, egui::Button::new("Run hardware benchmark"))
@@ -591,11 +576,12 @@ impl Desktop {
                 }
             }
             "Evaluation suite" => {
+                ui.small("Runs the built-in add and is-even completion cases. The result separates expected-text checks, style checks and execution failures.");
                 let label = ui.label("History label for the built-in evaluation suite");
-                ui.text_edit_singleline(&mut self.benchmark_suite_name)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_suite_name).char_limit(64).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 let label = ui.label("Model override (empty uses configured default)");
-                ui.text_edit_singleline(&mut self.benchmark_model)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text("Configured default"))
                     .labelled_by(label.id);
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
@@ -611,24 +597,24 @@ impl Desktop {
             }
             "Prompt evaluation" => {
                 let label = ui.label("Prompt template");
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                let label = ui.label("Variables (JSON object of scalar values)");
+                ui.small("Use {name} or {{name}} for a variable named name.");
+                let label = ui.label("Variables (JSON)");
                 ui.add(egui::TextEdit::multiline(&mut self.prompt_eval_variables).desired_rows(4).desired_width(f32::INFINITY).code_editor())
                     .labelled_by(label.id);
-                let variables_valid = serde_json::from_str::<Value>(&self.prompt_eval_variables)
-                    .is_ok_and(|value| value.as_object().is_some());
-                if !variables_valid {
+                let variables_error = super::benchmark_results::prompt_variables_error(&self.prompt_eval_variables);
+                if let Some(error) = variables_error {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "Variables must be a JSON object.",
+                        error,
                     );
                 }
                 let enabled = self.can_edit_context()
                     && !self.benchmark_prompt.trim().is_empty()
-                    && variables_valid;
+                    && variables_error.is_none();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Evaluate prompt template"))
+                    .add_enabled(enabled, egui::Button::new("Preview prompt template"))
                     .clicked()
                 {
                     self.confirm(
@@ -645,9 +631,9 @@ impl Desktop {
             }
             "Evaluation drift" => {
                 let label = ui.label("History label for the built-in evaluation suite");
-                ui.text_edit_singleline(&mut self.benchmark_suite_name)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_suite_name).char_limit(64).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.small("Runs the suite and records its result in evaluation history.");
+                ui.small("Reuse the same label to compare with its previous saved run. The configured default model runs the two built-in cases.");
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
                 if ui
@@ -705,6 +691,7 @@ impl Desktop {
                 }
             }
             "Record evaluation result" => {
+                ui.small("Use the same task ID for Hub-on and Hub-off outcomes so the report can match them.");
                 let label = ui.label("Existing task ID");
                 ui.text_edit_singleline(&mut self.evaluation_task_id)
                     .labelled_by(label.id);
@@ -774,8 +761,8 @@ impl Desktop {
                             for (index, (label, key, unit)) in [
                                 ("First token", "ttft_ms", "ms"),
                                 ("Call latency", "call_latency_ms", "ms"),
-                                ("Generation speed", "tokens_per_second", "tok/s"),
-                                ("Hardware score", "hardware_score", ""),
+                                ("Reported output rate", "tokens_per_second", "units/s"),
+                                ("Composite speed score", "hardware_score", ""),
                             ]
                             .into_iter()
                             .enumerate()
@@ -783,13 +770,19 @@ impl Desktop {
                                 let ui = &mut columns[index % metric_columns];
                                 let value = match snapshot[key]
                                     .as_f64()
-                                    .filter(|value| value.is_finite())
+                                    .filter(|value| value.is_finite() && *value >= 0.0)
                                 {
                                     Some(value) => format!("{value:.1} {unit}").trim().to_owned(),
                                     None => "Not reported".into(),
                                 };
                                 let presentation_color = theme::accent(ui);
-                                theme::metric(ui, label, &value, key, presentation_color);
+                                let detail = match key {
+                                    "ttft_ms" => "Streamed first-token timing",
+                                    "call_latency_ms" => "Stored call measurement",
+                                    "tokens_per_second" => "Counting basis unavailable",
+                                    _ => "Speed index; task quality untested",
+                                };
+                                theme::metric(ui, label, &value, detail, presentation_color);
                             }
                         });
                         ui.horizontal_wrapped(|ui| {
@@ -802,6 +795,7 @@ impl Desktop {
                                 crate::records::display(&snapshot["timestamp"])
                             ));
                         });
+                        ui.small("This saved summary does not contain its token-count basis. A fresh measurement distinguishes backend token counts from estimates.");
                     });
                 } else {
                     theme::empty_state(

@@ -8,6 +8,10 @@
 - Preserve both model-route comparison results when one request fails or has an unknown outcome, and display their outputs, timing and cache state together.
 - Keep full active-request identifiers for exact trace navigation, and make live output following work with long captured responses.
 - Display matched Hub on/off evaluation evidence and Laya collection counters, and show observed project indexing state before export.
+- Read retained trace output, thinking, input and event payloads directly in the trace workspace, with bounded earlier/newer pages and an explicit return to the latest output.
+- Present hardware measurements, evaluation cases, prompt expansion and drift evidence as dedicated results, preserving partial failures and unknown outcomes.
+- Keep archive actions visible above indexing details and show exact transfer receipts, including incomplete imports, recovery state and protected diagnostic passwords.
+- Group diagnostic failures, warnings, disabled components and unreported checks into readable cards with direct inspection links.
 - Make desktop views searchable by name and purpose, clarify the project picker and indexing status, and simplify the Home and workspace controls.
 - Show one update workflow with the current release and restart details. Keep archive actions disabled until their required inputs are selected.
 - Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.

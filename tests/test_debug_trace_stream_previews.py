@@ -174,3 +174,43 @@ def test_desktop_detail_requests_preview_metadata_without_autostart(monkeypatch)
     }
     assert client.get.call_args.kwargs["requires_heavy_work"] is False
     client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("field", ["output", "request", "effective_payload", "event:1"])
+def test_desktop_retained_reader_preserves_exact_unicode_offsets_and_field_pages(store, monkeypatch, field):
+    trace_id = store.start(kind="async_job", action="reason")
+    text = "captured token=literal · č秘密😀\n" * 1000
+    payload = {"text": text}
+    assert store.update(trace_id, output=text, request=payload, effective_payload=payload)
+    assert store.event(trace_id, "thinking", payload) == 1
+    complete = text if field == "output" else store._encode(payload)
+    offset = 8193
+    factory = MagicMock()
+    client = factory.return_value
+    client._online.return_value = True
+
+    def read_exact_content(route, **kwargs):
+        parsed = urlsplit(route)
+        assert parsed.path == f"/api/debug-traces/{trace_id}"
+        assert parse_qs(parsed.query) == {
+            "full": ["1"], "content_field": [field], "content_offset": [str(offset)], "limit": ["1"],
+        }
+        assert kwargs["requires_heavy_work"] is False
+        return store.detail(trace_id, full_payload=True, content_field=field, content_offset=offset)
+
+    client.get.side_effect = read_exact_content
+    monkeypatch.setattr(desktop, "HubClient", factory)
+    result = desktop.dispatch(desktop.HubControl(), {
+        "op": "trace_content",
+        "args": {"id": trace_id, "field": field, "offset": offset, "confirmed": True},
+    })
+    page = result["content_page"]
+    assert result["success"] is True
+    assert result["trace_id"] == trace_id
+    assert page["field"] == field
+    assert page["offset"] == offset
+    assert page["text"] == complete[offset:page["next_offset"]]
+    assert page["total_chars"] == len(complete)
+    assert page["storage_truncated"] is False
+    client.get.assert_called_once()
+    client.close.assert_called_once()

@@ -64,6 +64,38 @@ def _compare_route(control: Any, prompt: str, tier: str) -> dict[str, Any]:
     return {"state": state, "elapsed_seconds": time.monotonic() - started, "result": result}
 
 
+def _result_post(control: Any, route: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """Keep a bounded operation's structured outcome for the native result view."""
+    client = None
+    sent = False
+    try:
+        client = control._client()
+        if not client._online(timeout=2.0):
+            return {
+                "success": False, "error": "Hub is not reachable. Start Hub first.",
+                "request_not_sent": True, "terminal": True, "retryable": False,
+            }
+        sent = True
+        result = client.post(route, payload, timeout=timeout)
+        if isinstance(result, dict):
+            return result
+        return {
+            "success": False, "error": "The Hub returned an invalid operation response.",
+            "outcome_unknown": True, "retryable": False,
+        }
+    except Exception as exc:
+        return {
+            "success": False, "error": str(exc)[:4000] or type(exc).__name__,
+            "outcome_unknown": sent, "request_not_sent": not sent, "retryable": False,
+        }
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass  # Cleanup cannot erase an operation's captured outcome.
+
+
 def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
     if op == "model_manage":
         if args.get("confirmed") is not True:
@@ -129,7 +161,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
             raise ValueError("num_tokens must be an integer from 1 to 1000")
         if type(context_tokens) is not int or not 4096 <= context_tokens <= 32768:
             raise ValueError("context_tokens must be an integer from 4096 to 32768")
-        return bridge.checked_post(control, "/api/benchmark/run", {
+        return _result_post(control, "/api/benchmark/run", {
             "model": model, "prompt": prompt, "num_tokens": num_tokens,
             "context_tokens": context_tokens,
         }, timeout=900.0)
@@ -153,7 +185,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
                 raise ValueError("Invalid evaluation model")
             if model:
                 payload["model"] = model
-        return bridge.checked_post(control, route, payload, timeout=timeout)
+        return _result_post(control, route, payload, timeout=timeout)
 
     if op == "prompt_eval":
         if args.get("confirmed") is not True:
@@ -175,7 +207,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
                        or (isinstance(value, float) and not math.isfinite(value))
                        for key, value in variables.items())):
             raise ValueError("Prompt variables must be a bounded JSON object of scalar values")
-        return bridge.checked_post(control, "/api/task/prompt_eval",
+        return _result_post(control, "/api/task/prompt_eval",
                             {"template": template, "variables": variables}, timeout=60.0)
 
     if op == "evaluation_report":

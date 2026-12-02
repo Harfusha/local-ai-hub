@@ -309,3 +309,66 @@ fn another_workspace_or_export_receipt_does_not_claim_index_completeness() {
         assert!(!text.contains(&"123"));
     }
 }
+
+#[test]
+fn archive_actions_are_visible_before_readiness_in_compact_and_full_windows() {
+    for (width, height) in [(800.0, 600.0), (1280.0, 800.0)] {
+        let mut app = app(observed(
+            json!({"root":"/repo", "status":"running", "files":240,
+            "file_cards":180, "rag_files":190, "rag_chunks":1080,
+            "phase_progress_measured":true, "overall_progress_pct":78,
+            "active_detail":"Indexing current project files"}),
+        ));
+        app.archive_path = "/tmp/reviewed-project.zip".into();
+        let ctx = context();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, height),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            ));
+        }
+        let output = output.unwrap();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let readiness = tree.nodes.iter().find_map(|(_, node)| {
+            (node.label() == Some("Project export readiness"))
+                .then(|| node.bounds())
+                .flatten()
+        });
+        for label in [
+            "Export project",
+            "Import project",
+            "Export encrypted diagnostics",
+        ] {
+            let button = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
+                        .then_some(node)
+                })
+                .unwrap_or_else(|| panic!("Missing {label} at {width}×{height}"));
+            let bounds = button.bounds().unwrap();
+            assert!(!button.is_disabled(), "Disabled {label}");
+            assert!(
+                bounds.y0 > 0.0 && bounds.y1 <= f64::from(height) - 25.0,
+                "{label} needs scrolling at {width}×{height}: {bounds:?}"
+            );
+            assert!(
+                bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                "{label}: {bounds:?}"
+            );
+            if let Some(readiness) = readiness {
+                assert!(bounds.y1 < readiness.y0, "{label} appears after readiness");
+            }
+        }
+        assert!(app.operations.is_empty());
+    }
+}

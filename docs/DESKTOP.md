@@ -61,11 +61,15 @@ Projects place **Open workspace**, **Settings**, and the project's other destina
 
 In **Benchmark**, **Compare model routes** runs the same reviewed prompt through the automatic and high-complexity routes in sequence. **Results** displays both recorded responses, model names, elapsed times, token counts, cache state and any measured generation rate. A failed or uncertain route preserves the other route's response. Unknown outcomes are labeled explicitly and are never automatically retried; a cached response is not a fresh generation benchmark.
 
+The benchmark operation chooser explains the work each option performs. **Model speed measurement** separates streamed first-token latency, complete call latency, output rate and the token-count basis. Its detail card retains queue/load timing, requested versus observed context, reported context recovery and model versus device-wide memory measurements. Estimated counts keep an estimate label. **Model quality check** shows the actual case denominator, expected-text and style-quality outcomes, execution failures and captured case output; search and the attention filter reach cases beyond the visible card limit. A successful suite response does not imply that every case passed. **Prompt preview** expands template variables and estimates size without claiming model inference. **Regression check** shows the reported baseline/current rates and changes in percentage points; it does not invent a previous sample count when the service did not supply one.
+
 **Evaluation report** in Benchmark displays matched Hub-on/Hub-off task cohorts, the actual server time window, measured quality/test denominators, mean durations and the server's gate verdict. Unevaluated tasks do not become failed or successful measurements. **Laya capture** shows the independent training collector's process totals, pending queue, decision samples, preference pairs and retrieval triplets before the existing capture reasons and stages. Collection does not imply a trained model or measured quality improvement.
 
 In **Settings → Updates**, confirm **Check for updates** and use **Refresh** to read an in-progress check. When a release is available, **Review installation** shows the exact release and asks for confirmation before scheduling the restart. In **Diagnostics → Export & restore**, choose a ZIP path. Select a project for import or project export. Encrypted diagnostics use the selected ZIP path and show the password in the result.
 
 The project export card reads the selected project's indexing status, available file/card/RAG counts and measured progress. An incomplete index remains exportable after review, with a clear partial-index label. Missing, stale, unregistered or unavailable data does not become a readiness claim. **Refresh index status** reads only the selected project; **Project indexing** opens its indexing controls. Diagnostic export remains available without choosing a project.
+
+Export, import and diagnostic actions stay together above the indexing details, with their required inputs visible. **Results** shows the exact source or destination ZIP, reviewed project, reported restored counts and transfer outcome. An incomplete import retains its recovery and cleanup state; unknown outcomes do not offer automatic replay. **Back to archive actions** preserves the current inputs. Diagnostic passwords stay behind explicit reveal/copy controls even when technical view is selected.
 
 ### Interface previews
 
@@ -77,12 +81,19 @@ These examples render the native egui interface with simulated observations. The
 | Embeddings, reranker and memory policy | [Dark appearance](images/desktop-completeness/search-runtimes-dark.png) |
 | Independent route-comparison results | [Side-by-side output](images/desktop-completeness/route-comparison-light.png) |
 | Live request output | [Compact dark layout](images/desktop-completeness/trace-output-compact.png) |
+| Retained request output | [Compact content reader](images/desktop-completeness/trace-retained-compact.png) |
+| Model speed measurement | [Hardware result](images/desktop-completeness/benchmark-hardware-light.png) |
+| Evaluation cases | [Full result](images/desktop-completeness/benchmark-suite-light.png) · [Compact result](images/desktop-completeness/benchmark-suite-compact.png) |
+| Dependency checks | [Diagnostic report](images/desktop-completeness/diagnostic-report-light.png) |
+| Incomplete import | [Recovery receipt](images/desktop-completeness/archive-receipt-light.png) |
 | Matched Hub on/off evaluation | [Measured samples and gate](images/desktop-completeness/evaluation-light.png) |
 | Project export contents | [Partial indexing state](images/desktop-completeness/export-readiness-light.png) |
 
 ### Inspect the Hub from one place
 
 **Diagnostics → Observability** is the entry point for operational inspection. It combines the reported Hub state, degraded dependencies, recording availability and current workload with direct **Logs**, **Request traces** and **Recent errors** cards. While focused, the existing 30-second status cycle refreshes this health overview. A searchable directory groups diagnostic destinations into **Requests & logs**, **Work & agents**, **Models & resources**, and **Health & recovery**. Each card opens the existing native workspace and preserves normal Back/Forward navigation and draft protection.
+
+**Diagnostics** presents the completed dependency check report as readable cards. Failed and warning checks appear first; disabled components and missing verdicts retain their own states. The filter searches component names, reported statuses and details without changing the report totals. Each known component links to the relevant inspection workspace, and **Run checks again** obtains a new report. Successful delivery of a report does not mean every check passed, and an empty report does not establish health.
 
 | What to inspect | Native destination |
 | --- | --- |
@@ -121,9 +132,11 @@ Open a trace from a request, run or trace inventory. **Overview**, **Output**, *
 
 Active traces update about once a second while the window is focused and no competing operation is running. **Pause live updates** freezes polling without losing the result. **Refresh trace** reads the selected trace again. A failed update preserves the last captured content and pauses automatic reads; it never retries a write. Late responses from a different trace, project or view do not replace the selected result.
 
-**Follow output** controls the output reader separately from polling. Following stays at the latest received text; scrolling up lets you inspect earlier content, and re-enabling Follow returns to the end. The live reader shows the bounded latest output and thinking with explicit offsets when earlier captured content exists. **Trace tools** provides exact content paging for the full retained output. The update indicator reports whether data is live, waiting, updating or paused, and when the last successful observation arrived.
+**Follow output** keeps the reader at the latest received text. Scrolling away pauses following and live updates so a new tail does not remove the text being read. **Jump to latest** returns to the latest output and resumes updates. The live reader shows bounded output and thinking with explicit offsets when earlier captured content exists. **Earlier output**, **Read output from beginning** and the input/thinking/event content links open a retained-content reader inside the same trace workspace. **Earlier**, **Newer** and **Beginning** navigate character ranges; **Latest output** or **Back to trace** returns to the live workspace. The reader retains at most one 262,144-character server page and displays 8,192-character windows, with copy for the displayed window. Missing content, storage truncation and read failures stay explicit. A late or failed content read cannot replace the selected trace or a newer page. **Trace tools** also retains reviewed numeric field/offset access. The update indicator reports whether data is live, waiting, updating or paused, and when the last successful observation arrived.
 
 The event list deduplicates sequence numbers and keeps at most 500 events within a 2 MiB display buffer. Gaps, server truncation and omitted desktop events are visible. **Next event page** follows the returned forward cursor; a backward page opened through **Trace tools** instead offers **Older event page** and pauses live updates. **First event page** reloads the start of retained history. **Trace tools** retains explicit cursor controls, content paging, metrics and redacted export. Raw/local inspection and sanitized export remain distinct operations.
+
+In a compact window, an open retained-content reader keeps the action, state and full trace ID visible while secondary metadata and tabs move into **Trace details**. Event paging stays out of the reader, and bounded error details open separately so the captured text and read controls remain usable.
 
 ### Understand a task
 

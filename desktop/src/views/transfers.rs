@@ -259,8 +259,8 @@ impl Desktop {
             ui.set_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Archive file",
-                "Choose an existing ZIP to import or a new ZIP path to export.",
+                "Choose an archive and action",
+                "Export to a new ZIP path, or import from an existing ZIP file.",
             );
             let label = ui.label("ZIP path");
             ui.add(
@@ -287,56 +287,68 @@ impl Desktop {
                     }
                 }
             });
-        });
-        let file_selected = !self.archive_path.trim().is_empty();
-        for (title, description, op) in [
-            (
-                "Export project",
-                "Save the selected project's indexes and cards to a new ZIP archive.",
-                "bundle_export",
-            ),
-            (
-                "Import project",
-                "Restore data from the ZIP into the project shown above.",
-                "bundle_import",
-            ),
-            (
-                "Export encrypted diagnostics",
-                "Save an encrypted support archive. Its password is shown in the result.",
-                "diagnostics_export",
-            ),
-        ] {
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::section_heading(ui, title, description);
-                if op == "bundle_export" {
-                    let snapshot = (self.snapshot_view == "Project and diagnostics archives")
-                        .then_some(self.snapshot.as_ref()).flatten();
-                    let index = export_index(&self.repo, snapshot);
-                    render_export_index(ui, &index, snapshot);
-                    ui.add_space(8.0);
-                }
-                if ui.add_enabled(
-                    file_selected && (project_selected || op == "diagnostics_export"),
-                    egui::Button::new(title),
-                ).clicked() {
-                    self.confirm(title, request(op, json!({"file": self.archive_path, "root": self.repo, "confirmed": true})));
-                }
-                if op == "bundle_export" {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(project_selected && !self.current_read_is_pending(), egui::Button::new("Refresh index status")).clicked() {
-                            self.refresh(ctx);
+            ui.add_space(6.0);
+            let file_selected = !self.archive_path.trim().is_empty();
+            ui.horizontal_wrapped(|ui| {
+                for (title, description, op) in [
+                    ("Export project", "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten.", "bundle_export"),
+                    ("Import project", "Restore indexed data into the selected project. Requires a project and an existing ZIP file.", "bundle_import"),
+                    ("Export encrypted diagnostics", "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result.", "diagnostics_export"),
+                ] {
+                    let enabled = file_selected && (project_selected || op == "diagnostics_export");
+                    let button = ui.add_enabled_ui(enabled, |ui| {
+                        if op == "bundle_export" {
+                            theme::primary_button(ui, title)
+                        } else {
+                            ui.button(title)
                         }
-                        if ui.add_enabled(project_selected && self.can_navigate(), egui::Button::new("View project indexing")).clicked() {
-                            self.open_project_view(ctx, self.repo.clone(), "Projects");
-                        }
-                    });
-                    if !file_selected {
-                        ui.small("Choose a new ZIP destination above to enable export.");
+                    }).inner.on_hover_text(description);
+                    if button.clicked() {
+                        self.confirm(title, request(op, json!({"file": self.archive_path, "root": self.repo, "confirmed": true})));
                     }
                 }
             });
-        }
+            ui.add(egui::Label::new(egui::RichText::new(match (project_selected, file_selected) {
+                (false, false) => "Choose a ZIP path. Project export and import also require a selected project.",
+                (false, true) => "Choose a project to export or import its data. Diagnostics can be exported without a project.",
+                (true, false) => "Choose a ZIP path to enable these actions. Use a new filename when exporting.",
+                (true, true) => "Each action opens a review of the exact file and project before the transfer starts.",
+            }).size(12.0).color(theme::muted(ui))).wrap());
+        });
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_heading(
+                ui,
+                "Project export readiness",
+                "Observed indexed data for the selected project.",
+            );
+            let snapshot = (self.snapshot_view == "Project and diagnostics archives")
+                .then_some(self.snapshot.as_ref())
+                .flatten();
+            let index = export_index(&self.repo, snapshot);
+            render_export_index(ui, &index, snapshot);
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        project_selected && !self.current_read_is_pending(),
+                        egui::Button::new("Refresh index status"),
+                    )
+                    .clicked()
+                {
+                    self.refresh(ctx);
+                }
+                if ui
+                    .add_enabled(
+                        project_selected && self.can_navigate(),
+                        egui::Button::new("View project indexing"),
+                    )
+                    .clicked()
+                {
+                    self.open_project_view(ctx, self.repo.clone(), "Projects");
+                }
+            });
+        });
     }
 }
 

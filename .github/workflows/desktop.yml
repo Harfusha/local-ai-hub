@@ -13,6 +13,8 @@ on:
       - 'tests/test_desktop_runtime_views.py'
       - 'tests/test_desktop_active_request_identity.py'
       - 'tests/test_desktop_model_comparison.py'
+      - 'tests/test_desktop_benchmark_results.py'
+      - 'tests/test_desktop_archive_receipts.py'
       - 'tests/test_desktop_evaluation_report.py'
       - 'tests/test_desktop_export_readiness.py'
       - 'tests/test_debug_trace_stream_previews.py'
@@ -369,6 +371,8 @@ jobs:
           tests/test_desktop_runtime_views.py
           tests/test_desktop_active_request_identity.py
           tests/test_desktop_model_comparison.py
+          tests/test_desktop_benchmark_results.py
+          tests/test_desktop_archive_receipts.py
           tests/test_desktop_evaluation_report.py
           tests/test_desktop_export_readiness.py
           tests/test_debug_trace_stream_previews.py

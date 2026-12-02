@@ -5,6 +5,100 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_EVENTS: usize = 500;
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DISPLAY_CHARS: usize = 160_000;
+const CONTENT_WINDOW_CHARS: usize = 8_192;
+const MAX_CONTENT_PAGE_CHARS: usize = 262_144;
+const MAX_ERROR_CHARS: usize = 2_048;
+
+fn bounded_error(message: &str) -> String {
+    match message.char_indices().nth(MAX_ERROR_CHARS) {
+        Some((end, _)) => format!("{}\n… Additional error detail omitted.", &message[..end]),
+        None => message.to_owned(),
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ContentRead {
+    trace_id: String,
+    scope_id: u64,
+    generation: u64,
+    field: String,
+    offset: u64,
+}
+
+pub(super) enum ContentReceipt {
+    Loaded,
+    Failed,
+    Rejected,
+}
+
+struct ContentPage {
+    text: String,
+    offset: u64,
+    next_offset: u64,
+    total_chars: u64,
+    storage_truncated: bool,
+    encoding: String,
+}
+
+struct RetainedContent {
+    field: String,
+    requested_offset: u64,
+    page: Option<ContentPage>,
+    window_offset: u64,
+    window_end: u64,
+    window_bytes: std::ops::Range<usize>,
+    error: Option<String>,
+}
+
+impl RetainedContent {
+    fn new(field: String, offset: u64) -> Self {
+        Self {
+            field,
+            requested_offset: offset,
+            page: None,
+            window_offset: offset,
+            window_end: offset,
+            window_bytes: 0..0,
+            error: None,
+        }
+    }
+
+    /// Keep a single bounded server page. Subdivide it only for display, without
+    /// rewriting its canonical offsets or skipping the undisplayed characters.
+    fn show_window(&mut self, offset: u64) -> bool {
+        let Some(page) = &self.page else { return false };
+        if offset < page.offset
+            || offset > page.next_offset
+            || (offset == page.next_offset && page.next_offset < page.total_chars)
+        {
+            return false;
+        }
+        let start = page
+            .text
+            .char_indices()
+            .nth((offset - page.offset) as usize)
+            .map(|(byte, _)| byte)
+            .unwrap_or(page.text.len());
+        let text = &page.text[start..];
+        let end = text
+            .char_indices()
+            .nth(CONTENT_WINDOW_CHARS)
+            .map(|(byte, _)| byte)
+            .unwrap_or(text.len());
+        self.window_offset = offset;
+        self.window_end = offset + text[..end].chars().count() as u64;
+        self.window_bytes = start..start + end;
+        self.requested_offset = offset;
+        self.error = None;
+        true
+    }
+
+    fn text(&self) -> Option<&str> {
+        self.page
+            .as_ref()
+            .map(|page| &page.text[self.window_bytes.clone()])
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
@@ -65,6 +159,9 @@ pub(super) struct State {
     gaps: Vec<(i64, i64)>,
     error: Option<String>,
     reads: BTreeMap<u64, Read>,
+    content_generation: u64,
+    content: Option<RetainedContent>,
+    content_reads: BTreeMap<u64, ContentRead>,
 }
 
 impl Default for State {
@@ -84,6 +181,9 @@ impl Default for State {
             gaps: Vec::new(),
             error: None,
             reads: BTreeMap::new(),
+            content_generation: 0,
+            content: None,
+            content_reads: BTreeMap::new(),
         }
     }
 }
@@ -94,18 +194,24 @@ impl State {
             return;
         }
         let reads = std::mem::take(&mut self.reads);
+        let content_reads = std::mem::take(&mut self.content_reads);
         *self = Self {
             trace_id: trace_id.into(),
             scope_id,
             reads,
+            content_generation: self.content_generation.wrapping_add(1),
+            content_reads,
             ..Self::default()
         };
     }
 
     pub(super) fn leave(&mut self) {
         let reads = std::mem::take(&mut self.reads);
+        let content_reads = std::mem::take(&mut self.content_reads);
         *self = Self {
             reads,
+            content_generation: self.content_generation.wrapping_add(1),
+            content_reads,
             ..Self::default()
         };
     }
@@ -140,8 +246,197 @@ impl State {
         self.reads.remove(&request_id)
     }
 
+    fn close_content(&mut self) {
+        self.content_generation = self.content_generation.wrapping_add(1);
+        self.content = None;
+    }
+
+    fn open_content(&mut self, field: &str, offset: u64) -> Option<Value> {
+        self.content_generation = self.content_generation.wrapping_add(1);
+        let content = self
+            .content
+            .get_or_insert_with(|| RetainedContent::new(field.into(), offset));
+        if content.field != field {
+            *content = RetainedContent::new(field.into(), offset);
+        }
+        content.requested_offset = offset;
+        content.error = None;
+        if content.show_window(offset) {
+            return None;
+        }
+        Some(content_request(&self.trace_id, field, offset))
+    }
+
+    pub(super) fn prepare_content_request(&mut self, scope_id: u64, payload: &Value) {
+        let (Some(trace_id), Some(field), Some(offset)) = (
+            payload["args"]["id"]
+                .as_str()
+                .filter(|value| !value.is_empty()),
+            payload["args"]["field"]
+                .as_str()
+                .filter(|value| !value.is_empty()),
+            payload["args"]["offset"].as_u64(),
+        ) else {
+            return;
+        };
+        self.select(trace_id, scope_id);
+        if !self
+            .content
+            .as_ref()
+            .is_some_and(|content| content.field == field && content.requested_offset == offset)
+        {
+            self.open_content(field, offset);
+        }
+    }
+
+    pub(super) fn record_content_request(
+        &mut self,
+        request_id: u64,
+        scope_id: u64,
+        payload: &Value,
+    ) {
+        let Some(content) = &self.content else { return };
+        if payload["op"] != "trace_content"
+            || payload["args"]["id"].as_str() != Some(self.trace_id.as_str())
+            || payload["args"]["field"].as_str() != Some(content.field.as_str())
+            || payload["args"]["offset"].as_u64() != Some(content.requested_offset)
+            || scope_id != self.scope_id
+        {
+            return;
+        }
+        self.content_reads.insert(
+            request_id,
+            ContentRead {
+                trace_id: self.trace_id.clone(),
+                scope_id,
+                generation: self.content_generation,
+                field: content.field.clone(),
+                offset: content.requested_offset,
+            },
+        );
+    }
+
+    pub(super) fn take_content_request(&mut self, request_id: u64) -> Option<ContentRead> {
+        self.content_reads.remove(&request_id)
+    }
+
+    fn content_pending(&self) -> bool {
+        self.content_reads.values().any(|read| {
+            read.scope_id == self.scope_id
+                && read.trace_id == self.trace_id
+                && read.generation == self.content_generation
+        })
+    }
+
+    pub(super) fn observe_content(
+        &mut self,
+        read: &ContentRead,
+        scope_id: u64,
+        selected_trace: &str,
+        result: &Result<Value, String>,
+    ) -> ContentReceipt {
+        let Some(content) = &mut self.content else {
+            return ContentReceipt::Rejected;
+        };
+        if read.trace_id != selected_trace
+            || read.trace_id != self.trace_id
+            || read.scope_id != scope_id
+            || read.scope_id != self.scope_id
+            || read.generation != self.content_generation
+            || read.field != content.field
+            || read.offset != content.requested_offset
+        {
+            return ContentReceipt::Rejected;
+        }
+        let value = match result {
+            Ok(value) if value["success"] == true => value,
+            Ok(value) => {
+                content.error = Some(bounded_error(
+                    value["error"]
+                        .as_str()
+                        .unwrap_or("Retained content could not be loaded."),
+                ));
+                return ContentReceipt::Failed;
+            }
+            Err(error) => {
+                content.error = Some(bounded_error(error));
+                return ContentReceipt::Failed;
+            }
+        };
+        let page = &value["content_page"];
+        let parsed = (|| {
+            if value["trace_id"].as_str()? != read.trace_id || page["field"].as_str()? != read.field
+            {
+                return None;
+            }
+            let text = page["text"].as_str()?;
+            if text.len() > MAX_CONTENT_PAGE_CHARS * 4 {
+                return None;
+            }
+            let count = text.chars().count();
+            if count > MAX_CONTENT_PAGE_CHARS {
+                return None;
+            }
+            let offset = page["offset"].as_u64()?;
+            let next_offset = page["next_offset"].as_u64()?;
+            let total_chars = page["total_chars"].as_u64()?;
+            let encoding = page["encoding"].as_str()?;
+            if total_chars > i64::MAX as u64
+                || offset != read.offset.min(total_chars)
+                || offset.checked_add(count as u64)? != next_offset
+                || next_offset > total_chars
+                || page["has_more"].as_bool()? != (next_offset < total_chars)
+                || (count == 0 && next_offset < total_chars)
+                || !matches!(encoding, "text" | "json")
+            {
+                return None;
+            }
+            Some(ContentPage {
+                text: text.into(),
+                offset,
+                next_offset,
+                total_chars,
+                storage_truncated: page["storage_truncated"].as_bool()?,
+                encoding: encoding.into(),
+            })
+        })();
+        let Some(page) = parsed else {
+            content.error = Some("The retained page did not match this trace, field or character range. The last readable page is kept.".into());
+            return ContentReceipt::Failed;
+        };
+        let offset = page.offset;
+        content.page = Some(page);
+        content.show_window(offset);
+        ContentReceipt::Loaded
+    }
+
+    #[cfg(test)]
+    pub(super) fn load_content_fixture(&mut self, scope_id: u64, detail: &Value, content: &Value) {
+        let trace_id = detail["session"]["trace_id"].as_str().unwrap();
+        self.select(trace_id, scope_id);
+        self.observe(
+            &Read {
+                trace_id: trace_id.into(),
+                scope_id,
+                after: 0,
+                before: 0,
+            },
+            detail,
+        );
+        self.tab = Tab::Output;
+        let field = content["content_page"]["field"].as_str().unwrap();
+        let offset = content["content_page"]["offset"].as_u64().unwrap();
+        let payload = self.open_content(field, offset).unwrap();
+        self.record_content_request(0, scope_id, &payload);
+        let read = self.take_content_request(0).unwrap();
+        assert!(matches!(
+            self.observe_content(&read, scope_id, trace_id, &Ok(content.clone())),
+            ContentReceipt::Loaded
+        ));
+    }
+
     pub(super) fn record_error(&mut self, error: &str) {
-        self.error = Some(error.into());
+        self.error = Some(bounded_error(error));
         self.follow = false;
         self.last_read = Instant::now();
     }
@@ -245,6 +540,15 @@ fn detail_request(trace_id: &str, after: i64) -> Value {
     request(
         "trace_detail",
         json!({"id": trace_id, "after": after, "before": 0}),
+    )
+}
+
+fn content_request(trace_id: &str, field: &str, offset: u64) -> Value {
+    request(
+        "trace_content",
+        json!({
+            "id": trace_id, "field": field, "offset": offset, "confirmed": true,
+        }),
     )
 }
 
@@ -358,7 +662,7 @@ fn content_panel(
     empty: &str,
     follow: bool,
     rows: usize,
-) {
+) -> Option<egui::scroll_area::ScrollAreaOutput<egui::Response>> {
     let text = value.filter(|value| !value.is_null()).map(|value| {
         if let Some(text) = value.as_str() {
             std::borrow::Cow::Borrowed(text)
@@ -385,11 +689,11 @@ fn content_panel(
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             ui.add_space(8.0);
             ui.add(egui::Label::new(egui::RichText::new(empty).weak()).wrap());
-            return;
+            return None;
         };
         if value.is_some_and(|value| value["truncated"] == true || value["has_more"] == true) {
             ui.colored_label(ui.visuals().warn_fg_color,
-                "This is a stored content preview. Trace tools can read the remaining pages.");
+                "This is a captured preview. Open the retained content to read all available pages.");
         }
         let newest = matches!(title, "Output" | "Thinking");
         let preview = content_preview(&text, newest);
@@ -400,8 +704,8 @@ fn content_panel(
                 text.len(),
             ));
         }
-        content_reader(ui, title, preview, follow, rows);
-    });
+        Some(content_reader(ui, title, preview, follow, rows))
+    }).inner
 }
 
 fn stream_panel(
@@ -411,7 +715,7 @@ fn stream_panel(
     empty: &str,
     follow: bool,
     rows: usize,
-) {
+) -> bool {
     let (title, value) = if field == "thinking" {
         ("Thinking", projection.thinking)
     } else {
@@ -429,9 +733,9 @@ fn stream_panel(
                     egui::RichText::new(format!(
                         "Latest {shown} of {total} captured characters · {}",
                         if field == "thinking" {
-                            "earlier text is in the retained thinking events"
+                            "earlier text is in the thinking events below"
                         } else {
-                            "read earlier output in Trace tools"
+                            "earlier output is available in the retained reader"
                         },
                     ))
                     .small()
@@ -448,7 +752,23 @@ fn stream_panel(
             value
         }
     });
-    content_panel(ui, title, value, empty, follow, rows);
+    let output = content_panel(ui, title, value, empty, follow, rows);
+    output.is_some_and(|output| reader_scrolled_away(ui, title, &output))
+}
+
+fn reader_scrolled_away(
+    ui: &egui::Ui,
+    title: &str,
+    output: &egui::scroll_area::ScrollAreaOutput<egui::Response>,
+) -> bool {
+    let offset = output.state.clamped_offset().y;
+    let at_end = offset + output.inner_rect.height() >= output.content_size.y - 2.0;
+    let key = ui.make_persistent_id(("trace_reader_position", title));
+    ui.ctx().data_mut(|data| {
+        let previous = data.get_temp::<f32>(key);
+        data.insert_temp(key, offset);
+        !at_end && previous.is_some_and(|previous| offset < previous - 1.0)
+    })
 }
 
 fn content_reader(
@@ -504,6 +824,54 @@ fn observed_age(elapsed: Duration) -> String {
     }
 }
 
+fn trace_details(
+    ui: &mut egui::Ui,
+    session: &Value,
+    snapshot: &Value,
+    observed: Option<Instant>,
+    selected: Tab,
+) -> Option<Tab> {
+    let mut next = None;
+    if let Some(observed) = observed {
+        ui.small(observed_age(observed.elapsed()));
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (label, value) in [
+            (
+                "Model",
+                session["model"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("Not reported")
+                    .to_owned(),
+            ),
+            ("Recorded duration", duration_label(session)),
+            ("Tokens", token_label(session)),
+            (
+                "Retained events",
+                snapshot["events_total"]
+                    .as_u64()
+                    .map(|count| count.to_string())
+                    .unwrap_or_else(|| "—".into()),
+            ),
+        ] {
+            ui.label(egui::RichText::new(format!("{label} · {value}")).small())
+                .on_hover_text(value);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for tab in Tab::ALL {
+            if ui
+                .add(egui::Button::new(tab.label()).selected(selected == tab))
+                .clicked()
+            {
+                next = Some(tab);
+            }
+        }
+    });
+    next
+}
+
 fn event_kind(event: &Value) -> &str {
     event["event_type"]
         .as_str()
@@ -511,9 +879,15 @@ fn event_kind(event: &Value) -> &str {
         .unwrap_or("Event")
 }
 
-fn render_events(ui: &mut egui::Ui, events: &[Value], tools_only: bool) {
+fn render_events<'a>(
+    ui: &mut egui::Ui,
+    events: impl IntoIterator<Item = &'a Value>,
+    tools_only: bool,
+    idle: bool,
+) -> Option<String> {
+    let mut read_field = None;
     let filtered: Vec<_> = events
-        .iter()
+        .into_iter()
         .filter(|event| !tools_only || matches!(event_kind(event), "tool_call" | "tool_result"))
         .collect();
     if filtered.is_empty() {
@@ -526,7 +900,7 @@ fn render_events(ui: &mut egui::Ui, events: &[Value], tools_only: bool) {
             },
             "Load another event page or follow this trace while it is running.",
         );
-        return;
+        return None;
     }
     for event in filtered {
         ui.push_id(event["seq"].as_i64().unwrap_or_default(), |ui| {
@@ -546,6 +920,14 @@ fn render_events(ui: &mut egui::Ui, events: &[Value], tools_only: bool) {
                         ui.ctx()
                             .copy_text(serde_json::to_string_pretty(payload).unwrap_or_default());
                     }
+                    if let Some(seq) = event["seq"].as_u64().filter(|seq| *seq > 0) {
+                        if ui.add_enabled(idle, egui::Button::new("Read full event").small())
+                            .on_hover_text("Read this exact event's retained payload, including text beyond the preview")
+                            .clicked()
+                        {
+                            read_field = Some(format!("event:{seq}"));
+                        }
+                    }
                 });
                 let payload = event.get("payload").unwrap_or(event);
                 let text = field_text(payload.get("text").or(Some(payload))).unwrap_or_default();
@@ -563,9 +945,263 @@ fn render_events(ui: &mut egui::Ui, events: &[Value], tools_only: bool) {
         });
         ui.add_space(4.0);
     }
+    read_field
+}
+
+enum ContentAction {
+    Open(String, u64),
+    Close,
+    Latest,
+}
+
+fn content_title(field: &str) -> String {
+    match field {
+        "output" => "Retained output".into(),
+        "request" => "Captured input".into(),
+        "effective_payload" => "Effective model input".into(),
+        "response" => "Captured response".into(),
+        field => format!(
+            "Event {} · retained payload",
+            field.strip_prefix("event:").unwrap_or(field)
+        ),
+    }
+}
+
+fn read_content_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    field: &str,
+    idle: bool,
+) -> Option<ContentAction> {
+    ui.add_enabled(idle, egui::Button::new(label))
+        .clicked()
+        .then(|| ContentAction::Open(field.into(), 0))
+}
+
+fn error_details_menu(ui: &mut egui::Ui, label: &str, error: &str) {
+    ui.menu_button(label, |ui| {
+        ui.set_max_width(360.0);
+        egui::ScrollArea::vertical()
+            .max_height(160.0)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(error).wrap());
+            });
+    });
+}
+
+fn output_content_controls(
+    ui: &mut egui::Ui,
+    session: &Value,
+    idle: bool,
+) -> Option<ContentAction> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        let earlier = session["content_previews"]["output"]["offset"]
+            .as_u64()
+            .unwrap_or(0);
+        if earlier > 0
+            && ui
+                .add_enabled(idle, egui::Button::new("Earlier output"))
+                .clicked()
+        {
+            action = Some(ContentAction::Open(
+                "output".into(),
+                earlier.saturating_sub(CONTENT_WINDOW_CHARS as u64),
+            ));
+        }
+        if trace::capture_state(session.get("output"), "") == "Produced" {
+            action = read_content_button(ui, "Read output from beginning", "output", idle)
+                .or(action.take());
+        } else if trace::capture_state(session.get("response"), "") == "Produced" {
+            action = read_content_button(ui, "Read captured response", "response", idle)
+                .or(action.take());
+        }
+    });
+    action
+}
+
+fn retained_content_panel(
+    ui: &mut egui::Ui,
+    content: &RetainedContent,
+    pending: bool,
+    idle: bool,
+) -> Option<ContentAction> {
+    let mut action = None;
+    let compact = ui
+        .ctx()
+        .input(|input| input.content_rect().height() < 700.0);
+    theme::card(ui)
+        .inner_margin(if compact { 8 } else { 12 })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let range = content.page.as_ref().map(|page| {
+                if content.window_end == content.window_offset {
+                    "No captured characters in this field.".into()
+                } else {
+                    format!("Characters {}–{} of {} at this read",
+                        content.window_offset + 1, content.window_end, page.total_chars)
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if compact {
+                    let title = ui.strong(content_title(&content.field));
+                    if content.page.as_ref().is_some_and(|page| page.encoding == "json") {
+                        title.on_hover_text("JSON is shown as recorded. A long value may continue on the next page.");
+                    }
+                    if let Some(range) = &range { ui.small(range); }
+                } else {
+                    ui.heading(content_title(&content.field));
+                    theme::badge(ui, "Reading retained content", theme::muted(ui));
+                }
+            });
+            if let Some(page) = &content.page {
+                if !compact { ui.small(range.as_ref().unwrap()); }
+                if !compact && page.encoding == "json" {
+                    ui.small(
+                        "JSON is shown as recorded. A long value may continue on the next page.",
+                    );
+                }
+                if page.storage_truncated {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "The service reports incomplete stored content.",
+                    );
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        idle && content.page.is_some() && content.window_offset > 0,
+                        egui::Button::new("Earlier"),
+                    )
+                    .clicked()
+                {
+                    let stride = content
+                        .page
+                        .as_ref()
+                        .map(|page| {
+                            (page.next_offset - page.offset).clamp(1, CONTENT_WINDOW_CHARS as u64)
+                        })
+                        .unwrap_or(CONTENT_WINDOW_CHARS as u64);
+                    action = Some(ContentAction::Open(
+                        content.field.clone(),
+                        content.window_offset.saturating_sub(stride),
+                    ));
+                }
+                if ui
+                    .add_enabled(
+                        idle && content
+                            .page
+                            .as_ref()
+                            .is_some_and(|page| content.window_end < page.total_chars),
+                        egui::Button::new("Newer"),
+                    )
+                    .clicked()
+                {
+                    action = Some(ContentAction::Open(
+                        content.field.clone(),
+                        content.window_end,
+                    ));
+                }
+                if ui
+                    .add_enabled(
+                        idle && content.window_offset > 0,
+                        egui::Button::new("Beginning"),
+                    )
+                    .clicked()
+                {
+                    action = Some(ContentAction::Open(content.field.clone(), 0));
+                }
+                if ui
+                    .button(if content.field == "output" {
+                        "Latest output"
+                    } else {
+                        "Back to trace"
+                    })
+                    .clicked()
+                {
+                    action = Some(if content.field == "output" {
+                        ContentAction::Latest
+                    } else {
+                        ContentAction::Close
+                    });
+                }
+                if let Some(text) = content.text() {
+                    if ui.small_button("Copy this page").clicked() {
+                        ui.ctx().copy_text(text.to_owned());
+                    }
+                }
+            });
+            if pending {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading retained content…");
+                });
+            } else if content.error.is_some() || content.page.is_none() {
+                ui.horizontal_wrapped(|ui| {
+                    if content.error.is_some() {
+                        ui.colored_label(ui.visuals().error_fg_color, "Content read failed");
+                    }
+                    if ui
+                        .add_enabled(idle, egui::Button::new("Retry content read"))
+                        .clicked()
+                    {
+                        action = Some(ContentAction::Open(
+                            content.field.clone(),
+                            content.requested_offset,
+                        ));
+                    }
+                    if let Some(error) = &content.error {
+                        error_details_menu(ui, "Content error", error);
+                    }
+                });
+            }
+            if let Some(text) = content.text() {
+                // A fresh window starts at its beginning, independently of live output scroll.
+                ui.push_id((&content.field, content.window_offset), |ui| {
+                    content_reader(ui, "Retained content", text, false, 26);
+                });
+            }
+        });
+    action
 }
 
 impl Desktop {
+    fn apply_trace_content_action(&mut self, ctx: &egui::Context, action: ContentAction) {
+        match action {
+            ContentAction::Open(field, offset) => {
+                if let Some(payload) = self.trace_workspace.open_content(&field, offset) {
+                    self.submit(ctx, "Trace content".into(), payload);
+                }
+            }
+            ContentAction::Close => {
+                self.trace_workspace.close_content();
+                if self.snapshot_view != "Trace detail"
+                    || self.snapshot.as_ref().is_none_or(|value| {
+                        value["session"]["trace_id"].as_str() != Some(self.entity.as_str())
+                    })
+                {
+                    self.submit(
+                        ctx,
+                        "Trace detail".into(),
+                        detail_request(&self.entity, self.trace_workspace.cursor),
+                    );
+                }
+            }
+            ContentAction::Latest => {
+                self.trace_workspace.close_content();
+                self.trace_workspace.tab = Tab::Output;
+                self.trace_workspace.follow_output = true;
+                self.trace_workspace.follow = true;
+                self.submit(
+                    ctx,
+                    "Trace detail".into(),
+                    detail_request(&self.entity, self.trace_workspace.cursor),
+                );
+            }
+        }
+    }
+
     pub(super) fn follow_selected_trace(&mut self, ctx: &egui::Context) {
         if self.current() != "Trace index" || self.snapshot_view != "Trace detail" {
             return;
@@ -615,12 +1251,14 @@ impl Desktop {
             .filter(|_| self.snapshot_view == "Trace detail")
             .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()));
         let opening = self.trace_workspace.trace_id == self.entity
+            && self.trace_workspace.scope_id == self.scope_id
             && !self.entity.is_empty()
             && (self
                 .operations
                 .iter()
                 .any(|operation| operation.label == "Trace detail")
-                || self.trace_workspace.error.is_some());
+                || self.trace_workspace.error.is_some()
+                || self.trace_workspace.content.is_some());
         if snapshot.is_none() && !opening {
             return false;
         }
@@ -643,6 +1281,8 @@ impl Desktop {
         let mut back = false;
         let mut load_after = None;
         let mut page_request = None;
+        let mut content_action = None;
+        let mut scrolled_away = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(self.can_navigate(), egui::Button::new("Back to traces"))
@@ -677,6 +1317,14 @@ impl Desktop {
                     load_after = Some(self.trace_workspace.cursor);
                 }
             }
+            if (!self.trace_workspace.follow_output || self.trace_workspace.content.is_some())
+                && ui
+                    .button("Jump to latest")
+                    .on_hover_text("Return to the newest output and resume live updates")
+                    .clicked()
+            {
+                content_action = Some(ContentAction::Latest);
+            }
         });
         if back {
             self.view_id = self.view_id.wrapping_add(1);
@@ -686,11 +1334,25 @@ impl Desktop {
             return true;
         }
         if let Some(error) = &self.trace_workspace.error {
-            theme::card(ui).show(ui, |ui| {
-                theme::badge(ui, "Updates paused", ui.visuals().error_fg_color);
-                ui.label(error);
-                ui.small("The last captured content is kept. Refresh the trace to try again.");
-            });
+            let compact_reader = self.trace_workspace.content.is_some()
+                && ctx.input(|input| input.content_rect().height() < 700.0);
+            theme::card(ui)
+                .inner_margin(if compact_reader { 8 } else { 12 })
+                .show(ui, |ui| {
+                    if compact_reader {
+                        ui.horizontal_wrapped(|ui| {
+                            theme::badge(ui, "Updates paused", ui.visuals().error_fg_color);
+                            ui.small("Retained content is still available.");
+                            error_details_menu(ui, "Refresh error", error);
+                        });
+                    } else {
+                        theme::badge(ui, "Updates paused", ui.visuals().error_fg_color);
+                        ui.label(error);
+                        ui.small(
+                            "The last captured content is kept. Refresh the trace to try again.",
+                        );
+                    }
+                });
         }
         // Reborrow after the toolbar: navigation and control changes above
         // must not require cloning megabytes of captured content each frame.
@@ -700,12 +1362,25 @@ impl Desktop {
             .filter(|_| self.snapshot_view == "Trace detail")
             .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()))
         else {
-            if opening && self.trace_workspace.error.is_none() {
+            if let Some(content) = &self.trace_workspace.content {
+                ui.small(format!("Trace {}", self.entity));
+                content_action = retained_content_panel(
+                    ui,
+                    content,
+                    self.trace_workspace.content_pending(),
+                    idle,
+                )
+                .or(content_action.take());
+            } else if opening && self.trace_workspace.error.is_none() {
                 theme::empty_state(
                     ui,
                     "Loading trace",
                     "Recorded input, output and events will appear here.",
                 );
+            }
+            if let Some(action) = content_action {
+                self.apply_trace_content_action(ctx, action);
+                return true;
             }
             if let Some(after) = load_after {
                 self.submit(
@@ -720,88 +1395,84 @@ impl Desktop {
             return true;
         };
         let session = projection.session;
+        let compact_reader = self.trace_workspace.content.is_some()
+            && ctx.input(|input| input.content_rect().height() < 700.0);
+        let mut selected_tab = None;
         ui.add_space(8.0);
-        theme::card(ui).inner_margin(12).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            session["action"]
-                                .as_str()
-                                .filter(|value| !value.is_empty())
-                                .unwrap_or("Retained trace"),
+        theme::card(ui)
+            .inner_margin(if compact_reader { 8 } else { 12 })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                session["action"]
+                                    .as_str()
+                                    .filter(|value| !value.is_empty())
+                                    .unwrap_or("Retained trace"),
+                            )
+                            .size(if compact_reader { 15.0 } else { 19.0 })
+                            .strong(),
                         )
-                        .size(19.0)
-                        .strong(),
-                    )
-                    .wrap(),
-                );
-                let state = session["state"].as_str().unwrap_or("State unavailable");
-                theme::badge(ui, state, state_color(ui, state));
-                if is_active(session) {
-                    let live = self.trace_workspace.follow && ctx.input(|input| input.focused);
-                    let reading = self.operations.iter().any(|operation| {
-                        operation.label == "Trace detail" && operation.scope_id == self.scope_id
-                    });
-                    theme::badge(
+                        .wrap(),
+                    );
+                    let state = session["state"].as_str().unwrap_or("State unavailable");
+                    theme::badge(ui, state, state_color(ui, state));
+                    if is_active(session) {
+                        let live = self.trace_workspace.follow && ctx.input(|input| input.focused);
+                        let reading = self.operations.iter().any(|operation| {
+                            operation.label == "Trace detail" && operation.scope_id == self.scope_id
+                        });
+                        theme::badge(
+                            ui,
+                            live_label(
+                                self.trace_workspace.follow,
+                                ctx.input(|input| input.focused),
+                                idle,
+                                reading,
+                            ),
+                            if live {
+                                theme::accent(ui)
+                            } else {
+                                theme::muted(ui)
+                            },
+                        );
+                    }
+                    if compact_reader {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Trace {}", self.entity)).small(),
+                            )
+                            .wrap(),
+                        );
+                        ui.menu_button("Trace details", |ui| {
+                            selected_tab = trace_details(
+                                ui,
+                                session,
+                                snapshot,
+                                self.trace_workspace.last_observed,
+                                self.trace_workspace.tab,
+                            );
+                        });
+                    }
+                });
+                if !compact_reader {
+                    selected_tab = trace_details(
                         ui,
-                        live_label(
-                            self.trace_workspace.follow,
-                            ctx.input(|input| input.focused),
-                            idle,
-                            reading,
-                        ),
-                        if live {
-                            theme::accent(ui)
-                        } else {
-                            theme::muted(ui)
-                        },
+                        session,
+                        snapshot,
+                        self.trace_workspace.last_observed,
+                        self.trace_workspace.tab,
                     );
                 }
             });
-            if let Some(observed) = self.trace_workspace.last_observed {
-                ui.small(observed_age(observed.elapsed()));
-            }
+        if let Some(tab) = selected_tab {
+            self.trace_workspace.tab = tab;
+            self.trace_workspace.close_content();
+        }
+        if self.trace_workspace.content.is_none() {
             ui.horizontal_wrapped(|ui| {
-                for (label, value) in [
-                    (
-                        "Model",
-                        session["model"]
-                            .as_str()
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or("Not reported")
-                            .to_owned(),
-                    ),
-                    ("Recorded duration", duration_label(session)),
-                    ("Tokens", token_label(session)),
-                    (
-                        "Retained events",
-                        snapshot["events_total"]
-                            .as_u64()
-                            .map(|count| count.to_string())
-                            .unwrap_or_else(|| "—".into()),
-                    ),
-                ] {
-                    ui.label(egui::RichText::new(format!("{label} · {value}")).small())
-                        .on_hover_text(value);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for tab in Tab::ALL {
-                    if ui
-                        .add(
-                            egui::Button::new(tab.label())
-                                .selected(self.trace_workspace.tab == tab),
-                        )
-                        .clicked()
-                    {
-                        self.trace_workspace.tab = tab;
-                    }
-                }
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
             ui.small(format!(
                 "{} events loaded · {} on latest page · cursor {}",
                 self.trace_workspace.events.len(),
@@ -833,16 +1504,30 @@ impl Desktop {
             {
                 page_request = next_page;
             }
-            if matches!(
+            if self.trace_workspace.content.is_none() && matches!(
                 self.trace_workspace.tab,
                 Tab::Output | Tab::Thinking | Tab::Overview
             ) {
-                ui.checkbox(&mut self.trace_workspace.follow_output, "Follow output")
-                    .on_hover_text("Keep output and thinking at their newest text. Scroll up inside a panel to read earlier content; scroll to the end to follow again.");
+                if ui.checkbox(&mut self.trace_workspace.follow_output, "Follow output")
+                    .on_hover_text("Keep output and thinking at their newest text. Scrolling up holds your reading position; Jump to latest resumes updates.")
+                    .changed()
+                {
+                    self.trace_workspace.follow = self.trace_workspace.follow_output;
+                    if self.trace_workspace.follow && idle { load_after = Some(self.trace_workspace.cursor); }
+                }
+                if !self.trace_workspace.follow_output {
+                    ui.small("Reading position held · Jump to latest resumes updates");
+                }
             }
         });
+        }
         egui::ScrollArea::vertical().id_salt(("trace_workspace", &self.entity, self.trace_workspace.tab.label()))
             .auto_shrink([false, false]).show(ui, |ui| {
+                if let Some(content) = &self.trace_workspace.content {
+                    content_action = retained_content_panel(ui, content, self.trace_workspace.content_pending(), idle)
+                        .or(content_action.take());
+                    return;
+                }
                 if self.trace_workspace.dropped_events > 0 {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("{} loaded events are outside the desktop buffer. Use First event page to read them again.", self.trace_workspace.dropped_events));
                 }
@@ -851,7 +1536,7 @@ impl Desktop {
                 }
                 for (field, message) in [
                     ("page_truncated", "This event page reached its response limit. Load the next event page to continue."),
-                    ("payload_truncated", "Some captured fields are previews or incomplete. Trace tools can read retained content pages."),
+                    ("payload_truncated", "Some captured fields are previews or incomplete. Open their retained content below to read available pages."),
                     ("cursor_reset", "The server reset the event cursor to retained history."),
                 ] {
                     if snapshot[field] == true { ui.colored_label(ui.visuals().warn_fg_color, message); }
@@ -861,54 +1546,100 @@ impl Desktop {
                 let follow = self.trace_workspace.follow_output;
                 match self.trace_workspace.tab {
                     Tab::Overview => {
-                        let effective = session.get("effective_payload").filter(|value| !value.is_null());
-                        let input = session.get("request").filter(|value| !value.is_null())
-                            .or(effective).or(projection.input);
+                        let effective = session.get("effective_payload").filter(|value| trace::capture_state(Some(value), "") == "Produced");
+                        let original = session.get("request").filter(|value| trace::capture_state(Some(value), "") == "Produced");
+                        let input = original.or(effective).or(projection.input);
+                        let input_field = if original.is_some() { Some("request") } else if effective.is_some() { Some("effective_payload") } else { None };
                         if ui.available_width() >= 900.0 {
                             ui.columns(2, |columns| {
                                 content_panel(&mut columns[0], "Input", input, "Input was not captured for this request.", false, 16);
-                                stream_panel(&mut columns[1], "output", &projection, output_empty, follow, 16);
+                                if let Some(field) = input_field {
+                                    content_action = read_content_button(&mut columns[0], "Read full input", field, idle).or(content_action.take());
+                                }
+                                scrolled_away |= stream_panel(&mut columns[1], "output", &projection, output_empty, follow, 16);
+                                content_action = output_content_controls(&mut columns[1], session, idle).or(content_action.take());
                             });
                         } else {
                             content_panel(ui, "Input", input, "Input was not captured for this request.", false, 16);
-                            stream_panel(ui, "output", &projection, output_empty, follow, 16);
+                            if let Some(field) = input_field {
+                                content_action = read_content_button(ui, "Read full input", field, idle).or(content_action.take());
+                            }
+                            scrolled_away |= stream_panel(ui, "output", &projection, output_empty, follow, 16);
+                            content_action = output_content_controls(ui, session, idle).or(content_action.take());
                         }
                         ui.add_space(6.0);
                         if projection.thinking.is_some() {
-                            stream_panel(ui, "thinking", &projection, thinking_empty, follow, 7);
+                            scrolled_away |= stream_panel(ui, "thinking", &projection, thinking_empty, follow, 7);
+                            if ui.button("Read thinking events").clicked() { self.trace_workspace.tab = Tab::Thinking; }
                         }
                         if session["error"].as_str().is_some_and(|value| !value.is_empty()) {
                             content_panel(ui, "Recorded error", session.get("error"), "No error was captured.", false, 4);
                         }
                         ui.add_space(10.0);
                         theme::section_heading(ui, "Recent tools", "Recorded calls and results from the loaded event pages.");
-                        let tools: Vec<_> = self.trace_workspace.events.iter().filter(|event| matches!(event_kind(event), "tool_call" | "tool_result")).rev().take(4).cloned().collect::<Vec<_>>().into_iter().rev().collect();
-                        render_events(ui, &tools, true);
+                        let tools: Vec<_> = self.trace_workspace.events.iter().filter(|event| matches!(event_kind(event), "tool_call" | "tool_result")).rev().take(4).collect();
+                        content_action = render_events(ui, tools.into_iter().rev(), true, idle)
+                            .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
                     }
-                    Tab::Output => stream_panel(ui, "output", &projection, output_empty, follow, 24),
-                    Tab::Thinking => stream_panel(ui, "thinking", &projection, thinking_empty, follow, 24),
-                    Tab::Tools => render_events(ui, &self.trace_workspace.events, true),
+                    Tab::Output => {
+                        scrolled_away |= stream_panel(ui, "output", &projection, output_empty, follow, 24);
+                        content_action = output_content_controls(ui, session, idle).or(content_action.take());
+                    }
+                    Tab::Thinking => {
+                        scrolled_away |= stream_panel(ui, "thinking", &projection, thinking_empty, follow, 16);
+                        ui.add_space(8.0);
+                        theme::section_heading(ui, "Recorded thinking events", "Open an event to read its full retained payload. Use the event page controls above for earlier history.");
+                        content_action = render_events(ui, self.trace_workspace.events.iter().filter(|event| event_kind(event) == "thinking"), false, idle)
+                            .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
+                    }
+                    Tab::Tools => {
+                        content_action = render_events(ui, &self.trace_workspace.events, true, idle)
+                            .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
+                    }
                     Tab::Input => {
-                        let effective = session.get("effective_payload").filter(|value| !value.is_null());
+                        let effective = session.get("effective_payload").filter(|value| trace::capture_state(Some(value), "") == "Produced");
                         // The latest event page may contain a tool's arguments.
                         // Keep the original request stable as those pages advance.
-                        let input = session.get("request").filter(|value| !value.is_null())
-                            .or(effective).or(projection.input);
+                        let original = session.get("request").filter(|value| trace::capture_state(Some(value), "") == "Produced");
+                        let input = original.or(effective).or(projection.input);
                         content_panel(ui, "Input", input, "Input was not captured for this request.", false, 16);
+                        let input_field = if original.is_some() { Some("request") } else if effective.is_some() { Some("effective_payload") } else { None };
+                        if let Some(field) = input_field {
+                            content_action = read_content_button(ui, "Read full input", field, idle).or(content_action.take());
+                        }
                         ui.add_space(10.0);
                         if effective.is_some() && effective == input {
                             ui.small("The effective model payload matches the captured input above.");
                         } else {
                             content_panel(ui, "Effective payload", effective, "The effective model payload was not captured.", false, 12);
+                            if effective.is_some() {
+                                content_action = read_content_button(ui, "Read full effective input", "effective_payload", idle).or(content_action.take());
+                            }
                         }
                     }
-                    Tab::Events => render_events(ui, &self.trace_workspace.events, false),
+                    Tab::Events => {
+                        content_action = render_events(ui, &self.trace_workspace.events, false, idle)
+                            .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
+                    }
                     Tab::Raw => {
                         content_panel(ui, "Recorded response", Some(snapshot), "No response was recorded.", false, 30);
                         ui.small("This is the latest recorded response page. The Events tab also contains earlier pages retained in this window.");
+                        if trace::capture_state(session.get("response"), "") == "Produced" {
+                            content_action = read_content_button(ui, "Read captured response", "response", idle).or(content_action.take());
+                        }
                     }
                 }
             });
+        if scrolled_away && self.trace_workspace.follow_output {
+            self.trace_workspace.follow_output = false;
+            // Hold the captured window as well as its scroll position: a live
+            // tail otherwise removes earlier text underneath the reader.
+            self.trace_workspace.follow = false;
+        }
+        if let Some(action) = content_action {
+            self.apply_trace_content_action(ctx, action);
+            return true;
+        }
         if let Some(after) = load_after {
             self.trace_cursor = after;
             self.trace_before = 0;
@@ -925,6 +1656,10 @@ impl Desktop {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "trace_content_tests.rs"]
+mod content_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1111,7 +1846,9 @@ mod tests {
                         )),
                         ..Default::default()
                     },
-                    |ui| stream_panel(ui, field, &projection, "No captured text", true, 12),
+                    |ui| {
+                        stream_panel(ui, field, &projection, "No captured text", true, 12);
+                    },
                 )
             };
             let _ = frame();

@@ -1,8 +1,11 @@
 use super::*;
 mod activity;
+mod archive_results;
+mod benchmark_results;
 pub(super) mod changes;
 mod commands;
 mod coordination;
+mod diagnostic_results;
 pub(super) mod execution;
 mod home;
 mod knowledge;
