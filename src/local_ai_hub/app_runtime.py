@@ -820,6 +820,9 @@ class AppRuntimeMixin:
         from .model_capability_matrix import load_assist_manifest
         manifest = load_assist_manifest(self.config)
         fs = FeatureSet({**self.config, "_assist_manifest": manifest})
+        feature_status = fs.capability_status()
+        vision = feature_status.get("vision", {})
+        transcription = feature_status.get("transcription", {})
         reranking = fs.capability_status().get("reranking", {})
         qualification = fs.reranker_qualification
         reranker = getattr(getattr(self, "rag", None), "reranker", None)
@@ -862,6 +865,23 @@ class AppRuntimeMixin:
                                          .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
                                       if isinstance(route, dict)],
                     },
+                    "vision": {
+                        **vision,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "purpose", "receipt_id", "host_fingerprint",
+                        )} for route in ((manifest.get("capabilities", {}).get("vision", {})
+                                         .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
+                                      if isinstance(route, dict)],
+                    },
+                    "transcription": {
+                        **transcription,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "language", "purpose", "receipt_id",
+                            "host_fingerprint", "device", "word_error_rate",
+                        )} for route in ((manifest.get("capabilities", {}).get("transcription", {})
+                                         .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
+                                      if isinstance(route, dict)],
+                    },
                 },
                 "tasks": {
                     kind: {
@@ -886,17 +906,11 @@ class AppRuntimeMixin:
                 "subagents": fs.subagents,
                 "agent_os": fs.agent_os,
                 "work_orchestrator": fs.work_orchestrator,
-                "vision": fs.vision,
+                "vision": fs.local_vision_qualified,
+                "transcription": fs.local_transcription_qualified,
             },
             "models": {
-                "vision": fs.vision_model or (
-                    str(self.config.get("models", {}).get("vision", ""))
-                    if bool(self.config.get("features", {}).get("vision", True))
-                    and isinstance(self.config.get("models", {}).get("vision"), str)
-                    and self.config.get("models", {}).get("vision", "").strip() == self.config.get("models", {}).get("vision")
-                    and "\x00" not in self.config.get("models", {}).get("vision")
-                    else ""
-                ),
+                "vision": fs.vision_model if fs.local_vision_qualified else "",
             },
             "token_saving": [
                 "compact MCP surface with agent-specific final projection and field-selectable work handoffs",

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub import process_utils
+from local_ai_hub import process_utils, service_transcription
 from local_ai_hub.services import LocalAIServices
 from whisper_fixture_support import _verified_whisper_cache
 
@@ -89,6 +89,17 @@ def test_run_hidden_cancellation_terminates_tree_and_drains_output(monkeypatch):
     assert process.stdout.closed and process.stderr.closed
 
 
+def _run_whisper_flow_unit_only(
+    services: LocalAIServices,
+    args: object,
+    *,
+    cancel_event: threading.Event | None = None,
+):
+    return service_transcription._transcribe_after_qualification(
+        services, args, cancel_event=cancel_event
+    )
+
+
 def test_transcribe_reports_cancellation_after_owned_output_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,7 +122,8 @@ def test_transcribe_reports_cancellation_after_owned_output_cleanup(
     monkeypatch.setattr(process_utils, "run_hidden", cancelled_run)
     service = object.__new__(LocalAIServices)
     service.config = {"transcription": {"allow_model_downloads": False, "device": "cpu"}}
-    result = service.transcribe(
+    result = _run_whisper_flow_unit_only(
+        service,
         {"audio": str(audio)}, cancel_event=cancel_event
     )
 

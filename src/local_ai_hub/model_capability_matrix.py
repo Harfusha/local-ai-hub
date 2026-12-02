@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Mapping, Sequence
@@ -71,6 +72,14 @@ SEMANTIC_TOOL_ACTIONS = {
     },
     "local_ai_repo": {"delegate": "repo_delegate", "solve": "repo_solve"},
 }
+VISION_PURPOSES = {
+    "describe": "vision.describe.v1",
+    "fix": "vision.fix.v1",
+    "review": "vision.review.v1",
+    "compare": "vision.compare.v1",
+}
+VISION_OUTPUT_SCHEMAS = {purpose: f"{purpose.rsplit('.', 1)[0]}.output.v1" for purpose in VISION_PURPOSES.values()}
+VISION_PROMPT_CONTRACTS = {purpose: f"{purpose}.prompt.v1" for purpose in VISION_PURPOSES.values()}
 REPOSITORY_SEARCH_PURPOSE = "repository_search.v1"
 ASSIST_PROMPT_CONTRACT_ID = "bounded_assist.prompt.v1"
 RERANKER_PURPOSE = "rag_search.reranking.v1"
@@ -79,6 +88,10 @@ EVIDENCE_SCHEMA_VERSION = 2
 _MIN_EVALUATED_CASES = 20
 _RECEIPT_FIELDS = ("receipt_id", "model_digest", "suite_version", "dataset_hash", "run_id", "evaluator_id")
 _SERVING_BACKEND_DIGEST_PIN_SUPPORTED = False
+_TRANSCRIPTION_ARTIFACT_PIN_SUPPORTED = False
+TRANSCRIPTION_PURPOSE = "transcription.transcribe.v1"
+TRANSCRIPTION_OUTPUT_SCHEMA = "transcription.transcript.v1"
+TRANSCRIPTION_PROMPT_CONTRACT = "transcription.asr.v1"
 
 
 def _positive_int(value: Any) -> int:
@@ -437,6 +450,220 @@ def _semantic_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
     return {"state": "grey", "reason": "insufficient_or_stale_semantic_evidence" if incomplete else "no_semantic_task_evidence", "routes": []}
 
 
+def _vision_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                 qualifications: Sequence[Mapping[str, Any]],
+                 host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    models_cfg = config.get("models", {})
+    models_cfg = models_cfg if isinstance(models_cfg, Mapping) else {}
+    if features.get("tasks", True) is not True or features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("vision", True) is not True or features.get("local_vision") is not True:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    expected_model = models_cfg.get("vision")
+    if type(expected_model) is not str or not expected_model.strip() or not current_host:
+        return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and item.get("model") == expected_model
+        and item.get("installed") is True and item.get("backend_ready") is True
+        and _sha256_digest(item.get("model_digest"))
+    }
+    model = known_models.get(expected_model)
+    if model is None:
+        return {"state": "grey", "reason": "installed_vision_model_evidence_unavailable", "routes": []}
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    digest_pin_blocked = False
+    for record in qualifications:
+        if not isinstance(record, Mapping) or record.get("task_kind") != "vision":
+            continue
+        purpose = record.get("purpose")
+        if purpose not in VISION_PURPOSES.values():
+            continue
+        valid = (
+            all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+            and _fresh(record) and record.get("passed") is True
+            and record.get("model") == expected_model and _identity_matches(model, record)
+            and record.get("output_schema_id") == VISION_OUTPUT_SCHEMAS[purpose]
+            and record.get("prompt_contract_id") == VISION_PROMPT_CONTRACTS[purpose]
+            and _sha256_digest(record.get("dataset_hash"))
+            and _sha256_digest(record.get("runtime_fingerprint"))
+            and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+            and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+            and _positive_int(record.get("max_input_tokens")) > 0
+            and _positive_int(record.get("max_output_tokens")) > 0
+            and _positive_int(record.get("max_context_tokens")) >= (
+                _positive_int(record.get("max_input_tokens")) + _positive_int(record.get("max_output_tokens"))
+            )
+        )
+        if not valid:
+            rejected |= record.get("passed") is False or record.get("critical_failures", 0) not in (0, None)
+            incomplete |= not rejected
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == expected_model and item.get("task_kind") == "vision"
+                     and item.get("purpose") == purpose
+                     and item.get("qualification_receipt_id") == record.get("receipt_id")
+                     and item.get("dataset_hash") == record.get("dataset_hash")
+                     and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                     and _measured_host_eligible(item, model, record, current_host)), None)
+        if host is None:
+            incomplete = True
+            continue
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            digest_pin_blocked = True
+            continue
+        operation = next(key for key, value in VISION_PURPOSES.items() if value == purpose)
+        routes.append({
+            "action": operation, "model": expected_model, "model_digest": model["model_digest"],
+            "provider": model["provider"], "quantization": model["quantization"],
+            "purpose": purpose, "output_schema_id": record["output_schema_id"],
+            "prompt_contract_id": record["prompt_contract_id"],
+            "limits": {key: record[key] for key in ("max_input_tokens", "max_output_tokens", "max_context_tokens")},
+            "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+            "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["purpose"], route["model"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if digest_pin_blocked:
+        return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "vision_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_vision_evidence" if incomplete else "no_vision_task_evidence", "routes": []}
+
+
+def _transcription_language(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    language = value.strip().casefold()
+    if language in {"", "auto"}:
+        return "auto"
+    return language if re.fullmatch(r"[a-z]{2,3}", language) else None
+
+
+def _transcription_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
+                                receipt: Mapping[str, Any], current_host: str) -> bool:
+    return (
+        _fresh(host) and host.get("measured") is True and host.get("backend_ready") is True
+        and all(host.get(key) == model.get(key) for key in ("model", "model_digest", "provider", "quantization"))
+        and host.get("host_fingerprint") == current_host
+        and host.get("task_kind") == "transcribe"
+        and host.get("purpose") == TRANSCRIPTION_PURPOSE
+        and host.get("language") == receipt.get("language")
+        and host.get("output_schema_id") == receipt.get("output_schema_id")
+        and host.get("prompt_contract_id") == receipt.get("prompt_contract_id")
+        and host.get("qualification_receipt_id") == receipt.get("receipt_id")
+        and host.get("dataset_hash") == receipt.get("dataset_hash")
+        and host.get("runtime_fingerprint") == receipt.get("runtime_fingerprint")
+        and type(host.get("device")) is str and bool(host.get("device", "").strip())
+        and _positive_finite(host.get("p95_total_ms")) > 0
+        and _positive_int(host.get("peak_memory_bytes")) > 0
+        and _positive_int(host.get("memory_budget_bytes")) >= _positive_int(host.get("peak_memory_bytes"))
+    )
+
+
+def _transcription_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                        qualifications: Sequence[Mapping[str, Any]],
+                        host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    policy = config.get("transcription", {})
+    policy = policy if isinstance(policy, Mapping) else {}
+    if features.get("tasks", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "local_models_disabled", "routes": []}
+    if policy.get("enabled", True) is False:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    if not current_host:
+        return {"state": "grey", "reason": "host_identity_unavailable", "routes": []}
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and type(item.get("model")) is str and item.get("model")
+        and item.get("installed") is True and item.get("backend_ready") is True
+        and _sha256_digest(item.get("model_digest"))
+    }
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    pin_blocked = False
+    for record in qualifications:
+        if not isinstance(record, Mapping) or record.get("task_kind") != "transcribe":
+            continue
+        model_name = record.get("model")
+        model = known_models.get(model_name) if isinstance(model_name, str) else None
+        language = _transcription_language(record.get("language"))
+        metrics = record.get("transcription_metrics")
+        metrics_valid = (
+            isinstance(metrics, Mapping) and metrics.get("status") == "measured"
+            and type(metrics.get("reference_words")) is int and metrics["reference_words"] > 0
+            and type(metrics.get("word_error_rate")) in (int, float)
+            and math.isfinite(float(metrics["word_error_rate"])) and 0 <= float(metrics["word_error_rate"]) <= 1
+            and type(metrics.get("max_word_error_rate")) in (int, float)
+            and math.isfinite(float(metrics["max_word_error_rate"]))
+            and 0 <= float(metrics["max_word_error_rate"]) <= 1
+            and float(metrics["word_error_rate"]) <= float(metrics["max_word_error_rate"])
+        )
+        valid = (
+            model is not None and _identity_matches(model, record)
+            and all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+            and _fresh(record) and record.get("passed") is True
+            and record.get("purpose") == TRANSCRIPTION_PURPOSE
+            and language is not None and record.get("language") == language
+            and record.get("output_schema_id") == TRANSCRIPTION_OUTPUT_SCHEMA
+            and record.get("prompt_contract_id") == TRANSCRIPTION_PROMPT_CONTRACT
+            and _sha256_digest(record.get("dataset_hash"))
+            and _sha256_digest(record.get("runtime_fingerprint"))
+            and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+            and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+            and record.get("operator_reviewed") is True
+            and type(record.get("reviewer_id")) is str and bool(record["reviewer_id"].strip())
+            and metrics_valid
+        )
+        if not valid:
+            rejected |= (
+                record.get("passed") is False
+                or record.get("critical_failures", 0) not in (0, None)
+                or not metrics_valid
+            )
+            incomplete |= not rejected
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == model_name
+                     and item.get("task_kind") == "transcribe"
+                     and item.get("purpose") == TRANSCRIPTION_PURPOSE
+                     and item.get("language") == language
+                     and _transcription_host_eligible(item, model, record, current_host)), None)
+        if host is None:
+            incomplete = True
+            continue
+        if not _TRANSCRIPTION_ARTIFACT_PIN_SUPPORTED:
+            pin_blocked = True
+            continue
+        routes.append({
+            "action": "transcribe", "model": model_name, "model_digest": model["model_digest"],
+            "provider": model["provider"], "quantization": model["quantization"],
+            "purpose": TRANSCRIPTION_PURPOSE, "language": language,
+            "output_schema_id": TRANSCRIPTION_OUTPUT_SCHEMA,
+            "prompt_contract_id": TRANSCRIPTION_PROMPT_CONTRACT,
+            "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+            "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+            "word_error_rate": float(metrics["word_error_rate"]),
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["model"], route["language"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if pin_blocked:
+        return {"state": "grey", "reason": "whisper_artifact_pin_unavailable", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "transcription_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_transcription_evidence" if incomplete else "no_transcription_task_evidence", "routes": []}
+
+
 def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
                           qualifications: Sequence[Mapping[str, Any]],
                           host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
@@ -533,6 +760,10 @@ def resolve_assist_manifest(
     code_generation_host_results: Sequence[Mapping[str, Any]] = (),
     semantic_qualifications: Sequence[Mapping[str, Any]] = (),
     semantic_host_results: Sequence[Mapping[str, Any]] = (),
+    vision_qualifications: Sequence[Mapping[str, Any]] = (),
+    vision_host_results: Sequence[Mapping[str, Any]] = (),
+    transcription_qualifications: Sequence[Mapping[str, Any]] = (),
+    transcription_host_results: Sequence[Mapping[str, Any]] = (),
     reranker_qualifications: Sequence[Mapping[str, Any]] = (),
     reranker_host_results: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
@@ -645,13 +876,20 @@ def resolve_assist_manifest(
     semantic = _semantic_cell(
         cfg, installed, semantic_qualifications, semantic_host_results, current_host,
     )
+    vision = _vision_cell(
+        cfg, installed, vision_qualifications, vision_host_results, current_host,
+    )
+    transcription = _transcription_cell(
+        cfg, installed, transcription_qualifications, transcription_host_results, current_host,
+    )
     basis = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping) else
                     cfg.get("hardware", {})).get("profile", "unknown"),
         "tasks": cells,
         "capabilities": {"reranking": reranking, "code_generation": code_generation,
-                         "semantic_analysis": semantic},
+                         "semantic_analysis": semantic, "vision": vision,
+                         "transcription": transcription},
     }
     encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {
@@ -775,7 +1013,81 @@ def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
                                  if isinstance(evidence.get("semantic_qualifications"), list) else []),
         semantic_host_results=(evidence.get("semantic_host_results", [])
                                if isinstance(evidence.get("semantic_host_results"), list) else []),
+        vision_qualifications=(evidence.get("vision_qualifications", [])
+                               if isinstance(evidence.get("vision_qualifications"), list) else []),
+        vision_host_results=(evidence.get("vision_host_results", [])
+                             if isinstance(evidence.get("vision_host_results"), list) else []),
+        transcription_qualifications=(evidence.get("transcription_qualifications", [])
+                                      if isinstance(evidence.get("transcription_qualifications"), list) else []),
+        transcription_host_results=(evidence.get("transcription_host_results", [])
+                                    if isinstance(evidence.get("transcription_host_results"), list) else []),
     )
+
+
+def select_vision_route(
+    manifest: Mapping[str, Any], *, purpose: str, model: str, model_digest: str = "",
+) -> dict[str, Any] | None:
+    """Select only exact task-purpose/model evidence from a green vision cell."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("vision") if isinstance(capabilities, Mapping) else None
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    if purpose not in VISION_PURPOSES.values() or not isinstance(model, str) or not model:
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if route.get("purpose") != purpose or route.get("model") != model:
+            continue
+        digest = route.get("model_digest")
+        if not _sha256_digest(digest) or (model_digest and model_digest != digest):
+            continue
+        if (route.get("output_schema_id") != VISION_OUTPUT_SCHEMAS[purpose]
+                or route.get("prompt_contract_id") != VISION_PROMPT_CONTRACTS[purpose]
+                or not isinstance(route.get("receipt_id"), str)
+                or not route.get("receipt_id")):
+            continue
+        return dict(route)
+    return None
+
+
+def current_vision_route(config: Mapping[str, Any], *, purpose: str, model: str) -> dict[str, Any] | None:
+    """Resolve current host/model evidence, fail-closed on missing serving pin."""
+    return select_vision_route(load_assist_manifest(config), purpose=purpose, model=model)
+
+
+def select_transcription_route(
+    manifest: Mapping[str, Any], *, model: str, language: str | None,
+    model_digest: str = "",
+) -> dict[str, Any] | None:
+    """Select task, language and exact model route; never use modality inference."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("transcription") if isinstance(capabilities, Mapping) else None
+    requested_language = _transcription_language("auto" if language is None else language)
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    if not isinstance(model, str) or not model or requested_language is None:
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if (route.get("purpose") != TRANSCRIPTION_PURPOSE or route.get("language") != requested_language
+                or route.get("model") != model or route.get("output_schema_id") != TRANSCRIPTION_OUTPUT_SCHEMA
+                or route.get("prompt_contract_id") != TRANSCRIPTION_PROMPT_CONTRACT):
+            continue
+        digest = route.get("model_digest")
+        if not _sha256_digest(digest) or (model_digest and model_digest != digest):
+            continue
+        if not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]:
+            continue
+        return dict(route)
+    return None
+
+
+def current_transcription_route(
+    config: Mapping[str, Any], *, model: str, language: str | None,
+) -> dict[str, Any] | None:
+    return select_transcription_route(load_assist_manifest(config), model=model, language=language)
 
 
 def current_code_generation_route(

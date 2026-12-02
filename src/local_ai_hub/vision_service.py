@@ -192,7 +192,7 @@ class VisionService:
                 for key in ("model", "max_tokens", "root", "cloud_fallback", "operation")
                 if key in args
             }
-            return self.run({**inherited, **comparison_args}, cancel_event=cancel_event)
+            return self._run({**inherited, **comparison_args}, cancel_event=cancel_event, purpose_override="compare")
 
         return compare_screens(screenshots[0], screenshots[1], review=review)
 
@@ -201,6 +201,15 @@ class VisionService:
         args: dict[str, Any],
         *,
         cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        return self._run(args, cancel_event=cancel_event)
+
+    def _run(
+        self,
+        args: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+        purpose_override: str | None = None,
     ) -> dict[str, Any]:
         """Run vision phases while preserving their established order and contracts."""
         features = self.config.get("features", {})
@@ -248,13 +257,30 @@ class VisionService:
                 "error_code": "invalid_request",
                 "error": "Vision operation must be one of: fix, review, describe.",
             }
+        purpose = str(purpose_override or args.get("operation") or "describe")
+        if args.get("baseline_screenshot_artifact_id"):
+            purpose = "compare"
+        model, model_error = select_vision_model(args, self.config)
+        if model_error:
+            return model_error
+        from .model_capability_matrix import VISION_PURPOSES, load_assist_manifest, select_vision_route
+        manifest = load_assist_manifest(self.config)
+        route = select_vision_route(
+            manifest, purpose=VISION_PURPOSES.get(purpose, ""), model=model,
+        )
+        if route is None:
+            capability = manifest.get("capabilities", {}).get("vision", {})
+            reason = capability.get("reason", "insufficient_vision_task_evidence") if isinstance(capability, dict) else "insufficient_vision_task_evidence"
+            return {
+                "success": False, "unsupported": True, "terminal": True, "retryable": False,
+                "error_code": "vision_unqualified",
+                "error": "Vision task lacks current model, task-purpose, host and enforceable serving evidence.",
+                "capability_reason": reason,
+            }
         if args.get("baseline_screenshot_artifact_id"):
             return self._compare_artifacts(args, cancel_event)
         image_path = str(args.get("image", args.get("image_path", "")))
         prompt = str(args.get("prompt", args.get("task", "Describe this image in detail.")))
-        model, model_error = select_vision_model(args, self.config)
-        if model_error:
-            return model_error
 
         prepared_inputs = prepare_vision_inputs(
             args=args,

@@ -472,7 +472,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action local_ai_task | result | confirmed | src/local_ai_hub/generator.py | op-3740af3ef793 |
 | MCP action local_ai_task | route | confirmed | src/local_ai_hub/generator.py | op-005760305b61 |
 | MCP action local_ai_task | status | confirmed | src/local_ai_hub/generator.py | op-0b9eb652b3a7 |
-| MCP action local_ai_task | transcribe | confirmed | src/local_ai_hub/generator.py | op-a8ba8677d958 |
 | MCP action local_ai_task | wait | confirmed | src/local_ai_hub/generator.py | op-5fe390a066fe |
 | MCP action local_ai_work | cancel | confirmed | src/local_ai_hub/generator.py | op-de07a6a58a3f |
 | MCP action local_ai_work | get | confirmed | src/local_ai_hub/generator.py | op-1efe4aa90938 |
@@ -510,6 +509,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | MCP action schema gap local_ai_task | second_opinion | confirmed | src/local_ai_hub/mcp_server.py | op-ef1b030e51a7 |
 | MCP action schema gap local_ai_task | speculative_draft | confirmed | src/local_ai_hub/mcp_server.py | op-0daa8dd4907a |
 | MCP action schema gap local_ai_task | submit | confirmed | src/local_ai_hub/mcp_server.py | op-d502c94998f0 |
+| MCP action schema gap local_ai_task | transcribe | confirmed | src/local_ai_hub/mcp_server.py | op-98087c61b22e |
 | MCP action schema gap local_ai_task | vision | confirmed | src/local_ai_hub/mcp_server.py | op-c9f3461fa162 |
 | MCP action schema gap local_ai_work | submit | confirmed | src/local_ai_hub/mcp_server.py | op-3ad3e3e98395 |
 | MCP detail local_ai_status | brief | confirmed | src/local_ai_hub/generator.py | op-54d83bfd1ae2 |

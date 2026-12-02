@@ -1437,6 +1437,11 @@ backend cannot pin and attest the evaluated digest. Deterministic direct
 answers remain available. The retained bounded-assistance execution flow is
 not enabled until the shared generation path implements that contract.
 
+Vision operations and transcription also stay unavailable without their own
+task, language or purpose, model and host evidence and an enforceable artifact
+pin. Image modality declarations and verified Whisper download hashes alone
+do not establish task quality. No model or transcription benchmark is claimed.
+
 MCP host inventory expires after five minutes and becomes unavailable while a
 coalesced background refresh runs. Machine identity changes invalidate it on
 the next refresh. Hardware hotplug without an identity signal may remain

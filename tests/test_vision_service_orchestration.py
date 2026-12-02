@@ -5,8 +5,19 @@ import threading
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.vision_service import VisionService
+
+
+@pytest.fixture(autouse=True)
+def _qualified_vision_route_for_orchestration_tests(monkeypatch: pytest.MonkeyPatch):
+    # Exercise cancellation/phase order after capability admission.
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.select_vision_route",
+        lambda _manifest, *, purpose, model, model_digest="": {"purpose": purpose, "model": model},
+    )
 
 
 class _Runtime:

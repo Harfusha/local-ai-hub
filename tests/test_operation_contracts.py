@@ -35,6 +35,16 @@ def test_legacy_board_adoption_is_not_a_runtime_coord_action():
     assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord")
 
 
+def test_task_static_action_sentinel_includes_transcribe_but_live_schema_gates_it():
+    # MCP's Literal annotation is built from the feature-free static sentinel;
+    # the live schema still filters against the current FeatureSet.
+    assert "transcribe" in operation_actions("local_ai_task", None)
+
+    unqualified = FeatureSet({"features": {"tasks": True}, "models": {"fast_code": "fast"}})
+    assert not unqualified.transcription_action_exposed
+    assert "transcribe" not in operation_actions("local_ai_task", unqualified)
+
+
 def test_split_changes_rejects_legacy_path_and_exposes_changed_paths():
     schema = operation_input_schema("local_ai_repo", "split_changes")
     assert "changed_paths" in schema["properties"]

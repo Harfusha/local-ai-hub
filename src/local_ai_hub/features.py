@@ -89,6 +89,15 @@ class FeatureSet:
             and bool(feat.get("local_models", True))
             and (self.ollama or self.llama_cpp)
         )
+        transcription_cfg = cfg.get("transcription", {})
+        transcription_cfg = transcription_cfg if isinstance(transcription_cfg, dict) else {}
+        self.transcription_enabled: bool = transcription_cfg.get("enabled", True) is not False
+        self.transcription_task_enabled: bool = bool(feat.get("tasks", True)) and bool(feat.get("local_models", True))
+        self.local_transcription_qualified: bool = False
+        self.transcription_action_exposed: bool = False
+        self.transcription_capability: dict[str, Any] = {
+            "state": "grey", "reason": "no_transcription_task_evidence", "routes": [],
+        }
         vision_model = mdl.get("vision", "qwen3-vl:4b")
         vision_model_is_valid = (
             type(vision_model) is str
@@ -121,7 +130,9 @@ class FeatureSet:
         self.local_code_generation_qualified: bool = False
         self.code_generation_qualified_actions: tuple[str, ...] = ()
         self.local_automation_qualified: bool = rollout_feature_enabled(clean_cfg, "local_automation")
-        self.local_vision_qualified: bool = rollout_feature_enabled(clean_cfg, "local_vision") and self.vision
+        self.local_vision_opt_in: bool = rollout_feature_enabled(clean_cfg, "local_vision")
+        self.local_vision_qualified: bool = False
+        self.vision_capability: dict[str, Any] = {"state": "grey", "reason": "no_vision_task_evidence", "routes": []}
         self.local_reranking_opt_in: bool = rollout_feature_enabled(clean_cfg, "local_reranking")
         self.local_reranking_qualified: bool = False
         self.reranking_capability: dict[str, Any] = {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
@@ -165,6 +176,31 @@ class FeatureSet:
         )
         capability_cells = self.assist_manifest.get("capabilities", {})
         capability_cells = capability_cells if isinstance(capability_cells, dict) else {}
+        vision_cell = capability_cells.get("vision", {})
+        vision_cell = vision_cell if isinstance(vision_cell, dict) and vision_cell else self.vision_capability
+        vision_routes = vision_cell.get("routes", [])
+        self.vision_capability = vision_cell
+        self.local_vision_qualified = bool(
+            rollout_feature_enabled(clean_cfg, "local_vision") and self.vision
+            and vision_cell.get("state") == "green"
+            and isinstance(vision_routes, list) and vision_routes
+            and all(isinstance(route, dict) and route.get("model") == vision_model
+                    for route in vision_routes)
+        )
+        transcription_cell = capability_cells.get("transcription", {})
+        transcription_cell = transcription_cell if isinstance(transcription_cell, dict) and transcription_cell else self.transcription_capability
+        transcription_routes = transcription_cell.get("routes", [])
+        self.transcription_capability = transcription_cell
+        self.local_transcription_qualified = bool(
+            self.transcription_task_enabled and self.transcription_enabled
+            and transcription_cell.get("state") == "green"
+            and isinstance(transcription_routes, list) and transcription_routes
+        )
+        self.transcription_action_exposed = bool(
+            self.transcription_task_enabled
+            and self.transcription_enabled
+            and self.local_transcription_qualified
+        )
         semantic_cell = capability_cells.get("semantic_analysis", {})
         semantic_cell = semantic_cell if isinstance(semantic_cell, dict) else {}
         semantic_routes = semantic_cell.get("routes", [])
@@ -260,7 +296,8 @@ class FeatureSet:
             "semantic_analysis": ("local_ai_task", "reason", self.tasks and self.local_semantic_analysis),
             "repository_review": ("local_ai_repo", "review_diff", self.repo and self.tasks and self.local_semantic_analysis),
             "cross_file_design": ("local_ai_repo", "solve", self.repo and self.tasks and self.local_semantic_analysis),
-            "vision": ("local_ai_task", "vision", self.tasks and self.local_vision_qualified),
+            "vision": ("local_ai_task", "vision", self.tasks and self.vision and self.local_vision_opt_in),
+            "transcription": ("local_ai_task", "transcribe", self.transcription_task_enabled and self.transcription_enabled),
             "code_generation": ("local_ai_task", "scaffold", self.tasks and self.local_code_generation_qualified),
             "automation": ("local_ai_task", "automation", self.tasks and self.local_automation_qualified),
             "reranking": ("local_ai_rag", "rerank", self.rag and self.local_reranking_qualified),
@@ -272,12 +309,22 @@ class FeatureSet:
             definition = capability_definition(tool, action)
             tier_ok = capability_profile_available(self.hardware_profile, minimum)
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
-            qualification_ok = not semantic_capability or self.local_semantic_analysis_qualified
+            vision_capability = capability_id == "vision"
+            transcription_capability = capability_id == "transcription"
+            qualification_ok = (
+                self.local_semantic_analysis_qualified if semantic_capability else
+                self.local_vision_qualified if vision_capability else
+                self.local_transcription_qualified if transcription_capability else True
+            )
             usable = bool(enabled and tier_ok and qualification_ok)
             reason = None if usable else (
                 self.semantic_capability.get("reason", "semantic_evidence_unavailable")
                 if capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
                 and enabled else
+                self.vision_capability.get("reason", "vision_evidence_unavailable")
+                if capability_id == "vision" and enabled else
+                self.transcription_capability.get("reason", "transcription_evidence_unavailable")
+                if capability_id == "transcription" and enabled else
                 f"requires_{minimum}_profile" if not tier_ok else "qualification_or_feature_gate_disabled"
             )
             result[capability_id] = {
@@ -285,6 +332,10 @@ class FeatureSet:
                 "state": (self.semantic_capability.get("state", "grey")
                           if capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
                           and enabled and tier_ok and not qualification_ok else
+                          self.vision_capability.get("state", "grey")
+                          if capability_id == "vision" and enabled and tier_ok and not qualification_ok else
+                          self.transcription_capability.get("state", "grey")
+                          if capability_id == "transcription" and enabled and tier_ok and not qualification_ok else
                           "profile_blocked" if not tier_ok else "enabled_by_operator" if enabled else "feature_disabled"),
                 "minimum_profile": minimum,
                 "reason": reason,

@@ -130,10 +130,11 @@ def test_project_tool_agent_cancels_running_generation_without_sharing_cache(tmp
             event.set()
 
 
-def test_profile_delegate_forwards_cancellation_to_generation():
+def test_profile_delegate_forwards_cancellation_to_generation(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub.services import LocalAIServices
 
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     event = threading.Event()
     profile = SimpleNamespace(name="test", role="delegate", model="test", max_tokens=8,
                               temperature=0, advisory_only=True, declared_model="test",
@@ -162,9 +163,10 @@ def test_profile_delegate_forwards_cancellation_to_generation():
     assert result.get("success") is False
 
 
-def test_profile_delegate_forwards_cancellation_to_tool_agent():
+def test_profile_delegate_forwards_cancellation_to_tool_agent(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub.services import LocalAIServices
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     event = threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
     service.runtime = SimpleNamespace(installed_models=lambda: ["test"])
@@ -413,6 +415,10 @@ def test_route_does_not_publish_result_after_cancelled_selector():
 def test_vision_cancellation_interrupts_running_model_request(monkeypatch):
     from types import SimpleNamespace
     import local_ai_hub.vision_service as vision
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.select_vision_route",
+        lambda _manifest, *, purpose, model, model_digest="": {"purpose": purpose, "model": model},
+    )
     cancel, started, stopped = threading.Event(), threading.Event(), threading.Event()
     prepared = SimpleNamespace(images=["image"], image_artifact_id="", bundle_artifact_id="",
         bundle_context={}, frontend_bundle=None, model_context=None, image_size=None)
@@ -700,6 +706,27 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
     from local_ai_hub.mcp_server import _async_mcp_adapter
     from local_ai_hub.services import LocalAIServices
 
+    codegen_operations = {"scaffold", "complete_code", "speculative_draft"}
+    if operation in codegen_operations:
+        monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
+        monkeypatch.setattr(
+            "local_ai_hub.model_capability_matrix.current_code_generation_route",
+            lambda *_args, **_kwargs: {
+                "generation_id": "test-generation", "receipt_id": "test-receipt",
+                "host_fingerprint": "test-host",
+            },
+        )
+    elif operation == "transcribe":
+        # This test exercises cancellation after dispatch, not qualification.
+        # The separate transcription contract tests keep the default gate fail-closed.
+        monkeypatch.setattr(
+            "local_ai_hub.model_capability_matrix.current_transcription_route",
+            lambda *_args, **_kwargs: {
+                "action": "transcribe", "model": "test-model", "model_digest": "test-digest",
+                "host_fingerprint": "test-host", "artifact_pin": "test-artifact-pin",
+            },
+        )
+
     started, cancelled, discarded = threading.Event(), threading.Event(), threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
     route = {"task_type": "general", "complexity": "light", "model": "test-model"}
@@ -776,7 +803,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         except Exception as exc:
             errors.append(repr(exc))
             raise
-    app = SimpleNamespace(config={
+    app_config = {
                               "server": {}, "security": {}, "telemetry": {"mode": "minimal"},
                               "hardware": {"profile": "high"},
                               "features": {
@@ -784,7 +811,12 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
                                   "local_code_generation": True,
                                   "local_vision": True,
                               },
-                          },
+                          }
+    if operation in codegen_operations:
+        app_config["_assist_manifest"] = {"capabilities": {"code_generation": {
+            "state": "green", "routes": [{"action": operation}],
+        }}}
+    app = SimpleNamespace(config=app_config,
                           services=SimpleNamespace(delegate=observed_delegate, reason=observed_reason, review=observed_review,
                                                    second_opinion=observed_second_opinion, compress=observed_compress,
                                                    batch_delegate=service.batch_delegate, review_diff=service.review_diff,

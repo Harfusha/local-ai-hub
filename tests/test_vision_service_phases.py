@@ -133,6 +133,78 @@ def test_vision_runtime_accepts_only_explicit_image_or_vision_capability() -> No
     assert vision_capability_error({"capabilities": ["image"]}, "model") is None
 
 
+def test_vision_service_fails_closed_before_preflight_or_image_artifacts_without_task_evidence(tmp_path, monkeypatch):
+    from local_ai_hub.vision_service import VisionService
+    import local_ai_hub.model_capability_matrix as matrix
+
+    class Runtime:
+        calls = []
+        def request(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+            raise AssertionError("unqualified vision must not call backend")
+
+    class Artifacts:
+        calls = []
+        def put(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+            return "unexpected"
+
+    runtime, artifacts = Runtime(), Artifacts()
+    purposes = []
+    def select(_manifest, *, purpose, model, model_digest=""):
+        purposes.append((purpose, model))
+        return None
+    monkeypatch.setattr(matrix, "select_vision_route", select)
+    service = VisionService(
+        config={"server": {"state_dir": str(tmp_path)},
+                "features": {"local_vision": True}, "models": {"vision": "vl:latest"},
+                "_hardware": {"profile": "high"}},
+        runtime=runtime, artifacts=artifacts, model_policy=None, repo_tools=None,
+        max_output_tokens=128,
+    )
+    result = service.run({
+        "image": "data:image/png;base64,ZmFrZQ==", "operation": "review",
+        "_vision_purpose": "vision.compare.v1",
+    })
+    assert result["error_code"] == "vision_unqualified"
+    assert result["capability_reason"] in {"host_or_model_identity_unavailable", "installed_vision_model_evidence_unavailable"}
+    assert runtime.calls == []
+    assert artifacts.calls == []
+    assert purposes == [("vision.review.v1", "vl:latest")]
+
+
+def test_internal_screenshot_compare_passes_purpose_outside_client_payload(monkeypatch):
+    from types import SimpleNamespace
+    import local_ai_hub.vision_service as vision
+
+    service = vision.VisionService(
+        config={}, runtime=None, artifacts=object(), model_policy=None,
+        repo_tools=None, max_output_tokens=128,
+    )
+    monkeypatch.setattr(
+        vision, "prepare_vision_inputs",
+        lambda **_kwargs: SimpleNamespace(images=["aW1n"]),
+    )
+    monkeypatch.setattr(
+        vision, "compare_screens",
+        lambda _baseline, _candidate, *, review: review({"image": "candidate"}),
+    )
+    observed = []
+    monkeypatch.setattr(
+        service, "_run",
+        lambda args, *, cancel_event=None, purpose_override=None: (
+            observed.append((dict(args), purpose_override)) or {"success": True}
+        ),
+    )
+    result = service._compare_artifacts({
+        "baseline_screenshot_artifact_id": "baseline",
+        "screenshot_artifact_id": "candidate",
+        "_vision_purpose": "vision.describe.v1",
+    }, None)
+    assert result["success"] is True
+    assert observed == [({"image": "candidate"}, "compare")]
+
+
 def test_vision_timeout_keeps_default_and_bounds() -> None:
     assert vision_request_timeout({}) == 300.0
     assert vision_request_timeout({"resilience": {"vision_timeout_seconds": 0}}) == 0.05

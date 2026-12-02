@@ -207,6 +207,12 @@ CAPABILITY_REGISTRY = {
         "feature_gate": "local_vision",
         "unavailable_reason": "requires_high_profile_and_vision_role_qualification",
     },
+    "task.transcription": {
+        "operations": (("local_ai_task", "transcribe"),), "minimum_profile": "cpu",
+        "backend": "whisper_cli", "authority": "advisory",
+        "quality_gate": "task_language_model_host_receipt_and_verified_artifact_pin",
+        "unavailable_reason": "requires_language_model_host_quality_evidence_and_artifact_pin",
+    },
     "task.code_generation": {
         "operations": (("local_ai_repo", "generate_tests"),) + tuple(("local_ai_task", action) for action in (
             "complete_code", "scaffold", "speculative_draft", "speculative_lint"
@@ -823,7 +829,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
     "local_ai_task": _tool_contract(
         "local_ai_task", "tasks", "action", _TASK_ACTIONS, timeout="model 1800 seconds or long 2400 seconds; HubClient cap applies",
         projection="semantic result", default_effect="local_model_execution",
-        feature_requirements=("has_any_model",), action_requirements={"vision": ("vision",)},
+        feature_requirements=("has_any_model",), action_requirements={
+            "vision": ("vision",), "transcribe": ("transcription_action_exposed",),
+        },
         read_only=("status", "wait", "result", "evaluation_report"),
         required={
             "assist": ("task_kind", "purpose", "text"),
@@ -1509,8 +1517,16 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
     actions = tuple(
         action
         for action in contract["action_order"]
-        if _requirements_met(features, contract["actions"][action].get("requires", ()))
+        if (
+            bool(getattr(features, "transcription_action_exposed", False))
+            if features is not None and tool == "local_ai_task" and action == "transcribe" else
+            _requirements_met(features, contract["actions"][action].get("requires", ()))
+        )
     )
+    has_model = getattr(features, "has_any_model", None)
+    has_model = bool(has_model()) if callable(has_model) else True
+    if tool == "local_ai_task" and not has_model and bool(getattr(features, "transcription_action_exposed", False)):
+        actions = tuple(action for action in actions if action == "transcribe")
     if features is not None:
         profile = getattr(features, "hardware_profile", "cpu")
         actions = tuple(
@@ -2264,9 +2280,16 @@ def operation_enabled(features: Any, tool: str) -> bool:
     if not contract:
         return False
     gate = contract.get("feature_gate")
-    if not gate or not _requirements_met(features, (str(gate),)):
+    transcription_only = (
+        tool == "local_ai_task"
+        and bool(getattr(features, "transcription_action_exposed", False))
+    )
+    if not gate or (not _requirements_met(features, (str(gate),)) and not transcription_only):
         return False
-    return _requirements_met(features, contract.get("feature_requirements", ()))
+    requirements = contract.get("feature_requirements", ())
+    if transcription_only:
+        requirements = tuple(value for value in requirements if value != "has_any_model")
+    return _requirements_met(features, requirements)
 
 
 def _requirements_met(features: Any, requirements: tuple[str, ...] | list[str]) -> bool:

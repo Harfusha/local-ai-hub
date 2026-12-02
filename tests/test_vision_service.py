@@ -26,6 +26,16 @@ from local_ai_hub.vision_response import build_vision_request, vision_success_pa
 from local_ai_hub.vision_inputs import VisionInputs, prepare_vision_inputs
 
 
+@pytest.fixture(autouse=True)
+def _qualified_vision_route_for_service_contract_tests(monkeypatch: pytest.MonkeyPatch):
+    # These tests cover request parsing/output contracts after admission. The
+    # capability gate itself has fail-closed tests in test_vision_service_phases.
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.select_vision_route",
+        lambda _manifest, *, purpose, model, model_digest="": {"purpose": purpose, "model": model},
+    )
+
+
 def test_vision_success_payload_assembles_review_without_runtime() -> None:
     observation_sources = {
         "dom": {"button-1": {"text": "Continue", "tag": "button"}}
@@ -1502,15 +1512,18 @@ def test_text_only_vision_override_is_explicitly_unsupported(tmp_path: Path) -> 
     assert runtime.request.call_args.args[1] == {"name": "text-only:latest"}
 
 
-def test_capabilities_expose_configured_vision_model() -> None:
+def test_capabilities_hide_unqualified_vision_model() -> None:
     app = LocalAIApp.__new__(LocalAIApp)
-    app.config = {"models": {"vision": "custom-vl:latest"}}
+    app.config = {"features": {"local_vision": True}, "hardware": {"profile": "high"},
+                  "models": {"vision": "custom-vl:latest"}}
     app.external_tools = MagicMock()
     app.external_tools.status.return_value = {}
 
     capabilities = app.capabilities()
 
-    assert capabilities["models"]["vision"] == "custom-vl:latest"
+    assert capabilities["features"]["vision"] is False
+    assert capabilities["models"]["vision"] == ""
+    assert capabilities["model_capabilities"]["capabilities"]["vision"]["state"] == "grey"
 
 
 def test_capabilities_hide_disabled_vision() -> None:
