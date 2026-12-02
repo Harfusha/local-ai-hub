@@ -60,12 +60,16 @@ def test_committed_knowledge_checkout_pins_identity_with_two_metadata_probes(tmp
     assert (tmp_path / common).resolve() == (tmp_path / ".git").resolve()
     assert (revision, branch) == (head, "main")
     assert len(calls) == 2
+    assert calls[0][3:] == ["symbolic-ref", "--quiet", "HEAD"]
+    assert calls[1][-5:] == ["refs/heads/main", "refs/heads/main^{commit}", "--symbolic-full-name", "refs/heads/main", "HEAD"]
 
     _git(tmp_path, "checkout", "--detach")
     calls.clear()
     _, _, revision, branch = _git_checkout_generation(tmp_path)
     assert (revision, branch) == (head, "")
     assert len(calls) == 2
+    assert calls[0][3:] == ["symbolic-ref", "--quiet", "HEAD"]
+    assert calls[1][-5:] == ["HEAD", "HEAD^{commit}", "--symbolic-full-name", "HEAD", "HEAD"]
 
 
 def test_clone_read_and_freshness_without_original_database(tmp_path):
