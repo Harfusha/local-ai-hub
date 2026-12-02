@@ -4,7 +4,7 @@ from contextlib import closing
 import local_ai_hub.external_gpu_reservation as gpu_reservation_module
 from local_ai_hub.rag import RAGStore
 import local_ai_hub.reranker as reranker_module
-from local_ai_hub.reranker import Reranker
+from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
 
 class _Embeddings:
@@ -24,7 +24,7 @@ class _RerankerSpy:
         self.device = active_device
         self.calls = 0
 
-    def rerank(self, query, texts, top_k, priority, allow_cpu_fallback=True):
+    def rerank(self, query, texts, top_k, priority, allow_cpu_fallback=True, qualification=None):
         self.calls += 1
         return {
             "success": True,
@@ -80,7 +80,7 @@ class _StubPredictor:
 
 
 def _stub_openvino_reranker(tmp_path, monkeypatch, *, fail_gpu_load, fail_gpu_predict):
-    reranker = Reranker(
+    reranker = OfflineEvaluationReranker(
         {
             "server": {"state_dir": str(tmp_path)},
             "features": {"reranker": True},
@@ -93,7 +93,7 @@ def _stub_openvino_reranker(tmp_path, monkeypatch, *, fail_gpu_load, fail_gpu_pr
     attempts = []
     cpu_predictions = []
 
-    def load_candidate(index):
+    def load_candidate(index, *, qualification=None):
         candidates = reranker._candidate_specs()
         backend, device = candidates[index]
         attempts.append((backend, device))

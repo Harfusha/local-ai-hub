@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import json
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tools.benchmark_rag_reranker import (
     offline_device_metrics,
     offline_embedding_rank_summary,
     rank_embeddings,
+    run_offline_qualification_candidate,
 )
 
 
@@ -219,6 +221,203 @@ def test_cuda_benchmark_requires_absolute_shared_state_dir(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="absolute server.state_dir"):
         benchmark_state_dir(config_path, "cuda", "isolated")
+
+
+def _qualification_fixture(tmp_path: Path, case_count: int = 20) -> tuple[Path, Path]:
+    cases = []
+    for index in range(case_count):
+        relative = f"src/source_{index:02}.py"
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"# anchor {index}\ndef function_{index}():\n    return {index}\n", encoding="utf-8")
+        cases.append({
+            "id": f"case-{index:02}", "query": f"function {index}",
+            "language": "en", "expected_paths": [relative], "negative": False,
+            "evidence": [{"path": relative, "anchor": f"function_{index}"}],
+        })
+    cases.append({
+        "id": "negative-case", "query": "no matching source",
+        "language": "en", "expected_paths": [], "negative": True,
+        "evidence": [{"path": "src/source_00.py", "anchor": "function_0"}],
+    })
+    cases.append({
+        "id": "negative-empty-case", "query": "no results",
+        "language": "en", "expected_paths": [], "negative": True,
+        "evidence": [{"path": "src/source_01.py", "anchor": "function_1"}],
+    })
+    case_file = tmp_path / "cases.json"
+    case_file.write_text(json.dumps({
+        "schema_version": 1, "case_set": "unit-qualification-v1", "cases": cases,
+    }), encoding="utf-8")
+    return tmp_path, case_file
+
+
+def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "a" * 64,
+                                    fail_query: str | None = None):
+    import tools.benchmark_rag_reranker as benchmark_module
+    import local_ai_hub.embeddings as embeddings_module
+    import local_ai_hub.rag as rag_module
+    import local_ai_hub.reranker_evaluation as evaluation_module
+
+    observed_state_dirs = []
+    observed_searches = []
+
+    class FakeEmbeddingModel:
+        def __init__(self, config):
+            observed_state_dirs.append(Path(config["server"]["state_dir"]))
+
+        def encode(self, texts, *, query=False, priority=3):
+            return {
+                "success": True, "model": "local-test-embedder", "model_digest": "d" * 64,
+                "model_revision": "test-revision", "backend": "sentence-transformers",
+                "device": "cpu", "embedding_space_id": "e" * 64,
+                "embedding_dimension": 2, "normalized": True,
+                "embeddings": [[1.0, 0.0] for _ in texts],
+            }
+
+        def close(self):
+            return True
+
+    class FakeOfflineReranker:
+        active_backend = "torch"
+        active_device = "cpu"
+
+        def __init__(self, config):
+            assert "_reranker_evaluation_only" not in config
+            observed_state_dirs.append(Path(config["server"]["state_dir"]))
+
+        def prewarm(self):
+            return True
+
+        def active_model_digest(self):
+            return model_digest
+
+        def active_runtime_fingerprint(self):
+            return "b" * 64
+
+        def active_model_name(self):
+            return "local-test-reranker"
+
+        def close(self):
+            return True
+
+    class FakeRAGStore:
+        def __init__(self, config, services, reranker):
+            self.services = services
+            self.reranker = reranker
+            self.search_flight = type("Cache", (), {"enabled": True})()
+            observed_state_dirs.append(Path(config["server"]["state_dir"]))
+
+        def workspace_id(self, root):
+            return "isolated-test-workspace"
+
+        def index(self, root, *, workspace):
+            search_root[0] = Path(root)
+            self.services.embed(["source text"], query=False)
+            return {"success": True, "workspace": workspace}
+
+        def search(self, query, *, workspace, top_k, use_reranker, semantic_only):
+            paths = sorted(Path(search_root[0]).rglob("*.py"))
+            paths = [path.relative_to(search_root[0]).as_posix() for path in paths][:top_k]
+            if query == "no results":
+                paths = []
+            ordered = list(reversed(paths)) if use_reranker else paths
+            observed_searches.append({"query": query, "workspace": workspace,
+                                      "top_k": top_k, "reranked": use_reranker})
+            if query == fail_query:
+                return {"success": False, "reranked": False, "retrieval_mode": "semantic", "results": []}
+            return {"success": True, "reranked": use_reranker and bool(paths),
+                    "retrieval_mode": "semantic", "results": [{"path": path} for path in ordered]}
+
+    search_root = [None]
+    monkeypatch.setattr(embeddings_module, "EmbeddingModel", FakeEmbeddingModel)
+    monkeypatch.setattr(rag_module, "RAGStore", FakeRAGStore)
+    monkeypatch.setattr(evaluation_module, "OfflineEvaluationReranker", FakeOfflineReranker)
+    monkeypatch.setattr(benchmark_module, "OfflineEvaluationReranker", FakeOfflineReranker)
+    monkeypatch.setattr("local_ai_hub.host_identity.host_fingerprint", lambda: "c" * 64)
+    return observed_state_dirs, observed_searches
+
+
+def test_offline_qualification_candidate_pairs_real_retrieval_and_reranker_in_isolated_state(tmp_path, monkeypatch):
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    observed_state_dirs, observed_searches = _install_fake_offline_retrieval(monkeypatch)
+
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+    )
+
+    assert report["candidate_status"] == "pending_operator_review"
+    assert report["qualification_state"] == "grey"
+    assert report["production_qualification"] is False
+    assert report["operator_review"] == {"status": "pending", "required": True}
+    assert report["host_receipt"] is None
+    assert report["host_receipt_status"] == "not_recorded"
+    assert report["baseline"]["status"] == "measured"
+    assert report["baseline"]["paired_candidate_set_verified_per_case"] is True
+    assert report["metrics"]["status"] == "measured_pair"
+    assert report["metrics"]["baseline"]["measured_cases"] == 20
+    assert report["metrics"]["reranked"]["measured_cases"] == 20
+    assert report["metrics"]["reranked"]["latency_scope"] == "end_to_end_reranked_retrieval"
+    assert "end_to_end_retrieval_latency_ms" in report["metrics"]["reranked"]
+    assert all("reranked_retrieval_latency_ms" in sample for case in report["cases"]
+               for sample in case["samples"])
+    assert report["memory_measurements"] == {"status": "not_measured", "peak_memory_missing": True}
+    assert "peak_ram_mb" not in report and "peak_vram_mb" not in report
+    assert report["environment"]["loaded_snapshot_digest_sha256"] == "a" * 64
+    assert report["environment"]["runtime_fingerprint_sha256"] == "b" * 64
+    assert report["environment"]["embedding_model_digest_sha256"] == "d" * 64
+    assert report["environment"]["host_fingerprint_sha256"] == "c" * 64
+    assert len(observed_searches) == 44
+    assert all(item["top_k"] == 16 for item in observed_searches)
+    assert any(item["reranked"] is False for item in observed_searches)
+    assert any(item["reranked"] is True for item in observed_searches)
+    assert report["dataset"]["candidate_pool_policy"] == "union_of_expected_paths_and_source_anchored_evidence_paths"
+    assert report["dataset"]["held_out_cases"] == 0
+    assert report["dataset"]["negative_cases"] == 2
+    assert report["metrics"]["negative_baseline"]["measured_cases"] == 2
+    assert report["metrics"]["negative_baseline"]["false_positive_rate"] == 0.5
+    assert report["metrics"]["negative_reranked"]["false_positive_rate"] == 0.5
+    assert any("cannot support general RAG quality claims" in item for item in report["limitations"])
+    assert observed_state_dirs and all(not path.exists() for path in observed_state_dirs)
+
+
+def test_offline_qualification_candidate_stays_incomplete_without_loaded_identity(tmp_path, monkeypatch):
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    _install_fake_offline_retrieval(monkeypatch, model_digest=None)
+
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+    )
+
+    assert report["candidate_status"] == "incomplete"
+    assert report["qualification_state"] == "grey"
+    assert report["production_qualification"] is False
+    assert report["environment"]["loaded_snapshot_digest_sha256"] is None
+    assert report["environment"]["identity_complete"] is False
+    assert report["metrics"]["status"] == "insufficient_measured_cases"
+    assert report["metrics"]["reranked"]["measured_cases"] == 0
+    assert report["baseline"]["paired_candidate_set_verified_per_case"] is False
+    assert all(not case["success"] for case in report["cases"])
+
+
+def test_offline_qualification_candidate_does_not_claim_pairing_after_partial_run(tmp_path, monkeypatch):
+    root, case_file = _qualification_fixture(tmp_path / "repo")
+    embedding_path = tmp_path / "local-embedding"
+    embedding_path.mkdir()
+    _install_fake_offline_retrieval(monkeypatch, fail_query="no results")
+
+    report = run_offline_qualification_candidate(
+        root, case_file=case_file, repeats=1, embedding_model_path=embedding_path,
+    )
+
+    assert report["qualification_state"] == "grey"
+    assert report["baseline"]["paired_candidate_set_verified_per_case"] is False
+    failed_negative = next(case for case in report["cases"] if case["case_id"] == "negative-empty-case")
+    assert failed_negative["success"] is False
 
 
 def test_cuda_benchmark_uses_explicit_shared_state_dir(tmp_path) -> None:

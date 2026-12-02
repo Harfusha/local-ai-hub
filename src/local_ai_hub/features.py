@@ -119,7 +119,10 @@ class FeatureSet:
         self.local_code_generation_qualified: bool = rollout_feature_enabled(clean_cfg, "local_code_generation")
         self.local_automation_qualified: bool = rollout_feature_enabled(clean_cfg, "local_automation")
         self.local_vision_qualified: bool = rollout_feature_enabled(clean_cfg, "local_vision") and self.vision
-        self.local_reranking_qualified: bool = rollout_feature_enabled(clean_cfg, "local_reranking")
+        self.local_reranking_opt_in: bool = rollout_feature_enabled(clean_cfg, "local_reranking")
+        self.local_reranking_qualified: bool = False
+        self.reranking_capability: dict[str, Any] = {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
+        self.reranker_qualification: dict[str, Any] | None = None
         self.bounded_work_qualified: bool = (
             self.bounded_work_tier
             and self.work_orchestrator
@@ -186,6 +189,24 @@ class FeatureSet:
         self.vision_model: str = vision_model if self.vision else ""
         self.embedding_model: str = _model_str(mdl.get("embedding"), "BAAI/bge-small-en-v1.5")
         self.reranker_model: str = _model_str(mdl.get("reranker"), "BAAI/bge-reranker-v2-m3")
+        manifest_capabilities = self.assist_manifest.get("capabilities", {})
+        manifest_capabilities = manifest_capabilities if isinstance(manifest_capabilities, dict) else {}
+        reranking_cell = manifest_capabilities.get("reranking", {})
+        self.reranking_capability = reranking_cell if isinstance(reranking_cell, dict) else self.reranking_capability
+        reranking_routes = self.reranking_capability.get("routes", [])
+        if self.reranking_capability.get("state") == "green" and isinstance(reranking_routes, list):
+            route = next((route for route in reranking_routes
+                          if isinstance(route, dict)
+                          and route.get("model") == self.reranker_model
+                          and isinstance(route.get("model_digest"), str)
+                          and isinstance(route.get("receipt_id"), str)), None)
+            if route is not None:
+                self.reranker_qualification = {
+                    **route, "generation_id": self.assist_manifest.get("generation_id"),
+                }
+        self.local_reranking_qualified = bool(
+            self.local_reranking_opt_in and self.rag and self.reranker_qualification
+        )
         summarize_cell = manifest_tasks.get("summarize", {})
         summarize_routes = summarize_cell.get("routes", []) if isinstance(summarize_cell, dict) else []
         self.repository_search_summary_qualified: bool = bool(
@@ -287,6 +308,25 @@ class FeatureSet:
                 "quality_gate": definition.get("quality_gate", "task_specific_review"),
                 "generation_id": self.capability_generation,
             }
+        reranker_cell = self.reranking_capability
+        reranker_reason = reranker_cell.get("reason") if isinstance(reranker_cell.get("reason"), str) else None
+        if not self.local_reranking_opt_in:
+            reranker_reason = "disabled_by_operator"
+        elif not self.local_reranking_qualified and not reranker_reason:
+            reranker_reason = "no_qualified_reranker_route"
+        result["reranking"].update(
+            available=False,
+            qualified=self.local_reranking_qualified,
+            qualification_state=("green" if self.local_reranking_qualified else
+                                 "red" if self.reranking_capability.get("state") == "red" else "grey"),
+            state=("amber" if self.local_reranking_qualified else
+                   "red" if self.reranking_capability.get("state") == "red" else "grey"),
+            reason=("verified_runtime_load_required" if self.local_reranking_qualified else reranker_reason),
+            provider_readiness="not_checked",
+            model_digest=(self.reranker_qualification or {}).get("model_digest"),
+            receipt_id=(self.reranker_qualification or {}).get("receipt_id"),
+            host_fingerprint=(self.reranker_qualification or {}).get("host_fingerprint"),
+        )
         if (self.tasks and self.search_summaries_opt_in and capability_profile_available(
                 self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries"))
                 and not self.repository_search_summary_qualified):
@@ -527,7 +567,11 @@ class FeatureSet:
     def from_config(cls, cfg: dict[str, Any]) -> "FeatureSet":
         """Construct from merged config with current bounded-assist evidence."""
         if isinstance(cfg, dict) and cfg.get("_assist_evidence_path"):
-            from .model_capability_matrix import load_assist_manifest
+            from .model_capability_matrix import load_assist_manifest, load_execution_manifest
 
-            cfg = {**cfg, "_assist_manifest": load_assist_manifest(cfg)}
+            cfg = {
+                **cfg,
+                "_execution_manifest": load_execution_manifest(cfg),
+                "_assist_manifest": load_assist_manifest(cfg),
+            }
         return cls(cfg)

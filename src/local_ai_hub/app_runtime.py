@@ -829,11 +829,51 @@ class AppRuntimeMixin:
         from .model_capability_matrix import ASSIST_KINDS, load_execution_manifest
         manifest = load_execution_manifest(self.config)
         fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
+        reranking = fs.capability_status().get("reranking", {})
+        qualification = fs.reranker_qualification
+        reranker = getattr(getattr(self, "rag", None), "reranker", None)
+        active_digest = getattr(reranker, "active_model_digest", None)
+        active_digest = active_digest() if callable(active_digest) else None
+        active_runtime = getattr(reranker, "active_runtime_fingerprint", None)
+        active_runtime = active_runtime() if callable(active_runtime) else None
+        runtime_ready = bool(
+            fs.local_reranking_qualified and isinstance(qualification, dict)
+            and active_digest == qualification.get("model_digest")
+            and active_runtime == qualification.get("runtime_fingerprint")
+            and getattr(reranker, "active_backend", None) == qualification.get("backend")
+            and str(getattr(reranker, "active_device", "") or "").casefold()
+            == str(qualification.get("device") or "").casefold()
+        )
+        if runtime_ready:
+            reranking.update(available=True, state="green", reason=None, provider_readiness="verified_loaded")
+        elif fs.local_reranking_qualified:
+            prewarm_status = getattr(reranker, "qualified_prewarm_status", None)
+            prewarm_status = prewarm_status() if callable(prewarm_status) else {}
+            prewarm_state = prewarm_status.get("state") if isinstance(prewarm_status, dict) else None
+            readiness = "warming" if prewarm_state in {"queued", "loading"} else "not_ready"
+            reason = ("qualified_route_prewarming" if readiness == "warming" else
+                      "qualified_route_prewarm_failed" if prewarm_state == "failed" else
+                      "qualified_route_not_preloaded_or_digest_mismatch")
+            reranking.update(available=False, state="amber", reason=reason, provider_readiness=readiness)
+        assist_capabilities = fs.assist_manifest.get("capabilities", {})
+        reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
+        reranker_routes = reranker_cell.get("routes", []) if isinstance(reranker_cell, dict) else []
         return {
             "success": True,
             "version": __version__,
             "model_capabilities": {
                 "generation_id": manifest["generation_id"],
+                "capabilities": {
+                    "reranking": {
+                        **reranking,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "receipt_id", "purpose", "evaluation_id",
+                            "host_fingerprint", "backend", "device", "runtime_fingerprint",
+                            "max_candidates", "max_length",
+                        )} for route in reranker_routes
+                                      if isinstance(route, dict)],
+                    },
+                },
                 "tasks": {
                     kind: {
                         "state": cell["state"], "reason": cell["reason"],

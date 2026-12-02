@@ -705,25 +705,49 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
 
 
 @pytest.mark.parametrize(
-    ("profile", "qualified", "expected"),
-    [(profile, qualified, qualified) for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
-     for qualified in (False, True)],
+    ("profile", "opted_in"),
+    [(profile, opted_in) for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
+     for opted_in in (False, True)],
 )
-def test_rag_reranking_capability_is_available_in_every_profile_when_qualified(profile, qualified, expected):
+def test_rag_reranking_capability_needs_exact_evidence_and_verified_runtime(profile, opted_in):
+    capability_cell = {"state": "green", "reason": "qualified_and_measured", "routes": [{
+        "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
+        "receipt_id": "receipt-1", "host_fingerprint": "host-1",
+    }]} if opted_in else {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
     config = {
-        "features": {"rag": True, "local_reranking": qualified},
+        "features": {"rag": True, "tasks": True, "local_reranking": opted_in},
         "hardware": {"profile": profile},
         "server": {"auto_start_ollama": True},
+        "_assist_manifest": {"capabilities": {"reranking": capability_cell}},
     }
 
     feature_set = FeatureSet.from_config(config)
     status = feature_set.capability_status()["reranking"]
 
-    assert status["available"] is expected
+    assert status["available"] is False
+    assert status["qualified"] is opted_in
+    assert status["state"] == ("amber" if opted_in else "grey")
     assert status["minimum_profile"] == "cpu"
     assert "search" in feature_set.supported_rag_actions()
-    if not expected:
-        assert status["reason"] == "qualification_or_feature_gate_disabled"
+    if not opted_in:
+        assert status["reason"] == "disabled_by_operator"
+    else:
+        assert status["reason"] == "verified_runtime_load_required"
+
+
+def test_rag_reranking_qualification_is_independent_of_task_tool_toggle():
+    feature_set = FeatureSet.from_config({
+        "features": {"rag": True, "tasks": False, "local_reranking": True},
+        "hardware": {"profile": "high"},
+        "_assist_manifest": {"capabilities": {"reranking": {"state": "green", "routes": [{
+            "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
+            "receipt_id": "receipt-1", "host_fingerprint": "host-1",
+        }]}}},
+    })
+    status = feature_set.capability_status()["reranking"]
+    assert status["qualified"] is True
+    assert status["available"] is False
+    assert status["state"] == "amber"
 
 
 def test_generated_parameters_are_registry_sourced_for_all_eight_tools():

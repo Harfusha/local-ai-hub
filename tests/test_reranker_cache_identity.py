@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub.reranker import Reranker
+from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
 
 class _RevisionedCrossEncoder:
@@ -22,7 +23,7 @@ class _RevisionedCrossEncoder:
 
 
 def _reranker(state_dir, model: _RevisionedCrossEncoder) -> Reranker:
-    instance = Reranker({
+    instance = OfflineEvaluationReranker({
         "server": {"state_dir": str(state_dir)},
         "models": {"reranker": "same-model", "reranker_backend": "torch", "reranker_device": "cpu"},
         "features": {"reranker": True},
@@ -31,6 +32,8 @@ def _reranker(state_dir, model: _RevisionedCrossEncoder) -> Reranker:
     instance._model = model
     instance.active_backend = "torch"
     instance.active_device = "cpu"
+    instance._snapshot_digest_value = "d" * 64
+    instance._runtime_fingerprint_value = "e" * 64
     return instance
 
 
@@ -60,6 +63,25 @@ def test_reranker_bypasses_cache_when_loaded_revision_is_unknown(tmp_path):
     assert result["results"][0]["score"] == pytest.approx(0.8)
     assert result["cache_hits"] == 0
     assert second_model.predict_calls == 1
+
+
+def test_reranker_cache_identity_separates_snapshot_and_runtime_fingerprint(tmp_path):
+    model = _RevisionedCrossEncoder("f" * 40, 0.25)
+    reranker = _reranker(tmp_path, model)
+
+    first = reranker.rerank("query", ["document"])
+    assert first["results"][0]["score"] == pytest.approx(0.25)
+    assert model.predict_calls == 1
+
+    reranker._runtime_fingerprint_value = hashlib.sha256(b"torch:new-version").hexdigest()
+    second = reranker.rerank("query", ["document"])
+    assert second["results"][0]["score"] == pytest.approx(0.25)
+    assert model.predict_calls == 2
+
+    reranker._snapshot_digest_value = hashlib.sha256(b"different-snapshot-bytes").hexdigest()
+    third = reranker.rerank("query", ["document"])
+    assert third["results"][0]["score"] == pytest.approx(0.25)
+    assert model.predict_calls == 3
 
 
 @pytest.mark.parametrize(
