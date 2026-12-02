@@ -289,6 +289,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 worker.start()
 
     def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request_started_at = time.time()
         if "tenant" in payload:
             return {"success": False, "error": "retired work-order field: tenant", "terminal": True}
         if not self.enabled:
@@ -424,7 +425,6 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             "max_output_tokens": _bounded_int(payload.get("max_output_tokens"), self.default_max_output_tokens, 0, 4096),
             "keep_failed_workspace": keep_failed,
         }
-        now = time.time()
         # Keep cross-store task validation outside the work-order write transaction.
         # Preserve idempotent retries for an existing work_id before consulting the
         # task store, then recheck under the admission transaction before insertion.
@@ -503,7 +503,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                         transaction.rollback()
                         return {"success": False, "error": "work-order queue is full", "retryable": True, "terminal": False}
                     con.execute("INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                                (work_id, str(root), task, "queued", json_dumps(normalized, separators=(",", ":")), now, now))
+                                (work_id, str(root), task, "queued", json_dumps(normalized, separators=(",", ":")), request_started_at, request_started_at))
                     transaction.commit()
                 except BaseException:
                     transaction.rollback()

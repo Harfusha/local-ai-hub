@@ -1206,6 +1206,35 @@ def test_work_deadline_survives_retry_and_reanchors_to_monotonic_clock(tmp_path,
         wo.close()
 
 
+def test_work_deadline_counts_submit_validation_overhead(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wall = [3000.0]
+    monkeypatch.setattr(work_orchestrator_module, "time", SimpleNamespace(time=lambda: wall[0]))
+    real_begin = work_orchestrator_module.begin_write_transaction
+
+    def delayed_admission(*args, **kwargs):
+        wall[0] += 7.0  # time used for validation/transaction entry is pre-acceptance
+        return real_begin(*args, **kwargs)
+
+    monkeypatch.setattr(work_orchestrator_module, "begin_write_transaction", delayed_admission)
+    monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "inspect only", "mode": "plan",
+            "acceptance_criteria": ["inspection completes"],
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        assert submitted["success"] is True
+        row = wo._row(submitted["work_id"])
+        assert row is not None
+        assert row["created_at"] == 3000.0
+        assert wo._ensure_work_deadline_epoch(submitted["work_id"], 30) == 3030.0
+        assert 3030.0 - wall[0] == 23.0
+    finally:
+        wo.close()
+
+
 def test_work_order_expiring_in_queue_dispatches_no_context_or_model_calls(tmp_path, monkeypatch):
     root = init_repo(tmp_path)
     services = FakeServices("")
