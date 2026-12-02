@@ -190,7 +190,7 @@ def write_migration_failure_report(
         "migration": {"stage": stage, "error": str(error), "backups": backups},
         "manual_actions": [
             "Keep the state directory unchanged and read docs/INSTALLER_RECOVERY.md.",
-            "Use only a format-specific converter with verified preservation; do not edit state_version.json manually.",
+            "Only registered update migrations are supported. Preserve the original state and verified backups for recovery; do not edit state_version.json manually.",
         ],
         "recovery_guide": str(SOURCE_ROOT / "docs" / "INSTALLER_RECOVERY.md"),
     }
@@ -348,7 +348,7 @@ def install_requirements(python: Path, requirement: Path, *, optional: bool = Fa
 
 
 def _add_runtime_site_packages(python: Path) -> None:
-    """Expose managed runtime dependencies to setup-time host integration hooks.
+    """Expose managed runtime dependencies to migrations and integration hooks.
 
     The installer runs under the system Python, while project helpers such as
     repo_plan.host_hooks are installed in the managed environment. Both use the
@@ -5539,6 +5539,7 @@ def install_managed_runtime(
             install_requirements(hub_python, install_dir / "requirements-core.txt")
             run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
             run([str(hub_python), "-m", "pip", "check"], timeout=90)
+            _add_runtime_site_packages(hub_python)
         except (Exception, KeyboardInterrupt) as exc:
             core_runtime_error = exc
             return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"

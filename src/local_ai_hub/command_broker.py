@@ -42,11 +42,9 @@ from .command_policy import (
 )
 from .command_git import classify_git_command as classify_git_command
 from .command_patch_paths import (
-    _parse_git_apply_numstat as _parse_git_apply_numstat_impl,
     _patch_relative_parts as _patch_relative_parts,
     _patch_target_path as _patch_target_path,
 )
-_parse_git_apply_numstat = _parse_git_apply_numstat_impl
 from .command_project_cache import _project_config_cache_key as _project_config_cache_key
 from .command_models import CommandInvocation, ProjectContextLike as ProjectContextLike, _ResolvedProjectCommand as _ResolvedProjectCommand
 from .command_environment import (
@@ -179,7 +177,6 @@ from .command_rollback import (
     _set_windows_dacl_path as _set_windows_dacl_path,
     _restore_windows_file_attributes as _restore_windows_file_attributes,
     _restore_windows_file_times as _restore_windows_file_times,
-    _restore_windows_atime as _restore_windows_atime,
     _delete_windows_handle as _delete_windows_handle,
     _rename_windows_handle as _rename_windows_handle,
     _windows_dacl_bytes as _windows_dacl_bytes,
@@ -561,8 +558,6 @@ __all__ = [
     '_open_rollback_parent_handle',
     '_open_rollback_relative_handle',
     '_open_rollback_snapshot_file',
-    '_parse_git_apply_numstat',
-    '_parse_git_apply_numstat_impl',
     '_patch_relative_parts',
     '_patch_target_path',
     '_patch_write_paths',
@@ -574,7 +569,6 @@ __all__ = [
     '_restore_existing_rollback_leaf',
     '_restore_patch_targets',
     '_restore_rollback_scope',
-    '_restore_windows_atime',
     '_restore_windows_file_attributes',
     '_restore_windows_file_times',
     '_resume_suspended_process',

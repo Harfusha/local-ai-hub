@@ -64,6 +64,23 @@ internal sealed class Installer : IDisposable
         }
     }
 
+    internal void SaveLog(string destination)
+    {
+        lock (logLock)
+        {
+            if (LogPath is not string path)
+                throw new InvalidOperationException("The complete setup log is unavailable.");
+            if (string.Equals(Path.GetFullPath(destination), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                return;
+            logWriter?.Flush();
+            // The writer stays open while setup runs. Readers must allow its
+            // write access as well as being allowed by the writer's share mode.
+            using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var target = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.Read);
+            source.CopyTo(target);
+        }
+    }
+
     internal async Task<JsonObject> ProbeHardware()
     {
         var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");

@@ -182,6 +182,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
     rollback_blocked = False
     migration: dict = {}
     migration_error: StateMigrationError | None = None
+    projection_migration_attempted = False
     embedding_reset_backup: str | None = None
     failed_state: Path | None = None
     recovery.mkdir()
@@ -212,6 +213,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
 
     def activate() -> tuple[bool, str]:
         nonlocal migration, migration_error, start_attempted, embedding_reset_backup
+        nonlocal projection_migration_attempted
         if configured_state(install) != state:
             raise ValueError("release defaults change the configured state path")
         os.replace(venv, previous_venv)
@@ -234,6 +236,14 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
             )
             if project_migration is not None:
                 migration["project_state_migration"] = project_migration
+            from tools.agent_state_migration import migrate_project_projection_ownership_on_update
+
+            # This cutover also applies when the numbered schema is current.
+            # Runtime no longer reads the retired ownership sidecar.
+            projection_migration_attempted = True
+            migration["project_projection_ownership_migration"] = (
+                migrate_project_projection_ownership_on_update(state)
+            )
         except StateMigrationError as exc:
             migration_error = exc
             migration["backups"] = [str(exc.backup_path)]
@@ -276,7 +286,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         ):
             restore_embedding_reset_backup(state, Path(embedding_reset_backup))
         backups = migration.get("backups", [])
-        if backups and (start_attempted or migration.get("status") == "migrated"):
+        if backups and (start_attempted or projection_migration_attempted or migration.get("status") == "migrated"):
             failed_state = restore_state_backup(state, Path(backups[0]))
         if read_state_version(state) != previous_state_version:
             return False, "previous state version could not be verified"

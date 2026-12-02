@@ -199,6 +199,7 @@ def powershell_bootstrap(tmp_path: Path):
     invocation = tmp_path / "invocation.json"
     trace = tmp_path / "trace.txt"
     command = r"""
+$ErrorActionPreference = 'Stop'
 function global:git {
     Add-Content -LiteralPath $env:BOOTSTRAP_TRACE -Value 'git'
     $global:LASTEXITCODE = 0
@@ -211,20 +212,22 @@ function global:py {
         return
     }
     ConvertTo-Json -InputObject @($args) -Compress | Set-Content -LiteralPath $env:BOOTSTRAP_INVOCATION -Encoding UTF8
-    $global:LASTEXITCODE = 17
+    $global:LASTEXITCODE = [int]$env:BOOTSTRAP_SETUP_EXIT
 }
 $options = @{}
 ($env:BOOTSTRAP_OPTIONS | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $options[$_.Name] = $_.Value }
 & $env:BOOTSTRAP_SCRIPT @options
+# The -Command host otherwise converts a nested script's nonzero exit to 1.
+exit $LASTEXITCODE
 """
 
-    def invoke(options: dict):
+    def invoke(options: dict, *, setup_exit_code: int = 17):
         return subprocess.run(
             [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
             env={
                 **os.environ, "BOOTSTRAP_SCRIPT": str(script), "BOOTSTRAP_TRACE": str(trace),
                 "BOOTSTRAP_REVISION": REVISION, "BOOTSTRAP_INVOCATION": str(invocation),
-                "BOOTSTRAP_OPTIONS": json.dumps(options),
+                "BOOTSTRAP_OPTIONS": json.dumps(options), "BOOTSTRAP_SETUP_EXIT": str(setup_exit_code),
             },
             capture_output=True, text=True, timeout=20,
         )
@@ -232,7 +235,8 @@ $options = @{}
     return invoke, invocation, trace, script
 
 
-def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershell_bootstrap, tmp_path: Path):
+@pytest.mark.parametrize("setup_exit_code", [0, 17])
+def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershell_bootstrap, tmp_path: Path, setup_exit_code: int):
     invoke, invocation, _trace, script = powershell_bootstrap
     config = tmp_path / "settings with spaces.toml"
     choices = tmp_path / "choices with spaces.json"
@@ -242,8 +246,8 @@ def test_powershell_forwards_config_choices_desktop_and_model_arguments(powershe
         "Config": str(config), "SetupChoices": str(choices), "NonInteractive": True,
         "SkipDesktop": True, "SkipService": True, "AdoptExistingHubBlocks": True,
         "OllamaModel": ["one:small", "two:large"], "ProgressEvents": True,
-    })
-    assert completed.returncode == 17, completed.stderr
+    }, setup_exit_code=setup_exit_code)
+    assert completed.returncode == setup_exit_code, completed.stdout + completed.stderr
     argv = json.loads(invocation.read_text(encoding="utf-8-sig"))
     assert argv[:2] == ["-3.14", str(script.parent / "tools/setup.py")]
     for flag, value in (("--config", str(config)), ("--setup-choices", str(choices)), ("--expected-revision", REVISION)):

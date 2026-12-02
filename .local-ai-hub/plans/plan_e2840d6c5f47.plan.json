@@ -26,7 +26,7 @@
         "HUB-025–026: onboarding setup, backup, rollback and recovery are reconciled.",
         "HUB-027–030: E2E/evaluation baselines, model capability matrix, documentation, hygiene and release gates are reconciled."
       ],
-      "blocker": null,
+      "blocker": "Working tree remains uncommitted with 58 preserved paths. Current CI and audit_acceptance receipts are not bound to a final candidate SHA; repository plan forbids merge, push, release, runtime/model operations without their specific gates.",
       "clarifications": [],
       "depends_on": [
         {
@@ -36,7 +36,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. Explicitly reconcile stale duplicate draft plan_a543955bee5d, whose tasks carry HUB-001–015, HUB-016–024, HUB-025–026 and HUB-027–030; verify every criterion against current source and receipts, then archive the duplicate board after transfer. Preserve plan_8a8d211b8ccc as the current HUB-001–030 audit board, including HUB-002 blocked.",
       "kind": "code",
-      "next_action": "Verify master 5a6d995b, confirmed on origin. Exact a2eddf60 WSL passed 21,649 tests, and exact a9bf0241 Windows wheel installed and answered MCP. OpenCode goal lifecycle now uses the authenticated managed pipe. Isolated real OpenCode 2.2.5 exercised the repo tool, live Hub status/git_status passed, and the final full Windows lifecycle run needs independent confirmation after host overload. Exact 5a6d995b Node passed 66 on WSL; follow full WSL, package and GitHub CI 46702378501. Agent OS receipt binding, Codex Stop trust and Antigravity live acceptance remain open.",
+      "next_action": "Continue validation from master HEAD ba1551ef. Locally fixed the RAG MCP input schema and regenerated API coverage; operation contracts 107/107, task-memory wire 42/42, surface inventory 678 rows, Ruff, and git diff --check pass. Next reconcile remaining audit findings against current source and acquire authentic candidate-bound CI/audit receipts; verify clean-clone, installed wheel, desktop/live runtime and cross-platform checks where gates permit.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

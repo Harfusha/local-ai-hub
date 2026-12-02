@@ -19,7 +19,6 @@ from local_ai_hub.repo_plan.host_adapters import (
     HostShadowRequest,
     HostTokenUsage,
     HostVerificationStatus,
-    _antigravity_init_matches,
     authorize_antigravity_cli_turn,
     parse_antigravity_stream_event,
     parse_codex_app_server_approval_request,
@@ -1225,34 +1224,6 @@ def test_antigravity_cli_turn_does_not_bypass_pending_approval():
     assert decision.reason == "approval_required"
 
 
-def test_antigravity_cli_startup_requires_matching_root_model_and_no_tools(tmp_path):
-    root = tmp_path.resolve()
-    valid = json.dumps({
-        "event": "init",
-        "conversation_id": "conversation-id",
-        "init": {
-            "cwd": str(root),
-            "model": "gemini-4-argon-high",
-            "tools": [],
-            "permission_mode": "request-review",
-        },
-    })
-    with_tools = json.dumps({
-        "event": "init",
-        "conversation_id": "conversation-id",
-        "init": {
-            "cwd": str(root),
-            "model": "gemini-4-argon-high",
-            "tools": ["run_command"],
-            "permission_mode": "request-review",
-        },
-    })
-    wrong_model = valid.replace("gemini-4-argon-high", "other-model")
-
-    assert _antigravity_init_matches(valid, repo_root=root, model="gemini-4-argon-high")
-    assert not _antigravity_init_matches(with_tools, repo_root=root, model="gemini-4-argon-high")
-    assert not _antigravity_init_matches(wrong_model, repo_root=root, model="gemini-4-argon-high")
-    assert not _antigravity_init_matches("not-json", repo_root=root, model="gemini-4-argon-high")
 
 
 @pytest.mark.parametrize("broker,task_id", [(None, "task-123"), (object(), "task-123"), (object(), "")])

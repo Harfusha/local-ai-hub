@@ -29,7 +29,7 @@ impl HomePrimaryAction {
     fn label(self) -> &'static str {
         match self {
             Self::Resume => "Continue draft",
-            Self::ChooseProject => "Choose project…",
+            Self::ChooseProject => "Browse projects",
             Self::StartHub => "Start Hub",
             Self::CheckConnection => "Check connection",
             Self::OpenTasks => "Open tasks",
@@ -362,7 +362,7 @@ impl Desktop {
                 "Start the local Hub to load project data and run operations."
             }
             HomePrimaryAction::ChooseProject => {
-                "Open a Git repository to see its tasks, plans and knowledge."
+                "Choose a registered project, or add a new folder from Projects."
             }
             HomePrimaryAction::CheckConnection => {
                 "Check the connection to load current project data."
@@ -412,7 +412,7 @@ impl Desktop {
                         }
                     }
                 }
-                HomePrimaryAction::ChooseProject => self.choose_repository(),
+                HomePrimaryAction::ChooseProject => self.browse_projects(ctx),
                 HomePrimaryAction::StartHub => self.lifecycle(ctx, "start"),
                 HomePrimaryAction::CheckConnection => {
                     self.submit(ctx, "Check service".into(), request("probe", json!({})))

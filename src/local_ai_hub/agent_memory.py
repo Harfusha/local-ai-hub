@@ -119,31 +119,6 @@ def _memory_deletion_event(con: Any, *, record_id: str) -> AgentEvent | None:
     return None
 
 
-def _memory_matches_request_scope(
-    *, scope: Any, scope_id: str, provenance: Mapping[str, Any] | None,
-    root: str, task_id: str, session_id: str = "", clone_id: str = "",
-    worktree_id: str = "", branch: str = "",
-) -> bool:
-    if not isinstance(scope, AgentScope) or not isinstance(provenance, Mapping):
-        return False
-    if "tenant" in provenance or "tenant_key" in provenance:
-        raise ValueError("retired memory identity field requires offline conversion")
-    if scope is AgentScope.GLOBAL:
-        return True
-    record_root = provenance.get("root", "")
-    if not isinstance(root, str) or not isinstance(record_root, str):
-        return False
-    if scope is AgentScope.REPOSITORY:
-        return bool(root and record_root) and _normalise_scope_root(root) == _normalise_scope_root(record_root)
-    identity = {
-        AgentScope.TASK: task_id, AgentScope.SESSION: session_id,
-        AgentScope.CLONE: clone_id, AgentScope.WORKTREE: worktree_id, AgentScope.BRANCH: branch,
-    }.get(scope)
-    if not isinstance(identity, str) or not identity or scope_id != identity:
-        return False
-    if scope is not AgentScope.SESSION and not (root and record_root):
-        return False
-    return _normalise_scope_root(root) == _normalise_scope_root(record_root)
 
 
 
@@ -2662,65 +2637,6 @@ class MemoryStore:
 
         retry_busy(_do_save, retries=5, base_delay_seconds=0.02)
 
-    def _save_record_and_event(self, record: MemoryRecord, event: AgentEvent) -> MemoryRecord:
-        if not self.state_store.enabled:
-            return record
-        self._init_table()
-        def _do_save() -> tuple[MemoryRecord, AgentEvent | None]:
-            con = connect_sqlite(self.state_store.db_path, isolation_level=None)
-            try:
-                persisted_event: AgentEvent | None = None
-                with write_transaction(
-                    con,
-                    max_duration_seconds=5.0,
-                    rollback_label="agent memory projection event",
-                ):
-                    existing_event = con.execute(
-                        "SELECT stream_id, seq, event_id, kind, payload, idempotency_key, "
-                        "correlation_id, actor, created_at FROM agent_events "
-                        "WHERE stream_id = ? AND idempotency_key = ?",
-                        (event.stream_id, event.idempotency_key),
-                    ).fetchone()
-                    if existing_event:
-                        checked = self.state_store.append_in_transaction(
-                            con, event, strict_idempotency=True
-                        )
-                        if checked.error or checked.event is None:
-                            raise RuntimeError(checked.error or "memory duplicate event append returned no persisted event")
-                        if not checked.duplicate:
-                            raise RuntimeError("memory event disappeared during duplicate reconciliation")
-                        row = con.execute(
-                            """
-                            SELECT record_id, kind, scope, scope_id, key, value, status, confidence, source,
-                                   evidence_ids, sensitivity, contradicts_record_id, supersedes_record_id,
-                                   quarantine_reason, provenance, created_at, updated_at, expires_at
-                            FROM agent_memory_records WHERE record_id = ?
-                            """,
-                            (record.record_id,),
-                        ).fetchone()
-                        saved = self._row_to_record(row) if row else record
-                        if row is None:
-                            self._save_record_row(con, record)
-                    else:
-                        self._save_record_row(con, record)
-                        appended = self.state_store.append_in_transaction(
-                            con, event, strict_idempotency=True
-                        )
-                        if appended.error or appended.event is None:
-                            raise RuntimeError(appended.error or "memory event append returned no persisted event")
-                        if appended.duplicate:
-                            raise RuntimeError("memory projection/event idempotency mismatch")
-                        persisted_event = appended.event
-                        saved = record
-                return saved, persisted_event
-            finally:
-                con.close()
-
-        with self.state_store._append_publish_lock:
-            saved, persisted = retry_busy(_do_save, retries=5, base_delay_seconds=0.02)
-            if persisted is not None:
-                self.state_store._publish(persisted)
-        return saved
 
     def _save_record_row(self, con: Any, record: MemoryRecord) -> None:
         record = _sanitise_memory_record(record)

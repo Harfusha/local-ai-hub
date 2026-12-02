@@ -1045,8 +1045,7 @@ internal sealed class Wizard : Form
                 if (dialog.ShowDialog(this) != DialogResult.OK) return Task.CompletedTask;
                 if (installer.LogPath is string path && File.Exists(path) && installer.LogError is null)
                 {
-                    if (!string.Equals(Path.GetFullPath(dialog.FileName), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
-                        File.Copy(path, dialog.FileName, overwrite: true);
+                    installer.SaveLog(dialog.FileName);
                     return Task.CompletedTask;
                 }
                 return File.WriteAllTextAsync(dialog.FileName, log.ToString());
@@ -1148,8 +1147,12 @@ internal sealed class Wizard : Form
         Render();
         if (next.Text != "Finish" || back.Enabled)
             throw new InvalidOperationException("Manual client activation must not require another installation.");
-        if (installer.LogPath is not string fullLog || !File.ReadAllText(fullLog).Contains("Checking the inference backend", StringComparison.Ordinal))
+        if (installer.LogPath is not string fullLog || !File.Exists(fullLog))
             throw new InvalidOperationException("Setup must retain its complete log outside the temporary checkout.");
+        var savedLog = Path.Combine(screenshotFolder, "saved-setup.log");
+        installer.SaveLog(savedLog);
+        if (!File.ReadAllText(savedLog).Contains("Checking the inference backend", StringComparison.Ordinal))
+            throw new InvalidOperationException("Saving the complete setup log must preserve the installation output while its writer is open.");
     }
 
     private void SaveSmokeFrame(string path)

@@ -232,7 +232,8 @@ def _reject_retired_memory_tenant_state(root: Path) -> None:
             if retired:
                 raise RuntimeError(
                     "state contains retired tenant identity in agent_memory_records.provenance; "
-                    "state is unchanged. Offline conversion and data revalidation are required before update."
+                    "state is unchanged. No update migration supports this retired format; "
+                    "preserve the original state and backups for data recovery."
                 )
     except sqlite3.Error as exc:
         raise RuntimeError(f"agent state preflight failed; state is unchanged: {exc}") from exc

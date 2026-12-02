@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -120,6 +121,7 @@ def lifecycle(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(setup, "pull_ollama_models", lambda cfg: {"status": "not_selected", "unavailable": []})
     monkeypatch.setattr(setup, "ensure_llama_cpp_for_setup", lambda cfg: True)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *args, **kwargs: None)
+    add_runtime_site_packages = setup._add_runtime_site_packages
     monkeypatch.setattr(setup, "_add_runtime_site_packages", lambda python: None)
     from local_ai_hub import trained_models
     monkeypatch.setattr(trained_models, "download_trained_model", lambda *args, **kwargs: None)
@@ -148,7 +150,7 @@ def lifecycle(tmp_path: Path, monkeypatch):
         source=source, install=install, state=state, config=config, runtime_config=runtime_config,
         runtime=runtime, preferences=preferences, commands=commands, migrations=migrations,
         provisions=provisions, installed_configs=installed_configs, service_starts=service_starts,
-        faults=faults, original=original, invoke=invoke,
+        faults=faults, original=original, invoke=invoke, add_runtime_site_packages=add_runtime_site_packages,
     )
 
 
@@ -193,6 +195,43 @@ def test_rejected_state_migration_restores_the_pre_upgrade_environment(lifecycle
     report = json.loads((lifecycle.install / "setup-report.json").read_text())
     assert report["status"] == "requires_manual_migration"
     assert report["migration"]["error"] == "unsupported state history"
+
+
+def test_state_migration_imports_dependencies_installed_only_in_candidate_runtime(lifecycle, monkeypatch):
+    dependency_name = "_hub_candidate_migration_dependency"
+    assert importlib.util.find_spec(dependency_name) is None
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(setup, "_add_runtime_site_packages", lifecycle.add_runtime_site_packages)
+    install_requirements = setup.install_requirements
+    migrate = setup.migrate_release_state
+    site_packages = lifecycle.runtime / (
+        "Lib/site-packages" if sys.platform == "win32"
+        else f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    )
+    dependency_file = site_packages / f"{dependency_name}.py"
+
+    def install_candidate_dependency(python, requirement, **kwargs):
+        result = install_requirements(python, requirement, **kwargs)
+        site_packages.mkdir(parents=True)
+        dependency_file.write_text('MIGRATION_VALUE = "candidate dependency available"\n', encoding="utf-8")
+        assert importlib.util.find_spec(dependency_name) is None
+        return result
+
+    def migration_requiring_candidate_dependency(state_dir, **kwargs):
+        dependency = importlib.import_module(dependency_name)
+        assert Path(dependency.__file__) == dependency_file
+        assert dependency.MIGRATION_VALUE == "candidate dependency available"
+        return migrate(state_dir, **kwargs)
+
+    monkeypatch.setattr(setup, "install_requirements", install_candidate_dependency)
+    monkeypatch.setattr(setup, "migrate_release_state", migration_requiring_candidate_dependency)
+    try:
+        assert lifecycle.invoke() == 0
+        assert len(lifecycle.migrations) == 1
+        assert (lifecycle.state / "user-data.txt").read_bytes() == lifecycle.original[lifecycle.state / "user-data.txt"]
+        assert not update_recovery_path(lifecycle.install).exists()
+    finally:
+        sys.modules.pop(dependency_name, None)
 
 
 def test_unconfirmed_same_version_state_restore_retains_all_recovery_and_does_not_restart(lifecycle, monkeypatch):

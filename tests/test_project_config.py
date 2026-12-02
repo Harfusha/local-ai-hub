@@ -1572,8 +1572,8 @@ def test_globs_normalize_windows_separators_and_case(monkeypatch) -> None:
     assert project_config._pattern_may_match_descendant(
         r"SRC\Nested", "src/**/main.py"
     )
-    assert project_config._path_override_for(
-        "src/main.py", {r"src\**": "exclude", "src/**": "include"}
+    assert project_config._path_override_for_candidates(
+        ("src/main.py",), {r"src\**": "exclude", "src/**": "include"}
     ) == "exclude"
 
 

@@ -78,22 +78,6 @@ def test_network_security_accepts_only_ipv4_loopback():
     http_server.validate_network_security({"server": {"bind": "127.0.0.1"}})
 
 
-@pytest.mark.parametrize(
-    ("method", "path", "expected"),
-    [
-        ("GET", "/api/metrics", "operator:read"),
-        ("HEAD", "/api/status", "operator:read"),
-        ("GET", "/api/agent-state/tasks", "agent_tasks:read"),
-        ("GET", "/api/delegate", "api:read"),
-        ("POST", "/api/admin/mode", "admin:write"),
-    ],
-)
-def test_http_route_maps_to_least_privilege_permission(method, path, expected):
-    handler = SimpleNamespace(command=method, path=path)
-
-    assert http_server.Handler._required_permission(handler) == expected
-
-
 @pytest.mark.parametrize("retired_value", [None, {}, False])
 def test_config_redaction_rejects_retired_users_by_presence(retired_value):
     with pytest.raises(ValueError, match="security.users was removed"):

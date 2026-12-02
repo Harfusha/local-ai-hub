@@ -23,6 +23,103 @@ def layout(root, version):
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
 
 
+@pytest.mark.parametrize("failure", [None, "projection", "restore"])
+def test_update_migrates_projection_ownership_and_restores_current_state_on_failure(tmp_path, monkeypatch, failure):
+    install, source = tmp_path / "install", tmp_path / "source"
+    layout(install, "8.2.1")
+    layout(source, "8.2.2")
+    (install / "config.toml").write_text('[local_ai_hub]\nconfig_schema_version = 1\n', encoding="utf-8")
+    runtime = install / ".venv" / "runtime.txt"
+    runtime.parent.mkdir()
+    runtime.write_text("old", encoding="utf-8")
+    state = install / "state"
+    state_migrations.run_state_migrations(state)
+    (state / "service.managed").touch()
+    operator = state / "operator.txt"
+    operator.write_text("original", encoding="utf-8")
+    legacy = state / "agent_project_projection.sqlite"
+    with closing(sqlite3.connect(legacy)) as con:
+        con.execute("CREATE TABLE records (repo_root TEXT NOT NULL, record_kind TEXT NOT NULL, "
+                    "record_id TEXT NOT NULL, PRIMARY KEY (repo_root, record_kind, record_id))")
+        con.execute("CREATE TABLE snapshots (repo_root TEXT PRIMARY KEY, generation TEXT NOT NULL)")
+        con.execute("INSERT INTO records VALUES (?, 'task', 'task-owned')", (str(tmp_path / "repo"),))
+        con.commit()
+
+    def snapshot():
+        contents = {}
+        for path in state.rglob("*"):
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            if data.startswith(b"SQLite format 3\x00"):
+                # SQLite's backup API can change header counters; compare the
+                # actual schema and records alongside exact non-database bytes.
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
+                    data = "\n".join(con.iterdump()).encode()
+            contents[path.relative_to(state)] = data
+        return contents
+
+    original = snapshot()
+    starts = []
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: runtime.write_text("new", encoding="utf-8"))
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args, **_kwargs: (True, "stopped"))
+    monkeypatch.setattr(update_install, "start_service", lambda _root, _python, version, *, restoring=False:
+                        starts.append((version, restoring)))
+    migrate_ownership = agent_state_migration.migrate_project_projection_ownership_on_update
+
+    def migrate_with_failure(path):
+        result = migrate_ownership(path)
+        if failure is not None:
+            operator.write_text("partially migrated", encoding="utf-8")
+            raise RuntimeError("projection cutover failed after writing")
+        return result
+
+    monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", migrate_with_failure)
+    if failure == "restore":
+        def fail_restore(*_args):
+            raise OSError("verified state restore unavailable")
+
+        monkeypatch.setattr(update_install, "restore_state_backup", fail_restore)
+
+    result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.2", "8.2.1")
+
+    assert result["success"] is (failure is None)
+    assert read_state_version(state) == CURRENT_STATE_VERSION
+    assert result["backups"]
+    backup = Path(result["backups"][0])
+    assert (backup / "operator.txt").read_text() == "original"
+    marker = state / "project_projection_ownership_migration_v1.json"
+    if failure == "projection":
+        assert result["previous_install_restored"] is True
+        assert starts == [("8.2.1", True)]
+        assert runtime.read_text() == "old"
+        assert (install / "src" / "version.txt").read_text() == "8.2.1"
+        assert snapshot() == original
+        assert not marker.exists()
+        assert Path(result["failed_candidate_state"]).is_dir()
+    else:
+        with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+            assert con.execute("SELECT record_kind, record_id FROM agent_project_projection_records").fetchall() == [
+                ("task", "task-owned"),
+            ]
+        assert marker.is_file()
+        assert runtime.read_text() == "new"
+        assert (install / "src" / "version.txt").read_text() == "8.2.2"
+        if failure == "restore":
+            assert starts == []
+            assert operator.read_text() == "partially migrated"
+            recovery = Path(result["recovery_directory"])
+            assert (recovery / ".venv" / "runtime.txt").read_text() == "old"
+            assert list(tmp_path.glob(".install.update-stage-*/backup/src/version.txt"))
+            assert "verified state restore unavailable" in result["message"]
+            assert "previous_install_restored" not in result
+        else:
+            assert starts == [("8.2.2", False)]
+            assert operator.read_text() == "original"
+
+
 @pytest.mark.parametrize("fail_activation", [False, True])
 def test_update_commit_journal_migration_and_rollback(tmp_path, monkeypatch, fail_activation):
     install, source = tmp_path / "install", tmp_path / "source"

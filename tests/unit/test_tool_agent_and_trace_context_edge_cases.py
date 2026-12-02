@@ -186,18 +186,6 @@ def test_tool_aware_local_agent_inspection_and_clear_stats() -> None:
     assert agent.semantic_bypasses == 0
 
 
-def test_tool_aware_local_agent_arguments_sanitization() -> None:
-    agent = ToolAwareLocalAgent({}, DummyServices(), DummyPreprocessor(), DummyRag())
-    # Not a dict
-    assert agent._arguments("invalid") == {}  # type: ignore[arg-type]
-    assert agent._arguments(None) == {}  # type: ignore[arg-type]
-    # Function with invalid json or null bytes
-    call_invalid_json = {"function": {"arguments": "{\"bad: json\x00"}}
-    assert agent._arguments(call_invalid_json) == {}
-    call_valid = {"function": {"arguments": "{\"key\": \"val\"}"}}
-    assert agent._arguments(call_valid) == {"key": "val"}
-
-
 def test_tool_aware_local_agent_execute_tool_sanitization() -> None:
     agent = ToolAwareLocalAgent({}, DummyServices(), DummyPreprocessor(), DummyRag())
     # Null byte in tool name

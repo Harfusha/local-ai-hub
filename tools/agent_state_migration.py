@@ -352,7 +352,10 @@ def preview_legacy_canonical_task_batch(
     for task_id, status, leased, contract_raw, checkpoint_raw in rows[:limit]:
         entry: dict[str, Any] = {"state": "blocked_invalid_or_oversized_task"}
         if not isinstance(task_id, str) or not task_id or len(task_id) > 256 or "\x00" in task_id:
-            raise RepoPlanValidationError("Legacy task identity requires explicit offline conversion")
+            raise RepoPlanValidationError(
+                "Legacy task identity is unsupported by this update migration; "
+                "preserve the original state and backups for data recovery"
+            )
         if leased or status in {"active", "verifying"}:
             states.append({"state": "blocked_live_attempt"})
             continue

@@ -16,6 +16,8 @@ During the core update, it retains the previous Python environment, validates
 the candidate dependencies with `pip check`, and migrates a working copy of the
 state. A failure in this phase restores the matching environment, payload and
 configuration; restarting the previous service requires confirmed restoration.
+Setup makes the candidate's installed dependencies available to the migration
+process; the external Python does not need Hub packages installed globally.
 Optional components installed later have their own reported outcomes. Keep
 enough disk space for the old environment and staged state to coexist.
 
@@ -34,7 +36,8 @@ A managed desktop download needs a verified asset matching the source version an
 The Windows wizard keeps the complete log under
 `%LOCALAPPDATA%\Local AI Hub\Setup logs` or its reported temporary fallback.
 **Open full setup log** and **Save setup log** preserve evidence after the
-window closes. **Review and retry** refreshes the choices against the current
+window closes. Saving a copy also works while setup is writing the active log.
+**Review and retry** refreshes the choices against the current
 installation. Failed service readiness is an incomplete installation even if
 some optional components succeeded; the readiness response must identify the
 expected Hub version. Saved choices alone do not establish completion.
@@ -126,6 +129,12 @@ Before restore, the updater verifies the complete backup inventory, file sizes a
 
 The consolidated state migration moves a retired `agent_state.sqlite3` into `archives/agent-state-filename-v1/` only if the database is empty or matches the updater’s one-time receipt in the canonical database. A changed source, an unproven collision or an existing archive blocks conversion. Preserve the reported backup and both histories in that case.
 
+Source setup and automatic updates also migrate recognized project-projection
+ownership records from `agent_project_projection.sqlite` into the canonical
+state database. This step runs even when the numbered state schema is already
+current. Failure after the cutover starts requires restoring the verified state
+backup before the previous runtime can resume.
+
 Configuration migration handles the user and runtime TOML files. Installer
 previews migrate disposable copies; the base config and runtime overrides are
 then published and restored together with the managed payload. Direct migration
@@ -152,8 +161,6 @@ The managed `.venv`, Hub state, Hub-owned model cache and isolated `tool-envs` a
 Follow [Operations rollback](OPERATIONS.md#rollback-and-durable-state-recovery). Stop the existing service and writers; restore the matching code, environment, configuration, complete local state and managed client configuration as one set. Preserve canonical repository records separately and record the external service identity.
 
 `tools/rollback_snapshot.py create` and `restore` verify their selected roots; they do not infer omitted project directories or recreate external service registration. Reconcile the existing registration once using the restored version. Keep backups and failed candidate state until the recovered service and task/evidence reads pass. Cache exports alone are insufficient.
-
-For historical tenant stores, `tools/convert_single_owner_state.py <source>` produces a dry plan. It supports only registered formats and requires separate targets and explicit collision/archive decisions for conversion. It is not the general release migrator. Preserve its source and provenance and follow its exact error; do not apply a guessed transformation.
 
 ## Optional components and manual actions
 

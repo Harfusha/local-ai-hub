@@ -1,32 +1,10 @@
 from __future__ import annotations
 
 import ntpath
-import os
 import stat
 from pathlib import Path
 
 
-def _parse_git_apply_numstat(output: bytes) -> list[str]:
-    """Decode `git apply --numstat -z`, including rename/copy path pairs."""
-    fields = output.split(b"\0")
-    paths: list[str] = []
-    index = 0
-    while index < len(fields):
-        field = fields[index]
-        index += 1
-        if not field:
-            continue
-        columns = field.split(b"\t", 2)
-        if len(columns) != 3:
-            raise ValueError("Git returned malformed patch path metadata")
-        if columns[2]:
-            paths.append(os.fsdecode(columns[2]))
-            continue
-        if index + 1 >= len(fields) or not fields[index] or not fields[index + 1]:
-            raise ValueError("Git returned incomplete rename path metadata")
-        paths.extend((os.fsdecode(fields[index]), os.fsdecode(fields[index + 1])))
-        index += 2
-    return list(dict.fromkeys(paths))
 
 
 def _patch_relative_parts(raw: str) -> tuple[str, ...]:

@@ -1309,29 +1309,6 @@ def reserve_antigravity_cli_turn(
     return HostLaunchAuthorization(True, "authorized_and_reserved", invocation_id, reservation)
 
 
-def _antigravity_init_matches(line: str, *, repo_root: Path, model: str) -> bool:
-    """Accept startup only for the pinned root/model and a tool-free CLI session."""
-    try:
-        message = json.loads(line)
-        payload = message.get("init") if isinstance(message, dict) else None
-        if not isinstance(message, dict) or message.get("event") != "init" or not isinstance(payload, dict):
-            return False
-        cwd = payload.get("cwd")
-        tools = payload.get("tools")
-        permission_mode = payload.get("permission_mode")
-        if not isinstance(cwd, str) or not isinstance(tools, list) or tools:
-            return False
-        if any(not isinstance(tool, str) for tool in tools):
-            return False
-        if permission_mode != "request-review" or payload.get("model") != model:
-            return False
-        actual_root = Path(cwd).expanduser().resolve(strict=True)
-        expected_root = repo_root.resolve(strict=True)
-        return os.path.normcase(os.path.normpath(str(actual_root))) == os.path.normcase(
-            os.path.normpath(str(expected_root))
-        )
-    except (OSError, RuntimeError, TypeError, ValueError, json.JSONDecodeError):
-        return False
 
 
 def run_antigravity_cli_turn(
