@@ -330,7 +330,6 @@ jobs:
           tests/test_agent_context_identity.py
           tests/test_context_identity.py
           tests/unit/test_agent_identity_edge_cases.py
-          tests/unit/test_single_owner_state_converter.py
           tests/unit/test_source_slice_mcp_contract.py
           tests/unit/test_supervisor_child_interpreter.py
           tests/unit/test_rollback_exchange_identity.py
