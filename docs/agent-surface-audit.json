@@ -1020,6 +1020,21 @@
         "action_literals": []
       }
     },
+    "GET /api/preprocess/projects": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "The native Projects workspace reads the loopback Hub's registered project inventory without selecting a project or starting indexing.",
+      "response_policy": "Preserve exact registered roots, folder availability, worktree identity, indexing observations and explicit failure metadata.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_admin_get",
+        "literal_response_fields": [],
+        "response_producers": [
+          "app.preprocessor.status"
+        ],
+        "action_literals": []
+      }
+    },
     "GET /api/preprocess/status": {
       "decision": "retain",
       "role": "readiness_or_control",

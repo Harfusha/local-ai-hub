@@ -2,7 +2,7 @@
 
 **Datum snapshotu:** 2. prosince 2026 (Europe/Prague)
 
-**Repozitář:** `C:\Users\Adam\.local-ai-hub`
+**Repozitář:** `Harfusha/local-ai-hub`
 
 **Větev a auditní základ při dokončení tohoto soupisu:** `master`, `eff61a80802c53d2da099d9d885f2cb46c992931`
 

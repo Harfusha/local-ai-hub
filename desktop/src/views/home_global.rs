@@ -92,6 +92,7 @@ enum Action {
 fn project_cards(
     ui: &mut egui::Ui,
     preview: &ProjectPreview<'_>,
+    indexing_disabled: bool,
     can_navigate: bool,
 ) -> Option<Action> {
     let mut action = None;
@@ -100,6 +101,9 @@ fn project_cards(
         "Registered projects",
         "Open an exact project to narrow the workspace.",
     );
+    if indexing_disabled {
+        ui.small("Indexing disabled");
+    }
     if preview.projects.is_empty() {
         match preview.total {
             Some(0) => theme::empty_state(ui, "No registered projects yet", "Browse projects to add a folder. Hub activity is available without selecting a project."),
@@ -171,7 +175,11 @@ fn project_cards(
         }
         _ => {}
     }
-    if !preview.projects.is_empty() {
+    if preview
+        .projects
+        .iter()
+        .any(|project| project["root_available"].as_bool().is_none())
+    {
         ui.small("Indexing status does not confirm that a folder is available. Check folder availability in Projects.");
     }
     action
@@ -321,6 +329,7 @@ impl Desktop {
         let observability = component(snapshot, "observability", "telemetry.summary");
         let scheduler = component(snapshot, "scheduler", "scheduler");
         let projects = project_preview(preprocessing);
+        let indexing_disabled = preprocessing.is_some_and(|value| value["enabled"] == false);
         let mut action = None;
         let can_navigate = self.can_navigate();
         ui.horizontal_wrapped(|ui| {
@@ -393,12 +402,13 @@ impl Desktop {
         ui.add_space(14.0);
         if ui.available_width() >= 800.0 {
             ui.columns(2, |uis| {
-                action = project_cards(&mut uis[0], &projects, can_navigate).or(action.take());
+                action = project_cards(&mut uis[0], &projects, indexing_disabled, can_navigate)
+                    .or(action.take());
                 action =
                     recent_requests(&mut uis[1], observability, can_navigate).or(action.take());
             });
         } else {
-            action = project_cards(ui, &projects, can_navigate).or(action);
+            action = project_cards(ui, &projects, indexing_disabled, can_navigate).or(action);
             ui.add_space(10.0);
             action = recent_requests(ui, observability, can_navigate).or(action);
         }

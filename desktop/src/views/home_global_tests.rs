@@ -231,6 +231,10 @@ fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
             "Request telemetry disabled",
         ),
         (
+            json!({"success":true,"hub_online":true,"preprocessing":{"success":true,"enabled":false,"projects":[{"root":"/repo","status":"ready","root_available":true}]}}),
+            "Indexing disabled",
+        ),
+        (
             json!({"success":true,"hub_online":true,"observability":{"enabled":true,"mode":"minimal","requests_total":0}}),
             "Detailed request history unavailable",
         ),
