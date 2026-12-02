@@ -659,7 +659,13 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         password = response.getheader("X-Local-AI-Export-Password")
         if op == "diagnostics_export" and not password:
             raise RuntimeError("Missing support archive password.")
-        cap = 512 * 1024 * 1024
+        if op == "diagnostics_export":
+            export_limits = client.config.get("diagnostics_export", {})
+            cap = export_limits.get("max_archive_bytes", 8 * 1024 * 1024 * 1024)
+            if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+                raise RuntimeError("Invalid configured diagnostics archive limit.")
+        else:
+            cap = 512 * 1024 * 1024
         length = int(response.getheader("Content-Length", "0"))
         if length <= 0 or length > cap:
             raise RuntimeError("Invalid or oversized archive length.")

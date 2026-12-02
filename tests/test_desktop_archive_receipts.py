@@ -94,6 +94,7 @@ def test_saved_archive_receipt_identifies_actual_file_size_and_project_scope(tmp
     destination = tmp_path / "saved.zip"
     control = MagicMock()
     control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
     connection = MagicMock()
     response = connection.getresponse.return_value
     response.status = 200
@@ -122,6 +123,110 @@ def test_saved_archive_receipt_identifies_actual_file_size_and_project_scope(tmp
     connection.request.assert_called_once()
     connection.close.assert_called_once()
     control._client.return_value.close.assert_called_once()
+
+
+def test_diagnostics_export_stream_limit_matches_config_without_buffering_large_archive(tmp_path, monkeypatch):
+    length = 512 * 1024 * 1024 + 1
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.config = {"diagnostics_export": {"max_archive_bytes": 1024 * 1024 * 1024}}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default="": {
+        "Content-Type": "application/zip", "Content-Length": str(length),
+        "X-Local-AI-Export-Password": "fixture-only-password",
+    }.get(key, default)
+    remaining = length
+
+    def read(size):
+        nonlocal remaining
+        chunk_size = min(size, remaining)
+        remaining -= chunk_size
+        return b"x" * chunk_size
+
+    response.read.side_effect = read
+
+    class CountingStream:
+        def __init__(self):
+            self.written = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def write(self, chunk):
+            self.written += len(chunk)
+
+    stream = CountingStream()
+
+    def fdopen(descriptor, _mode):
+        import os
+        os.close(descriptor)
+        return stream
+
+    monkeypatch.setattr(desktop.os, "fdopen", fdopen)
+    monkeypatch.setattr(desktop.zipfile, "is_zipfile", lambda _path: True)
+    destination = tmp_path / "large-diagnostics.zip"
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        result = desktop.transfer(control, "diagnostics_export", {
+            "confirmed": True, "file": str(destination),
+        })
+
+    assert stream.written == length
+    assert result["success"] is True
+    assert result["bytes"] == length
+    assert result["archive_password"] == "fixture-only-password"
+
+
+def test_diagnostics_export_enforces_configured_limit_before_creating_file(tmp_path):
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    control._client.return_value.config = {"diagnostics_export": {"max_archive_bytes": 1024}}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default="": {
+        "Content-Type": "application/zip", "Content-Length": "1025",
+        "X-Local-AI-Export-Password": "fixture-only-password",
+    }.get(key, default)
+    destination = tmp_path / "over-limit.zip"
+
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        with pytest.raises(RuntimeError, match="oversized archive length"):
+            desktop.transfer(control, "diagnostics_export", {
+                "confirmed": True, "file": str(destination),
+            })
+
+    assert not destination.exists()
+    response.read.assert_not_called()
+
+
+def test_interrupted_large_diagnostics_download_removes_partial_file(tmp_path):
+    length = 512 * 1024 * 1024 + 1
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    control._client.return_value.config = {"diagnostics_export": {"max_archive_bytes": 1024 * 1024 * 1024}}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default="": {
+        "Content-Type": "application/zip", "Content-Length": str(length),
+        "X-Local-AI-Export-Password": "fixture-only-password",
+    }.get(key, default)
+    response.read.side_effect = [b"partial archive bytes", OSError("connection interrupted")]
+    destination = tmp_path / "interrupted.zip"
+
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        with pytest.raises(OSError, match="connection interrupted"):
+            desktop.transfer(control, "diagnostics_export", {
+                "confirmed": True, "file": str(destination),
+            })
+
+    assert not destination.exists()
 
 
 def test_export_rejection_preserves_bounded_server_evidence_without_creating_a_file(tmp_path):
