@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import concurrent.futures
 import json
 import subprocess
 import threading
@@ -19,7 +20,9 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub import http_server
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.work_orchestrator import WorkOrchestrator, _patch_changes, _patch_paths, _stable_toposort_steps
-from local_ai_hub.work_contracts import _WORK_CANCEL_EVENT, _WORK_DEADLINE
+from local_ai_hub.work_contracts import _WORK_CANCEL_EVENT, _WORK_DEADLINE, WorkModelCallBudget, effective_work_deadline
+from local_ai_hub.work_contracts import monotonic_deadline_from_epoch
+import local_ai_hub.work_orchestrator as work_orchestrator_module
 from local_ai_hub.execution_pool import ExecutionPool
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
@@ -1112,6 +1115,130 @@ def test_budgeted_context_query_inherits_deadline_context(tmp_path, monkeypatch,
         wo.close()
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
+
+
+@pytest.mark.parametrize("mode", ["bounded", "execute", "plan", "plan_only", "dry_run"])
+def test_effective_work_deadline_preserves_ingress_deadline_for_every_mode(mode):
+    del mode  # all valid modes share the work-order ingress deadline
+    ingress_deadline = 42.0
+    assert effective_work_deadline(started=30.0, max_seconds=30, inherited=ingress_deadline) == ingress_deadline
+    assert effective_work_deadline(started=30.0, max_seconds=30, inherited=70.0) == 60.0
+    assert effective_work_deadline(started=30.0, max_seconds=30, inherited=None) == 60.0
+
+
+def test_model_call_budget_persists_across_attempt_instances_and_concurrent_reservations(tmp_path):
+    state = tmp_path / "state"
+    wo = WorkOrchestrator(config(tmp_path), state, FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    work_id = "durable-model-budget"
+    try:
+        now = time.time()
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (work_id, str(tmp_path), "task", "queued", "{}", now, now),
+            )
+
+        reserve = lambda count: wo._reserve_work_model_calls(work_id, 2, count)
+        first_attempt = WorkModelCallBudget(2, reserve_callback=reserve)
+        assert first_attempt.reserve()
+        row = wo._row(work_id)
+        stored = json.loads(row["payload_json"])
+        assert stored["_work_model_calls_used"] == 1
+
+        resumed_attempt = WorkModelCallBudget(2, initial_used=stored["_work_model_calls_used"], reserve_callback=reserve)
+        assert resumed_attempt.reserve()
+        assert not resumed_attempt.reserve()
+
+        other_id = "concurrent-model-budget"
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (other_id, str(tmp_path), "task", "queued", "{}", now, now),
+            )
+        concurrent_budgets = [
+            WorkModelCallBudget(1, reserve_callback=lambda count: wo._reserve_work_model_calls(other_id, 1, count))
+            for _ in range(2)
+        ]
+        gate = threading.Barrier(3)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(lambda budget=budget: (gate.wait(), budget.reserve())[1]) for budget in concurrent_budgets]
+            gate.wait()
+            results = [future.result(timeout=5) for future in futures]
+        assert sorted(results) == [False, True]
+        concurrent_payload = json.loads(wo._row(other_id)["payload_json"])
+        assert concurrent_payload["_work_model_calls_used"] == 1
+    finally:
+        wo.close()
+
+
+def test_work_deadline_survives_retry_and_reanchors_to_monotonic_clock(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    wo = WorkOrchestrator(config(tmp_path), state, FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    work_id = "durable-work-deadline"
+    wall = [1000.0]
+    monkeypatch.setattr(work_orchestrator_module, "time", SimpleNamespace(time=lambda: wall[0]))
+    try:
+        now = wall[0]
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (work_id, str(tmp_path), "task", "queued", "{}", now, now),
+            )
+        deadline_first_attempt = wo._ensure_work_deadline_epoch(work_id, 30)
+        first_monotonic_deadline = monotonic_deadline_from_epoch(
+            deadline_first_attempt, wall_time=1000.0, monotonic_time=10.0,
+        )
+
+        wall[0] = 1015.0  # later retry/recovery must reuse, not recreate, deadline
+        deadline_recovered_attempt = wo._ensure_work_deadline_epoch(work_id, 30)
+        recovered_monotonic_deadline = monotonic_deadline_from_epoch(
+            deadline_recovered_attempt, wall_time=1015.0, monotonic_time=50.0,
+        )
+
+        assert deadline_recovered_attempt == deadline_first_attempt == 1030.0
+        assert first_monotonic_deadline - 10.0 == 30.0
+        assert recovered_monotonic_deadline - 50.0 == 15.0
+        assert recovered_monotonic_deadline == 65.0
+    finally:
+        wo.close()
+
+
+def test_work_order_expiring_in_queue_dispatches_no_context_or_model_calls(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    profile_calls = []
+    monkeypatch.setattr(services, "repo_profile", lambda *_args, **_kwargs: profile_calls.append(True))
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    wall = [2000.0]
+    monotonic = [100.0]
+    monkeypatch.setattr(
+        work_orchestrator_module, "time",
+        SimpleNamespace(time=lambda: wall[0], monotonic=lambda: monotonic[0]),
+    )
+    monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "inspect only", "mode": "execute",
+            "acceptance_criteria": ["inspection completes"],
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        assert submitted["status"] == "queued"
+        wall[0] = 2031.0  # time spent queued consumes the work-order deadline
+        monotonic[0] = 131.0
+        with closing(wo._connect()) as con:
+            con.execute("UPDATE work_orders SET state='planning' WHERE work_id=?", (submitted["work_id"],))
+
+        wo._execute(wo._row(submitted["work_id"]))
+        result = wo.get(submitted["work_id"], profile="debug")
+
+        assert result["status"] == "failed"
+        assert profile_calls == []
+        assert services.delegate_calls == 0
+    finally:
+        wo.close()
 
 
 def test_cancel_during_review_diff_does_not_dispatch_nested_verifier(tmp_path, monkeypatch):

@@ -1,5 +1,8 @@
 """Deferred service boundary cases; inline fake provider, all state under tmp_path."""
 from contextlib import nullcontext
+import contextvars
+import concurrent.futures
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -11,6 +14,7 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub import resilience
 from local_ai_hub import services as services_module
 from local_ai_hub.http_server import _api_result_http_response
+from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT, reserve_work_model_attempt
 
 
 def _service(tmp_path, response):
@@ -107,6 +111,47 @@ def test_partial_or_unknown_failure_never_replays_another_model_or_stale_cache(t
     assert all(result[key] for key in state)
     assert runtime.calls == ["requested"]
     service.stale_generation_cache.get.assert_not_called()
+
+
+def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path):
+    service, runtime = _service(tmp_path, {"error": "backend unavailable"})
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()  # outer work executor reserves the logical call
+    token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": True, "lock": threading.Lock()})
+    try:
+        result = service._generate("requested", "prompt", "system", 32, 0.0,
+                                   source="delegate:test", priority=5)
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert result["success"] is False
+    assert result["error_code"] == "work_model_call_budget_exhausted"
+    assert result["terminal"] is True and result["retryable"] is False
+    assert runtime.calls == ["requested"]
+    assert shared.used == 1
+    service.stale_generation_cache.get.assert_not_called()
+
+
+@pytest.mark.parametrize("include_lock", [False, True])
+def test_shared_base_model_slot_is_claimed_once_across_threads(include_lock):
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()
+    context = {"budget": shared, "base_pending": True}
+    if include_lock:
+        context["lock"] = threading.Lock()
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    gate = threading.Barrier(3)
+    try:
+        contexts = [contextvars.copy_context() for _ in range(2)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(ctx.run, lambda: (gate.wait(), reserve_work_model_attempt())[1]) for ctx in contexts]
+            gate.wait()
+            answers = [future.result(timeout=3) for future in futures]
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert sorted(answers) == [False, True]
+    assert shared.used == 1
 
 
 def test_recovered_context_provenance_survives_service_boundary_without_caching(tmp_path):

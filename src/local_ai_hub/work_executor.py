@@ -35,6 +35,12 @@ from .work_contracts import (
     _JournalEntry,
     _WORK_CANCEL_EVENT,
     _WORK_DEADLINE,
+    _WORK_DEADLINE_EPOCH_KEY,
+    _WORK_MODEL_CALLS_KEY,
+    _WORK_MODEL_ATTEMPT,
+    WorkModelCallBudget,
+    effective_work_deadline,
+    monotonic_deadline_from_epoch,
     _bounded_tool_qualification,
     _broker_receipt_from_result,
     _certain_work_model_response,
@@ -90,6 +96,23 @@ class WorkExecutorMixin:
             self._recovery_retry_requested = True
             self._schedule_recovery_retry()
             return
+        deadline_at = None
+        if payload.get("mode") in {"bounded", "execute", "plan", "plan_only", "dry_run"}:
+            try:
+                deadline_epoch = self._ensure_work_deadline_epoch(
+                    work_id, budget_seconds, attempt=attempt,
+                )
+                deadline_at = monotonic_deadline_from_epoch(
+                    deadline_epoch, wall_time=time.time(), monotonic_time=time.monotonic(),
+                )
+            except Exception:
+                try:
+                    self.fencing_store.release_attempt(attempt)
+                except Exception:
+                    pass
+                self._recovery_retry_requested = True
+                self._schedule_recovery_retry()
+                return
         deadline_timer = None
         context_token = None
         deadline_token = None
@@ -97,7 +120,7 @@ class WorkExecutorMixin:
         cancellation_monitor = None
         if payload.get("mode") in {"bounded", "execute", "plan", "plan_only", "dry_run"}:
             cancel_event = threading.Event()
-            deadline_at = time.monotonic() + budget_seconds
+            assert deadline_at is not None
             with self._lock:
                 self._active_cancellations[work_id] = cancel_event
                 self._active_deadlines[work_id] = deadline_at
@@ -171,6 +194,8 @@ class WorkExecutorMixin:
     ) -> None:
         work_id, root_s, task = str(row["work_id"]), str(row["root"]), str(row["task"])
         root=Path(root_s); payload=json.loads(str(row["payload_json"] or "{}")); started=time.monotonic()
+        persisted_model_calls = payload.pop(_WORK_MODEL_CALLS_KEY, 0)
+        payload.pop(_WORK_DEADLINE_EPOCH_KEY, None)
         permissions = payload.get("permissions")
         mode = payload.get("mode")
         if (not isinstance(permissions, dict) or set(permissions) != _WORK_PERMISSION_FIELDS
@@ -187,12 +212,18 @@ class WorkExecutorMixin:
             allowed_paths, approved_commands = _bounded_work_scope(root, payload.get("allowed_paths"), payload.get("approved_commands"))
         else:
             allowed_paths, approved_commands = None, []
-        budget=payload["budget"]; llm_calls=0; replans=0; commands_run=0; journal: list[_JournalEntry]=[]; lease_ids=[]; changed=[]; step_results=[]; validation=[]
+        budget=payload["budget"]
+        model_calls=WorkModelCallBudget(
+            int(budget["max_llm_calls"]), initial_used=persisted_model_calls,
+            reserve_callback=lambda count: self._reserve_work_model_calls(
+                work_id, int(budget["max_llm_calls"]), count, attempt=attempt,
+            ),
+        )
+        replans=0; commands_run=0; journal: list[_JournalEntry]=[]; lease_ids=[]; changed=[]; step_results=[]; validation=[]
         applied_patches: list[dict[str, Any]] = []
-        deadline_at = _WORK_DEADLINE.get() if mode == "bounded" else None
-        if deadline_at is None:
-            deadline_at = started + int(budget["max_seconds"])
-        elif mode == "bounded":
+        inherited_deadline = _WORK_DEADLINE.get()
+        deadline_at = effective_work_deadline(started, int(budget["max_seconds"]), inherited_deadline)
+        if inherited_deadline is not None and mode == "bounded":
             started = deadline_at - int(budget["max_seconds"])
         criteria = payload.get("acceptance_criteria") or []
         verification_receipts: list[Any] = []
@@ -248,7 +279,15 @@ class WorkExecutorMixin:
             except Exception:
                 return None
         def budget_ok() -> bool:
-            return time.monotonic() < deadline_at and llm_calls<int(budget["max_llm_calls"])
+            return time.monotonic() < deadline_at and model_calls.used<int(budget["max_llm_calls"])
+        def call_model(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if not model_calls.reserve():
+                raise RuntimeError("work model-call budget exhausted")
+            token = _WORK_MODEL_ATTEMPT.set({"budget": model_calls, "base_pending": True, "lock": threading.Lock()})
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _WORK_MODEL_ATTEMPT.reset(token)
         def assert_active() -> None:
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
@@ -420,11 +459,11 @@ class WorkExecutorMixin:
                         validation_entry.setdefault("receipt_ids", []).append(receipt.receipt_id)
             validated_generation = mutation_generation
         def repair(reason: str) -> bool:
-            nonlocal attempt, llm_calls, replans, mutation_generation
+            nonlocal attempt, replans, mutation_generation
             # A repair consumes one model call and must leave capacity for a fresh
             # verifier call; never "repair" into an unverifiable budget state.
             if (replans >= self.max_replans or not budget_ok()
-                    or llm_calls + 1 >= int(budget["max_llm_calls"])
+                    or model_calls.used + 1 >= int(budget["max_llm_calls"])
                     or (mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])))
                     or not bool(payload.get("permissions", {}).get("edit", True))):
                 return False
@@ -433,7 +472,7 @@ class WorkExecutorMixin:
                  "Make the smallest corrective change; preserve already-correct work and public APIs.\n"
                  f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}\n"
                  f"NEW EVIDENCE / FAILURE:\n{reason[:4000]}")
-            res=self._ask(root_s,req,json_dumps(current,ensure_ascii=False)[:18000],1800); llm_calls+=1; replans+=1
+            res=call_model(self._ask,root_s,req,json_dumps(current,ensure_ascii=False)[:18000],1800); replans+=1
             assert_active()
             if mode == "bounded" and not _certain_work_model_response(res):
                 raise RuntimeError(_work_model_response_error(res, "repair"))
@@ -461,7 +500,7 @@ class WorkExecutorMixin:
                 "map": run_budgeted(self.services.repo_map, root_s, 80),
                 "tests": run_budgeted(self.services.test_matrix, root_s),
             }
-            plan=self._plan(root_s,task,payload,context); llm_calls+=1
+            plan=call_model(self._plan,root_s,task,payload,context)
             assert_active()
         except Exception as exc:
             # Planning precedes mutation. Only finalize directly when durable
@@ -570,7 +609,7 @@ class WorkExecutorMixin:
                                 1 for later in plan["steps"][idx + 1:]
                                 if later.get("kind") in {"edit", "review", "integrate"}
                             )
-                            remaining_calls = int(budget["max_llm_calls"]) - llm_calls - future_calls
+                            remaining_calls = int(budget["max_llm_calls"]) - model_calls.used - future_calls
                             agent_limit = getattr(agent, "max_steps", 0)
                             agent_steps = min(3, remaining_calls, agent_limit) if type(agent_limit) is int and agent_limit > 0 else 0
                             qualification = {"qualified": False}
@@ -595,7 +634,12 @@ class WorkExecutorMixin:
                                     outcome["local_exploration"] = {"status": "skipped", "reason": "tool_capability_unavailable"}
                                 else:
                                     # Reserve the worst case before dispatch; the loop may use fewer calls.
-                                    llm_calls += agent_steps
+                                    if not model_calls.reserve(agent_steps):
+                                        raise RuntimeError("work model-call budget exhausted")
+                                    agent_budget_token = _WORK_MODEL_ATTEMPT.set({
+                                        "budget": model_calls, "base_pending": False,
+                                        "reserved_pending": agent_steps, "lock": threading.Lock(),
+                                    })
                                     try:
                                         explored = agent.run(
                                             qualification["model"], "worker", step["task"], root_s,
@@ -607,6 +651,8 @@ class WorkExecutorMixin:
                                         )
                                     except Exception:
                                         explored = {"success": False, "error": "local exploration unavailable"}
+                                    finally:
+                                        _WORK_MODEL_ATTEMPT.reset(agent_budget_token)
                                     assert_active()
                                     meta = explored.get("tool_agent") if isinstance(explored, dict) else None
                                     counts = meta.get("tool_evidence") if isinstance(meta, dict) else None
@@ -659,7 +705,7 @@ class WorkExecutorMixin:
                             req += f"\nALLOWED FILES (do not edit any others):\n{json_dumps(allowed_paths)}"
                         patch_complexity = "auto" if retry_index == 0 else "heavy"
                         assert_active()
-                        res=self._ask(root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code"); llm_calls+=1
+                        res=call_model(self._ask,root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code")
                         if mode == "bounded":
                             outcome.setdefault("model_observations", []).append(_work_model_observation(res))
                         assert_active()
@@ -705,7 +751,7 @@ class WorkExecutorMixin:
                            '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[],"needs_agent":false,"question":""}. '
                            "Fail closed on missing validation, semantic mismatch, regression or unsupported assumption.\n"
                            f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}")
-                        vr=self._ask(root_s,q,json_dumps(diff,ensure_ascii=False)[:18000],1200,review=True); llm_calls+=1
+                        vr=call_model(self._ask,root_s,q,json_dumps(diff,ensure_ascii=False)[:18000],1200,review=True)
                         assert_active()
                         if mode == "bounded" and not _certain_work_model_response(vr):
                             raise RuntimeError(_work_model_response_error(vr, "review"))
@@ -756,7 +802,7 @@ class WorkExecutorMixin:
                          "A mutating task cannot pass without successful validation evidence from the current mutation generation.\n"
                          f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(criteria,ensure_ascii=False)}\n"
                          f"VALIDATION:\n{json_dumps(validation,ensure_ascii=False)}")
-                final=self._ask(root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True); llm_calls+=1
+                final=call_model(self._ask,root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True)
                 assert_active()
                 if mode == "bounded" and not _certain_work_model_response(final):
                     raise RuntimeError(_work_model_response_error(final, "final verifier"))
@@ -883,11 +929,10 @@ class WorkExecutorMixin:
                                 f"Mutation generation: {mutation_generation}\n"
                                 "Do not infer evidence for other criteria."
                             )
-                            scoped_response = self._ask(
+                            scoped_response = call_model(self._ask,
                                 root_s, review_prompt, scoped_context,
                                 800, review=True,
                             )
-                            llm_calls += 1
                             assert_active()
                             scoped_result = _json_object(str(scoped_response.get("text", "")))
                             if (not _certain_work_model_response(scoped_response)
@@ -1035,7 +1080,7 @@ class WorkExecutorMixin:
                 run_validations("replanned repair after final verification")
             if mode != "bounded":
                 changed = [str(x) for x in diff.get("changed_files", changed)] if isinstance(diff, dict) else changed
-            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":diff,"validation":validation,"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"llm_calls":llm_calls,"replans":replans,"elapsed_seconds":round(time.monotonic()-started,2)}
+            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":diff,"validation":validation,"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"llm_calls":model_calls.used,"replans":replans,"elapsed_seconds":round(time.monotonic()-started,2)}
             artifact=self.artifacts.put(json_dumps(report,ensure_ascii=False,indent=2),kind="work-handoff")
             if mode == "bounded" and not _usable_work_artifact_id(artifact):
                 raise RuntimeError("bounded handoff artifact unavailable")
@@ -1203,7 +1248,7 @@ class WorkExecutorMixin:
                 serialized_receipts = []
             if uncertain_receipts:
                 serialized_receipts = []
-            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":failure_diff,"validation":validation,"verification":verification,"verification_receipts":serialized_receipts,"error":str(exc),"rolled_back":rolled,"llm_calls":llm_calls,"replans":replans}
+            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":failure_diff,"validation":validation,"verification":verification,"verification_receipts":serialized_receipts,"error":str(exc),"rolled_back":rolled,"llm_calls":model_calls.used,"replans":replans}
             if stale_receipts:
                 report["stale_verification_receipts"] = stale_receipts
             if uncertain_receipts:
