@@ -776,7 +776,8 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action",
+        "Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence.",
+        "Skip when exact evidence already satisfies the requested output",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",
@@ -831,7 +832,7 @@ def test_agent_policy_has_default_delegation_triggers():
     }
     expected = (
         "Direct ownership is the default.",
-        "Required semantic second pass: after deterministic/indexed evidence",
+        "Qualified semantic assistance is optional",
         "Use native subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )
@@ -841,6 +842,7 @@ def test_agent_policy_has_default_delegation_triggers():
     assert "Single-owner and repository scope contract" in policy
     for phrase in expected:
         assert phrase in skill
+    assert "Required semantic second pass" not in skill
     assert "The host controls native subagent permissions per task." in skill
     assert "write work stays in the assigned workspace/worktree" in skill
     assert "Apply the workspace/worktree, timeout, cancellation and sandbox controls" in skill
