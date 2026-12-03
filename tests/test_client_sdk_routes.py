@@ -165,19 +165,29 @@ def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypa
 
 
 @pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
-def test_complete_http_reports_repetition_with_unknown_gpu_outcome(live_client, monkeypatch):
+@pytest.mark.parametrize(
+    ("repetition_failure", "expected_error_code"),
+    [
+        ({
+            "success": False, "error": "model output repetition loop detected",
+            "_lah_repetition_loop_detected": True, "outcome_unknown": True,
+            "terminal": True, "retryable": False,
+        }, "model_repetition_loop"),
+        ({
+            "error": "backend timed out after partial output", "error_code": "backend_timeout",
+            "timed_out": True, "_lah_repetition_loop_detected": True,
+            "outcome_unknown": True, "cleanup_unconfirmed": True,
+            "terminal": True, "retryable": True,
+        }, "backend_timeout"),
+    ],
+)
+def test_complete_http_reports_repetition_with_unknown_gpu_outcome(
+    live_client, monkeypatch, repetition_failure, expected_error_code
+):
     app, client = live_client
     from tests.code_completion_test_support import qualify_http_completion
 
     qualified_identity = qualify_http_completion(app, prefix="def ready():\n    return ")
-    repetition_failure = {
-        "success": False,
-        "error": "model output repetition loop detected",
-        "_lah_repetition_loop_detected": True,
-        "outcome_unknown": True,
-        "terminal": True,
-        "retryable": False,
-    }
     from types import SimpleNamespace
 
     monkeypatch.setattr(app.services, "runtime", SimpleNamespace(
@@ -191,7 +201,7 @@ def test_complete_http_reports_repetition_with_unknown_gpu_outcome(live_client, 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
     assert result["success"] is False
-    assert result.get("error_code") == "model_repetition_loop", result
+    assert result.get("error_code") == expected_error_code, result
     assert result["repetition_loop_detected"] is True
     assert result["outcome_unknown"] is True
     assert result["terminal"] is True and result["retryable"] is False
