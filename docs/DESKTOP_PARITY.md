@@ -347,6 +347,11 @@ six rows at 785 ms on first display and 16 ms on cached reopen, but it did not
 measure the revised in-flight prefetch path. The current prefetch timing and the
 cause of the failed attempt remain **NOT VERIFIED**.
 
+The inventory watcher compares modification time, size and file identity for
+database and canonical task files. Unix uses device/inode; Windows uses file
+creation time. Windows filesystems that report no creation time fall back to
+modification time and size.
+
 ### Recommended order
 
 1. Reconcile stale plan bullets against current code; finish the five-state
