@@ -63,6 +63,82 @@ def test_http_bounded_work_capability_gate_handles_non_string_action(action):
     ) is None
 
 
+def test_http_bounded_work_admission_rejects_revoked_current_qualification(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    current = [{"tasks": {"bounded_local_work": {
+        "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
+    }}}]
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current[0])
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    request = {"action": "submit", "mode": "bounded"}
+
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+    current[0] = {"tasks": {"bounded_local_work": {
+        "state": "red", "routes": [],
+        "diagnostics": [{"reason": "qualification_revoked"}],
+    }}}
+    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
+    assert rejected["error_code"] == "work_submission_not_qualified"
+    assert rejected["terminal"] is True and rejected["retryable"] is False
+
+
+def test_http_bounded_work_reloads_revoked_disk_evidence_over_stale_app_config(tmp_path):
+    from capability_evidence_support import config as evidence_config, model, perf, receipt
+    from local_ai_hub.http_server import _http_hardware_capability_error
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "_capability_host_id": "test-host",
+        "_hardware": evidence_config()["_hardware"] | {"profile": "high"},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    qualification = receipt() | {
+        "task_kind": "bounded_local_work", "purpose": "local_ai_work.submit", "modality": "text",
+    }
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence = {"schema_version": 2, "installed": [model()],
+                "qualifications": [qualification], "host_results": [perf()]}
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    config["_execution_manifest"] = load_execution_manifest(config)
+    config["_assist_manifest"] = config["_execution_manifest"]
+    request = {"action": "submit", "mode": "bounded"}
+
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+    evidence["qualifications"][0]["revoked"] = True
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
+
+    assert config["_execution_manifest"]["tasks"]["bounded_local_work"]["state"] == "green"
+    assert rejected["error_code"] == "work_submission_not_qualified"
+    assert rejected["terminal"] is True and rejected["retryable"] is False
+
+
+def test_http_bounded_work_continue_rechecks_current_qualification(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    current = {"tasks": {"bounded_local_work": {
+        "state": "red", "routes": [],
+        "diagnostics": [{"reason": "qualification_revoked"}],
+    }}}
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current)
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    rejected = _http_hardware_capability_error("/api/work-orders", {"action": "continue"}, config)
+    assert rejected["error_code"] == "work_continuation_not_qualified"
+
+
 @pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
 def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, scenario):
     import asyncio

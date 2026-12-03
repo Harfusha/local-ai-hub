@@ -486,8 +486,14 @@ def test_result_rejects_suggestion_outside_options_and_projects_metadata_only():
         request,
         {"success": True, "status": "success", "suggestion": "indexed", "reason_codes": ["EVIDENCE_SUFFICIENT"]},
     )
+    skipped = DecisionResult.from_mapping(
+        request,
+        {"success": False, "status": "skipped", "suggestion": None,
+         "reason_codes": ["MODEL_TASK_NOT_QUALIFIED"]},
+    )
     metadata = result.metadata()
 
+    assert skipped.reason_codes == ("MODEL_TASK_NOT_QUALIFIED",)
     assert metadata["mode"] == "advisory"
     assert metadata["category"] == "context_source"
     assert metadata["evidence_ids"] == ["ev-2"]

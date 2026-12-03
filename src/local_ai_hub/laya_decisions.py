@@ -117,6 +117,7 @@ _REASON_CODES = frozenset(
         "LOW_SIGNAL",
         "MODEL_UNAVAILABLE",
         "MODEL_NOT_QUALIFIED",
+        "MODEL_TASK_NOT_QUALIFIED",
         "BUDGET_EXHAUSTED",
         "OUTCOME_UNKNOWN",
         "INVALID_OUTPUT",
