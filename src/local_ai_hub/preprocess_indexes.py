@@ -59,7 +59,7 @@ class PreprocessIndexesMixin:
         models = sorted(allowed_models | DETERMINISTIC_FILE_CARD_MODELS)
         placeholders = ",".join("?" for _ in models)
         candidates = con.execute(
-            f"""SELECT content_hash,card_key,model,card_json FROM content_cards
+            f"""SELECT content_hash,card_key,model,card_json,analyzer_version FROM content_cards
                 WHERE analyzer_version=? AND model IN ({placeholders})
                   AND content_hash IN (SELECT content_hash FROM file_refs WHERE {scope})
                 ORDER BY content_hash,hits DESC,card_key""",

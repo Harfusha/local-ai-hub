@@ -26,6 +26,19 @@ def _is_safe_vram_budget_admission_rejection(result: dict[str, Any]) -> bool:
 
 
 class PreprocessCardsMixin:
+    @staticmethod
+    def _derived_epistemic_class(inputs: list[dict[str, Any]]) -> str:
+        trusted = {"deterministic_fact", "source_verified_fact"}
+        if not inputs:
+            return "llm_draft"
+        for item in inputs:
+            card = item.get("card")
+            if not isinstance(card, dict):
+                card = item
+            if not isinstance(card, dict) or card.get("epistemic_class") not in trusted:
+                return "llm_draft"
+        return "deterministic_fact"
+
     def _run_background_generate(
         self, model: str, prompt: str, system: str, schema: Any, max_tokens: int, source: str,
         *, allow_model_fallback: bool = False,
@@ -297,7 +310,7 @@ class PreprocessCardsMixin:
                 for batch in services_module.sqlite_batches(cache_keys):
                     placeholders = ",".join("?" for _ in batch)
                     cached_rows = con.execute(
-                        f"""SELECT content_hash,card_key,card_json,model FROM content_cards
+                        f"""SELECT content_hash,card_key,card_json,model,analyzer_version FROM content_cards
                             WHERE analyzer_version=? AND {cache_column} IN ({placeholders})
                             ORDER BY content_hash,hits DESC""",
                         (services_module.PREPROCESS_ANALYZER_VERSION, *batch),
@@ -753,6 +766,7 @@ class PreprocessCardsMixin:
         bg_ready = bool(self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
+            input_epistemic = self._derived_epistemic_class(compact_cards)
             module_data = None
             if self.deterministic is not None and bool(self.cfg.get("prefer_deterministic_modules", True)):
                 try:
@@ -760,7 +774,9 @@ class PreprocessCardsMixin:
                 except Exception:
                     det = {"success": False}
                 if det.get("success") and (float(det.get("confidence", 0.0)) >= float(self.cfg.get("deterministic_module_confidence", 0.75)) or not bg_ready):
-                    module_data = det.get("card", {})
+                    module_data = dict(det.get("card", {}))
+                    module_data.pop("confidence", None)
+                    module_data["epistemic_class"] = input_epistemic
                     with self._stats_lock:
                         self._stats["deterministic_module_hits"] += 1
             if module_data is not None:
@@ -771,7 +787,7 @@ class PreprocessCardsMixin:
             llm_cards = [{"path": x["path"], **x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
             pending_tasks.append({
                 "prompt": f"MODULE: {module}\nFILE CARDS:\n{services_module.json_dumps(llm_cards, ensure_ascii=False)[:30000]}",
-                "system": "Synthesize a compact module card from supplied factual file cards. Do not invent code. Optimize for future debugging/refactor/navigation queries.",
+                "system": "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. Do not invent code.",
                 "schema": services_module.MODULE_SCHEMA,
                 "max_tokens": int(self.cfg.get("module_output_tokens", 420)),
                 "source": "preprocess:module",
@@ -799,7 +815,10 @@ class PreprocessCardsMixin:
                 with self._stats_lock:
                     self._stats["module_failures"] = self._stats.get("module_failures", 0) + 1
                 continue
-            self._store_module_card(root, module, revision, self._generated_card_data(generated))
+            module_data = self._generated_card_data(generated)
+            module_data["epistemic_class"] = "llm_draft"
+            module_data.pop("confidence", None)
+            self._store_module_card(root, module, revision, module_data)
             progressed = True
             with self._stats_lock:
                 self._stats["module_generations"] += 1
@@ -813,7 +832,11 @@ class PreprocessCardsMixin:
             current = con.execute("SELECT revision_hash FROM project_cards WHERE root=?", (root,)).fetchone()
             obsolete = self._obsolete_module_names(con, root, {item["module"] for item in modules})
         modules = [item for item in modules if item["module"] not in obsolete]
-        revision = services_module.stable_hash([(x["module"], x["revision_hash"]) for x in modules] + [("struct", row.get("structural_hash"))])
+        revision = services_module.stable_hash({
+            "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
+            "modules": [(x["module"], x["revision_hash"]) for x in modules],
+            "struct": row.get("structural_hash"),
+        })
         if current and current["revision_hash"] == revision:
             if obsolete and not self._write_retry(lambda con: self._prune_obsolete_module_cards(con, root, obsolete)):
                 return False
@@ -828,6 +851,7 @@ class PreprocessCardsMixin:
             except (KeyError, services_module.json.JSONDecodeError, TypeError, ValueError) as card_exc:
                 services_module.logger.warning("Malformed module card skipped (%s)", type(card_exc).__name__)
                 pass
+        input_epistemic = self._derived_epistemic_class(module_data)
         project_data = None
         bg_ready = bool(self.background_gpu and self.background_gpu.ready())
         if self.deterministic is not None and bool(self.cfg.get("prefer_deterministic_project", True)):
@@ -836,7 +860,9 @@ class PreprocessCardsMixin:
             except Exception:
                 det = {"success": False}
             if det.get("success") and (float(det.get("confidence", 0.0)) >= float(self.cfg.get("deterministic_project_confidence", 0.75)) or not bg_ready):
-                project_data = det.get("card", {})
+                project_data = dict(det.get("card", {}))
+                project_data.pop("confidence", None)
+                project_data["epistemic_class"] = input_epistemic
                 with self._stats_lock:
                     self._stats["deterministic_project_hits"] += 1
         if project_data is None:
@@ -846,15 +872,17 @@ class PreprocessCardsMixin:
             bg_model = self._configured_preprocessing_model() or str(self.config.get("models", {}).get("background_code", "qwen2.5-coder:0.5b"))
             generated = self._run_background_generate(
                 bg_model, prompt,
-                "Build a compact factual project navigation card. Optimize it for future coding agents: architecture, entry points, tests, config, data flow, security/concurrency hot spots and validation. Do not invent unseen facts.",
+                "Build a compact project navigation draft. Only deterministic_fact and source_verified_fact inputs are verified; treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. Do not invent unseen facts.",
                 services_module.PROJECT_SCHEMA, int(self.cfg.get("project_output_tokens", 650)), "preprocess:project",
             )
             if generated.get("preempted"):
                 return False
             if not generated.get("success"):
-                project_data = {"summary": f"project generation error: {str(generated.get('error', ''))[:200]}", "architecture": {}, "entry_points": [], "modules": module_data[:10], "tests": []}
+                project_data = {"summary": f"project generation error: {str(generated.get('error', ''))[:200]}", "architecture": {}, "entry_points": [], "modules": module_data[:10], "tests": [], "epistemic_class": input_epistemic}
             else:
                 project_data = self._generated_card_data(generated)
+                project_data["epistemic_class"] = "llm_draft"
+                project_data.pop("confidence", None)
             with self._stats_lock:
                 self._stats["project_generations"] += 1
         def store(con: services_module.sqlite3.Connection) -> bool:

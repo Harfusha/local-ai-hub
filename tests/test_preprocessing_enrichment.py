@@ -730,6 +730,51 @@ def _enriched_card():
     }
 
 
+def test_pre_upgrade_stub_is_exposed_as_unknown_without_mutating_cache(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    cfg = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False, "model": "configured-model", "reject_temp_projects": False},
+    }
+    prep = ProjectPreprocessor(
+        cfg, _Noop(), SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace"),
+        _Noop(), _Noop(), RepositoryTools(cfg),
+    )
+    payload = {
+        "purpose": "preserve this legacy claim", "symbols": [], "dependencies": [],
+        "side_effects": [], "risks": [], "tests": [], "keywords": [],
+        "epistemic_class": "deterministic_fact",
+    }
+    try:
+        prep.enabled = True
+        assert prep.register(str(root))["success"] is True
+        with closing(prep._connect()) as con:
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at) "
+                "VALUES('legacy-stub','legacy-hash','deterministic-stub','7.1.1',?,0,0)",
+                (json.dumps(payload),),
+            )
+            con.execute(
+                "INSERT OR REPLACE INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                "VALUES(?, 'legacy.py','legacy-hash',20,1,'legacy-stub',0)",
+                (str(root),),
+            )
+            con.commit()
+
+        result = prep.lookup(str(root), "")
+        assert result["files"][0]["epistemic_class"] == "unknown"
+        needed = prep._modules_needing_card(str(root))
+        assert needed[0][2][0]["card"]["epistemic_class"] == "unknown"
+        with closing(prep._connect()) as con:
+            raw = json.loads(con.execute(
+                "SELECT card_json FROM content_cards WHERE card_key='legacy-stub'",
+            ).fetchone()[0])
+        assert raw == payload
+    finally:
+        prep.close()
+
+
 def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
     root = tmp_path / "billing"
     root.mkdir()
@@ -1013,14 +1058,18 @@ def test_idle_maintenance_recovers_attached_corrupt_cards(tmp_path, monkeypatch)
         assert prep._run_idle_database_maintenance()
         with closing(prep._connect()) as con:
             linked = dict(con.execute("SELECT path,card_key FROM file_refs WHERE root=?", (str(root),)))
-        kept = {path: key for path, key in attached.items() if path in {"current.py", "legacy.py"}}
+        # A current-version but incomplete legacy model card is no longer linked
+        # into preprocessing context; keep its cached payload for non-destructive recovery.
+        kept = {path: key for path, key in attached.items() if path == "current.py"}
         assert {path: key for path, key in linked.items() if key is not None} == kept
+        assert linked["legacy.py"] is None
         state = prep._project_row(str(root))
         assert (state["phase"], state["status"]) == ("files", "queued")
         assert prep._step_file_card(dict(state)) is True
-        assert len(calls) == 5
+        assert len(calls) == 6
         with closing(prep._connect()) as con:
             infos = dict(con.execute("SELECT path,card_key FROM file_refs WHERE root=?", (str(root),)))
+            assert con.execute("SELECT card_json FROM content_cards WHERE card_key='legacy'").fetchone()[0]
         assert all(infos.values())
         assert {path: infos[path] for path in kept} == kept
 
@@ -1055,13 +1104,19 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
+    module_inputs, project_inputs = [], []
+
+    def module_card(_root, _module, cards):
+        module_inputs.append(cards[0]["card"].get("epistemic_class"))
+        return {"success": True, "confidence": 1, "card": {"purpose": cards[0]["card"]["purpose"]}}
+
+    def project_card(_root, _profile, _map, modules):
+        project_inputs.append(modules[0].get("epistemic_class"))
+        return {"success": True, "confidence": 1, "card": {"summary": modules[0]["purpose"]}}
+
     deterministic = SimpleNamespace(
-        module_card=lambda _root, _module, cards: {
-            "success": True, "confidence": 1, "card": {"purpose": cards[0]["card"]["purpose"]},
-        },
-        project_card=lambda _root, _profile, _map, modules: {
-            "success": True, "confidence": 1, "card": {"summary": modules[0]["purpose"]},
-        },
+        module_card=module_card,
+        project_card=project_card,
     )
     rag = SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace")
     prep = ProjectPreprocessor(cfg, services, rag, _Noop(), _Noop(), RepositoryTools(cfg),
@@ -1076,6 +1131,8 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
         assert prep._step_file_card({"root": key, "phase": "files"})
         assert prep._step_module({"root": key, "phase": "modules"})
         assert prep._step_project({"root": key, "phase": "project"})
+        assert module_inputs[-1] == "deterministic_fact"
+        assert project_inputs[-1] == "deterministic_fact"
         with closing(prep._connect()) as con:
             old_project = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (key,)).fetchone()
         assert json.loads(old_project["card_json"])["summary"] == "source file (.py)"
@@ -1098,6 +1155,9 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
         assert "diagnostics" not in visited
         assert len(calls) == 1
         assert prep.lookup(key, "example")["project"]["summary"] == _enriched_card()["purpose"]
+        assert module_inputs[-1] == "llm_draft"
+        assert project_inputs[-1] == "llm_draft"
+        assert prep.lookup(key, "example")["project"]["epistemic_class"] == "llm_draft"
         with closing(prep._connect()) as con:
             project = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (key,)).fetchone()
             assert json.loads(project["card_json"])["summary"] == _enriched_card()["purpose"]

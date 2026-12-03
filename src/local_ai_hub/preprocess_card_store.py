@@ -160,7 +160,14 @@ class PreprocessCardStoreMixin:
             data = services_module.json.loads(str(row["card_json"]))
         except (TypeError, ValueError):
             return False
-        return isinstance(data, dict) if deterministic else self._valid_enriched_file_card(data)
+        if not isinstance(data, dict):
+            return False
+        if deterministic and row["model"] == "deterministic-stub":
+            return (
+                row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
+                and data.get("epistemic_class") == "deterministic_fact"
+            )
+        return True if deterministic else self._valid_enriched_file_card(data)
 
     def _claim_file_card_enrichment(self, content_hash: str, model: str) -> _FileCardClaim | None:
         from . import preprocess as services_module
@@ -186,7 +193,7 @@ class PreprocessCardStoreMixin:
             if cur.rowcount == 1:
                 return True
             completed = con.execute(
-                """SELECT c.content_hash,c.card_key,c.model,c.card_json
+                """SELECT c.content_hash,c.card_key,c.model,c.card_json,c.analyzer_version
                    FROM file_card_enrichment e
                    LEFT JOIN content_cards c ON c.card_key=? AND c.content_hash=e.content_hash
                      AND c.analyzer_version=?
@@ -574,7 +581,7 @@ class PreprocessCardStoreMixin:
         groups: dict[str, list[dict[str, Any]]] = {}
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = con.execute(
-                """SELECT f.path,f.content_hash,c.card_json FROM file_refs f
+                """SELECT f.path,f.content_hash,c.card_json,c.model,c.analyzer_version FROM file_refs f
                    LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL ORDER BY f.path""",
                 (root,),
             ).fetchall()
@@ -585,6 +592,9 @@ class PreprocessCardStoreMixin:
                 card = services_module.json.loads(r["card_json"] or "{}")
             except (TypeError, ValueError, RecursionError):
                 card = {}
+            if (isinstance(card, dict) and r["model"] == "deterministic-stub"
+                    and r["analyzer_version"] != services_module.PREPROCESS_ANALYZER_VERSION):
+                card["epistemic_class"] = "unknown"
             groups.setdefault(module, []).append({
                 "path": r["path"], "hash": r["content_hash"], "card": card if isinstance(card, dict) else {},
             })
@@ -592,6 +602,7 @@ class PreprocessCardStoreMixin:
         card_limit = int(self.cfg.get("module_max_files", 80))
         for module, cards in sorted(groups.items()):
             revision = services_module.stable_hash({
+                "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
                 "files": [(x["path"], x["hash"]) for x in cards],
                 "cards": [x["card"] for x in cards[:card_limit]],
             })
@@ -678,9 +689,17 @@ class PreprocessCardStoreMixin:
             except (TypeError, ValueError, RecursionError):
                 data = None
             valid = row["cached_hash"] == row["content_hash"] and isinstance(data, dict)
-            if (valid and model and row["model"] not in DETERMINISTIC_FILE_CARD_MODELS
-                    and row["card_key"] == self._content_card_key(row["content_hash"])):
-                valid = row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION and self._valid_enriched_file_card(data)
+            if valid and row["model"] == "deterministic-stub":
+                valid = (
+                    row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
+                    and self._valid_enriched_file_card(data)
+                    and data.get("epistemic_class") == "deterministic_fact"
+                )
+            elif valid and model and row["model"] not in DETERMINISTIC_FILE_CARD_MODELS:
+                valid = (
+                    row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
+                    and self._valid_enriched_file_card(data)
+                )
             if not valid:
                 damaged.append((row["root"], row["path"], row["content_hash"], row["card_key"]))
         if damaged:
