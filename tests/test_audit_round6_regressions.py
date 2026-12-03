@@ -151,7 +151,6 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
         repo_impact=lambda *a, **kw: {"success": True, "changed_files": [], "suggested_tests": [], "risk": {"score": 2.0}},
         _hybrid_context=lambda *a, **kw: {"success": True, "root": str(tmp_path), "context": "test context", "evidence": []},
         _generate=MagicMock(side_effect=[
-            {"success": True, "text": "Explorer output", "structured": {"symbols": ["s"]}},
             {"success": True, "text": "Worker output", "structured": {"summary": "done"}},
             {"success": False, "error": "model request timed out"},  # Critic fails!
         ]),
@@ -159,7 +158,6 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
     )
     cache = SimpleNamespace(cache=SimpleNamespace(stats=lambda: {}))
     pipeline = LocalAgentPipeline({"server": {"state_dir": str(tmp_path)}}, services, cache)
-    pipeline.planner = SimpleNamespace(plan=lambda *a, **kw: {"explorer": True, "worker": True, "critic": True, "confidence": 0.8})
 
     res = pipeline.solve_repo({"task": "Refactor pipeline", "root": str(tmp_path), "mode": "quality"})
     assert res.get("success") is False
@@ -167,6 +165,36 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
     assert res["pipeline"]["degraded"] is True
     assert res["pipeline"]["failed_stage"] == "critic"
     assert "critic" not in res["pipeline"]["stages"]
+    assert services._generate.call_count == 2
+
+
+def test_quality_pipeline_keeps_exact_complete_out_of_inference(tmp_path: Path):
+    services = SimpleNamespace(
+        config={"server": {"state_dir": str(tmp_path)}},
+        router=SimpleNamespace(classify=lambda *a, **kw: {
+            "complexity": "fast", "complexity_score": 0, "task_type": "code",
+            "semantic_required": False, "exact_complete": True,
+        }),
+        code_query=lambda *a, **kw: {"success": True, "confidence": 0.9},
+        deterministic=SimpleNamespace(context_pack=lambda *a, **kw: {
+            "success": True, "root": str(tmp_path), "context": "exact deterministic result", "evidence": ["E1"],
+        }),
+        deterministic_query=lambda *a, **kw: {"success": True, "confidence": 1.0, "evidence": ["E1"]},
+        impact_analysis=lambda *a, **kw: {"risk": {"score": 0}},
+        repo_impact=lambda *a, **kw: {"success": True, "changed_files": [], "suggested_tests": [], "risk": {"score": 0}},
+        _hybrid_context=lambda *a, **kw: {"success": True, "root": str(tmp_path), "context": "exact deterministic result", "evidence": []},
+        _generate=MagicMock(side_effect=AssertionError("exact-complete route must skip inference")),
+        delegate_repo=lambda *a, **kw: {"success": True, "text": "unexpected fallback"},
+    )
+    pipeline = LocalAgentPipeline(
+        {"server": {"state_dir": str(tmp_path)}}, services, SimpleNamespace(cache=SimpleNamespace(stats=lambda: {})),
+    )
+
+    result = pipeline.solve_repo({"task": "Return the exact deterministic result", "root": str(tmp_path), "mode": "quality"})
+
+    assert result["canonical"]["plan"]["reason"] == "exact-requested-output-satisfied"
+    assert result["canonical"]["plan"]["coverage_complete"] is True
+    assert services._generate.call_count == 0
 
 
 # ==============================================================================
