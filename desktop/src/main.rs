@@ -373,6 +373,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "semaphores"
             | "update_status"
             | "vision_inspect"
+            | "vision_artifact_list"
             | "recovery_journal_inventory"
             | "evaluation_report"
     ) || matches!(
@@ -396,6 +397,14 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
         format!("{operation}:{}", payload["args"])
     };
     (key, mutating)
+}
+fn operation_result_label(operation: Option<&str>, label: String) -> String {
+    match operation {
+        Some("trace_content") => "Trace content".into(),
+        Some("vision_artifact_list") => "Vision captures".into(),
+        Some("vision_review" | "vision_bundle_review") => "Vision review".into(),
+        _ => label,
+    }
 }
 
 fn workspace_page_request(mut request: Value, offset: usize) -> Value {
@@ -598,6 +607,9 @@ struct Desktop {
     board_compact: bool,
     board_filter: work_board::Filter,
     vision_path: String,
+    vision_selected_bundle: Option<Value>,
+    vision_page_cursor: Option<Value>,
+    vision_cursor_back: Vec<Option<Value>>,
     filter: String,
     operator_catalog: Vec<Value>,
     operator_operation: String,
@@ -845,6 +857,9 @@ impl Desktop {
             board_compact: true,
             board_filter: work_board::Filter::default(),
             vision_path: String::new(),
+            vision_selected_bundle: None,
+            vision_page_cursor: None,
+            vision_cursor_back: Vec::new(),
             filter: String::new(),
             operator_catalog: Vec::new(),
             operator_operation: String::new(),
@@ -1190,11 +1205,7 @@ impl Desktop {
     fn submit(&mut self, ctx: &egui::Context, label: String, payload: Value) {
         // The reviewed technical form and direct workspace reader share the
         // same bounded content receipt; captured text never becomes generic rows.
-        let label = if payload["op"] == "trace_content" {
-            "Trace content".into()
-        } else {
-            label
-        };
+        let label = operation_result_label(payload["op"].as_str(), label);
         if self.pending.is_some() || self.installation_open {
             self.deferred_read_refresh = None;
             return;
@@ -2001,6 +2012,9 @@ impl Desktop {
         self.incident_resolved = false;
         self.incident_confidence = 1.0;
         self.vision_path.clear();
+        self.vision_selected_bundle = None;
+        self.vision_page_cursor = None;
+        self.vision_cursor_back.clear();
         self.archive_path.clear();
         self.semaphore.clear();
         self.lease_owner.clear();
@@ -2520,8 +2534,11 @@ impl Desktop {
             ),
             "Activity" => self.current_read_request(),
             "Vision review" => {
-                self.status = "Choose an image and enter a prompt first.".into();
-                return;
+                let mut args = json!({});
+                if let Some(cursor) = &self.vision_page_cursor {
+                    args["cursor"] = cursor.clone();
+                }
+                request("vision_artifact_list", args)
             }
             _ => self.current_read_request(),
         };

@@ -57,6 +57,7 @@ MAX_ARTIFACT_SECTION_NAMES = 50
 MAX_ARTIFACT_SECTION_METADATA_BYTES = 128 * 1024
 MAX_ARTIFACT_JSON_SECTION_KEYS_SCANNED = 256
 MAX_ARTIFACT_READ_SECONDS = 5.0
+MAX_REVIEW_BUNDLE_LIST_METADATA_BYTES = 64 * 1024
 
 
 def _normalize_artifact_create_sql(statement: str) -> str:
@@ -728,6 +729,7 @@ class ArtifactStore:
                             con.execute(_ARTIFACTS_SCHEMA_SQL)
                             con.execute(_ARTIFACT_PAGING_SCHEMA_SQL)
                         con.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_created ON artifacts(created_at)")
+                        con.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_kind_created ON artifacts(kind, created_at DESC, artifact_id DESC)")
                         self._table = _ARTIFACT_TABLE
             retry_busy(_setup, retries=5, base_delay_seconds=0.02)
             self._initialized = True
@@ -1259,6 +1261,84 @@ class ArtifactStore:
                 }
                 for r in rows
             ]
+
+    def list_review_bundles(
+        self,
+        *,
+        limit: int = 20,
+        cursor: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("artifact list limit must be an integer from 1 to 100")
+        cursor_time = None
+        if cursor is not None:
+            if type(cursor) is not dict or set(cursor) != {"created_at", "artifact_id"}:
+                raise ValueError("artifact list cursor must contain a valid created_at and artifact_id")
+            if isinstance(cursor["created_at"], bool) or not isinstance(cursor["created_at"], (int, float)):
+                raise ValueError("artifact list cursor must contain a valid created_at and artifact_id")
+            try:
+                cursor_time = float(cursor["created_at"])
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("artifact list cursor must contain a valid created_at and artifact_id") from exc
+            if (
+                not math.isfinite(cursor_time)
+                or not isinstance(cursor["artifact_id"], str)
+                or not re.fullmatch(r"art_[0-9a-f]{24}", cursor["artifact_id"])
+            ):
+                raise ValueError("artifact list cursor must contain a valid created_at and artifact_id")
+
+        self._init_db()
+        cutoff = time.time() - self.ttl_seconds
+        table = self._table
+        with closing(self._connect()) as con:
+            query = (
+                f"SELECT artifact_id, size_bytes, created_at, mime_type, "
+                f"CASE WHEN length(CAST(text AS BLOB))<=? THEN text ELSE '' END "
+                f"FROM {table} WHERE kind=? AND created_at>=?"
+            )
+            params: list[Any] = [MAX_REVIEW_BUNDLE_LIST_METADATA_BYTES, "frontend-review-bundle", cutoff]
+            if cursor is not None:
+                query += " AND (created_at<? OR (created_at=? AND artifact_id<?))"
+                params.extend((cursor_time, cursor_time, cursor["artifact_id"]))
+            query += " ORDER BY created_at DESC, artifact_id DESC LIMIT ?"
+            params.append(limit + 1)
+            rows = con.execute(query, params).fetchall()
+
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        artifacts: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                bundle = json.loads(str(row[4] or ""))
+            except (TypeError, ValueError, RecursionError):
+                bundle = None
+            bundle = bundle if isinstance(bundle, dict) else {}
+            page = bundle.get("page") if isinstance(bundle.get("page"), dict) else {}
+            provenance = bundle.get("provenance") if isinstance(bundle.get("provenance"), dict) else {}
+            privacy = bundle.get("privacy") if isinstance(bundle.get("privacy"), dict) else {}
+            title = page.get("title")
+            captured_at = provenance.get("captured_at")
+            ready = bundle.get("review_ready")
+            completeness = bundle.get("review_completeness")
+            privacy_mode = privacy.get("mode")
+            artifacts.append({
+                "artifact_id": str(row[0]),
+                "kind": "frontend-review-bundle",
+                "size_bytes": max(0, int(row[1] or 0)),
+                "created_at": float(row[2] or 0.0),
+                "mime_type": str(row[3] or ""),
+                "title": title[:512] if isinstance(title, str) else None,
+                "captured_at": captured_at[:64] if isinstance(captured_at, str) else None,
+                "review_ready": ready if type(ready) is bool else None,
+                "review_completeness": completeness if isinstance(completeness, str) and completeness in {"complete", "partial"} else None,
+                "privacy_mode": privacy_mode if isinstance(privacy_mode, str) and privacy_mode in {"full_local_capture", "privacy_redacted", "screenshot_only"} else None,
+            })
+
+        next_cursor = None
+        if has_more and rows:
+            last = rows[-1]
+            next_cursor = {"created_at": float(last[2]), "artifact_id": str(last[0])}
+        return {"artifacts": artifacts, "next_cursor": next_cursor}
 
     def purge_browser_capture(self, bundle_artifact_id: str) -> dict[str, Any]:
         """Delete one current-tab bundle and its unshared capture-owned artifacts."""

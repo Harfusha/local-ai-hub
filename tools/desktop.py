@@ -319,21 +319,25 @@ def text_field(data: dict[str, Any], key: str, limit: int = 4096) -> str:
 
 
 def validate_vision_image(raw: bytes) -> tuple[str, int, int]:
-    """Decode a bounded PNG/JPEG fully before issuing a vision request."""
+    """Decode a bounded still image fully before issuing a vision request."""
     from io import BytesIO
 
     from PIL import Image
 
+    mime_types = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
     try:
-        with Image.open(BytesIO(raw), formats=("PNG", "JPEG")) as image:
+        with Image.open(BytesIO(raw), formats=tuple(mime_types)) as image:
             image_format = image.format
             width, height = image.size
+            animated = image_format == "WEBP" and image.is_animated
     except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
-        raise ValueError("Choose a valid PNG or JPEG image") from exc
+        raise ValueError("Choose a valid PNG, JPEG or WebP image") from exc
 
-    mime = {"PNG": "image/png", "JPEG": "image/jpeg"}.get(image_format or "")
+    mime = mime_types.get(image_format or "")
     if mime is None:
-        raise ValueError("Unsupported image format; choose PNG or JPEG")
+        raise ValueError("Unsupported image format; choose PNG, JPEG or WebP")
+    if animated:
+        raise ValueError("Choose a still WebP image")
     if (
         width < 1
         or height < 1
@@ -354,7 +358,7 @@ def validate_vision_image(raw: bytes) -> tuple[str, int, int]:
                 raise ValueError("Image dimensions changed while validating")
             image.load()
     except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
-        raise ValueError("Choose a valid PNG or JPEG image") from exc
+        raise ValueError("Choose a valid PNG, JPEG or WebP image") from exc
     return mime, width, height
 
 

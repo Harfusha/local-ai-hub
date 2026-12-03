@@ -84,7 +84,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Retrieval indexes | RAG index review | Bounded 100-record pages distinguish available, missing, unverified and unknown indexes. Stale offsets are recoverable and search describes the loaded page. Inspection does not imply destructive cleanup. |
 | Benchmarks and evaluation | Benchmarks, Evaluation and drift reports | Hardware benchmark, suite/prompt evaluation, reports and same-prompt auto/high comparison review exact inputs and inference/telemetry effects. Dedicated result views preserve token-count basis, context/memory evidence, per-case output and failures, prompt expansion and reported drift denominators. Comparison preserves both independent responses, partial failure, timing and explicit unknown outcomes without replay. Cached output is not fresh generation speed. Matched Hub on/off reports retain actual server windows, evaluated sample counts and gate verdicts. Stored results are distinct from live values. Synthetic tests do not certify real model quality, capacity or performance. |
 | Laya collection | Laya capture | Show collector enablement, queued/persisted samples and observed training/retrieval counters before the existing capture reasons and stages. Collector availability, scope and stale data remain explicit; counts do not prove model training or quality. |
-| Vision input | Vision workspace | Native PNG/JPEG selection inspects decoded format, dimensions, byte size and hash. Before confirmed transmission, re-read and validate the exact bytes; changed input fails review. Bounded results link to the exact request trace. |
+| Vision input | Vision workspace | Native PNG, JPEG and still WebP selection inspects decoded format, dimensions, byte size and hash. Confirmed transmission revalidates the exact bytes. Saved Browser Bridge captures have a separate paged chooser and require explicit server readiness before review. Bounded results link to the exact request trace. |
 | Operational logs | Diagnostics → Service logs | Fixed sources expose Hub, stderr, supervisor, llama.cpp and configured agent JSONL. Authenticated reads use source IDs, never arbitrary paths. Pages are at most 512 KiB with 100/250/500 physical lines; cursor identity detects rotation/truncation. Copy preserves original text/multiline context. |
 | Agent and process inspection | Task blackboard, Managed processes and Agent swarms | Exact task links retain owner/version context. Managed output is bounded to the latest 30 lines/8 KiB. Process/swarm lists have 100-record pages, bounded offsets and explicit roots. Returning to inventory restores filters/page. |
 | Diagnostic interpretation | Observability, Workflow usage, Repair priorities and Hub capabilities | Link state, circuit breakers, errors, recording availability, audit and recovery. Seven-day workflow values count outcomes, not unique tasks. Repair evidence includes confidence/source coverage. Configured capabilities differ from runtime health; Laya displays reported runtime/capture state. |
@@ -126,18 +126,18 @@ as the comparison point for the native workflows. See the [historical HTML](http
 | Coordination | Plans, Plan board, Semaphores, File leases, Session briefing and Worktrees | Native list navigation uses the observed Hub continuation cursor. Tests cover its passage through the desktop adapter, scope preservation and plan drafts. Mutating controls retain their explicit review. |
 | Projects | Projects, Search indexes, Project settings and Knowledge | Native cards identify exact roots. The Windows window displayed four synthetic registrations, distinguished a missing folder, paged the Home inventory and opened the selected project. |
 | Commands | Commands and Approved actions | Native actions use a typed catalog. Tests cover catalog states, explicit recovery and the unchanged operation confirmation. |
-| Models & search | Models, Accelerators, Installed and Loaded models, Retrieval runtimes, Benchmarks and Evaluation | The native views distinguish reported settings, measured availability, estimates and model execution. Capture-based vision review is tracked separately below. |
+| Models & search | Models, Accelerators, Installed and Loaded models, Retrieval runtimes, Benchmarks, Evaluation and Vision Review | The native views distinguish reported settings, measured availability, estimates and model execution. Vision Review accepts a local image or a previously committed Browser Bridge capture. |
 | Service health | Service logs, Runtime health, Recovery journal, Diagnostics and Repair priorities | Native views keep log source, pagination, reliability and diagnostic authority. Operational errors and missing evidence have distinct states. |
 | Settings | Settings, Activity mode, Updates, Agent setup and Client integrations | Native scope and revision checks protect settings changes. Telemetry and activity changes use the explicit confirmation flows. |
 | Transfers | Export & restore and Maintenance | Native dialogs and exact-root receipts cover archive selection, partial results and recovery. Windows archive behavior has targeted export and restore tests. |
 | Activity | Activity, Agent events and full-page records | Native history and event views keep exact request links and distinguish retained evidence, failed operations and unknown outcomes. |
 
-The old Vision review modal supported file upload and the browser extension's
-user-initiated capture for the selected tab. The native Vision workspace owns
-file review. The browser extension still owns permission and capture for the
-exact tab. A native handoff for previously committed browser captures remains
-a parity item until a scoped selection, readiness check and confirmed review
-work through the current API.
+The browser extension owns permission and capture for the exact tab. The
+native Vision workspace lists committed captures with their reported readiness
+and privacy mode. Selecting a ready capture opens a confirmation that identifies
+the bundle and prompt. An isolated HTTP regression covers browser capture,
+native catalog selection and submission to the current vision route with an
+inference stub.
 
 The desktop test suite renders every native destination at both 800 × 500 and
 1200 × 760 with accessibility enabled and the Hub offline. These checks cover

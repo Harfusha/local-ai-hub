@@ -5,6 +5,7 @@ import base64
 import hashlib
 import http.client
 import json
+import math
 import os
 import stat
 import uuid
@@ -105,20 +106,46 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
             if connection is not None:
                 connection.close()
             client.close()
+    if op == "vision_artifact_list":
+        payload = {"kind": "frontend-review-bundle", "limit": 20}
+        if "cursor" in args:
+            cursor = args["cursor"]
+            if (not isinstance(cursor, dict) or set(cursor) != {"created_at", "artifact_id"}
+                    or isinstance(cursor["created_at"], bool)
+                    or not isinstance(cursor["created_at"], (int, float))
+                    or not math.isfinite(cursor["created_at"])
+                    or not isinstance(cursor["artifact_id"], str)
+                    or len(cursor["artifact_id"]) != 28
+                    or not cursor["artifact_id"].startswith("art_")
+                    or any(char not in "0123456789abcdef" for char in cursor["artifact_id"][4:])):
+                raise ValueError("Invalid vision artifact cursor")
+            payload["cursor"] = cursor
+        return bridge.checked_post(control, "/api/artifact/list", payload)
+    if op == "vision_bundle_review":
+        artifact_id = args.get("artifact_id")
+        if (args.get("confirmed") is not True or args.get("review_ready") is not True
+                or args.get("kind") != "frontend-review-bundle"
+                or not isinstance(artifact_id, str) or len(artifact_id) != 28
+                or not artifact_id.startswith("art_")
+                or any(char not in "0123456789abcdef" for char in artifact_id[4:])):
+            raise ValueError("Select a server-listed review-ready frontend bundle and confirm it")
+        prompt = bridge.text_field(args, "prompt", 12000)
+        return bridge.checked_post(control, "/api/task/vision", {
+            "bundle_artifact_id": artifact_id, "prompt": prompt}, timeout=360.0)
     if op in {"vision_inspect", "vision_review"}:
         if op == "vision_review" and args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")
         selected = bridge.text_field(args, "file", 4096)
         file = Path(selected).expanduser()
         if not file.is_file():
-            raise ValueError("Choose an existing PNG or JPEG of at most 8 MiB")
+            raise ValueError("Choose an existing PNG, JPEG or WebP of at most 8 MiB")
         # Check the opened descriptor, not only the path. Nonblocking open on
         # POSIX avoids hanging if a regular file is replaced by a FIFO.
         fd = os.open(file, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > bridge.MAX_VISION_IMAGE_BYTES:
-                raise ValueError("Choose an existing PNG or JPEG of at most 8 MiB")
+                raise ValueError("Choose an existing PNG, JPEG or WebP of at most 8 MiB")
             raw = source.read(bridge.MAX_VISION_IMAGE_BYTES + 1)
         if len(raw) > bridge.MAX_VISION_IMAGE_BYTES:
             raise ValueError("Image exceeds 8 MiB")

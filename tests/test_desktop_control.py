@@ -476,7 +476,7 @@ def test_vision_rejects_non_image_before_transport(tmp_path):
     image = tmp_path / "not-image.png"
     image.write_bytes(b"not an image")
     control = MagicMock()
-    with pytest.raises(ValueError, match="valid PNG or JPEG"):
+    with pytest.raises(ValueError, match="valid PNG, JPEG or WebP"):
         desktop.dispatch(control, {"op": "vision_review", "args": {
             "file": str(image), "prompt": "Describe", "confirmed": True}})
     control._client.assert_not_called()
@@ -2461,6 +2461,46 @@ def test_vision_inspection_is_local_and_binds_exact_uploaded_bytes(tmp_path):
             "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii")}, timeout=360.0)
 
 
+def test_vision_capture_list_uses_authenticated_bounded_server_cursor():
+    cursor = {"created_at": 1234, "artifact_id": "art_" + "a" * 24}
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True, "artifacts": [],
+                                                               "next_cursor": None}) as post:
+        result = desktop.dispatch(control, {"op": "vision_artifact_list", "args": {"cursor": cursor}})
+    assert result["success"] is True
+    post.assert_called_once_with(control, "/api/artifact/list", {
+        "kind": "frontend-review-bundle", "limit": 20, "cursor": cursor})
+
+
+@pytest.mark.parametrize("cursor", [
+    {"created_at": True, "artifact_id": "art_" + "a" * 24},
+    {"created_at": 1, "artifact_id": "arbitrary"},
+    {"created_at": 1, "artifact_id": "art_" + "A" * 24},
+    {"created_at": 1, "artifact_id": "art_" + "a" * 24, "extra": 1},
+])
+def test_vision_capture_list_rejects_malformed_server_cursor(cursor):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="cursor"):
+            desktop.dispatch(MagicMock(), {"op": "vision_artifact_list", "args": {"cursor": cursor}})
+        post.assert_not_called()
+
+
+def test_vision_bundle_review_requires_ready_exact_artifact_and_confirmation():
+    control = MagicMock()
+    args = {"artifact_id": "art_" + "b" * 24, "kind": "frontend-review-bundle",
+            "review_ready": True, "prompt": "Review selected page", "confirmed": True}
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        assert desktop.dispatch(control, {"op": "vision_bundle_review", "args": args}) == {"success": True}
+    post.assert_called_once_with(control, "/api/task/vision", {
+        "bundle_artifact_id": args["artifact_id"], "prompt": args["prompt"]}, timeout=360.0)
+    for changed in ({"confirmed": False}, {"review_ready": False}, {"kind": "other"},
+                    {"artifact_id": "user-input"}):
+        with patch.object(desktop, "checked_post") as post:
+            with pytest.raises(ValueError):
+                desktop.dispatch(control, {"op": "vision_bundle_review", "args": {**args, **changed}})
+            post.assert_not_called()
+
+
 def test_vision_inspection_rejects_empty_unsupported_and_magic_only_images(tmp_path):
     invalid_images = {
         "empty.png": b"",
@@ -2471,7 +2511,7 @@ def test_vision_inspection_rejects_empty_unsupported_and_magic_only_images(tmp_p
         for name, raw in invalid_images.items():
             image = tmp_path / name
             image.write_bytes(raw)
-            with pytest.raises(ValueError, match="valid PNG or JPEG"):
+            with pytest.raises(ValueError, match="valid PNG, JPEG or WebP"):
                 desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
         post.assert_not_called()
 

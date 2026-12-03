@@ -883,14 +883,32 @@ class HttpPostHelpersMixin:
         ))
 
     def _handle_post_artifact_list(self, payload: dict[str, Any]) -> None:
-        if not isinstance(payload, dict) or set(payload) - {"limit"}:
+        if not isinstance(payload, dict):
             self._send(400, {"success": False, "error": "artifact list accepts only limit", "terminal": True, "retryable": False})
             return
-        limit = payload.get("limit", 20)
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            self._send(400, {"success": False, "error": "limit must be a positive integer", "terminal": True, "retryable": False})
+        if "kind" not in payload:
+            if set(payload) - {"limit"}:
+                self._send(400, {"success": False, "error": "artifact list accepts only limit", "terminal": True, "retryable": False})
+                return
+            limit = payload.get("limit", 20)
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                self._send(400, {"success": False, "error": "limit must be a positive integer", "terminal": True, "retryable": False})
+                return
+            self._send(200, {"success": True, "artifacts": services_module.APP.artifacts.list(limit=limit)})
             return
-        self._send(200, {"success": True, "artifacts": services_module.APP.artifacts.list(limit=limit)})
+        if set(payload) - {"kind", "limit", "cursor"} or payload.get("kind") != "frontend-review-bundle":
+            self._send(400, {"success": False, "error": "targeted artifact list supports only frontend-review-bundle", "terminal": True, "retryable": False})
+            return
+        limit = payload.get("limit", 20)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            self._send(400, {"success": False, "error": "targeted artifact list limit must be an integer from 1 to 100", "terminal": True, "retryable": False})
+            return
+        try:
+            result = services_module.APP.artifacts.list_review_bundles(limit=limit, cursor=payload.get("cursor"))
+        except (TypeError, ValueError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+            return
+        self._send(200, {"success": True, **result})
 
     def _handle_post_lease_claim(self, payload: dict[str, Any]) -> None:
         allowed_fields = {"owner", "root", "paths", "ttl_seconds", "purpose", "coordination_id"}
