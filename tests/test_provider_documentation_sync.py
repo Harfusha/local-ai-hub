@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -34,6 +37,45 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     stale = [str(path.relative_to(ROOT)) for path, content in expected_files().items()
              if not path.is_file() or path.read_bytes() != content]
     assert stale == []
+
+
+def test_main_generation_does_not_import_the_http_server():
+    script = r"""
+import sys
+from importlib.abc import MetaPathFinder
+from types import ModuleType
+
+class BlockRuntimeImports(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "jsonschema" or fullname.startswith("jsonschema."):
+            raise ModuleNotFoundError("jsonschema intentionally unavailable", name=fullname)
+        if fullname == "local_ai_hub.http_server":
+            raise AssertionError("generation must not import the HTTP server")
+        return None
+
+sys.meta_path.insert(0, BlockRuntimeImports())
+from local_ai_hub import __main__ as cli
+from local_ai_hub import config, generator
+
+config.load_config = lambda _path=None: {"setup": {"install_dir": "/separate/install"}}
+generator.write_all_generated = lambda *_args, **_kwargs: {}
+assert cli.main(["--generate", "--output-dir", "."]) == 0
+assert "local_ai_hub.http_server" not in sys.modules
+
+server = ModuleType("local_ai_hub.http_server")
+dispatched = []
+server.serve = lambda config_path=None: dispatched.append(config_path)
+sys.modules["local_ai_hub.http_server"] = server
+assert cli.main(["--config", "configured.toml"]) == 0
+assert dispatched == ["configured.toml"], dispatched
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, env=env,
+        text=True, capture_output=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_release_provider_asset_check_matches_current_operator_prompts():
