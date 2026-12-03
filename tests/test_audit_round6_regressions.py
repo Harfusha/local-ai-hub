@@ -258,7 +258,11 @@ def test_t6_06_preprocess_transient_error_leaves_card_null(tmp_path: Path):
 )
 def test_t6_07_background_gpu_parses_generated_json(tmp_path: Path, output: str, expected_success: bool):
     """Background GPU accepts complete JSON fences and rejects malformed output."""
-    scheduler = SimpleNamespace(acquire_background_gpu=lambda _: True, release_background_gpu=lambda: None)
+    scheduler = SimpleNamespace(
+        acquire_background_gpu=lambda _: True,
+        release_background_gpu=lambda: None,
+        foreground_busy=lambda: False,
+    )
     worker = IdleGPUWorker(
         {"server": {"state_dir": str(tmp_path)}, "models": {"background_code": "model"}},
         scheduler,
