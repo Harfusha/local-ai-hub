@@ -2614,17 +2614,23 @@ class AffinityScheduler:
     ) -> dict[str, Any]:
         wait_ms = max(0, int(((job.started_at or now) - job.created_at) * 1000))
         service_ms = max(0, int((now - job.started_at) * 1000)) if job.started_at and state == "running" else 0
+        admission_reason = job.admission.get("reason")
+        capacity_wait_reason = None
+        if job.capacity_estimate_required:
+            capacity_wait_reason = "gpu-vram-estimate-required"
+        elif job.admission.get("state") == "rejected" and isinstance(admission_reason, str):
+            capacity_wait_reason = admission_reason.replace("_", "-")
         if state == "queued" and (
             self._external_gpu_blocks_scheduler()
             if external_gpu_blocked is None else external_gpu_blocked
         ):
             wait_reason = "gpu-reservation"
-        elif state == "queued" and job.capacity_estimate_required and (
+        elif state == "queued" and capacity_wait_reason and (
             self._capacity_sharing_active()
             if capacity_sharing_active is None else capacity_sharing_active
         ):
-            wait_reason = "gpu-vram-estimate-required"
-        elif state == "queued" and job.admission.get("reason") == "gpu_capacity_deferred":
+            wait_reason = capacity_wait_reason
+        elif state == "queued" and admission_reason == "gpu_capacity_deferred":
             wait_reason = "gpu-capacity"
         elif job.background:
             wait_reason = "background-idle"

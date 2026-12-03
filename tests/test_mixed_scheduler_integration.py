@@ -295,6 +295,37 @@ def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, re
         scheduler.close()
 
 
+@pytest.mark.parametrize(
+    "unusable_sample, wait_reason",
+    [
+        ({"sample_age_seconds": 6.0}, "vram-telemetry-stale"),
+        ({"available": False}, "vram-telemetry-unavailable"),
+    ],
+)
+def test_shared_gpu_wait_reason_tracks_telemetry_recovery(tmp_path, unusable_sample, wait_reason):
+    resource = fresh_gpu_resource()
+    runtime = SimpleNamespace(vram_balancer=SimpleNamespace(status=lambda: resource))
+    scheduler = AffinityScheduler(runtime, {"server": {"state_dir": str(tmp_path)}})
+    scheduler.close()
+    resident = scheduler.acquire_gpu_capacity_lease("laya:resident-model", 4 * 1024**3)
+    assert resident["state"] == "admitted"
+    job = Job(id=1, model="waiting", source="test", priority=1, execute=lambda: {})
+    scheduler._pending.append(job)
+
+    resource.update(unusable_sample)
+    assert not scheduler._claim_job_capacity(job)
+    pending = scheduler.status()["pending_jobs"][0]
+    assert pending["admission"]["state"] == "rejected"
+    assert pending["wait_reason"] == wait_reason
+
+    resource.update(fresh_gpu_resource())
+    job.capacity_retry_at = 0.0
+    assert not scheduler._claim_job_capacity(job)
+    pending = scheduler.status()["pending_jobs"][0]
+    assert pending["admission"]["state"] == "accepted"
+    assert pending["wait_reason"] == "gpu-vram-estimate-required"
+
+
 @pytest.mark.parametrize("capacity_blocked", [False, True])
 def test_dispatcher_polls_idle_maintenance_without_progress(tmp_path, monkeypatch, capacity_blocked):
     runtime = SimpleNamespace(loaded_models=lambda: [])
