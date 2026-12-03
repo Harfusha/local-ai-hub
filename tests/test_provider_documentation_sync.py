@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -34,6 +35,160 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     stale = [str(path.relative_to(ROOT)) for path, content in expected_files().items()
              if not path.is_file() or path.read_bytes() != content]
     assert stale == []
+
+
+def test_generate_only_keeps_portable_source_docs_and_profiled_install_overlay(tmp_path, monkeypatch):
+    import shutil
+    import sys
+    from types import SimpleNamespace
+
+    from local_ai_hub.generated_assets import publish_generation
+    from tools import setup
+    from tools.verify_agent_handshake import verified_plugin_generation
+
+    source_root = tmp_path / "source"
+    for path, content in expected_files().items():
+        target = source_root / path.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    for relative in (
+        "defaults.toml",
+        "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    ):
+        target = source_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+
+    doc_paths = (
+        "plugins/antigravity/local-ai-hub/rules/AGENTS.md",
+        "plugins/codex/local-ai-hub/AGENTS.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    )
+    owned_before = {
+        relative: (source_root / relative).read_bytes()
+        for relative in doc_paths[:2]
+    }
+    unowned_path = doc_paths[2]
+    unowned_before = (source_root / unowned_path).read_bytes()
+    publish_generation(
+        source_root,
+        owned_before,
+        capability_generation="previous-source-generation",
+    )
+
+    install_root = tmp_path / "install"
+    install_root.mkdir()
+    shutil.copyfile(source_root / "defaults.toml", install_root / "defaults.toml")
+    for relative in doc_paths:
+        target = install_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_root / relative, target)
+
+    cfg = {
+        "_execution_manifest": {"generation_id": "profiled-fixture", "tasks": {}},
+        "hardware": {"profile": "high"},
+        "setup": {"install_dir": str(install_root), "adopt_existing_hub_blocks": False},
+    }
+    args = SimpleNamespace(
+        generate_only=True,
+        skip_agent_config=True,
+        skip_companion_skills=True,
+        setup_choices=None,
+        non_interactive=True,
+        adopt_existing_hub_blocks=False,
+    )
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+    monkeypatch.setattr(setup, "configure_setup_choices", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "sync_packaged_defaults", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "generate_provider_plugin_skills", lambda: None)
+    monkeypatch.setattr(setup, "sync_generated_prompt_policies", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "venv_python", lambda _path: Path(sys.executable))
+
+    assert setup.run_installation(args, source_root / "config.toml.example", cfg, install_root) == 0
+
+    source_stale = [
+        str(path.relative_to(source_root))
+        for path, content in expected_files(source_root).items()
+        if not path.is_file() or path.read_bytes() != content
+    ]
+    assert source_stale == []
+    setup.write_all_generated(
+        {"hardware": {"profile": "balanced"}},
+        source_root,
+        Path(sys.executable),
+        include_profiled_plugin_assets=False,
+    )
+    source_stale = [
+        str(path.relative_to(source_root))
+        for path, content in expected_files(source_root).items()
+        if not path.is_file() or path.read_bytes() != content
+    ]
+    assert source_stale == []
+    source_manifest = json.loads(
+        (source_root / "generated/capability-generation.json").read_text(encoding="utf-8")
+    )
+    portable_outputs = expected_files(source_root)
+    for relative in owned_before:
+        assert (source_root / relative).read_bytes() == portable_outputs[source_root / relative]
+        assert relative in source_manifest["files"]
+    assert (source_root / unowned_path).read_bytes() == unowned_before
+    assert unowned_path not in source_manifest["files"]
+    for relative in doc_paths:
+        marker_path = source_root / Path(*Path(relative).parts[:3]) / "capability-generation.json"
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        assert marker["capability_generation"] == "portable"
+        verified, detail = verified_plugin_generation(marker_path.parent)
+        assert verified is not None, detail
+    gemini_marker = json.loads(
+        (source_root / Path(*Path(unowned_path).parts[:3]) / "capability-generation.json")
+        .read_text(encoding="utf-8")
+    )
+    assert gemini_marker["files"]["GEMINI.md"] == hashlib.sha256(unowned_before).hexdigest()
+
+    profiled_policy = generate_global_policy(cfg).rstrip() + "\n"
+    for relative in doc_paths[:2]:
+        assert (install_root / relative).read_text(encoding="utf-8") == profiled_policy
+
+    in_place_root = tmp_path / "in-place-install"
+    shutil.copytree(source_root, in_place_root)
+    monkeypatch.setattr(setup, "SOURCE_ROOT", in_place_root)
+    in_place_cfg = {**cfg, "setup": {**cfg["setup"], "install_dir": str(in_place_root)}}
+    assert setup.run_installation(
+        args, in_place_root / "config.toml.example", in_place_cfg, in_place_root
+    ) == 0
+    profiled_policy = generate_global_policy(in_place_cfg).rstrip() + "\n"
+    for relative in doc_paths:
+        assert (in_place_root / relative).read_text(encoding="utf-8") == profiled_policy
+
+
+def test_generator_entrypoints_keep_source_outputs_portable_but_honor_in_place_installs(tmp_path, monkeypatch):
+    from local_ai_hub import __main__ as app_cli
+    from local_ai_hub import config as config_module
+    from local_ai_hub import generator
+
+    cfg = {"setup": {"install_dir": str(tmp_path / "separate-install")}}
+    calls = []
+
+    def record_generation(_cfg, target, *args, **kwargs):
+        calls.append((Path(target).resolve(), kwargs["include_profiled_plugin_assets"]))
+        return {}
+
+    monkeypatch.setattr(config_module, "load_config", lambda _path=None: cfg)
+    monkeypatch.setattr(generator, "write_all_generated", record_generation)
+
+    assert generator.main(["--output-dir", str(ROOT)]) == 0
+    assert app_cli.main(["--generate", "--output-dir", str(ROOT)]) == 0
+    assert calls == [(ROOT.resolve(), False), (ROOT.resolve(), False)]
+
+    cfg["setup"]["install_dir"] = str(ROOT)
+    assert generator.main(["--output-dir", str(ROOT)]) == 0
+    assert app_cli.main(["--generate", "--output-dir", str(ROOT)]) == 0
+    assert calls[-2:] == [(ROOT.resolve(), True), (ROOT.resolve(), True)]
+
+    assert generator.main(["--output-dir", str(tmp_path / "explicit-output")]) == 0
+    assert calls[-1] == ((tmp_path / "explicit-output").resolve(), True)
 
 
 def test_release_provider_asset_check_matches_current_operator_prompts():
