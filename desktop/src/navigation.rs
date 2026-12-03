@@ -56,6 +56,8 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Execution routes",
             "Laya",
             "Laya capture",
+            "Search runtimes",
+            "Optimization",
         ],
     ),
     (
@@ -148,6 +150,8 @@ pub(super) fn view_label(view: &str) -> &str {
         "Model inventory" => "Installed models",
         "Resident inventory" => "Loaded models",
         "Ollama management" => "Ollama",
+        "Search runtimes" => "Embeddings & reranker",
+        "Optimization" => "Adaptive optimization",
         "Settings" => "Preferences",
         "Settings — activity mode" => "Activity mode",
         "Project and diagnostics archives" => "Export & restore",
@@ -178,10 +182,11 @@ pub(super) fn view_group(view: &str) -> &'static str {
         | "Model configuration"
         | "Model inventory"
         | "Resident inventory"
-        | "Ollama management" => "MODELS & SEARCH",
+        | "Ollama management"
+        | "Search runtimes" => "MODELS & SEARCH",
         "Hardware" | "GPU" | "Benchmark" | "Laya" | "Laya capture" => "HARDWARE & EVALUATION",
         "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers"
-        | "Agent statistics" | "Execution routes" => "UTILIZATION",
+        | "Agent statistics" | "Execution routes" | "Optimization" => "UTILIZATION",
         "Runtime health" | "Service health" | "Process sessions" | "Recent errors"
         | "Capabilities" => "HEALTH",
         "Workflow usage" | "Repair priorities" => "INSIGHT",
@@ -199,6 +204,12 @@ pub(super) fn view_group(view: &str) -> &'static str {
 
 pub(super) fn view_description(view: &str) -> &'static str {
     match view {
+        "Search runtimes" => {
+            "Inspect embedding and reranker readiness, active devices, fallbacks and reuse."
+        }
+        "Optimization" => {
+            "Follow memory budgets, runtime tuning, semantic learning and retained evidence."
+        }
         "Capabilities" => "See which Hub features are configured and where to inspect them.",
         "Workflow usage" => {
             "Compare recorded workflow outcomes and routing decisions over seven days."
@@ -229,7 +240,7 @@ pub(super) fn view_description(view: &str) -> &'static str {
         "Models & search" => "Find model inventories, routing, retrieval and benchmarks.",
         "Model inventory" => "See which models are installed and available to use.",
         "Resident inventory" => "See which models are loaded into memory now.",
-        "Model configuration" => "Choose models and routes for the work your Hub performs.",
+        "Model configuration" => "Inspect configured model roles and providers.",
         "Runtime health" => {
             "Understand Hub health and find every diagnostic workspace in one place."
         }

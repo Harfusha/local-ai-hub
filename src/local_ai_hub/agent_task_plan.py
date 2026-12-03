@@ -28,7 +28,7 @@ from .agent_task_models import (
     _task_scope_root,
 )
 from .json_utils import dumps as json_dumps
-from .sqlite_support import connect_sqlite, retry_busy, write_transaction
+from .sqlite_support import connect_sqlite, write_transaction
 
 
 TaskStore = None

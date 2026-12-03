@@ -160,26 +160,48 @@ def test_projection_relocation_refreshes_canonical_task_context(canonical_projec
     assert context["worktree_id"] == worktree_scope_id(relocated)
 
 
-def test_failed_projection_never_becomes_a_cached_complete_result(canonical_project):
+@pytest.mark.parametrize("refresh", [rebuild_agent_state_projection, ensure_agent_state_projection_current])
+def test_failed_projection_never_becomes_a_cached_complete_result(canonical_project, refresh):
     root, state, _ = canonical_project
     assert rebuild_agent_state_projection(root, state)["success"]
-    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
         con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
-        con.commit()
-    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         con.execute("DELETE FROM agent_project_projection_records WHERE record_kind='task'")
-        con.commit()
-    result = rebuild_agent_state_projection(root, state)
+    previous = _projection_rows(state)
+    result = refresh(root, state)
     assert result["success"] is False, result
     assert "live runtime state" in result["error"]
     again = ensure_agent_state_projection_current(root, state)
     assert again["success"] is False, again
     assert "live runtime state" in again["error"]
+    assert _projection_rows(state) == previous
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         con.execute("DELETE FROM agent_tasks_projection")
         con.commit()
     repaired = ensure_agent_state_projection_current(root, state)
     assert repaired["success"] is True, repaired
+    assert repaired["rebuilt"]["tasks"] == 1
+
+
+def test_retained_runtime_task_is_not_cached_as_complete_projection(canonical_project):
+    import shutil
+
+    root, state, _ = canonical_project
+    other_checkout = root.parent / "other-checkout"
+    shutil.copytree(root, other_checkout)
+    assert rebuild_agent_state_projection(other_checkout, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
+    previous = _projection_rows(state)["agent_tasks_projection"]
+
+    first = ensure_agent_state_projection_current(root, state)
+    assert first["success"] and first["retained_runtime_tasks"] == 1
+    assert _projection_rows(state)["agent_tasks_projection"] == previous
+
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        con.execute("DELETE FROM agent_tasks_projection")
+    repaired = ensure_agent_state_projection_current(root, state)
+    assert repaired["success"], repaired
     assert repaired["rebuilt"]["tasks"] == 1
 
 

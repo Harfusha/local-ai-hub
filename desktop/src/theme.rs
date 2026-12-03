@@ -441,7 +441,7 @@ pub(super) fn nav_button(
     selected: bool,
     compact: bool,
 ) -> egui::Response {
-    let height = if compact { 50.0 } else { 44.0 };
+    let height = if compact { 50.0 } else { 38.0 };
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
@@ -478,7 +478,10 @@ pub(super) fn nav_button(
     let icon_rect = if compact {
         egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 8.0), egui::vec2(17.0, 17.0))
     } else {
-        egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 11.0), egui::vec2(18.0, 18.0))
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 21.0, rect.center().y),
+            egui::vec2(18.0, 18.0),
+        )
     };
     icon(ui.painter(), icon_rect, page, color);
     ui.painter().text(
@@ -504,6 +507,35 @@ pub(super) fn nav_button(
         },
         color,
     );
+    response
+}
+
+/// A compact, full-width destination with a persistent selected-state marker.
+pub(super) fn view_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let color = if selected { accent(ui) } else { muted(ui) };
+    let response = ui.add_sized(
+        [ui.available_width(), 29.0],
+        egui::Button::new("")
+            .left_text(egui::RichText::new(label).size(12.0).color(color))
+            .selected(selected)
+            .frame_when_inactive(selected)
+            .corner_radius(6)
+            .truncate(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    if selected {
+        let rect = response.rect;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 2.0, rect.top() + 7.0),
+                egui::vec2(3.0, rect.height() - 14.0),
+            ),
+            2.0,
+            color,
+        );
+    }
     response
 }
 

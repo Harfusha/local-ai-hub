@@ -6,6 +6,7 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tools.desktop import HubControl
 from tools import desktop_smoke
 
 
@@ -80,6 +81,17 @@ def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
         desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+
+
+def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
+    with desktop_smoke.isolated_hub(tmp_path) as (config, _, _, observed):
+        control = HubControl(str(config))
+
+        assert control.read("Overview")["hub_online"] is True
+        assert not observed.is_set()
+
+        assert control.read("Projects")["success"] is True
+        assert observed.wait(timeout=2)
 
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):

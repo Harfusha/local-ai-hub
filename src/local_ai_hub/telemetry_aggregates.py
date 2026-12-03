@@ -138,7 +138,9 @@ class TelemetryAggregateMixin:
             if request_id in finished:
                 continue
             active_requests.append({
-                "request_id": request_id[:12], "agent": str(event.get("agent") or "")[:40],
+                # The desktop uses this identity for an exact trace lookup. A
+                # display prefix cannot distinguish concurrent related requests.
+                "request_id": request_id, "agent": str(event.get("agent") or "")[:40],
                 "action": str(event.get("action") or "")[:100],
                 "age_ms": max(0, int((now_wall - float(event.get("created_at", now_wall) or now_wall)) * 1000)),
             })

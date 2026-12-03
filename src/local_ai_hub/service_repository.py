@@ -144,7 +144,6 @@ from .services import (
     SchedulerCancelledError as SchedulerCancelledError,
     SchedulerTimeoutError as SchedulerTimeoutError,
     _LinkedCancelEvent as _LinkedCancelEvent,
-    __version__ as __version__,
     canonical_root as canonical_root,
     copy as copy,
     keyword as keyword,

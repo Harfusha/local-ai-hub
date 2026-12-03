@@ -1,0 +1,357 @@
+use super::*;
+
+fn app(label: &str, receipt: Value) -> Desktop {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.install.root = "/nonexistent-archive-receipt-test-installation".into();
+    (app.page, app.view) = view_destination("Project and diagnostics archives").unwrap();
+    app.repo = "/current-draft-project".into();
+    app.archive_path = "/current-draft.zip".into();
+    app.snapshot_view = label.into();
+    app.snapshot = Some(receipt);
+    app
+}
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    ctx
+}
+
+fn frame(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    crate::run_ui_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 1600.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            assert!(app.render_archive_result(ui, ctx));
+        },
+    )
+}
+
+fn labels(output: &egui::FullOutput) -> Vec<&str> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect()
+}
+
+fn click(app: &mut Desktop, ctx: &egui::Context, label: &str) -> egui::FullOutput {
+    let _ = frame(app, ctx, 800.0, vec![]);
+    let output = frame(app, ctx, 800.0, vec![]);
+    let bounds = output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some(label))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("Missing {label}"));
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    let mut output = None;
+    for pressed in [true, false] {
+        output = Some(frame(
+            app,
+            ctx,
+            800.0,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ));
+    }
+    output.unwrap()
+}
+
+#[test]
+fn archive_outcomes_preserve_partial_failed_unknown_and_scope_conflicts() {
+    for (receipt, expected) in [
+        (
+            json!({"success":true,"status":"complete"}),
+            ArchiveOutcome::Complete,
+        ),
+        (
+            json!({"success":false,"status":"incomplete","recovery_pending":true}),
+            ArchiveOutcome::Incomplete,
+        ),
+        (
+            json!({"success":false,"status":"not_started"}),
+            ArchiveOutcome::NotStarted,
+        ),
+        (
+            json!({"success":false,"error":"invalid bundle"}),
+            ArchiveOutcome::Failed,
+        ),
+        (
+            json!({"success":true,"outcome_unknown":true}),
+            ArchiveOutcome::Unknown,
+        ),
+        (
+            json!({"success":true,"status":"staging"}),
+            ArchiveOutcome::Unknown,
+        ),
+        (json!({"files_imported":25}), ArchiveOutcome::Unknown),
+        (
+            json!({"success":true,"desktop_transfer":{"operation":"diagnostics_export"}}),
+            ArchiveOutcome::Unknown,
+        ),
+        (
+            json!({"success":true,"desktop_transfer":{"http_status":500}}),
+            ArchiveOutcome::Unknown,
+        ),
+        (
+            json!({"success":true,"root":"/unexpected","desktop_transfer":{"root":"/reviewed"}}),
+            ArchiveOutcome::Unknown,
+        ),
+    ] {
+        assert_eq!(
+            receipt_outcome(ArchiveKind::Import, &receipt),
+            expected,
+            "{receipt}"
+        );
+    }
+    assert_eq!(
+        receipt_outcome(ArchiveKind::Export, &json!({"success":true})),
+        ArchiveOutcome::Unknown
+    );
+    assert_eq!(
+        receipt_outcome(
+            ArchiveKind::Export,
+            &json!({"success":true,"file":"/saved.zip"})
+        ),
+        ArchiveOutcome::Complete
+    );
+    assert_eq!(archive_size(None), "Not reported");
+    assert_eq!(archive_size(Some(0)), "0 bytes");
+}
+
+#[test]
+fn import_receipt_uses_observed_paths_counts_and_cleanup_warning_at_both_widths() {
+    for width in [420.0, 920.0] {
+        let mut app = app(
+            "Import project",
+            json!({
+                "success":true, "status":"complete", "root":"/reviewed-project",
+                "files_imported":12, "cards_imported":0, "cleanup_pending":true,
+                "desktop_transfer":{"operation":"bundle_import","root":"/reviewed-project","file":"/observed-source.zip","bytes":2048,"http_status":200},
+            }),
+        );
+        let output = frame(&mut app, &context(), width, vec![]);
+        let text = labels(&output);
+        for expected in [
+            "Import completed",
+            "Cleanup pending",
+            "/reviewed-project",
+            "/observed-source.zip",
+            "12",
+            "0",
+            "Not reported",
+        ] {
+            assert!(text.contains(&expected), "Missing {expected}: {text:?}");
+        }
+        assert!(!text.contains(&"/current-draft-project"));
+        assert!(!text.contains(&"/current-draft.zip"));
+        assert!(text.iter().any(|text| text.contains("2048 bytes")));
+        for (_, node) in &output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+        {
+            if node.role() == egui::accesskit::Role::Button {
+                if let Some(bounds) = node.bounds() {
+                    assert!(
+                        bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                        "Outside width {width}: {:?}",
+                        node.label()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_import_shows_recovery_and_redacted_error_without_retry_action() {
+    let mut app = app(
+        "Import project",
+        json!({
+            "success":false,"status":"incomplete","recovery_pending":true,"import_id":"import-actual",
+        "error":"Index restore failed",
+            "desktop_transfer":{"operation":"bundle_import","root":"/reviewed","file":"/source.zip","bytes":132},
+        }),
+    );
+    let output = frame(&mut app, &context(), 620.0, vec![]);
+    let text = labels(&output);
+    assert!(text.contains(&"Incomplete"));
+    assert!(text
+        .iter()
+        .any(|value| value.contains("recovery is pending")));
+    assert!(text
+        .iter()
+        .any(|value| value.contains("Index restore failed")));
+    assert!(text
+        .iter()
+        .all(|value| !value.contains("credential-fixture")));
+    assert!(!text.contains(&"Import completed"));
+    assert!(!text.contains(&"Retry"));
+    assert!(!text.contains(&"0"));
+    assert!(app.operations.is_empty());
+    app.snapshot.as_mut().unwrap()["error"] =
+        json!("Index restore failed: api_key=credential-fixture");
+    let output = frame(&mut app, &context(), 620.0, vec![]);
+    assert!(labels(&output)
+        .iter()
+        .all(|value| !value.contains("credential-fixture")));
+}
+
+#[test]
+fn copying_an_archive_path_uses_the_receipt_not_edited_inputs() {
+    let mut app = app(
+        "Export project",
+        json!({"success":true,"file":"/actual/saved.zip","bytes":1024,
+        "desktop_transfer":{"operation":"bundle_export","root":"/actual/project"}}),
+    );
+    let output = click(&mut app, &context(), "Copy ZIP path");
+    assert!(output.platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "/actual/saved.zip")));
+    assert_eq!(app.archive_path, "/current-draft.zip");
+    assert_eq!(app.repo, "/current-draft-project");
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn diagnostics_password_requires_reveal_before_display_or_copy_including_raw_mode() {
+    for raw in [false, true] {
+        let mut app = app(
+            "Export encrypted diagnostics",
+            json!({"success":true,"file":"/support.zip","bytes":128,"archive_password":"fixture-secret-password"}),
+        );
+        app.raw_view = raw;
+        let ctx = context();
+        let output = frame(&mut app, &ctx, 620.0, vec![]);
+        let text = labels(&output);
+        assert!(text.contains(&"Reveal archive password"));
+        assert!(!text.contains(&"fixture-secret-password"));
+        assert!(!text.contains(&"Copy archive password"));
+        let output = click(&mut app, &ctx, "Reveal archive password");
+        assert!(labels(&output).contains(&"fixture-secret-password"));
+        let output = click(&mut app, &ctx, "Copy archive password");
+        assert!(output.platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "fixture-secret-password")));
+        let output = click(&mut app, &ctx, "Reveal archive password");
+        assert!(!labels(&output).contains(&"fixture-secret-password"));
+        assert!(!labels(&output).contains(&"Copy archive password"));
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn malformed_diagnostic_results_are_handled_without_falling_through_to_raw_data() {
+    for receipt in [
+        json!({"success":true,"archive_password":"malformed-receipt-secret"}),
+        json!({"success":false,"archive_password":{"nested":"malformed-receipt-secret"}}),
+        json!([{"archive_password":"malformed-receipt-secret"}]),
+    ] {
+        let mut app = app("Export encrypted diagnostics", receipt);
+        app.raw_view = true;
+        let output = frame(&mut app, &context(), 620.0, vec![]);
+        let text = labels(&output);
+        assert!(text
+            .iter()
+            .all(|value| !value.contains("malformed-receipt-secret")));
+        assert!(!text.contains(&"Archive saved"));
+        assert!(!text.contains(&"Copy archive password"));
+    }
+}
+
+#[test]
+fn receipt_renderer_keeps_unrelated_and_explicit_raw_project_results_unchanged() {
+    for (label, raw) in [
+        ("Project and diagnostics archives", false),
+        ("Overview", false),
+        ("Export project", true),
+    ] {
+        let mut app = app(label, json!({"success":true,"file":"/saved.zip"}));
+        app.raw_view = raw;
+        let ctx = context();
+        crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            assert!(!app.render_archive_result(ui, &ctx))
+        });
+    }
+}
+
+#[test]
+fn back_to_actions_preserves_inputs_and_does_not_repeat_the_transfer() {
+    let mut app = app(
+        "Export project",
+        json!({"success":true,"file":"/saved.zip","bytes":40}),
+    );
+    let ctx = context();
+    let key = egui::Id::unique(("workspace_panel", app.scope_id, app.current()));
+    ctx.data_mut(|data| data.insert_temp(key, false));
+    click(&mut app, &ctx, "Back to archive actions");
+    assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(key)), Some(true));
+    assert_eq!(app.archive_path, "/current-draft.zip");
+    assert!(app.pending.is_none());
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn archive_receipt_is_rendered_in_the_actual_results_window() {
+    let mut app = app(
+        "Import project",
+        json!({"success":false,"status":"incomplete","recovery_pending":true,
+        "error":"RAG phase failed","desktop_transfer":{"operation":"bundle_import","file":"/source.zip","root":"/reviewed","bytes":132}}),
+    );
+    let ctx = context();
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique(("workspace_panel", app.scope_id, app.current())),
+            false,
+        )
+    });
+    let output = crate::run_ui_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 720.0),
+            )),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let text = labels(&output);
+    assert!(text.contains(&"Back to archive actions"));
+    assert!(text.contains(&"Incomplete"));
+    assert!(text.contains(&"/source.zip"));
+}

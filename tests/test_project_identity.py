@@ -24,6 +24,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 
 def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_path):
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     project_id = str(uuid4())
     revision = "f" * 40
     root = str(tmp_path)
@@ -31,12 +32,13 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
     def fake_git(command, *, timeout, **_kwargs):
         if timeout < 3.0:
             raise subprocess.TimeoutExpired(command, timeout)
-        if "--revs-only" in command:
-            output = f"{revision}\nmain"
+        if command[3] == "config":
+            output = project_id
+        elif "--show-toplevel" in command:
+            output = f"{root}\n.git\n.git/HEAD\n{revision}\n{revision}\nrefs/heads/main"
         else:
-            output = {
-                "config": project_id, "symbolic-ref": "main", "rev-parse": f"{root}\n.git\n{revision}",
-            }[command[3]]
+            assert command[3] == "rev-parse" and "--abbrev-ref" in command
+            output = f".git/HEAD\n{revision}\nrefs/heads/main\nmain"
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
     monkeypatch.setattr(subprocess, "run", fake_git)

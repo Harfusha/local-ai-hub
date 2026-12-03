@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 import struct
@@ -15,6 +15,7 @@ from local_ai_hub.agent_task_rollback import TaskRollbackRecoveryError, _decode_
 from local_ai_hub.agent_tasks import TaskStore
 from local_ai_hub.command_transactions import RollbackFileSnapshot
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.sqlite_support import connect_sqlite, write_transaction
 from tests.agent_fixture_support import bootstrap_project, task_contract
 
 
@@ -223,9 +224,13 @@ def test_untrusted_checkpoint_cannot_restore_control_paths(rollback_case, contro
 
 def test_rollback_selects_latest_checkpoints_after_large_history(rollback_case):
     store, _, target, original = rollback_case
-    for index in range(1001):
-        store.state_store.append(AgentEvent.create(stream_id="task:rollback-source", kind="task.observed",
-                                                  payload={"index": index}, actor="owner"))
+    # Commit fixture history once to avoid per-event SQLite synchronization.
+    state_store = store.state_store
+    with closing(connect_sqlite(state_store.db_path, isolation_level=None)) as con, write_transaction(con):
+        for index in range(1001):
+            event = AgentEvent.create("task:rollback-source", "task.observed", {"index": index}, actor="owner")
+            inserted = state_store.append_in_transaction(con, event)
+            assert inserted.seq > 0 and not inserted.duplicate
     store.checkpoint("rollback-source", TaskCheckpoint(phase="latest"), actor="owner")
     result = _rollback(store)
     assert result.checkpoint.phase == "second"

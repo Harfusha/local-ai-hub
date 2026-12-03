@@ -1,0 +1,406 @@
+use super::*;
+
+fn app(view: &str, snapshot: Value) -> Desktop {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.install.root = "/nonexistent-model-ui-test-installation".into();
+    (app.page, app.view) = view_destination(view).unwrap();
+    app.snapshot_view = view.into();
+    app.snapshot = Some(snapshot);
+    app
+}
+
+fn context() -> egui::Context {
+    let context = egui::Context::default();
+    theme::install(&context);
+    context.enable_accesskit();
+    context
+}
+
+fn frame(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    render_frame(app, ctx, width, events, false)
+}
+
+fn render_frame(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    width: f32,
+    events: Vec<egui::Event>,
+    full_window: bool,
+) -> egui::FullOutput {
+    crate::run_ui_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, if full_window { 720.0 } else { 1600.0 }),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            if full_window {
+                app.render_ui(ui);
+            } else {
+                app.models(ui, ctx);
+            }
+        },
+    )
+}
+
+fn labels(output: &egui::FullOutput) -> Vec<&str> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect()
+}
+
+fn click(app: &mut Desktop, ctx: &egui::Context, label: &str) {
+    click_in_window(app, ctx, label, false);
+}
+
+fn click_in_window(app: &mut Desktop, ctx: &egui::Context, label: &str, full_window: bool) {
+    let _ = render_frame(app, ctx, 800.0, vec![], full_window);
+    let output = render_frame(app, ctx, 800.0, vec![], full_window);
+    let bounds = output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("Missing model action {label}"));
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = render_frame(
+            app,
+            ctx,
+            800.0,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            full_window,
+        );
+    }
+}
+
+#[test]
+fn native_model_workspace_keeps_details_and_management_actions_reachable() {
+    for (view, data, action) in [
+        (
+            "Model inventory",
+            json!({"object":"list", "data":[{"id":"exact-model:9b"}]}),
+            "Details",
+        ),
+        (
+            "Resident inventory",
+            json!({"loaded_models":["exact-model:9b"], "loaded_model_details":[]}),
+            "Details",
+        ),
+        (
+            "Ollama management",
+            json!({"success":true, "running_status_available":true,
+            "models":[{"name":"exact-model:9b", "running":false}]}),
+            "Review download",
+        ),
+    ] {
+        let ctx = context();
+        let mut app = app(view, data);
+        let _ = render_frame(&mut app, &ctx, 800.0, vec![], true);
+        let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(action))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing {view}: {action}"));
+        assert!(
+            bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y1 <= 675.0,
+            "{view}: {action} must fit the real window: {bounds:?}"
+        );
+        if action == "Details" {
+            click_in_window(&mut app, &ctx, "Details", true);
+            assert!(app.record_detail.is_some());
+            let _ = render_frame(&mut app, &ctx, 800.0, vec![], true);
+            let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
+            assert!(labels(&output).contains(&"Record detail"));
+            assert!(labels(&output).contains(&"Technical details"));
+        }
+        assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn offline_or_failed_residency_probe_is_not_an_empty_memory_inventory() {
+    for snapshot in [
+        json!({"success":false, "loaded_models":[]}),
+        json!({"loaded_models":[], "loaded_model_details":[], "ollama_online":false}),
+        json!({"loaded_models":[], "dependency_status":{"runtime.loaded_model_details":{"degraded":true}}}),
+        json!({"loaded_model_details":[{"name":"retained:model"}], "dependency_status":{"runtime.online":{"degraded":true}}}),
+    ] {
+        assert_eq!(model_residency_state(&snapshot), "Unknown");
+        let mut app = app("Resident inventory", snapshot);
+        let output = frame(&mut app, &context(), 600.0, vec![]);
+        assert!(labels(&output).contains(&"Model inventory unavailable"));
+        assert!(!labels(&output).contains(&"No models in memory"));
+    }
+    assert_eq!(
+        model_residency_state(&json!({"loaded_models":[]})),
+        "None loaded"
+    );
+    assert_eq!(
+        model_residency_state(&json!({"success":false, "loaded_models":["qwen:7b"],
+            "dependency_status":{"runtime.loaded_model_details":{"degraded":false}, "scheduler":{"degraded":true}}})),
+        "Loaded"
+    );
+    assert_eq!(
+        model_residency_state(&json!({"loaded_models":[], "snapshot_stale":true})),
+        "Stale"
+    );
+}
+
+#[test]
+fn model_removal_requires_exact_fresh_successful_nonresident_inventory() {
+    let ready = json!({"success":true, "running_status_available":true, "models":[
+        {"name":"qwen:7b", "running":false},
+        {"name":"qwen:7b-large", "running":true}
+    ]});
+    assert!(model_delete_blocker(Some(&ready), "qwen:7b").is_none());
+    assert!(model_delete_blocker(Some(&ready), "qwen")
+        .unwrap()
+        .contains("exact"));
+    assert!(model_delete_blocker(Some(&ready), "qwen:7b-large")
+        .unwrap()
+        .contains("in memory"));
+    for field in ["success", "running_status_available"] {
+        let mut invalid = ready.clone();
+        invalid[field] = json!(false);
+        assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+    }
+    let mut invalid = ready.clone();
+    invalid["snapshot_stale"] = json!(true);
+    assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+    invalid = ready.clone();
+    invalid["models"][0]["running"] = Value::Null;
+    assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+    invalid = ready.clone();
+    invalid["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(ready["models"][0].clone());
+    assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+}
+
+#[test]
+fn model_identifier_and_display_values_do_not_invent_valid_inputs_or_measurements() {
+    for name in [
+        "",
+        "../model",
+        "https://host/model",
+        "model\n",
+        "model:",
+        "/model",
+        "C:\\model",
+    ] {
+        assert!(
+            !model_identifier_valid(name, 256),
+            "Invalid identifier {name:?}"
+        );
+    }
+    for name in ["qwen:7b", "namespace/model:tag", "model-name.Q4_K_M"] {
+        assert!(model_identifier_valid(name, 256));
+    }
+    assert!(!model_identifier_valid(&"a".repeat(161), 160));
+    assert_eq!(model_size_label(&json!(0)), "0 MiB");
+    assert_eq!(model_size_label(&json!(1073741824_u64)), "1.00 GiB");
+    assert_eq!(model_size_label(&json!(-1)), "Not reported");
+    assert_eq!(model_size_label(&Value::Null), "Not reported");
+    assert_eq!(model_memory_share(&json!({"gpu_fraction":0})), Some(0.0));
+    assert_eq!(model_memory_share(&json!({"gpu_fraction":1.5})), None);
+    assert_eq!(model_memory_share(&json!({})), None);
+}
+
+#[test]
+fn named_resident_models_remain_visible_without_fabricated_memory() {
+    let mut app = app(
+        "Resident inventory",
+        json!({"loaded_models":["qwen:7b"], "loaded_model_details":[]}),
+    );
+    let output = frame(&mut app, &context(), 600.0, vec![]);
+    let labels = labels(&output);
+    assert!(labels.contains(&"qwen:7b"));
+    assert!(labels.contains(&"In memory"));
+    for label in ["Memory", "GPU memory", "Context", "Not reported"] {
+        assert!(labels.contains(&label));
+    }
+    assert!(!labels.iter().any(|label| label.contains("0 MiB")));
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn model_library_actions_fit_compact_and_wide_layouts() {
+    for width in [420.0, 920.0] {
+        let ctx = context();
+        let mut app = app(
+            "Resident inventory",
+            json!({"loaded_model_details":[{
+                "name":"namespace/model-with-a-long-name-and-explicit-quantization:Q4_K_M",
+                "size_bytes":8589934592_u64, "vram_bytes":6442450944_u64,
+                "context_length":32768, "gpu_fraction":0.75,
+                "parameter_size":"9B", "quantization":"Q4_K_M"
+            }]}),
+        );
+        let _ = frame(&mut app, &ctx, width, vec![]);
+        let output = frame(&mut app, &ctx, width, vec![]);
+        for label in [
+            "Download or remove models",
+            "Copy name",
+            "Benchmark…",
+            "Details",
+        ] {
+            let node = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            let bounds = node.1.bounds().unwrap();
+            assert!(
+                bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                "{label} overflows at {width}: {bounds:?}"
+            );
+        }
+        assert!(labels(&output).contains(&"8.00 GiB"));
+        assert!(labels(&output).contains(&"6.00 GiB"));
+        assert!(labels(&output).contains(&"32768 tokens"));
+        assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn selecting_installed_model_only_prepares_exact_review() {
+    let ctx = context();
+    let mut app = app(
+        "Ollama management",
+        json!({"success":true, "running_status_available":true,
+        "models":[{"name":"namespace/model:7b", "running":false, "size_gb":4.2}]}),
+    );
+    click(&mut app, &ctx, "Select model");
+    assert_eq!(app.entity, "namespace/model:7b");
+    assert!(app.pending.is_none());
+    assert!(app.operations.is_empty());
+    click(&mut app, &ctx, "Remove model…");
+    let pending = app.pending.as_ref().unwrap();
+    assert_eq!(pending.payload["op"], "model_manage");
+    assert_eq!(pending.payload["args"]["action"], "delete");
+    assert_eq!(pending.payload["args"]["model"], "namespace/model:7b");
+    assert!(app.operations.is_empty(), "Removal must await confirmation");
+}
+
+#[test]
+fn running_model_displays_reason_and_cannot_stage_removal() {
+    let ctx = context();
+    let mut app = app(
+        "Ollama management",
+        json!({"success":true, "running_status_available":true,
+        "models":[{"name":"qwen:7b", "running":true}]}),
+    );
+    app.entity = "qwen:7b".into();
+    let output = frame(&mut app, &ctx, 600.0, vec![]);
+    let remove = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Remove model…"))
+        .unwrap();
+    assert!(remove.1.is_disabled());
+    assert!(labels(&output)
+        .iter()
+        .any(|label| label.contains("This model is in memory")));
+    click(&mut app, &ctx, "Remove model…");
+    assert!(app.pending.is_none());
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn selected_model_benchmark_preserves_prompt_and_never_starts_inference() {
+    let ctx = context();
+    let mut app = app(
+        "Model inventory",
+        json!({"object":"list", "data":[{"id":"exact-model:9b"}]}),
+    );
+    app.benchmark_prompt = "Keep my existing benchmark prompt".into();
+    click(&mut app, &ctx, "Benchmark…");
+    assert_eq!(app.current(), "Benchmark");
+    assert_eq!(app.benchmark_model, "exact-model:9b");
+    assert_eq!(app.benchmark_prompt, "Keep my existing benchmark prompt");
+    assert_eq!(app.benchmark_operation, "Hardware benchmark");
+    assert!(app.pending.is_none());
+    assert!(app.operations.iter().all(|operation| !operation.mutating));
+}
+
+#[test]
+fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
+    let ctx = context();
+    let rows: Vec<_> = (0..121)
+        .map(|index| json!({"id":format!("model-{index:03}:tag")}))
+        .collect();
+    let mut app = app("Model inventory", json!({"object":"list", "data":rows}));
+    let output = frame(&mut app, &ctx, 800.0, vec![]);
+    assert!(labels(&output).contains(&"model-000:tag"));
+    assert!(!labels(&output).contains(&"model-050:tag"));
+    click(&mut app, &ctx, "Next models");
+    let output = frame(&mut app, &ctx, 800.0, vec![]);
+    assert!(!labels(&output).contains(&"model-000:tag"));
+    assert!(labels(&output).contains(&"model-050:tag"));
+    app.filter = "model-120".into();
+    let output = frame(&mut app, &ctx, 800.0, vec![]);
+    assert!(labels(&output).contains(&"model-120:tag"));
+    assert!(!labels(&output).contains(&"model-050:tag"));
+    assert!(!labels(&output).contains(&"Next models"));
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn model_view_never_consumes_an_unrelated_response_as_inventory() {
+    let mut app = app(
+        "Model inventory",
+        json!({"data":[{"id":"wrong-response:7b"}]}),
+    );
+    app.snapshot_view = "Requests".into();
+    let output = frame(&mut app, &context(), 600.0, vec![]);
+    assert!(labels(&output).contains(&"Load your model library"));
+    assert!(!labels(&output).contains(&"wrong-response:7b"));
+}
