@@ -247,6 +247,10 @@ separate residency condition. Backend RSS measurements require verified listener
 process ownership; unavailable memory telemetry cannot be replaced with process-
 wide or guessed numbers.
 
+A suite can specify `scope.latency_budget_ms` as a finite, positive per-request
+target. A measured host observation qualifies only when its p95 fits that target.
+`--timeout-seconds` bounds the complete benchmark run.
+
 ### Native CPU qualification
 
 `--provider auto` preserves the configured backend. The shipped native
