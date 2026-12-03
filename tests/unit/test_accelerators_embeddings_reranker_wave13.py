@@ -14,6 +14,28 @@ from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.reranker import Reranker
 
 
+def _synthetic_reranker_route(reranker: Reranker, backend: str, device: str) -> dict[str, object]:
+    """Install explicit synthetic evidence for an isolated dispatch fixture."""
+    qualification = {
+        "generation_id": "synthetic-test-generation",
+        "model": reranker.model_name,
+        "model_digest": "a" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": reranker._runtime_fingerprint(backend, device),
+        "backend": backend,
+        "device": device,
+        "max_candidates": 8,
+        "max_length": reranker.max_length,
+    }
+    reranker._configured_qualification = lambda: qualification
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
+    reranker.active_backend = backend
+    reranker.active_device = device
+    return qualification
+
+
 def test_accelerator_status_malformed_config() -> None:
     # Malformed config sections must not crash accelerator_status
     status = accelerator_status({"models": None, "openvino": None})
@@ -110,11 +132,12 @@ def test_openvino_npu_reranker_predict_pads_partial_static_batch() -> None:
     rr.active_backend = "openvino"
     rr.active_device = "NPU"
     rr._model = MagicMock()
+    qualification = _synthetic_reranker_route(rr, "openvino", "NPU")
     rr._ensure_model = MagicMock(return_value=True)
     rr._model.predict.return_value = list(range(8))
     pairs = [("query", "document one"), ("query", "document two")]
 
-    assert rr._predict(pairs, priority=1) == [0, 1]
+    assert rr._predict(pairs, priority=1, qualification=qualification) == [0, 1]
 
     rr._model.predict.assert_called_once_with(
         pairs + [pairs[-1]] * 6,
@@ -126,24 +149,18 @@ def test_openvino_npu_reranker_predict_pads_partial_static_batch() -> None:
     )
 
 
-def test_openvino_npu_reranker_without_transformer_uses_cpu_fallback() -> None:
+def test_qualified_openvino_npu_reranker_does_not_load_unqualified_cpu_fallback() -> None:
     rr = Reranker({
         "models": {"reranker": "test-reranker", "reranker_backend": "openvino", "reranker_device": "NPU"},
+        "openvino": {"cpu_fallback": True},
     })
     rr._candidate_specs = lambda: [("openvino", "NPU"), ("torch", "cpu")]
-    cross_encoder_factory = MagicMock(side_effect=[object(), object()])
-    sentence_transformers = MagicMock(CrossEncoder=cross_encoder_factory)
+    qualification = _synthetic_reranker_route(rr, "openvino", "NPU")
+    loads: list[int] = []
+    rr._load_candidate = lambda index, **_kwargs: loads.append(index) and False
 
-    with patch.dict("sys.modules", {"sentence_transformers": sentence_transformers}):
-        with patch(
-            "local_ai_hub.reranker.load_model",
-            side_effect=lambda _owner, *, uses_cuda, factory: factory(),
-        ):
-            assert rr._ensure_model()
-
-    assert rr.active_backend == "torch"
-    assert rr.active_device == "cpu"
-    assert cross_encoder_factory.call_count == 2
+    assert rr._ensure_model(qualification=qualification) is False
+    assert loads == [0]
 
 
 def test_embedding_encode_discovers_accelerator_candidates_once_per_request() -> None:
@@ -286,10 +303,14 @@ def test_reranker_default_cpu_fallback_matches_route_policy(
         config["openvino"] = openvino_config
     reranker = Reranker(config)
     captured: dict[str, object] = {}
+    route_backend = "torch" if backend == "auto" else backend
+    route_device = "cpu" if device == "auto" else device
+    qualification = _synthetic_reranker_route(reranker, route_backend, str(route_device))
+    reranker._model = object()
     reranker._needs_gpu_admission = lambda: False
     reranker._rerank_without_admission = lambda *_args, **kwargs: (
         captured.update(kwargs) or {"success": True, "results": []}
     )
 
-    assert reranker.rerank("query", ["document"])["success"] is True
+    assert reranker.rerank("query", ["document"], qualification=qualification)["success"] is True
     assert captured["allow_cpu_fallback"] is expected_fallback

@@ -38,9 +38,25 @@ def test_reranker_captures_training_triplets(tmp_path: Path) -> None:
     reranker._model = _MockCrossEncoder([0.95, 0.10])
     reranker.active_backend = "torch"
     reranker.active_device = "cpu"
+    qualification = {
+        "generation_id": "synthetic-test-generation",
+        "model": reranker.model_name,
+        "model_digest": "a" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": reranker._runtime_fingerprint("torch", "cpu"),
+        "backend": "torch",
+        "device": "cpu",
+        "max_candidates": 8,
+        "max_length": reranker.max_length,
+    }
+    reranker._configured_qualification = lambda: qualification
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
 
     docs = ["def acquire_lock(): pass", "def send_email(): pass"]
-    res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs)
+    res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs,
+                          qualification=qualification)
 
     assert res["success"] is True
     assert len(res["results"]) == 2

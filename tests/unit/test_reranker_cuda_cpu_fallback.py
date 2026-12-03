@@ -21,6 +21,22 @@ class _Embeddings:
         }
 
 
+def _synthetic_route(rr: Reranker, device: str) -> dict[str, object]:
+    """Explicit fake evidence for isolated candidate-dispatch tests only."""
+    return {
+        "generation_id": "synthetic-test-generation",
+        "model": rr.model_name,
+        "model_digest": "a" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": rr._runtime_fingerprint("torch", device),
+        "backend": "torch",
+        "device": device,
+        "max_candidates": 8,
+        "max_length": rr.max_length,
+    }
+
+
 def test_reranker_cuda_includes_cpu_candidate_spec() -> None:
     rr = Reranker({"models": {"reranker_device": "cuda", "reranker_backend": "torch"}})
     specs = rr._candidate_specs()
@@ -30,22 +46,25 @@ def test_reranker_cuda_includes_cpu_candidate_spec() -> None:
 def test_explicit_cpu_primary_device_is_allowed_without_cpu_fallback() -> None:
     rr = Reranker({"models": {"reranker_device": "cpu", "reranker_backend": "torch"}})
     loaded: list[int] = []
-    rr._load_candidate = lambda index: loaded.append(index) or True
+    qualification = _synthetic_route(rr, "cpu")
+    rr._load_candidate = lambda index, **_kwargs: loaded.append(index) or True
 
-    assert rr._ensure_model(allow_cpu_fallback=False) is True
+    assert rr._ensure_model(allow_cpu_fallback=False, qualification=qualification) is True
     assert loaded == [0]
 
 
 def test_cuda_route_does_not_load_cpu_candidate_when_fallback_is_disabled() -> None:
     rr = Reranker({"models": {"reranker_device": "cuda", "reranker_backend": "torch"}})
     loaded: list[int] = []
-    rr._load_candidate = lambda index: loaded.append(index) and False
+    qualification = _synthetic_route(rr, "cuda")
+    rr._load_candidate = lambda index, **_kwargs: loaded.append(index) and False
 
-    assert rr._ensure_model(allow_cpu_fallback=False) is False
+    assert rr._ensure_model(allow_cpu_fallback=False, qualification=qualification) is False
     assert loaded == [0]
 
 
 def test_reranker_cuda_prediction_failure_falls_back_to_cpu() -> None:
+    """Exercise prediction fallback with an explicit synthetic dispatch grant."""
     rr = Reranker({"models": {"reranker_device": "cuda", "reranker_backend": "torch"}})
     
     cuda_model = MagicMock()
@@ -56,6 +75,8 @@ def test_reranker_cuda_prediction_failure_falls_back_to_cpu() -> None:
 
     models = [cuda_model, cpu_model]
     candidates = [("torch", "cuda"), ("torch", "cpu")]
+    qualification = {"synthetic_dispatch_grant": True}
+    rr._qualification_is_live = lambda supplied: supplied is qualification
     
     def fake_load_candidate(index: int) -> bool:
         if index < len(models):
@@ -68,10 +89,22 @@ def test_reranker_cuda_prediction_failure_falls_back_to_cpu() -> None:
         return False
 
     rr._candidate_specs = lambda: candidates
-    rr._load_candidate = fake_load_candidate
+    def fake_ensure_model(*, allow_cpu_fallback=True, qualification=None):
+        if rr._model is not None:
+            return True
+        if not allow_cpu_fallback:
+            return False
+        return fake_load_candidate(1)
+
+    rr._ensure_model = fake_ensure_model
 
     pairs = [("query", "doc1"), ("query", "doc2")]
-    scores = rr._predict(pairs, priority=1, allow_cpu_fallback=True)
+    rr._model = cuda_model
+    rr.active_backend = "torch"
+    rr.active_device = "cuda"
+    rr._candidates = candidates
+    rr._candidate_index = 0
+    scores = rr._predict(pairs, priority=1, allow_cpu_fallback=True, qualification=qualification)
 
     assert scores == [0.95, 0.12]
     assert rr.active_device == "cpu"
