@@ -16,6 +16,7 @@ from .budget import estimate_tokens
 class RequestBudgetBinding:
     snapshot: dict[str, Any]
     reserve: Callable[[int, int], dict[str, Any]] | None = None
+    reserve_child: Callable[[int, int, int, Any], dict[str, Any]] | None = None
     lock: Any = field(default_factory=threading.RLock)
 
 
@@ -154,6 +155,21 @@ class RequestBudget:
         self.provider_output_reserved += output_count
         return {"accepted": True, "budget_id": self.budget_id}
 
+    def reserve_child(self, input_tokens: int, output_tokens: int, calls: int) -> dict[str, Any]:
+        if time.time() + self.completion_reserve_seconds >= self.deadline_at:
+            return {"accepted": False, "reason": "deadline_completion_reserve_exhausted"}
+        input_count, output_count, call_count = max(0, int(input_tokens)), max(0, int(output_tokens)), max(0, int(calls))
+        if (
+            self.provider_calls_reserved + call_count > self.calls_reserved
+            or self.provider_input_reserved + input_count > self.input_tokens_reserved
+            or self.provider_output_reserved + output_count > self.output_tokens_reserved
+        ):
+            return {"accepted": False, "reason": "nested_job_budget_exhausted"}
+        self.provider_calls_reserved += call_count
+        self.provider_input_reserved += input_count
+        self.provider_output_reserved += output_count
+        return {"accepted": True, "budget_id": self.budget_id}
+
     def snapshot(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -171,8 +187,9 @@ def _positive_int(value: Any, default: int) -> int:
 @contextmanager
 def bind_request_budget(
     snapshot: dict[str, Any], reserve: Callable[[int, int], dict[str, Any]] | None = None,
+    reserve_child: Callable[[int, int, int, Any], dict[str, Any]] | None = None,
 ) -> Iterator[None]:
-    token = _CURRENT_REQUEST_BUDGET.set(RequestBudgetBinding(dict(snapshot), reserve))
+    token = _CURRENT_REQUEST_BUDGET.set(RequestBudgetBinding(dict(snapshot), reserve, reserve_child))
     try:
         yield
     finally:
@@ -204,3 +221,18 @@ def reserve_request_call(input_tokens: int, output_tokens: int) -> dict[str, Any
         with binding.lock:
             binding.snapshot = dict(result["snapshot"])
     return result if isinstance(result, dict) else {"accepted": False, "reason": "provider_budget_unavailable"}
+
+
+def reserve_child_request_budget(
+    input_tokens: int, output_tokens: int, calls: int, transaction: Any,
+) -> dict[str, Any] | None:
+    binding = _CURRENT_REQUEST_BUDGET.get()
+    if binding is None:
+        return None
+    if binding.reserve_child is None:
+        return {"accepted": False, "reason": "nested_job_budget_unavailable"}
+    result = binding.reserve_child(input_tokens, output_tokens, calls, transaction)
+    if isinstance(result, dict) and isinstance(result.get("snapshot"), dict):
+        with binding.lock:
+            binding.snapshot = dict(result["snapshot"])
+    return result if isinstance(result, dict) else {"accepted": False, "reason": "nested_job_budget_unavailable"}
