@@ -200,6 +200,18 @@ def test_provider_cache_markers_invalidate_on_generation_and_verify_assets(tmp_p
     write_provider_capability_manifests(root)
     assert all(verify_provider_capability_cache(root, provider) for provider in PROVIDERS)
 
+    expected_markers = provider_capability_manifests(root)
+    for relative in (
+        "plugins/codex/local-ai-hub/AGENTS.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    ):
+        path = root / relative
+        content = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(content.replace(b"\n", b"\r\n"))
+    assert provider_capability_manifests(root) == expected_markers
+    assert verify_provider_capability_cache(root, "codex")
+    assert verify_provider_capability_cache(root, "gemini")
+
     codex_marker = root / "plugins/codex/local-ai-hub/capability-generation.json"
     old_generation = json.loads(codex_marker.read_text(encoding="utf-8"))["capability_generation"]
     generated_input = root / "skills/local-ai-orchestrator/agents/openai.yaml"

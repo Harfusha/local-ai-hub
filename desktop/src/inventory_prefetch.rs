@@ -8,30 +8,52 @@ const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
 const PREFETCH_VIEWS: &[&str] = &["Projects", "Search workspaces", "Tasks", "Run history"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
-type FileStamp = Option<(std::time::SystemTime, u64, (u64, u64))>;
-type CanonicalStamps = Option<Vec<(std::ffi::OsString, std::time::SystemTime, u64, (u64, u64))>>;
+type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
+type CanonicalStamps = Option<
+    Vec<(
+        std::ffi::OsString,
+        std::time::SystemTime,
+        u64,
+        Option<(u64, u64)>,
+    )>,
+>;
 
 #[cfg(unix)]
-fn file_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    (metadata.dev(), metadata.ino())
+    Some((metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]
-fn file_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::windows::fs::MetadataExt;
-    // shortcut: use a file-ID API if creation-time-less filesystems must detect replacements.
-    (0, metadata.creation_time())
+    let creation_time = metadata.creation_time();
+    // shortcut: creation time can collide, upgrade when stable Windows file IDs are available.
+    (creation_time != 0).then_some((0, creation_time))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn file_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     metadata
         .created()
         .ok()
         .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .map_or((0, 0), |time| (0, time.as_nanos() as u64))
+        .map(|time| (0, time.as_nanos() as u64))
 }
+
+fn has_unknown_file_identity(files: &[FileStamp]) -> bool {
+    files
+        .iter()
+        .flatten()
+        .any(|(_, _, identity)| identity.is_none())
+}
+
+fn has_unknown_task_identity(files: &CanonicalStamps) -> bool {
+    files
+        .as_ref()
+        .is_some_and(|files| files.iter().any(|(_, _, _, identity)| identity.is_none()))
+}
+
 struct InventoryStamps {
     databases: [[FileStamp; 2]; 3],
     canonical_tasks: CanonicalStamps,
@@ -276,12 +298,22 @@ impl Desktop {
         let mut changed = previous.as_ref().map_or([true; 3], |previous| {
             std::array::from_fn(|index| {
                 previous.databases.get(index) != current.databases.get(index)
+                    || previous
+                        .databases
+                        .get(index)
+                        .is_some_and(|files| has_unknown_file_identity(files))
+                    || current
+                        .databases
+                        .get(index)
+                        .is_some_and(|files| has_unknown_file_identity(files))
             })
         });
         changed[2] |= current.canonical_tasks.is_none()
-            || previous
-                .as_ref()
-                .is_some_and(|previous| previous.canonical_tasks != current.canonical_tasks);
+            || previous.as_ref().is_some_and(|previous| {
+                previous.canonical_tasks != current.canonical_tasks
+                    || has_unknown_task_identity(&previous.canonical_tasks)
+            })
+            || has_unknown_task_identity(&current.canonical_tasks);
         if !changed.iter().any(|changed| *changed) {
             return;
         }
@@ -718,7 +750,7 @@ mod tests {
             databases: [[None, None]; 3],
             canonical_tasks: Some(vec![]),
         };
-        changed.databases[2][1] = Some((std::time::SystemTime::UNIX_EPOCH, 42, (0, 0)));
+        changed.databases[2][1] = Some((std::time::SystemTime::UNIX_EPOCH, 42, Some((0, 0))));
         app.observe_inventory_changes(changed);
         let task_request = app.inventory_request("Run history", true);
         let project_request = app.inventory_request("Projects", true);
@@ -727,6 +759,38 @@ mod tests {
             app.inventory_prefetch.take(&project_request).unwrap().0,
             value
         );
+    }
+
+    #[test]
+    fn unavailable_file_identity_invalidates_cached_inventories() {
+        let unknown = || {
+            let mut stamps = InventoryStamps {
+                databases: [[None, None]; 3],
+                canonical_tasks: Some(vec![(
+                    std::ffi::OsString::from("task.json"),
+                    std::time::SystemTime::UNIX_EPOCH,
+                    1,
+                    None,
+                )]),
+            };
+            stamps.databases[0][0] = Some((std::time::SystemTime::UNIX_EPOCH, 1, None));
+            stamps
+        };
+        let mut app = Desktop::new();
+        app.observe_inventory_changes(unknown());
+        let project_request = app.inventory_request("Projects", true);
+        let task_request = app.inventory_request("Run history", true);
+        app.inventory_prefetch
+            .cache(project_request, json!({"projects": []}), Instant::now());
+        app.inventory_prefetch
+            .cache(task_request, json!({"tasks": []}), Instant::now());
+
+        app.observe_inventory_changes(unknown());
+
+        let project_request = app.inventory_request("Projects", true);
+        let task_request = app.inventory_request("Run history", true);
+        assert!(app.inventory_prefetch.take(&project_request).is_none());
+        assert!(app.inventory_prefetch.take(&task_request).is_none());
     }
 
     #[test]

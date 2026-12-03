@@ -88,7 +88,7 @@ def provider_capability_manifests(root: Path = ROOT) -> dict[Path, bytes]:
     for provider, entrypoint in (("codex", "AGENTS.md"), ("gemini", "GEMINI.md")):
         path = root / "plugins" / provider / "local-ai-hub" / entrypoint
         if path.is_file():
-            generated[provider][entrypoint] = path.read_bytes()
+            generated[provider][entrypoint] = path.read_text(encoding="utf-8").encode("utf-8")
 
     all_files = {
         f"{provider}/{name}": hashlib.sha256(content).hexdigest()
@@ -140,11 +140,18 @@ def verify_provider_capability_cache(root: Path, provider: str) -> bool:
         return False
     manifest = json.loads(expected)
     bundle = marker.parent
-    return all(
-        (bundle / relative).is_file()
-        and hashlib.sha256((bundle / relative).read_bytes()).hexdigest() == digest
-        for relative, digest in manifest["files"].items()
-    )
+    for relative, digest in manifest["files"].items():
+        path = bundle / relative
+        if not path.is_file():
+            return False
+        content = (
+            path.read_text(encoding="utf-8").encode("utf-8")
+            if relative in {"AGENTS.md", "GEMINI.md"}
+            else path.read_bytes()
+        )
+        if hashlib.sha256(content).hexdigest() != digest:
+            return False
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
