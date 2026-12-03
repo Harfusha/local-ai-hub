@@ -638,6 +638,41 @@ def test_reconstruction_requires_exact_blob_identity():
     assert reconstruct_blob(b"different", patch, oid) is None
 
 
+def test_source_patch_reconstructs_postimage_from_verified_patch():
+    import hashlib
+    from local_ai_hub.change_semantics import summarize_source_patch
+
+    before = b"def pay():\n    return 1\n"
+    after = b"def pay():\n    return 2\n"
+
+    def blob_oid(content):
+        return hashlib.sha1(b"blob " + str(len(content)).encode() + b"\0" + content).hexdigest()
+
+    old_oid, new_oid = blob_oid(before), blob_oid(after)
+    patch = (
+        f"diff --git a/pay.py b/pay.py\nindex {old_oid}..{new_oid} 100644\n"
+        "--- a/pay.py\n+++ b/pay.py\n@@ -1,2 +1,2 @@\n"
+        " def pay():\n-    return 1\n+    return 2\n"
+    ).encode()
+    calls = []
+
+    objects = {old_oid: before}
+
+    def git(*args):
+        calls.append(args)
+        if args[:2] == ("cat-file", "-s"):
+            return str(len(objects[args[2]])).encode()
+        assert args[:2] == ("cat-file", "blob")
+        return objects[args[2]]
+
+    result = summarize_source_patch(patch, git, path="pay.py", key="one-call-per-blob")
+
+    assert result["status"] == "observed"
+    assert calls == [
+        ("cat-file", "-s", old_oid), ("cat-file", "blob", old_oid),
+    ]
+
+
 def test_committed_comparison_ignores_dirty_worktree(tmp_path):
     _repo(tmp_path)
     base = _git(tmp_path, "rev-parse", "HEAD").strip().decode()
