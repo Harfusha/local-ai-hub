@@ -61,7 +61,7 @@ def test_benchmark_runner_metrics_and_persistence(tmp_path: Path) -> None:
     assert summary["tokens_per_second"] > 0
 
 
-def test_benchmark_records_verified_model_digest_and_exact_loaded_vram(tmp_path: Path) -> None:
+def test_benchmark_records_backend_reported_model_digest_and_exact_loaded_vram(tmp_path: Path) -> None:
     runtime = MagicMock()
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one ", "two ", "three"])
     runtime.model_digest.return_value = "a" * 64
@@ -74,8 +74,9 @@ def test_benchmark_records_verified_model_digest_and_exact_loaded_vram(tmp_path:
 
     result = runner.run(model="selected-model", prompt="prompt", num_tokens=3)
 
+    assert result["model"] == "selected-model"
     assert result["model_digest"] == "a" * 64
-    assert result["model_digest_status"] == "verified_installed"
+    assert result["model_digest_status"] == "backend_reported_installed"
     assert result["loaded_model_vram_bytes"] == 1234
     assert result["loaded_model_vram_status"] == "observed_loaded_model"
     saved = json.loads(benchmarks_file.read_text(encoding="utf-8"))

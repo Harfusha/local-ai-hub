@@ -439,7 +439,7 @@ def test_eval_suite_checks_model_output_instead_of_expected_text():
     assert result["cases"][0]["model_digest_status"] == "unavailable"
 
 
-def test_eval_suite_records_installed_model_digest():
+def test_eval_suite_records_backend_reported_model_digest():
     services = LocalAIServices.__new__(LocalAIServices)
     services.config = {"models": {"fast_code": "test-model"}}
     services.runtime = MagicMock()
@@ -448,7 +448,9 @@ def test_eval_suite_records_installed_model_digest():
 
     result = services.eval_suite({"cases": [{"id": "identity", "input": "prompt", "expected": "expected"}]})
 
+    assert result["cases"][0]["model"] == "test-model"
     assert result["cases"][0]["model_digest"] == "a" * 64
+    assert result["cases"][0]["model_digest_status"] == "backend_reported_installed"
     services.runtime.model_digest.assert_called_once_with("test-model")
 
 
