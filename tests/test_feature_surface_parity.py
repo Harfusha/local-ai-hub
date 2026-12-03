@@ -14,6 +14,7 @@ from local_ai_hub.generator import (
     generate_skill_references,
 )
 from local_ai_hub import mcp_server as local_ai_mcp
+from work_qualification_support import qualified_work_config
 
 
 def _config(*, agent_os: bool = True, work_orchestrator: bool = False, speculative_lint: bool = False) -> dict:
@@ -139,13 +140,20 @@ def test_whole_task_tool_obeys_its_feature_gate():
     disabled_schemas = generate_mcp_tool_schemas(disabled)
     enabled_refs = generate_skill_references(enabled)
     enabled_schemas = generate_mcp_tool_schemas(enabled)
+    qualified = qualified_work_config(enabled)
+    qualified_refs = generate_skill_references(qualified)
+    qualified_schemas = generate_mcp_tool_schemas(qualified)
 
     assert "local_ai_work" not in disabled_refs["tools.md"]
     assert "local_ai_work" not in disabled_refs["multi-agent.md"]
     assert "local_ai_work" not in disabled_schemas
     assert "local_ai_work" in enabled_refs["tools.md"]
-    assert "local_ai_work" in enabled_refs["multi-agent.md"]
+    assert "local_ai_work" not in enabled_refs["multi-agent.md"]
     assert "local_ai_work" in enabled_schemas
+    assert "submit" not in _actions(enabled_schemas["local_ai_work"])
+    assert "submit" in _actions(qualified_schemas["local_ai_work"])
+    assert "explicitly requested closed delegation" in qualified_refs["tools.md"]
+    assert "local_ai_work" in qualified_refs["multi-agent.md"]
 
 
 def test_external_llama_auto_on_nvidia_exposes_generated_model_tools(monkeypatch):

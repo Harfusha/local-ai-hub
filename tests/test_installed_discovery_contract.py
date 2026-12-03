@@ -14,6 +14,7 @@ from local_ai_hub.operation_contracts import (
     validate_operation_call,
 )
 from local_ai_hub.repo_plan import host_hooks
+from work_qualification_support import qualified_work_config
 
 
 @pytest.mark.parametrize("profile", HARDWARE_PROFILE_ORDER)
@@ -31,6 +32,9 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
     }
     features = FeatureSet(config)
     schemas = generate_mcp_tool_schemas(config)
+    if features.work_orchestrator:
+        assert features.bounded_work_qualified is False
+        assert "submit" not in features.supported_work_actions()
     for tool, schema in schemas.items():
         selector = OPERATION_CONTRACTS[tool]["selector_field"]
         actions = schema["parameters"]["properties"][selector]["enum"]
@@ -45,6 +49,17 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
     if profile in {"cpu", "integrated", "low"}:
         assert "reason" not in schemas["local_ai_task"]["x-operation-contract"]["actions"]
         assert "solve" not in schemas["local_ai_repo"]["x-operation-contract"]["actions"]
+
+
+def test_qualified_bounded_work_is_discoverable_from_current_route():
+    config = qualified_work_config({"hardware": {"profile": "high"}})
+    features = FeatureSet(config)
+    schema = generate_mcp_tool_schemas(config)["local_ai_work"]
+
+    assert features.bounded_work_qualified
+    assert "submit" in features.supported_work_actions()
+    assert "submit" in schema["parameters"]["properties"]["action"]["enum"]
+    assert "submit" in schema["x-operation-contract"]["actions"]
 
 
 def test_portable_metadata_is_retained_and_installation_projection_is_detached():

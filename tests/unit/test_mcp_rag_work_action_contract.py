@@ -4,6 +4,7 @@ import pytest
 
 from local_ai_hub import mcp_server
 from local_ai_hub.features import FeatureSet
+from capability_evidence_support import execution_manifest_for_operations
 
 
 @pytest.fixture
@@ -13,6 +14,7 @@ def isolated_mcp_wrappers(monkeypatch):
         "FEATURES",
         FeatureSet({
             "hardware": {"profile": "high"},
+            "_execution_manifest": execution_manifest_for_operations((("local_ai_work", "submit"),)),
             "features": {"rag": True, "work_orchestrator": True, "bounded_local_work": True},
         }),
     )

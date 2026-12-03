@@ -3,6 +3,7 @@
 The active tool surface reflects your configuration:
 
 - `local_ai_repo`: deterministic, code index/search, semantic, context, preprocess, impact, security_audit, patch validation and repository checks.
+- `local_ai_work`: inspect, wait for or cancel existing work. New submissions require a current qualified bounded-work route.
 - `local_ai_task`: exposed local actions (compress|route|benchmark|hardware_benchmark|evaluation_record|evaluation_report|status|wait|result|cancel|candidate_create|candidate_advance|candidate_promote|transcribe|browser|eval_suite|prompt_eval|eval_drift), including semantic compression; follow the active profile and verify model availability. Use deterministic/indexed tools for exact facts, symbols, diff and tests.
 - `local_ai_rag`: semantic fallback only after deterministic/indexed retrieval.
 - `local_ai_artifact`: exact `E...` evidence or artifact slices.

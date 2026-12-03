@@ -2313,7 +2313,8 @@ def ensure_gemini_cli_extension(
                 if stale_files:
                     action = (
                         "Gemini CLI extension has stale files despite claiming the same version "
-                        f"({', '.join(stale_files[:4])}); increase the source version to force a trusted CLI update"
+                        f"({', '.join(stale_files[:4])}); increase the source version, then run "
+                        "`gemini extensions update local-ai-hub` through Gemini CLI's trust flow"
                     )
                     if manual_actions is not None:
                         manual_actions.append(action)
@@ -2881,6 +2882,15 @@ def _provider_capability_identity(plugin_root: Path) -> tuple[str, str] | None:
     marker, _ = verified_plugin_generation(plugin_root)
     return ((marker["capability_generation"], marker["content_id"])
             if marker is not None else None)
+
+
+def _plugin_source_identity_summary(plugin_root: Path) -> str | None:
+    manifest = plugin_root / "plugin.json"
+    version = _provider_manifest_version(manifest)
+    identity = _provider_capability_identity(plugin_root)
+    if version is None or identity is None:
+        return None
+    return f"expected Hub source version {version}, capability generation {identity[0]}"
 
 
 def _write_installed_provider_capability_marker(
@@ -4797,6 +4807,16 @@ def configure_copilot_global_routes(
 ) -> None:
     """Prefer an enabled Copilot plugin and avoid duplicate user-level MCP/hooks."""
     plugin_enabled = copilot_hub_plugin_enabled(copilot_dir, project_root)
+    if plugin_enabled:
+        source = SOURCE_ROOT / "plugins" / "copilot" / "local-ai-hub"
+        identity = _plugin_source_identity_summary(source)
+        action = "Copilot Hub plugin cache is client-managed and was not inspected or changed; "
+        if identity is None:
+            action += f"Hub plugin source is missing a valid version or capability marker: {source}"
+        else:
+            action += f"verify it against {identity}, then refresh it through Copilot's configured plugin source and review host trust"
+        manual_actions.append(action)
+        log(f"Manual agent setup required: {action}")
     mcp_path = copilot_dir / "mcp-config.json"
     hooks_path = copilot_dir / "hooks" / "local-ai-hub.json"
     if _agent_component_enabled(agent_components, "copilot", "mcp"):
@@ -5309,10 +5329,15 @@ def _configure_agents_impl(
         if _agent_component_enabled(agent_components, "devin", "mcp"):
             mcp_path = devin_dir / "mcp_config.json" if "devin" in locations else devin_mcp_config_path()
             if plugin_route:
-                action = (
-                    "Devin Local plugin route is selected; install the bundled plugin manually with "
-                    f"`devin plugins install --local {install_dir / 'plugins' / 'devin' / 'local-ai-hub'}`"
-                )
+                plugin_source = install_dir / "plugins" / "devin" / "local-ai-hub"
+                identity = _plugin_source_identity_summary(plugin_source)
+                if identity is None:
+                    action = f"Devin Local plugin install blocked: missing a valid source version or capability marker at {plugin_source}"
+                else:
+                    action = (
+                        "Devin Local plugin cache is client-managed and was not inspected or changed; "
+                        f"{identity}. Refresh/reinstall and review host trust with `devin plugins install --local {plugin_source}`"
+                    )
                 manual_actions.append(action)
                 log(f"Manual agent setup required: {action}")
                 if global_hub_mcp_configured(mcp_path):

@@ -29,11 +29,9 @@ def test_install_and_update_prompts_link_local_workflow():
         assert "(MCP_AND_AGENTS.md)" in text
         assert "Load the installed `local-ai-orchestrator` skill when available" in text
 
-    guidance = generate_skill_references({
-        "ollama": {"enabled": True},
-        "hardware": {"profile": "high"},
-        "features": {"bounded_local_work": True},
-    })["workflows.md"]
+    from work_qualification_support import qualified_work_config
+
+    guidance = generate_skill_references(qualified_work_config())["workflows.md"]
     assert "Only when the user explicitly requests closed delegation" in guidance
     assert "the primary agent checks the diff, actual test results and integration" in guidance
 

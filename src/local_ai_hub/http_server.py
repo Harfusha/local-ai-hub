@@ -744,6 +744,19 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if capability == ("local_ai_work", "submit"):
+        from .model_capability_matrix import load_execution_manifest
+
+        bounded = FeatureSet({
+            **dict(config or {}), "_execution_manifest": load_execution_manifest(config or {}),
+        })
+        if not bounded.operation_qualified(*capability):
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "work_submission_not_qualified",
+                "error": "work submission requires current bounded_local_work qualification",
+                "terminal": True, "retryable": False,
+            }
     if required_feature == "local_semantic_analysis":
         from .model_capability_matrix import load_execution_manifest
 

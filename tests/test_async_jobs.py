@@ -12,7 +12,10 @@ from contextlib import closing, nullcontext
 import local_ai_hub.async_jobs as async_jobs_module
 from local_ai_hub import sqlite_support
 from local_ai_hub.async_jobs import AsyncJobManager
-from local_ai_hub.request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget
+from local_ai_hub.request_budget import (
+    BudgetExceededError, ExecutionBudget, RequestBudget, bind_request_budget,
+    current_execution_budget, current_request_budget,
+)
 
 
 def test_rag_index_is_a_durable_gpu_admitted_job():
@@ -319,6 +322,163 @@ def test_close_handles_running_pooled_dispatcher_without_losing_cleanup_state(tm
     finally:
         if not pool.future.done():
             pool.future.set_result(None)
+
+
+def test_nested_async_submission_reserves_and_inherits_parent_budget(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.max_attempts = 1
+    parent_job = manager.submit(
+        "reason", {"task": "p" * 30_000}, dispatch_delay_seconds=30,
+    )
+    parent_row = manager._row(parent_job["job_id"])
+    assert parent_row is not None
+    parent_payload = json.loads(parent_row["payload_json"])
+    parent = RequestBudget.from_snapshot(parent_payload[manager.REQUEST_BUDGET_FIELD])
+    assert parent is not None
+    assert parent.reserve_attempt()["accepted"] is True
+    parent_payload[manager.REQUEST_BUDGET_FIELD] = parent.snapshot()
+    with closing(manager._connect()) as con:
+        con.execute(
+            "UPDATE async_jobs SET state='running',attempts=1,payload_json=? WHERE job_id=?",
+            (json.dumps(parent_payload), parent_job["job_id"]),
+        )
+        con.commit()
+    client_budget = RequestBudget.create(
+        "reason", {"task": "client"}, max_attempts=1, deadline_seconds=900,
+        completion_reserve_seconds=0,
+    )
+    try:
+        with bind_request_budget(
+            parent.snapshot(),
+            reserve_child=lambda input_tokens, output_tokens, calls, transaction: manager._reserve_child_budget(
+                parent_job["job_id"], 1, input_tokens, output_tokens, calls, transaction,
+            ),
+        ):
+            submitted = manager.submit(
+                "reason", {"task": "nested", "task_id": "client-task"},
+                dispatch_delay_seconds=30, _budget_snapshot=client_budget.snapshot(),
+            )
+
+        assert submitted["success"] is True, submitted
+        child_row = manager._row(submitted["job_id"])
+        assert child_row is not None
+        child = json.loads(child_row["payload_json"])[manager.REQUEST_BUDGET_FIELD]
+        assert child["budget_id"] != parent.budget_id
+        assert child["budget_id"] != client_budget.budget_id
+        assert child["deadline_at"] == parent.deadline_at
+        assert child["completion_reserve_seconds"] == parent.completion_reserve_seconds
+        stored_parent = json.loads(manager._row(parent_job["job_id"])["payload_json"])[manager.REQUEST_BUDGET_FIELD]
+        assert stored_parent["provider_input_reserved"] == child["input_tokens_limit"]
+        assert stored_parent["provider_output_reserved"] == child["output_tokens_limit"]
+        assert stored_parent["provider_calls_reserved"] == child["calls_limit"]
+    finally:
+        manager.close()
+
+
+def test_nested_async_jobs_do_not_coalesce_across_parent_budgets(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.max_attempts = 1
+    parents = []
+    try:
+        for task in ("parent one", "parent two"):
+            submitted = manager.submit("reason", {"task": task * 4000}, dispatch_delay_seconds=30)
+            row = manager._row(submitted["job_id"])
+            assert row is not None
+            payload = json.loads(row["payload_json"])
+            budget = RequestBudget.from_snapshot(payload[manager.REQUEST_BUDGET_FIELD])
+            assert budget is not None
+            assert budget.reserve_attempt()["accepted"] is True
+            payload[manager.REQUEST_BUDGET_FIELD] = budget.snapshot()
+            with closing(manager._connect()) as con:
+                con.execute(
+                    "UPDATE async_jobs SET state='running',attempts=1,payload_json=? WHERE job_id=?",
+                    (json.dumps(payload), submitted["job_id"]),
+                )
+                con.commit()
+            parents.append((submitted["job_id"], budget))
+
+        children = []
+        for parent_id, parent_budget in parents:
+            with bind_request_budget(
+                parent_budget.snapshot(),
+                reserve_child=lambda input_tokens, output_tokens, calls, transaction, job_id=parent_id: manager._reserve_child_budget(
+                    job_id, 1, input_tokens, output_tokens, calls, transaction,
+                ),
+            ):
+                child = manager.submit("reason", {"task": "identical nested work"}, dispatch_delay_seconds=30)
+            assert child["success"] is True, child
+            children.append(child["job_id"])
+
+        assert children[0] != children[1]
+        for parent_id, _budget in parents:
+            stored = json.loads(manager._row(parent_id)["payload_json"])[manager.REQUEST_BUDGET_FIELD]
+            assert stored["provider_calls_reserved"] > 0
+    finally:
+        manager.close()
+
+
+def test_nested_async_submission_exhaustion_does_not_enqueue(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    parent = RequestBudget.create(
+        "reason", {"task": "parent"}, max_attempts=2, deadline_seconds=90,
+        completion_reserve_seconds=5,
+    )
+    try:
+        with bind_request_budget(
+            parent.snapshot(),
+            reserve_child=lambda *_args: {"accepted": False, "reason": "nested_job_budget_exhausted"},
+        ):
+            submitted = manager.submit("reason", {"task": "nested"}, dispatch_delay_seconds=30)
+
+        assert submitted["success"] is False
+        assert submitted["state"] == "rejected"
+        assert submitted["error_code"] == "nested_job_budget_exhausted"
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs").fetchone()[0] == 0
+    finally:
+        manager.close()
+
+
+def test_nested_async_submission_insert_failure_rolls_back_parent_reservation(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.max_attempts = 1
+    parent_job = manager.submit("reason", {"task": "p" * 30_000}, dispatch_delay_seconds=30)
+    parent_row = manager._row(parent_job["job_id"])
+    assert parent_row is not None
+    parent_payload = json.loads(parent_row["payload_json"])
+    parent = RequestBudget.from_snapshot(parent_payload[manager.REQUEST_BUDGET_FIELD])
+    assert parent is not None
+    assert parent.reserve_attempt()["accepted"] is True
+    parent_payload[manager.REQUEST_BUDGET_FIELD] = parent.snapshot()
+    with closing(manager._connect()) as con:
+        con.execute(
+            "UPDATE async_jobs SET state='running',attempts=1,payload_json=? WHERE job_id=?",
+            (json.dumps(parent_payload), parent_job["job_id"]),
+        )
+        con.execute(
+            "CREATE TRIGGER fail_nested_insert BEFORE INSERT ON async_jobs "
+            "WHEN json_extract(NEW.payload_json,'$.task')='nested' "
+            "BEGIN SELECT RAISE(FAIL, 'child insert failed'); END",
+        )
+        con.commit()
+    try:
+        with bind_request_budget(
+            parent.snapshot(),
+            reserve_child=lambda input_tokens, output_tokens, calls, transaction: manager._reserve_child_budget(
+                parent_job["job_id"], 1, input_tokens, output_tokens, calls, transaction,
+            ),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="child insert failed"):
+                manager.submit("reason", {"task": "nested"}, dispatch_delay_seconds=30)
+            assert current_request_budget() == parent.snapshot()
+
+        stored_parent = json.loads(manager._row(parent_job["job_id"])["payload_json"])[manager.REQUEST_BUDGET_FIELD]
+        assert stored_parent["provider_input_reserved"] == 0
+        assert stored_parent["provider_output_reserved"] == 0
+        assert stored_parent["provider_calls_reserved"] == 0
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs").fetchone()[0] == 1
+    finally:
         manager.close()
 
 

@@ -136,11 +136,8 @@ class FeatureSet:
         self.local_reranking_qualified: bool = False
         self.reranking_capability: dict[str, Any] = {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
         self.reranker_qualification: dict[str, Any] | None = None
-        self.bounded_work_qualified: bool = (
-            self.bounded_work_tier
-            and self.work_orchestrator
-            and rollout_feature_enabled(clean_cfg, "bounded_local_work")
-        )
+        self.bounded_work_opt_in: bool = rollout_feature_enabled(clean_cfg, "bounded_local_work")
+        self.bounded_work_qualified: bool = False
         self.search_summaries_opt_in: bool = rollout_feature_enabled(clean_cfg, "search_summaries")
         self.search_summaries_tier_enabled: bool = self.tasks and self.search_summaries_opt_in and capability_profile_available(
             self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries")
@@ -176,6 +173,11 @@ class FeatureSet:
         execution_manifest = clean_cfg.get("_execution_manifest")
         self.execution_manifest: dict[str, Any] | None = (
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
+        )
+        self.bounded_work_qualified = bool(
+            self.bounded_work_tier and self.work_orchestrator and self.bounded_work_opt_in
+            and self.execution_manifest is not None
+            and self.model_task_available("bounded_local_work", purpose="local_ai_work.submit")
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -362,6 +364,11 @@ class FeatureSet:
             definition = capability_definition(tool, action)
             tier_ok = capability_profile_available(self.hardware_profile, minimum)
             qualified = self.operation_qualified(tool, action)
+            if capability_id == "bounded_local_work":
+                qualified = bool(
+                    self.execution_manifest is not None
+                    and self.model_task_available("bounded_local_work", purpose="local_ai_work.submit")
+                )
             usable = bool(enabled and tier_ok and qualified)
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
             vision_capability = capability_id == "vision"
@@ -395,7 +402,7 @@ class FeatureSet:
                 "code_generation": self.local_code_generation_opt_in,
                 "automation": self.local_automation_qualified,
                 "reranking": self.rag and self.local_reranking_opt_in,
-                "bounded_local_work": self.bounded_work_qualified,
+                "bounded_local_work": self.work_orchestrator and self.bounded_work_opt_in,
             }[capability_id]
             if semantic_capability:
                 cell_state = _state_from_cell(self.semantic_capability)
@@ -415,6 +422,10 @@ class FeatureSet:
                 evidence_state = _state_from_cell(self.vision_capability)
             elif capability_id == "transcription":
                 evidence_state = _state_from_cell(self.transcription_capability)
+            elif capability_id == "bounded_local_work":
+                task_cells = self.execution_manifest.get("tasks", {}) if self.execution_manifest else {}
+                work_cell = task_cells.get("bounded_local_work", {}) if isinstance(task_cells, dict) else {}
+                evidence_state = _state_from_cell(work_cell) if isinstance(work_cell, dict) else "grey"
             elif capability_id == "reranking":
                 evidence_state = _state_from_cell(self.reranking_capability)
             elif capability_id == "embedding_retrieval":
@@ -526,10 +537,10 @@ class FeatureSet:
             "quality_gate": "exact_model_task_receipt_and_host_measurement",
             "generation_id": self.capability_generation,
         }
-        # High tier permits discovery of bounded work only. The existing work
-        # executor still enforces explicit permissions and task-quality gates.
-        if result["bounded_local_work"]["available"]:
-            result["bounded_local_work"]["reason"] = "task_quality_and_explicit_permissions_required"
+        if self.work_orchestrator and self.bounded_work_opt_in and self.bounded_work_tier and not self.bounded_work_qualified:
+            result["bounded_local_work"]["reason"] = "current_bounded_work_qualification_unavailable"
+        elif result["bounded_local_work"]["available"]:
+            result["bounded_local_work"]["reason"] = "explicit_scope_and_permission_checks_required"
         return result
 
     @property
@@ -568,7 +579,7 @@ class FeatureSet:
     def supported_work_actions(self) -> list[str]:
         """Return work-order actions from the shared operation registry."""
         actions = list(operation_actions("local_ai_work", self)) if operation_enabled(self, "local_ai_work") else []
-        if not self.bounded_work_tier:
+        if not self.bounded_work_qualified:
             actions = [action for action in actions if action != "submit"]
         return actions
 
@@ -615,7 +626,7 @@ class FeatureSet:
         if self.work_orchestrator and "submit" in work_actions:
             lines.append("- `local_ai_work(action=\"submit\")` only for explicit, qualified closed delegation; primary agent reviews handoff")
         elif self.work_orchestrator:
-            lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only; new work submission is unavailable at this profile")
+            lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only; submission requires a current qualified bounded-work route")
         for spec_line in self.specialized_trigger_lines():
             if any(spec_line.startswith(prefix) for prefix in (
                 "- `local_ai_status`:",

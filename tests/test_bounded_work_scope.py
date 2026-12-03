@@ -674,8 +674,10 @@ def test_bounded_scope_reaches_work_endpoint_through_mcp(monkeypatch, tmp_path):
     from typing import Literal
     from local_ai_hub import mcp_server
     from local_ai_hub.features import FeatureSet
+    from capability_evidence_support import execution_manifest_for_operations
 
     features = FeatureSet.from_config({
+        "_execution_manifest": execution_manifest_for_operations((("local_ai_work", "submit"),)),
         "features": {"bounded_local_work": True},
         "hardware": {"profile": "high"},
         "_hardware": {"profile": "high"},

@@ -41,16 +41,22 @@ class TestFeatureSetDefaults:
 
 @pytest.mark.parametrize(
     ("profile", "can_submit"),
-    [("cpu", False), ("integrated", False), ("low", False), ("balanced", False), ("high", True), ("max", True)],
+    [("cpu", False), ("integrated", False), ("low", False), ("balanced", False), ("high", False), ("max", False)],
 )
-def test_bounded_work_submit_action_respects_hardware_profile(profile, can_submit):
+def test_bounded_work_submit_action_requires_qualified_route(profile, can_submit):
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}})
 
     assert ("submit" in fs.supported_work_actions()) is can_submit
 
 
 def test_hardware_capabilities_use_detected_effective_profile():
-    fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": "auto"}, "_hardware": {"profile": "high"}})
+    from capability_evidence_support import execution_manifest_for_operations
+
+    fs = FeatureSet({
+        "features": {"bounded_local_work": True}, "hardware": {"profile": "auto"},
+        "_hardware": {"profile": "high"},
+        "_execution_manifest": execution_manifest_for_operations((("local_ai_work", "submit"),)),
+    })
 
     assert fs.hardware_profile == "high"
     assert "submit" in fs.supported_work_actions()
@@ -148,8 +154,9 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
     assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
-    assert high["bounded_local_work"]["available"] is True
-    assert high["bounded_local_work"]["reason"] == "task_quality_and_explicit_permissions_required"
+    assert high["bounded_local_work"]["available"] is False
+    assert high["bounded_local_work"]["reason"] == "current_bounded_work_qualification_unavailable"
+    assert high["bounded_local_work"]["operational_state"] == "unqualified"
 
 
 def test_repository_semantic_actions_use_shared_tier_registry():
@@ -395,7 +402,8 @@ class TestBuildGlobalPolicy:
         high = generate_global_policy({**base, "features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
 
         assert 'local_ai_work(action="submit"' not in low
-        assert 'local_ai_work(action="submit"' in high
+        assert 'local_ai_work(action="submit"' not in high
+        assert "current qualified bounded-work route" in high
 
     def test_search_summary_guidance_is_profile_aware(self):
         from local_ai_hub.model_capability_matrix import (

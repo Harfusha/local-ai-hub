@@ -343,7 +343,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     work_delegation = ""
     if fs.work_orchestrator and "submit" in fs.supported_work_actions():
         work_delegation = (
-            '- `local_ai_work`: available only on a high/max profile after `features.bounded_local_work=true`, task/model quality evaluation and explicit scope/permission checks; use only for explicitly requested closed delegation. Use `mode="bounded"` for suitable small tasks with exact allowed files, approved commands, explicit permissions, time budget and acceptance criteria. On Windows, bounded patch parent directories must already exist. A patch targeting mixed LF and CRLF within a single file fails visibly. The primary agent reviews the diff, test results and integration. For an order owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative and another process may not observe the deadline. Treat output_truncated=true as an incomplete failure, not a usable patch. For `local_ai_coord` claim or release, omit the budget or use max_response_tokens >= 512; a smaller explicit budget rejects before mutation.'
+            '- `local_ai_work`: available only on a high/max profile with `features.bounded_local_work=true` and a current qualified bounded-work route; use only for explicitly requested closed delegation. Exact files, approved commands, explicit permissions, time budget and acceptance criteria remain required. Use `mode="bounded"` for suitable small tasks. On Windows, bounded patch parent directories must already exist. A patch targeting mixed LF and CRLF within a single file fails visibly. The primary agent reviews the diff, test results and integration. For an order owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative and another process may not observe the deadline. Treat output_truncated=true as an incomplete failure, not a usable patch. For `local_ai_coord` claim or release, omit the budget or use max_response_tokens >= 512; a smaller explicit budget rejects before mutation.'
         )
     work_owner_note = "The main agent owns task scope, permissions, diff and test review, and final integration. Never infer tool execution or test success from model prose; verify actual tool results or traces. Missing provenance is unknown."
     # Ownership & tiering bullets
@@ -443,7 +443,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
             r_idx += 1
         r_idx += 1
     if fs.work_orchestrator and "submit" in fs.supported_work_actions():
-        routing_lines.append(f'{r_idx}. `local_ai_work(action="submit", mode="bounded")` — only after features.bounded_local_work=true, explicit closed delegation and task/model quality evaluation; the primary agent reviews the diff, tests and integration.')
+        routing_lines.append(f'{r_idx}. `local_ai_work(action="submit", mode="bounded")` — only with a current qualified bounded-work route, `features.bounded_local_work=true` and explicit closed delegation; the primary agent reviews the diff, tests and integration.')
         r_idx += 1
     if fs.rag:
         routing_lines.append(f'{r_idx}. `local_ai_rag` — semantic fallback only when indexed evidence is insufficient.')
@@ -757,8 +757,11 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         )
         check_note = f", {enabled_checks}" if enabled_checks else ""
         tool_bullets.append(f"- `local_ai_repo`: deterministic, code index/search{semantic_note}{analysis_note}" + (", preprocess" if fs.preprocessing else "") + f"{check_note}, patch validation and repository checks.")
-    if fs.work_orchestrator and "submit" in fs.supported_work_actions():
-            tool_bullets.append("- `local_ai_work`: bounded implementation only for explicitly requested closed delegation, after `features.bounded_local_work=true` and task-specific evaluation; caller-defined scope, permissions and limits plus primary-agent review and integration remain required.")
+    if fs.work_orchestrator:
+        if "submit" in fs.supported_work_actions():
+            tool_bullets.append("- `local_ai_work`: bounded implementation only for explicitly requested closed delegation, with a current qualified bounded-work route and `features.bounded_local_work=true`; caller-defined scope, permissions and limits plus primary-agent review and integration remain required.")
+        else:
+            tool_bullets.append("- `local_ai_work`: inspect, wait for or cancel existing work. New submissions require a current qualified bounded-work route.")
     if fs.tasks and fs.has_any_model():
         task_actions = fs.supported_task_actions()
         if task_actions:
@@ -904,7 +907,7 @@ This profile exposes `local_ai_task` actions: {task_action_list}. Use only expos
         whole_task = """
 ## Whole-task handoff
 
-Only when the user explicitly requests closed delegation, profile `high` or `max` is active, `features.bounded_local_work=true`, and task/model quality has been evaluated, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Select work by measured quality and task risk; keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
+Only when the user explicitly requests closed delegation, profile `high` or `max` is active, `features.bounded_local_work=true`, and a current qualified bounded-work route exists, submit suitable small work to `local_ai_work` with `mode="bounded"`, absolute root, task, acceptance criteria, exact `allowed_paths`, `approved_commands`, an explicit edit permission choice, test/build permissions, and finite `budget.max_seconds` and `max_steps`. Keep security and architecture decisions with the primary agent. The Hub retains broker authorization, leases and journaled patches. A successful bounded handoff has status `needs_agent`; the primary agent checks the diff, actual test results and integration and records its own review. Local verification is not final acceptance. Inspect handoff artifacts when needed.
 
 On Windows, bounded patch parent directories must already exist; a missing or unpinnable parent fails visibly. A patch targeting mixed LF and CRLF within a single file fails visibly. The Windows pin does not prove non-Windows race safety.
 For an order owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative and another process may not observe the deadline.
@@ -1005,12 +1008,12 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         if "submit" in fs.supported_work_actions():
             task_delegation += (
                 '\n- `local_ai_work(action="submit", mode="bounded")` is available on `high`/`max` only '
-                "after `features.bounded_local_work=true`, task-specific quality evaluation and explicit scope/permission checks; review its diff and tests."
+                "with `features.bounded_local_work=true` and a current qualified bounded-work route; explicit scope/permission checks remain required. Review its diff and tests."
             )
         else:
             task_delegation += (
                 "\n- `local_ai_work` is limited to status, wait, get and cancel on this hardware profile; "
-                "new submissions remain disabled by the active profile or release gate."
+                "new submissions remain disabled by the active profile, bounded-work opt-in, or current qualification evidence."
             )
 
     model_default = ""

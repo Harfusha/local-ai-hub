@@ -215,6 +215,44 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
     assert policy == generate_global_policy(effective) + "\n"
 
 
+def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_path):
+    from capability_evidence_support import execution_manifest_for_operations
+
+    defaults = tomllib.loads((ROOT / "src" / "local_ai_hub" / "defaults.toml").read_text(encoding="utf-8"))
+    base = deep_merge(defaults, {})
+    base["_hardware"] = {"profile": "balanced"}
+    base["features"].update(bounded_local_work=True, work_orchestrator=True)
+    base["work_orchestrator"]["enabled"] = True
+
+    manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
+    profile_configs = [
+        (profile, {**base, "_hardware": {"profile": profile}, "_execution_manifest": manifest})
+        for profile in ("high", "max")
+    ]
+
+    generated = {}
+    for label, config in [("base", base), *profile_configs]:
+        install_dir = tmp_path / label
+        install_dir.mkdir()
+        setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, config)
+        schemas = generate_mcp_tool_schemas(config)
+        schema_path = install_dir / "generated" / "schemas" / "local_ai_work.json"
+        generated[label] = (
+            schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"],
+            json.loads(schema_path.read_text(encoding="utf-8"))["parameters"]["properties"]["action"]["enum"],
+            (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8"),
+        )
+
+    assert "submit" not in generated["base"][0]
+    assert generated["base"][0] == generated["base"][1]
+    for profile in ("high", "max"):
+        assert "submit" in generated[profile][0]
+        assert generated[profile][0] == generated[profile][1]
+        assert 'local_ai_work(action="submit")' in generated[profile][2]
+    assert generated["high"][0] == generated["max"][0]
+    assert "submission requires a current qualified bounded-work route" in generated["base"][2]
+
+
 def test_install_update_security_prompts_match_current_http_contract() -> None:
     docs = ROOT / "docs"
     prompts = tuple(

@@ -796,7 +796,12 @@ def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
 
 
 def test_registry_schemas_keep_feature_filters_and_action_specific_requirements():
+    from capability_evidence_support import execution_manifest_for_operations
+
     config = _config()
+    config["_execution_manifest"] = execution_manifest_for_operations((
+        ("local_ai_work", "submit"), ("local_ai_work", "continue"),
+    ))
     config["features"].update({
         "status": True,
         "repo": True,

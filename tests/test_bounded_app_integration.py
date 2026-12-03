@@ -24,13 +24,16 @@ def _contract(goal: str, criterion: str | None = None) -> GoalContract:
 
 def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
     """Register both MCP layers from this test's isolated app config."""
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
     from local_ai_hub.features import FeatureSet
 
     isolated_config = dict(app.config)
     for marker in ("_execution_manifest", "_capability_evidence_path", "_assist_evidence_path", "_assist_manifest"):
         isolated_config.pop(marker, None)
-    features = FeatureSet.from_config(isolated_config)
-    assert features.execution_manifest is None
+    manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
+    features = FeatureSet.from_config({**isolated_config, "_execution_manifest": manifest})
     assert features.bounded_work_qualified is True
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     # The integration app uses isolated config/state; prevent the MCP module's
