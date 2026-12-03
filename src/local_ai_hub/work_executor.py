@@ -1005,6 +1005,8 @@ class WorkExecutorMixin:
                                 review_proof = {
                                     "kind": "work_source_review", "passed": True, "task_id": task_id,
                                     "owner": task_owner, "criteria": [review_criterion],
+                                    "criterion_scoped": True,
+                                    "model_review": {"criterion": review_criterion, "passed": True},
                                     "repository_revision": handoff_revision,
                                     "mutation_generation": mutation_generation, "diff": scoped_diff,
                                     "criterion_input_sha256": {review_criterion: input_hashes},

@@ -229,6 +229,35 @@ def test_source_review_without_independent_verification_is_rejected(
     assert result.unsatisfied_criteria == ("review implementation",)
 
 
+@pytest.mark.parametrize("change", [None, "wrong_criterion", "no_input_hash"])
+def test_scoped_source_review_requires_a_matching_positive_review_and_file_hash(tmp_path, change):
+    artifact_store = ArtifactStore(tmp_path / "artifacts")
+    task_id, criterion = "t-scoped-review", "review implementation"
+    proof = {
+        "kind": "work_source_review", "passed": True, "task_id": task_id,
+        "owner": "owner", "repository_revision": "rev-1", "mutation_generation": 1,
+        "criteria": [criterion], "criterion_scoped": True,
+        "model_review": {"criterion": criterion, "passed": True},
+        "criterion_input_sha256": {criterion: {"src/main.py": "a" * 64}},
+    }
+    if change == "wrong_criterion":
+        proof["model_review"]["criterion"] = "different review"
+    if change == "no_input_hash":
+        proof["criterion_input_sha256"][criterion].clear()
+    receipt = VerificationReceipt.create(
+        task_id, criterion, passed=True, evidence_id=artifact_store.put_json(proof, kind="source_review"),
+        owner="owner", repository_revision="rev-1", mutation_generation=1, evidence_type="source_review",
+    )
+
+    result = evaluate_completion_receipts(
+        task_id, [criterion], [receipt], owner="owner", repository_revision="rev-1",
+        mutation_generation=1, artifact_store=artifact_store,
+        required_evidence_types={criterion: "source_review"},
+    )
+
+    assert result.complete is (change is None)
+
+
 def test_receipt_artifacts_without_explicit_evidence_types_fail_closed(tmp_path: Path):
     """Structurally valid artifacts cannot satisfy criteria without a canonical evidence contract."""
     art_store = ArtifactStore(tmp_path / "artifacts")

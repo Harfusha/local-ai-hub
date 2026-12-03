@@ -1170,12 +1170,36 @@ def _receipt_evidence_matches(
             and result.get("exit_code") == 0
         )
     criteria = proof.get("criteria")
-    return bool(
+    source_review_matches = (
         proof.get("kind") == "work_source_review"
         and "verification" not in proof
         and isinstance(criteria, list)
         and all(isinstance(item, str) for item in criteria)
         and receipt.criterion in criteria
+    )
+    if not source_review_matches or "criterion_scoped" not in proof:
+        return source_review_matches
+    scopes = proof.get("criterion_input_sha256")
+    model_review = proof.get("model_review")
+    return bool(
+        proof["criterion_scoped"] is True
+        and criteria == [receipt.criterion]
+        and isinstance(model_review, Mapping)
+        and model_review.get("criterion") == receipt.criterion
+        and model_review.get("passed") is True
+        and isinstance(scopes, Mapping)
+        and set(scopes) == {receipt.criterion}
+        and _valid_criterion_hashes(scopes[receipt.criterion])
+    )
+
+
+def _valid_criterion_hashes(inputs: Any) -> bool:
+    return isinstance(inputs, Mapping) and 0 < len(inputs) <= 512 and all(
+        type(path) is str and 0 < len(path) <= 360
+        and "\\" not in path and not path.startswith("/") and not re.match(r"^[A-Za-z]:", path)
+        and all(part not in {"", ".", ".."} for part in path.split("/"))
+        and type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        for path, digest in inputs.items()
     )
 
 
@@ -1217,7 +1241,7 @@ def _receipt_inputs_unchanged(
             return False
         scopes = proof.get("criterion_input_sha256")
         inputs = scopes.get(receipt.criterion) if isinstance(scopes, Mapping) else None
-        if not isinstance(inputs, Mapping) or not inputs or len(inputs) > 512:
+        if not _valid_criterion_hashes(inputs):
             return False
         base = Path(root).resolve(strict=True)
         if not isinstance(execution_config, Mapping):
@@ -1231,11 +1255,6 @@ def _receipt_inputs_unchanged(
 
         total_bytes = 0
         for relative, expected in inputs.items():
-            if (type(relative) is not str or not relative or len(relative) > 360
-                    or "\\" in relative or relative.startswith("/")
-                    or any(part in {"", ".", ".."} for part in relative.split("/"))
-                    or type(expected) is not str or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
-                return False
             candidate = base / relative
             before = RepositoryTools._resolve_inventory_path_safe_with_stat(
                 base, candidate, resolved_base=base,
