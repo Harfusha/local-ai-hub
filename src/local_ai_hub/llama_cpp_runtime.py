@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -12,6 +13,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import uuid
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -30,6 +32,64 @@ from .process_utils import (
 )
 from .inference_route import required_inference_device
 from .llm_context_recovery import recovery_route
+
+
+class _WindowsImmutableLock:
+    """Keep a Windows file or directory from being replaced while it is served."""
+
+    def __init__(self, path: Path, *, directory: bool = False):
+        if os.name != "nt":
+            raise OSError("immutable managed-model identity requires Windows share locks")
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        create_file.restype = ctypes.c_void_p
+        access = 0x80 if directory else 0x80000000  # FILE_READ_ATTRIBUTES / GENERIC_READ
+        share = 0x1 | (0x2 if directory else 0)  # FILE_SHARE_READ, plus directory writes
+        flags = (0x02000000 if directory else 0) | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS / OPEN_REPARSE_POINT
+        handle = create_file(str(path), access, share, None, 3, flags, None)  # OPEN_EXISTING
+        if handle in (None, ctypes.c_void_p(-1).value):
+            error = ctypes.get_last_error()
+            raise OSError(error, f"Could not lock managed model path: {path}")
+        class FileAttributeTagInfo(ctypes.Structure):
+            _fields_ = [("FileAttributes", ctypes.c_uint32), ("ReparseTag", ctypes.c_uint32)]
+
+        get_info = kernel32.GetFileInformationByHandleEx
+        get_info.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        get_info.restype = ctypes.c_int
+        attributes = FileAttributeTagInfo()
+        if (not get_info(handle, 9, ctypes.byref(attributes), ctypes.sizeof(attributes))
+                or attributes.FileAttributes & 0x400):  # FILE_ATTRIBUTE_REPARSE_POINT
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [ctypes.c_void_p]
+            close_handle.restype = ctypes.c_int
+            close_handle(ctypes.c_void_p(handle))
+            error = ctypes.get_last_error()
+            raise OSError(error, f"Managed model path is a reparse point or could not be inspected: {path}")
+        self._handle = handle
+        self.path = path
+
+    @property
+    def handle(self) -> int | None:
+        return self._handle
+
+    def close(self) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle is None:
+            return
+        import ctypes
+
+        close_handle = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+        if not close_handle(ctypes.c_void_p(handle)):
+            raise OSError(ctypes.get_last_error(), f"Could not release managed model path lock: {self.path}")
+        self._handle = None
 
 LLAMA_VERSION = "b10964"
 MODEL_REVISION = "38f6bab61d341b23a6c00226f32c0d6148bf9f43"
@@ -143,7 +203,9 @@ class LlamaCppManagedRuntime:
             and vision_model.strip()
             else None
         )
-        self.state_dir = Path(str(server.get("state_dir", "~/.local-ai-hub/state"))).expanduser().resolve()
+        configured_state_dir = Path(str(server.get("state_dir", "~/.local-ai-hub/state"))).expanduser()
+        self._configured_state_dir_path = Path(os.path.abspath(configured_state_dir))
+        self.state_dir = configured_state_dir.resolve()
         self.llama_config = llama
         backend = llama.get("backend", "auto")
         if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
@@ -171,6 +233,10 @@ class LlamaCppManagedRuntime:
         self._managed_process: subprocess.Popen[Any] | None = None
         self._managed_process_identity: dict[str, Any] | None = None
         self._managed_device: str | None = None
+        self._managed_asset_locks: list[_WindowsImmutableLock] = []
+        self._managed_asset_identity: dict[str, str] | None = None
+        self._verified_runtime_files: dict[str, str] | None = None
+        self._verified_runtime_root: Path | None = None
         self._retry_after = 0.0
         self._last_error = ""
         self._recovery_routes: dict[str, dict[str, Any]] = {}
@@ -282,6 +348,185 @@ class LlamaCppManagedRuntime:
                     shutil.copyfileobj(source, output, length=1024 * 1024)
                 target.chmod(item.mode & 0o777)
 
+    @classmethod
+    def _verified_archive_file_digests(
+        cls, archive: Path, expected_archive_sha256: str, kind: str,
+    ) -> dict[str, str]:
+        """Derive installed-file pins from an independently pinned release archive."""
+        if cls._sha256(archive) != expected_archive_sha256:
+            raise RuntimeError(f"llama.cpp archive digest mismatch: {archive.name}")
+        files: dict[str, str] = {}
+
+        def add(name: str, source: Any) -> None:
+            safe = cls._safe_member(Path("C:/lah-verified-release"), name)
+            relative = safe.relative_to(Path("C:/lah-verified-release")).as_posix().casefold()
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+            files[relative] = digest.hexdigest()
+
+        if kind == "zip":
+            with zipfile.ZipFile(archive) as bundle:
+                for item in bundle.infolist():
+                    if item.is_dir():
+                        continue
+                    mode = (item.external_attr >> 16) & 0xFFFF
+                    if mode & 0o170000 == 0o120000:
+                        raise RuntimeError(f"Symbolic links are not allowed in llama.cpp archives: {item.filename}")
+                    with bundle.open(item) as source:
+                        add(item.filename, source)
+            return files
+        if kind == "tar":
+            with tarfile.open(archive, "r:gz") as bundle:
+                for item in bundle.getmembers():
+                    if item.isdir():
+                        continue
+                    if not item.isfile():
+                        raise RuntimeError(f"Links and special files are not allowed in llama.cpp archives: {item.name}")
+                    source = bundle.extractfile(item)
+                    if source is None:
+                        raise RuntimeError(f"Could not read llama.cpp archive member: {item.name}")
+                    with source:
+                        add(item.name, source)
+            return files
+        raise RuntimeError(f"Unsupported verified llama.cpp archive kind: {kind}")
+
+    @staticmethod
+    def _runtime_tree_digests(root: Path) -> dict[str, str]:
+        if not root.is_dir() or root.is_symlink():
+            raise RuntimeError("Managed llama.cpp runtime directory is unavailable or linked")
+        if any(path.is_symlink() for path in root.rglob("*")):
+            raise RuntimeError("Managed llama.cpp runtime contains a symbolic link")
+        return {
+            path.relative_to(root).as_posix().casefold(): LlamaCppManagedRuntime._sha256(path)
+            for path in root.rglob("*") if path.is_file()
+        }
+
+    @staticmethod
+    def _read_deadline_limited(response: Any, deadline: float, *, max_bytes: int = 262_144) -> bytes:
+        """Read small control responses against an absolute deadline and size cap."""
+        chunks = bytearray()
+        while len(chunks) <= max_bytes:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("llama.cpp model identity probe exceeded its request deadline")
+            try:
+                sock = response.fp.raw._sock
+                sock.settimeout(remaining)
+            except (AttributeError, OSError):
+                pass
+            try:
+                chunk = response.read(1)
+            except TimeoutError as exc:
+                raise TimeoutError("llama.cpp model identity probe exceeded its request deadline") from exc
+            if time.monotonic() > deadline:
+                raise TimeoutError("llama.cpp model identity probe exceeded its request deadline")
+            if not chunk:
+                return bytes(chunks)
+            chunks.extend(chunk)
+        raise ValueError("llama.cpp model identity response exceeded the size limit")
+
+    @staticmethod
+    def _loaded_module_paths(pid: int) -> list[Path] | None:
+        """List mapped Windows images; fail closed if the module set is incomplete."""
+        if os.name != "nt":
+            return None
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+        enum_modules = psapi.EnumProcessModulesEx
+        enum_modules.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                                 ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
+        enum_modules.restype = wintypes.BOOL
+        get_module_name = psapi.GetModuleFileNameExW
+        get_module_name.argtypes = [wintypes.HANDLE, wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
+        get_module_name.restype = wintypes.DWORD
+        handle = open_process(0x0410, False, pid)  # QUERY_INFORMATION | VM_READ
+        if not handle:
+            return None
+        try:
+            capacity = 4096
+            while capacity <= 65536:
+                modules = (wintypes.HMODULE * capacity)()
+                needed = wintypes.DWORD()
+                if not enum_modules(handle, ctypes.byref(modules), ctypes.sizeof(modules),
+                                    ctypes.byref(needed), 0x03):  # LIST_MODULES_ALL
+                    return None
+                count = needed.value // ctypes.sizeof(wintypes.HMODULE)
+                if count <= capacity:
+                    paths: list[Path] = []
+                    for module in modules[:count]:
+                        buffer = ctypes.create_unicode_buffer(32768)
+                        if not get_module_name(handle, module, buffer, len(buffer)):
+                            return None
+                        paths.append(Path(buffer.value).resolve(strict=True))
+                    return paths
+                capacity *= 2
+            return None
+        except (OSError, ValueError, RuntimeError):
+            return None
+        finally:
+            close_handle(handle)
+
+    @staticmethod
+    def _windows_trusted_os_module(path: Path) -> bool:
+        if os.name != "nt":
+            return False
+        import ctypes
+        from ctypes import wintypes
+
+        get_dir = ctypes.WinDLL("kernel32", use_last_error=True).GetWindowsDirectoryW
+        get_dir.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+        get_dir.restype = wintypes.UINT
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = get_dir(buffer, len(buffer))
+        if not size or size >= len(buffer):
+            return False
+        root = Path(buffer.value).resolve()
+        normalized = Path(os.path.abspath(path))
+        try:
+            relative = normalized.relative_to(root)
+        except ValueError:
+            return False
+        parts = {part.casefold() for part in relative.parts}
+        return bool(parts & {"system32", "syswow64", "winsxs"})
+
+    def _loaded_runtime_modules_match(self, pid: int, identity: dict[str, str]) -> bool:
+        modules = self._loaded_module_paths(pid)
+        root = self._verified_runtime_root
+        expected = self._verified_runtime_files
+        if modules is None or root is None or expected is None:
+            return False
+        for module in modules:
+            normalized = Path(os.path.normcase(os.path.abspath(module)))
+            if normalized == Path(os.path.normcase(os.path.abspath(identity["server_path"]))):
+                continue
+            try:
+                relative = normalized.relative_to(Path(os.path.normcase(os.path.abspath(root))))
+            except ValueError:
+                if self._windows_trusted_os_module(normalized):
+                    continue
+                return False
+            relative_key = relative.as_posix().casefold()
+            if relative_key not in expected:
+                return False
+        return True
+
+    @staticmethod
+    def _runtime_dependency_closure_proven() -> bool:
+        # EnumProcessModulesEx is a snapshot: it cannot prove that a DLL was
+        # not loaded and unloaded during inference. Keep request attestation
+        # disabled until the child can provide a complete, continuous image set.
+        return False
+
     def provision(self) -> Path:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
@@ -312,6 +557,23 @@ class LlamaCppManagedRuntime:
             if self._host_platform() == ("win32", "amd64") and not avx512_available
             else set()
         )
+        verified_release_files: dict[str, str] | None = None
+        if self._runtime_dependency_closure_proven():
+            verified_release_files = {}
+            for asset_name, asset_digest, asset_kind in assets:
+                archive = self.runtime_dir / asset_name
+                if not archive.is_file():
+                    verified_release_files = None
+                    break
+                try:
+                    rows = self._verified_archive_file_digests(archive, asset_digest, asset_kind)
+                except (OSError, RuntimeError, tarfile.TarError, zipfile.BadZipFile):
+                    verified_release_files = None
+                    break
+                for relative, digest in rows.items():
+                    if Path(relative).name in incompatible_cpu_variants:
+                        continue
+                    verified_release_files[relative] = digest
         if binary is not None and any((binary.parent / name).is_file() for name in incompatible_cpu_variants):
             verified = False
         if self.cuda_selected and binary is not None and not (binary.parent / "cudart64_13.dll").is_file():
@@ -349,6 +611,29 @@ class LlamaCppManagedRuntime:
                 shutil.rmtree(stage, ignore_errors=True)
         if binary is None:
             raise RuntimeError("llama-server was not installed from the verified archive.")
+        if verified_release_files is None and self._runtime_dependency_closure_proven():
+            recovered_files: dict[str, str] = {}
+            try:
+                for asset_name, asset_digest, asset_kind in assets:
+                    rows = self._verified_archive_file_digests(
+                        self.runtime_dir / asset_name, asset_digest, asset_kind,
+                    )
+                    for relative, digest in rows.items():
+                        if Path(relative).name not in incompatible_cpu_variants:
+                            recovered_files[relative] = digest
+                verified_release_files = recovered_files
+            except (OSError, RuntimeError, tarfile.TarError, zipfile.BadZipFile):
+                verified_release_files = None
+        self._verified_runtime_files = None
+        self._verified_runtime_root = None
+        if verified_release_files is not None:
+            runtime_root = self.runtime_dir / "bin"
+            try:
+                if self._runtime_tree_digests(runtime_root) == verified_release_files:
+                    self._verified_runtime_files = verified_release_files
+                    self._verified_runtime_root = runtime_root.resolve(strict=True)
+            except (OSError, RuntimeError):
+                pass
         if self.managed_model_sha256 is not None:
             if self.model_path.is_symlink() or self.model_path.resolve().parent != self.model_dir.resolve():
                 raise RuntimeError("The configured managed model cannot be a link outside its model directory")
@@ -388,6 +673,240 @@ class LlamaCppManagedRuntime:
                 digest.update(chunk)
         return digest.hexdigest()
 
+    @staticmethod
+    def _open_immutable_lock(path: Path) -> _WindowsImmutableLock:
+        return _WindowsImmutableLock(path)
+
+    @staticmethod
+    def _open_directory_identity_lock(path: Path) -> _WindowsImmutableLock:
+        return _WindowsImmutableLock(path, directory=True)
+
+    def _lock_directory_chain(self, path: Path, seen: set[str]) -> list[_WindowsImmutableLock]:
+        absolute = Path(os.path.abspath(path))
+        if not absolute.is_absolute():
+            raise OSError(f"Managed model directory is not absolute: {path}")
+        current = Path(absolute.anchor)
+        locks: list[_WindowsImmutableLock] = []
+        try:
+            for component in absolute.parts[1:]:
+                current /= component
+                key = os.path.normcase(os.path.normpath(str(current)))
+                if key in seen:
+                    continue
+                lock = self._open_directory_identity_lock(current)
+                seen.add(key)
+                locks.append(lock)
+        except Exception:
+            for lock in reversed(locks):
+                seen.discard(os.path.normcase(os.path.normpath(str(lock.path))))
+                try:
+                    lock.close()
+                except OSError:
+                    pass
+            raise
+        return locks
+
+    @contextmanager
+    def _inherit_managed_asset_locks(self) -> Iterator[subprocess.STARTUPINFO | None]:
+        locks = [lock for lock in self._managed_asset_locks if lock.handle is not None]
+        if os.name != "nt" or not locks:
+            yield None
+            return
+        handles = [int(lock.handle) for lock in locks if lock.handle is not None]
+        changed: list[int] = []
+        try:
+            for handle in handles:
+                os.set_handle_inheritable(handle, True)
+                changed.append(handle)
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.lpAttributeList = {"handle_list": handles}
+            yield startupinfo
+        finally:
+            for handle in reversed(changed):
+                try:
+                    os.set_handle_inheritable(handle, False)
+                except OSError:
+                    pass
+
+    def _acquire_managed_asset_locks(
+        self, preset_sha256: str, *, device: str, binary_path: Path,
+    ) -> tuple[list[_WindowsImmutableLock], dict[str, str]] | None:
+        logical = self.llama_config.get("managed_model_logical")
+        expected = self.managed_model_sha256
+        configured = self.llama_config.get("models", {})
+        entry = configured.get(logical) if isinstance(configured, dict) and isinstance(logical, str) else None
+        if (os.name != "nt" or not isinstance(logical, str) or not logical
+                or not isinstance(expected, str) or not isinstance(entry, dict)
+                or entry.get("mmproj_filename") is not None):
+            return None
+        filename = entry.get("model_filename", self.model_path.name)
+        if not isinstance(filename, str) or not filename or Path(filename).name != filename or not filename.lower().endswith(".gguf"):
+            return None
+        model_path = self.model_dir / filename
+        if model_path.is_symlink() or not model_path.is_file():
+            return None
+        model_path = model_path.resolve(strict=True)
+        if model_path.parent != self.model_dir.resolve(strict=True):
+            return None
+        asset_digest = entry.get("model_sha256", expected)
+        if (not isinstance(asset_digest, str) or len(asset_digest) != 64
+                or any(char not in "0123456789abcdef" for char in asset_digest)):
+            return None
+        aliases = self._configured_routes()[1]
+        alias = next((name for name, route in aliases if route == logical), None)
+        if not alias:
+            return None
+        preset_path = (self.runtime_dir / "hub.models.ini").resolve(strict=True)
+        binary_path = binary_path.resolve(strict=True)
+        runtime_root = self.runtime_dir.resolve(strict=True)
+        verified_runtime_root = self._verified_runtime_root
+        expected_runtime_files = self._verified_runtime_files
+        if (binary_path.is_symlink() or runtime_root not in binary_path.parents
+                or verified_runtime_root is None or expected_runtime_files is None
+                or verified_runtime_root not in binary_path.parents):
+            return None
+        locks: list[_WindowsImmutableLock] = []
+        try:
+            seen_dirs: set[str] = set()
+            locks.extend(self._lock_directory_chain(verified_runtime_root, seen_dirs))
+            runtime_dirs = [path for path in verified_runtime_root.rglob("*") if path.is_dir()]
+            for directory in (self._configured_state_dir_path, self.state_dir, model_path.parent, preset_path.parent, *runtime_dirs):
+                locks.extend(self._lock_directory_chain(directory, seen_dirs))
+            model_lock = self._open_immutable_lock(model_path)
+            preset_lock = self._open_immutable_lock(preset_path)
+            locks.extend((model_lock, preset_lock))
+            actual_paths = {
+                path.relative_to(verified_runtime_root).as_posix().casefold(): path
+                for path in verified_runtime_root.rglob("*") if path.is_file()
+            }
+            if set(actual_paths) != set(expected_runtime_files):
+                raise RuntimeError("Installed llama.cpp files do not match the verified release archive")
+            for relative, path in sorted(actual_paths.items()):
+                locks.append(self._open_immutable_lock(path))
+                if self._sha256(path) != expected_runtime_files[relative]:
+                    raise RuntimeError(f"Installed llama.cpp file differs from its verified release archive: {relative}")
+            if self._runtime_tree_digests(verified_runtime_root) != expected_runtime_files:
+                raise RuntimeError("Installed llama.cpp runtime tree changed while files were being locked")
+            server_sha256 = self._sha256(binary_path)
+            if (self._sha256(model_path) != asset_digest or self._sha256(preset_path) != preset_sha256
+                    or not server_sha256):
+                raise RuntimeError("Managed model identity changed while its launch files were being locked")
+            text = preset_path.read_text(encoding="utf-8")
+            section = ""
+            alias_maps_to_model = False
+            model_paths: set[str] = set()
+            for line in text.splitlines():
+                value = line.strip()
+                if value.startswith("[") and value.endswith("]"):
+                    section = value[1:-1]
+                elif value.startswith("model = "):
+                    configured_path = Path(value[8:].strip().strip('"')).resolve(strict=True)
+                    model_paths.add(str(configured_path))
+                    if section == alias and configured_path == model_path:
+                        alias_maps_to_model = True
+            if not alias_maps_to_model or model_paths != {str(model_path)}:
+                raise RuntimeError("Managed llama.cpp preset does not map only the selected alias to the pinned GGUF")
+            runtime_files_sha256 = hashlib.sha256(json.dumps(
+                expected_runtime_files, sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+            runtime_fingerprint = hashlib.sha256(json.dumps({
+                "provider": "llama.cpp", "model_digest": asset_digest,
+                "served_model": alias, "preset_sha256": preset_sha256,
+                "server_sha256": server_sha256, "runtime_files_sha256": runtime_files_sha256,
+                "device": device,
+            }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+            identity = {
+                "model": logical,
+                "provider": "llama.cpp",
+                "served_model": alias,
+                "model_digest": asset_digest,
+                "preset_sha256": preset_sha256,
+                "server_sha256": server_sha256,
+                "runtime_files_sha256": runtime_files_sha256,
+                "server_path": str(binary_path),
+                "runtime_fingerprint": runtime_fingerprint,
+                "device": device,
+                "session_id": uuid.uuid4().hex,
+                "model_path": str(model_path),
+                "preset_path": str(preset_path),
+            }
+            return locks, identity
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._managed_asset_lock_error = f"{type(exc).__name__}: {exc}"
+            for lock in reversed(locks):
+                try:
+                    lock.close()
+                except OSError:
+                    pass
+            return None
+
+    def _release_managed_asset_locks(self, process: subprocess.Popen[Any] | None = None) -> bool:
+        if process is not None and process.poll() is None:
+            return False
+        if process is not None:
+            try:
+                port, _url = self._port_and_url()
+                if find_listening_pid(port) is not None:
+                    return False
+            except (OSError, ValueError, TypeError):
+                return False
+        self._managed_asset_identity = None
+        remaining: list[_WindowsImmutableLock] = []
+        for lock in reversed(self._managed_asset_locks):
+            try:
+                lock.close()
+            except OSError:
+                remaining.append(lock)
+        self._managed_asset_locks = list(reversed(remaining))
+        return not remaining
+
+    def qualified_model_identity(self, model: str, *, deadline: float | None = None) -> dict[str, str] | None:
+        """Return identity only for the locked GGUF loaded by this owned Windows process."""
+        identity = self._managed_asset_identity
+        process = self._managed_process
+        if (os.name != "nt" or not llama_cpp_managed_selected(self.config)
+                or not self._runtime_dependency_closure_proven()
+                or not identity or not self._managed_asset_locks
+                or model != identity.get("model") or process is None or process.poll() is not None):
+            return None
+        try:
+            port, url = self._port_and_url()
+            current = read_process_identity(process.pid)
+            if (not isinstance(current, dict) or current != self._managed_process_identity
+                    or find_listening_pid(port) != process.pid):
+                return None
+            if os.path.normcase(os.path.normpath(str(current.get("executable", "")))) != os.path.normcase(
+                os.path.normpath(identity.get("server_path", ""))
+            ):
+                return None
+            now = time.monotonic()
+            probe_deadline = now + 0.8 if deadline is None else min(now + 0.8, deadline)
+            timeout = probe_deadline - now
+            if timeout <= 0:
+                return None
+            with urlopen(f"{url}/models", timeout=timeout) as response:
+                body = json.loads(
+                    self._read_deadline_limited(response, probe_deadline)
+                    .decode("utf-8", errors="replace") or "{}"
+                )
+            if time.monotonic() > probe_deadline or not self._loaded_runtime_modules_match(process.pid, identity):
+                return None
+            rows = body.get("data", []) if isinstance(body, dict) else []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or row.get("id") != identity["served_model"]:
+                    continue
+                status = row.get("status")
+                if isinstance(status, dict) and status.get("failed") is not True and str(status.get("value", "")).lower() == "loaded":
+                    if not self._runtime_dependency_closure_proven():
+                        return None
+                    return {key: identity[key] for key in (
+                        "model", "provider", "served_model", "model_digest", "preset_sha256",
+                        "server_sha256", "runtime_fingerprint", "device", "session_id",
+                    )}
+            return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     def _configured_routes(self) -> tuple[int, list[tuple[str, str]]]:
         models = self.llama_config.get("models", {})
         selected = self.llama_config.get("managed_model_logical")
@@ -417,7 +936,7 @@ class LlamaCppManagedRuntime:
             rows.append(("hub-qwen-15", "qwen2.5-coder:1.5b"))
         return port, rows
 
-    def _write_preset(self, device: str | None = None) -> None:
+    def _write_preset(self, device: str | None = None) -> str:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         _, aliases = self._configured_routes()
         cache_types = {"q4_0", "q4_1", "iq4_nl"}
@@ -524,8 +1043,10 @@ class LlamaCppManagedRuntime:
                 fallback = recovery_route(str(logical), entry)
                 if fallback is not None:
                     recoveries[str(logical)] = fallback
-        (self.runtime_dir / "hub.models.ini").write_text("\n".join(sections), encoding="utf-8")
+        preset = "\n".join(sections)
+        (self.runtime_dir / "hub.models.ini").write_bytes(preset.encode("utf-8"))
         self._recovery_routes = recoveries
+        return hashlib.sha256(preset.encode("utf-8")).hexdigest()
 
     def recovery_entry(self, model: str) -> dict[str, Any] | None:
         process = self._managed_process
@@ -822,6 +1343,7 @@ class LlamaCppManagedRuntime:
                         self._retry_after = time.monotonic() + 60.0
                         return False
                     self._managed_process = None
+                    self._release_managed_asset_locks(owned_process)
                 elif pid_alive(stale_pid):
                     executable = Path(process_executable(stale_pid) or "").name.lower()
                     if executable in {"llama-server", "llama-server.exe"}:
@@ -829,6 +1351,10 @@ class LlamaCppManagedRuntime:
                         self._retry_after = time.monotonic() + 60.0
                         return False
             self.pid_path.unlink(missing_ok=True)
+            if self._managed_asset_locks and not self._release_managed_asset_locks():
+                self._last_error = "Managed model identity locks could not be released safely."
+                self._retry_after = time.monotonic() + 60.0
+                return False
             port, url = self._port_and_url()
             binary = self._find_server(self.runtime_dir)
             if binary is None:
@@ -849,14 +1375,33 @@ class LlamaCppManagedRuntime:
                     return False
                 # Router child servers do not inherit the parent CLI's --device.
                 # Put the selected backend in the wildcard preset for each attempt.
-                self._write_preset(device=device)
+                preset_sha256 = self._write_preset(device=device)
+                preset_path = (self.runtime_dir / "hub.models.ini").resolve()
+                binary = binary.resolve()
+                locked = (
+                    self._acquire_managed_asset_locks(
+                        preset_sha256, device=device, binary_path=binary,
+                    )
+                    if self._runtime_dependency_closure_proven() else None
+                )
+                self._managed_asset_locks = locked[0] if locked is not None else []
+                self._managed_asset_identity = locked[1] if locked is not None else None
                 self.log_path.parent.mkdir(parents=True, exist_ok=True)
-                args = [str(binary), "--models-preset", str(self.runtime_dir / "hub.models.ini"), "--models-max", "1", "--host", "127.0.0.1", "--port", str(port), "--device", device]
+                if locked is not None and (
+                    locked[1].get("preset_path") != str(preset_path)
+                    or locked[1].get("server_path") != str(binary)
+                ):
+                    self._release_managed_asset_locks()
+                    locked = None
+                    self._managed_asset_locks = []
+                    self._managed_asset_identity = None
+                args = [str(binary), "--models-preset", str(preset_path), "--models-max", "1", "--host", "127.0.0.1", "--port", str(port), "--device", device]
                 kwargs = hidden_run_kwargs(new_group=True)
                 if device.startswith("SYCL"):
                     # Intel Arc's Level Zero VMM pool can fail during startup on Windows.
                     # Disable VMM for this child process so SYCL uses its non-VMM allocator.
-                    child_env = os.environ.copy()
+                    child_env = kwargs.get("env", os.environ.copy())
+                    child_env = dict(child_env)
                     child_env["GGML_SYCL_ENABLE_VMM"] = "0"
                     kwargs["env"] = child_env
                 if os.name != "nt":
@@ -864,12 +1409,19 @@ class LlamaCppManagedRuntime:
                 proc: subprocess.Popen[Any] | None = None
                 with self.log_path.open("ab") as log_file:
                     try:
-                        proc = popen_managed(args, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
+                        with self._inherit_managed_asset_locks() as startupinfo:
+                            if startupinfo is not None:
+                                kwargs["startupinfo"] = startupinfo
+                            proc = popen_managed(args, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
                         self.pid_path.write_text(str(proc.pid), encoding="utf-8")
                     except Exception:
                         if proc is not None:
                             if not self._terminate_owned_process(proc, 2.0):
                                 self._managed_process = proc
+                            else:
+                                self._release_managed_asset_locks(proc)
+                        else:
+                            self._release_managed_asset_locks()
                         self._last_error = "Could not start llama-server. See state/logs/llama.cpp-server.log."
                         self._retry_after = time.monotonic() + 60.0
                         return False
@@ -907,6 +1459,7 @@ class LlamaCppManagedRuntime:
                         )
                         self._retry_after = time.monotonic() + 60.0
                         return False
+                    self._release_managed_asset_locks(proc)
                     if exit_code is not None:
                         failed_attempts.append(f"{device} exit code {exit_code}")
                     elif ready and required_device is not None and not listener_is_owned:
@@ -914,6 +1467,10 @@ class LlamaCppManagedRuntime:
                     else:
                         failed_attempts.append(f"{device} did not become healthy")
                 self.pid_path.unlink(missing_ok=True)
+                if self._managed_asset_locks and not self._release_managed_asset_locks():
+                    self._last_error = "Managed model identity locks could not be released safely."
+                    self._retry_after = time.monotonic() + 60.0
+                    return False
                 if stopped():
                     return False
             failure_detail = "; ".join(failed_attempts) or "no backend attempt completed"
@@ -939,6 +1496,7 @@ class LlamaCppManagedRuntime:
                     self._managed_process = None
                     self._managed_process_identity = None
                     self._managed_device = None
+                    self._release_managed_asset_locks(process)
             else:
                 executable = Path(process_executable(pid) or "").name.lower()
                 if not pid_alive(pid) or executable not in {"llama-server", "llama-server.exe"}:

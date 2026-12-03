@@ -774,7 +774,8 @@ def _embedding_retrieval_cell(config: Mapping[str, Any]) -> dict[str, Any]:
 
 def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
                           qualifications: Sequence[Mapping[str, Any]],
-                          host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+                          host_results: Sequence[Mapping[str, Any]], current_host: str,
+                          runtime_identity: Mapping[str, Any] | None = None) -> dict[str, Any]:
     features = config.get("features", {})
     features = features if isinstance(features, Mapping) else {}
     models_cfg = config.get("models", {})
@@ -785,6 +786,11 @@ def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping
         return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
     if not current_host:
         return {"state": "grey", "reason": "host_identity_unavailable", "routes": []}
+    runtime_identities = (
+        {runtime_identity["model"]: runtime_identity}
+        if isinstance(runtime_identity, Mapping) and type(runtime_identity.get("model")) is str
+        else runtime_identity if isinstance(runtime_identity, Mapping) else {}
+    )
 
     known_models = {
         item.get("model"): item for item in installed
@@ -795,6 +801,9 @@ def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping
     incomplete = False
     rejected = False
     latency_rejected = False
+    unsupported_backend = False
+    runtime_unavailable = False
+    runtime_closure_unverified = False
     for action in CODE_GENERATION_ACTIONS:
         for record in qualifications:
             if not isinstance(record, Mapping) or record.get("task_kind") != action:
@@ -808,6 +817,25 @@ def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping
             if model is None:
                 incomplete = True
                 continue
+            if model.get("provider") != "llama.cpp":
+                unsupported_backend = True
+                incomplete = True
+                continue
+            active_identity = runtime_identities.get(model_name)
+            if (not isinstance(active_identity, Mapping)
+                    or active_identity.get("model") != model_name
+                    or active_identity.get("provider") != "llama.cpp"
+                    or active_identity.get("model_digest") != model.get("model_digest")
+                    or not _sha256_digest(active_identity.get("runtime_fingerprint"))
+                    or type(active_identity.get("session_id")) is not str
+                    or not active_identity["session_id"].strip()):
+                runtime_unavailable = True
+                incomplete = True
+                continue
+            if not _sha256_digest(active_identity.get("runtime_closure_sha256")):
+                runtime_closure_unverified = True
+                incomplete = True
+                continue
             valid_receipt = (
                 all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
                 and _fresh(record) and record.get("passed") is True
@@ -818,6 +846,10 @@ def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping
                 and _positive_int(record.get("max_context_tokens")) > 0
                 and record.get("model") == model_name
                 and _identity_matches(model, record)
+                and _sha256_digest(record.get("runtime_fingerprint"))
+                and record.get("runtime_fingerprint") == active_identity.get("runtime_fingerprint")
+                and _sha256_digest(record.get("runtime_closure_sha256"))
+                and record.get("runtime_closure_sha256") == active_identity.get("runtime_closure_sha256")
                 and record.get("purpose") == CODE_GENERATION_PURPOSES[action]
                 and record.get("language") == "*"
                 and record.get("output_schema_id") == CODE_GENERATION_OUTPUT_SCHEMAS[action]
@@ -832,7 +864,10 @@ def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping
                 continue
             host_candidates = _host_status_candidates(
                 host_results, model, record, current_host,
-                lambda item: item.get("model") == model_name,
+                lambda item: item.get("model") == model_name
+                and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                and _sha256_digest(item.get("runtime_closure_sha256"))
+                and item.get("runtime_closure_sha256") == record.get("runtime_closure_sha256"),
             )
             host = next((item for item, status in host_candidates if status == "eligible"), None)
             if host is None:
@@ -850,14 +885,20 @@ def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping
                     "max_input_tokens", "max_output_tokens", "max_context_tokens",
                 )},
                 "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+                "runtime_fingerprint": record["runtime_fingerprint"],
+                "runtime_closure_sha256": record["runtime_closure_sha256"],
                 "device": host["device"], "p95_total_ms": host["p95_total_ms"],
                 "latency_budget_ms": host["latency_budget_ms"],
             })
     if routes:
-        # Current inference adapters send mutable Ollama tags in /api/generate.
-        # No supported adapter contract pins the evaluated digest through inference.
-        return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
     if incomplete:
+        if unsupported_backend:
+            return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+        if runtime_closure_unverified:
+            return {"state": "grey", "reason": "runtime_closure_unverified", "routes": []}
+        if runtime_unavailable:
+            return {"state": "grey", "reason": "managed_runtime_unavailable", "routes": []}
         return {"state": "grey", "reason": "insufficient_or_stale_code_generation_evidence", "routes": []}
     if latency_rejected:
         return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
@@ -884,6 +925,7 @@ def resolve_assist_manifest(
     transcription_host_results: Sequence[Mapping[str, Any]] = (),
     reranker_qualifications: Sequence[Mapping[str, Any]] = (),
     reranker_host_results: Sequence[Mapping[str, Any]] = (),
+    code_generation_runtime_identity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve the installation's eligible bounded-assistance *variants*.
 
@@ -996,6 +1038,7 @@ def resolve_assist_manifest(
     )
     code_generation = _code_generation_cell(
         cfg, installed, code_generation_qualifications, code_generation_host_results, current_host,
+        code_generation_runtime_identity,
     )
     semantic = _semantic_cell(
         cfg, installed, semantic_qualifications, semantic_host_results, current_host,
@@ -1064,14 +1107,23 @@ def select_assist_route(
 def select_code_generation_route(
     manifest: Mapping[str, Any], action: str, *, input_tokens: int, output_tokens: int,
     variant: str, model_digest: str, prompt_contract_id: str,
+    runtime_identity: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """Require the current model, exact code-generation prompt, and measured envelope."""
     capabilities = manifest.get("capabilities", {})
     cell = capabilities.get("code_generation") if isinstance(capabilities, Mapping) else None
     if not isinstance(cell, Mapping) or cell.get("state") != "green":
         return None
-    if (action not in CODE_GENERATION_ACTIONS or not isinstance(input_tokens, int) or input_tokens < 0
-            or not isinstance(output_tokens, int) or output_tokens < 1):
+    if (action not in CODE_GENERATION_ACTIONS or type(input_tokens) is not int or input_tokens < 0
+            or type(output_tokens) is not int or output_tokens < 1
+            or not isinstance(runtime_identity, Mapping)
+            or runtime_identity.get("model") != variant
+            or runtime_identity.get("provider") != "llama.cpp"
+            or runtime_identity.get("model_digest") != model_digest
+            or not _sha256_digest(runtime_identity.get("runtime_fingerprint"))
+            or not _sha256_digest(runtime_identity.get("runtime_closure_sha256"))
+            or type(runtime_identity.get("session_id")) is not str
+            or not runtime_identity["session_id"].strip()):
         return None
     for route in cell.get("routes", ()):
         if not isinstance(route, Mapping):
@@ -1081,6 +1133,9 @@ def select_code_generation_route(
             continue
         if (route.get("action") != action or route.get("purpose") != CODE_GENERATION_PURPOSES[action]
                 or route.get("model") != variant or route.get("model_digest") != model_digest
+                or route.get("provider") != runtime_identity.get("provider")
+                or route.get("runtime_fingerprint") != runtime_identity.get("runtime_fingerprint")
+                or route.get("runtime_closure_sha256") != runtime_identity.get("runtime_closure_sha256")
                 or route.get("output_schema_id") != CODE_GENERATION_OUTPUT_SCHEMAS[action]
                 or route.get("prompt_contract_id") != prompt_contract_id):
             continue
@@ -1105,7 +1160,10 @@ def capability_evidence_path(config: Mapping[str, Any]) -> Path | None:
         return None
 
 
-def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
+def load_assist_manifest(
+    config: Mapping[str, Any], *,
+    code_generation_runtime_identity: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Read bounded reviewed evidence, not a pre-computed, writable green flag.
 
     The file is created through an explicit qualification/setup workflow.  It
@@ -1147,6 +1205,7 @@ def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
                                       if isinstance(evidence.get("transcription_qualifications"), list) else []),
         transcription_host_results=(evidence.get("transcription_host_results", [])
                                     if isinstance(evidence.get("transcription_host_results"), list) else []),
+        code_generation_runtime_identity=code_generation_runtime_identity,
     )
 
 
@@ -1277,10 +1336,29 @@ def current_embedding_retrieval_route(
 
 def current_code_generation_route(
     config: Mapping[str, Any], runtime: Any, action: str, *, model: str, input_tokens: int,
-    output_tokens: int, prompt_contract_id: str,
+    output_tokens: int, prompt_contract_id: str, runtime_identity: Mapping[str, Any] | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
-    """Fail closed until the serving backend can pin digest through inference."""
-    # A tag digest read is only a snapshot. Ollama's generate request accepts the
-    # mutable tag and exposes no digest pin/attestation, so it cannot prove which
-    # model handled the request after a tag changes in the admission-to-inference gap.
-    return None
+    """Select codegen evidence bound to the active, locked managed runtime session."""
+    identity_reader = getattr(runtime, "qualified_model_identity", None)
+    try:
+        active_identity = identity_reader(model, deadline=deadline) if callable(identity_reader) else None
+    except Exception:
+        return None
+    if (not isinstance(runtime_identity, Mapping)
+            or not isinstance(active_identity, Mapping)
+            or dict(runtime_identity) != dict(active_identity)
+            or runtime_identity.get("model") != model
+            or runtime_identity.get("provider") != "llama.cpp"
+            or not _sha256_digest(runtime_identity.get("model_digest"))
+            or not _sha256_digest(runtime_identity.get("runtime_fingerprint"))
+            or not _sha256_digest(runtime_identity.get("runtime_closure_sha256"))
+            or type(runtime_identity.get("session_id")) is not str
+            or not runtime_identity["session_id"].strip()):
+        return None
+    return select_code_generation_route(
+        load_assist_manifest(config, code_generation_runtime_identity=runtime_identity), action,
+        input_tokens=input_tokens, output_tokens=output_tokens,
+        variant=model, model_digest=runtime_identity["model_digest"],
+        prompt_contract_id=prompt_contract_id, runtime_identity=runtime_identity,
+    )

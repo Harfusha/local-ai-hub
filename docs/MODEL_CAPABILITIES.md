@@ -10,6 +10,10 @@ For measured model routes, host evidence must include a finite positive
 invalid limits do not qualify the route. This comparison is qualification
 evidence; it does not by itself interrupt inference at a request deadline.
 
+RAG reranking also accepts request deadlines and cancellation. Its deadline
+wrapper bounds how long the caller waits, but a running model call cannot be
+preempted; see [Operations](OPERATIONS.md#reranker-deadlines-cancellation-and-gpu-leases).
+
 Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 [hardware.py](../src/local_ai_hub/hardware.py),
 [features.py](../src/local_ai_hub/features.py),
@@ -86,6 +90,25 @@ profiles. Low-tier management, compression, route selection, evaluation and
 existing-job recovery have separate action contracts. Unknown profile names are
 handled conservatively by feature discovery. Consult the live schema instead of
 copying a static action list from another profile.
+
+## Code-generation runtime identity gate
+
+Code-generation profile ceilings and static qualification records do not make
+the capability available. The selector requires a current managed `llama.cpp`
+session identity, a matching evaluation receipt, and a runtime-closure digest
+bound to that identity and host evidence. Currently,
+`_runtime_dependency_closure_proven()` returns `false`; therefore
+`qualified_model_identity()` returns `None` before probing the loaded model, and
+the managed runtime does not produce a qualified identity. The code-generation
+capability remains grey with `runtime_closure_unverified`; do not advertise a
+qualified route from synthetic selector fixtures or static/code-generated
+capability data.
+
+This gate has no real-hardware qualification in the current evidence. Unit tests
+exercise acceptance and rejection of constructed identities; they do not prove
+the loaded runtime closure, host performance, or device behavior. A real route
+requires a closure-proof and receipt producer plus fresh, matched host
+measurements on the target runtime.
 
 Brief status exposes configuration-level capability reasons and
 `provider_readiness="not_checked"` where readiness was not inspected. A generated

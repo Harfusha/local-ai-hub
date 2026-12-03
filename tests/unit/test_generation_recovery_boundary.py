@@ -11,6 +11,7 @@ import pytest
 from local_ai_hub.operational_mode import set_operational_mode
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.services import LocalAIServices
+from local_ai_hub import model_capability_matrix as matrix
 from local_ai_hub import resilience
 from local_ai_hub import services as services_module
 from local_ai_hub.http_server import _api_result_http_response
@@ -25,20 +26,54 @@ from local_ai_hub.work_contracts import (
 
 @pytest.fixture(autouse=True)
 def _qualified_test_generation_routes(monkeypatch):
-    # These tests cover recovery and response-boundary mechanics after model admission.
-    # The separate generation-cache tests retain the default-deny digest-pin coverage.
     monkeypatch.setattr(
         "local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED",
         True,
     )
-    monkeypatch.setattr(
-        "local_ai_hub.model_capability_matrix.current_code_generation_route",
-        lambda *_args, **_kwargs: {
-            "generation_id": "test-generation",
-            "receipt_id": "test-receipt",
-            "host_fingerprint": "test-host",
-        },
-    )
+
+
+def _test_runtime_identity(model):
+    return {
+        "model": model, "provider": "llama.cpp", "model_digest": "a" * 64,
+        "runtime_fingerprint": "b" * 64, "runtime_closure_sha256": "c" * 64,
+        "session_id": "test-session", "preset_sha256": "d" * 64,
+    }
+
+
+def _qualified_complete_code_manifest(_config, *, code_generation_runtime_identity=None):
+    identity = code_generation_runtime_identity or {}
+    return {"capabilities": {"code_generation": {
+        "state": "green",
+        "routes": [{
+            "action": "complete_code",
+            "purpose": matrix.CODE_GENERATION_PURPOSES["complete_code"],
+            "model": identity.get("model"),
+            "model_digest": identity.get("model_digest"),
+            "provider": identity.get("provider"),
+            "runtime_fingerprint": identity.get("runtime_fingerprint"),
+            "runtime_closure_sha256": identity.get("runtime_closure_sha256"),
+            "output_schema_id": matrix.CODE_GENERATION_OUTPUT_SCHEMAS["complete_code"],
+            "prompt_contract_id": matrix.CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+            "limits": {"max_input_tokens": 10000, "max_output_tokens": 256, "max_context_tokens": 10256},
+        }],
+    }}}
+
+
+def _qualify_complete_code_runtime(monkeypatch, service):
+    # Keep the production selector active; only its reviewed manifest input is synthetic.
+    monkeypatch.setattr(matrix, "load_assist_manifest", _qualified_complete_code_manifest)
+    runtime = service.runtime
+    runtime.qualified_model_identity = lambda model, *, deadline=None: _test_runtime_identity(model)
+    provider_request = runtime.request
+
+    def request_interruptible(endpoint, payload, *, expected_model_identity, **_kwargs):
+        response = provider_request(endpoint, payload)
+        return response if response.get("error") else {
+            **response, "_lah_managed_model_identity": expected_model_identity,
+        }
+
+    runtime.request_interruptible = request_interruptible
+    return runtime
 
 
 def _service(tmp_path, response):
@@ -278,10 +313,11 @@ def test_length_truncation_never_falls_back_or_populates_caches(tmp_path):
     service.stale_generation_cache.set.assert_not_called()
 
 
-def test_complete_code_rejects_length_truncated_completion(tmp_path):
+def test_complete_code_rejects_length_truncated_completion(tmp_path, monkeypatch):
     service, runtime = _service(
         tmp_path, {"done": True, "response": "partial code", "done_reason": "length"}
     )
+    _qualify_complete_code_runtime(monkeypatch, service)
 
     result = service.complete_code({"prefix": "def ready():\n", "suffix": "", "max_tokens": 8})
 
@@ -295,7 +331,7 @@ def test_complete_code_rejects_length_truncated_completion(tmp_path):
     assert runtime.calls == ["requested"]
 
 
-def test_complete_code_preserves_terminal_repetition_loop_failure(tmp_path):
+def test_complete_code_preserves_terminal_repetition_loop_failure(tmp_path, monkeypatch):
     service, runtime = _service(
         tmp_path,
         {
@@ -306,6 +342,7 @@ def test_complete_code_preserves_terminal_repetition_loop_failure(tmp_path):
             "outcome_unknown": True,
         },
     )
+    _qualify_complete_code_runtime(monkeypatch, service)
 
     result = service.complete_code({"prefix": "def ready():\n", "suffix": ""})
 
@@ -319,7 +356,7 @@ def test_complete_code_preserves_terminal_repetition_loop_failure(tmp_path):
     assert runtime.calls == ["requested"]
 
 
-def test_complete_code_preserves_uncertain_backend_failure(tmp_path):
+def test_complete_code_preserves_uncertain_backend_failure(tmp_path, monkeypatch):
     service, _ = _service(tmp_path, {
         "error": "backend timed out after partial output",
         "error_code": "backend_timeout",
@@ -330,6 +367,7 @@ def test_complete_code_preserves_uncertain_backend_failure(tmp_path):
         "terminal": True,
         "retryable": False,
     })
+    _qualify_complete_code_runtime(monkeypatch, service)
     result = service.complete_code({"prefix": "def ready():\n", "suffix": ""})
     assert result["success"] is False
     assert result["error_code"] == "backend_timeout"

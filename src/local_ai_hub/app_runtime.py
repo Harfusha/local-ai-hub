@@ -821,7 +821,28 @@ class AppRuntimeMixin:
     def capabilities(self) -> dict[str, Any]:
         from .features import FeatureSet
         from .model_capability_matrix import load_assist_manifest
-        manifest = load_assist_manifest(self.config)
+        codegen_identities: dict[str, dict[str, str]] = {}
+        models_cfg = self.config.get("models", {})
+        models_cfg = models_cfg if isinstance(models_cfg, dict) else {}
+        identity_reader = getattr(getattr(self, "services", None), "runtime", None)
+        identity_reader = getattr(identity_reader, "qualified_model_identity", None)
+        if callable(identity_reader):
+            codegen_models: list[str] = []
+            for model in (models_cfg.get("fast_code"), models_cfg.get("draft_code")):
+                if type(model) is not str or not model:
+                    continue
+                if model in codegen_models:
+                    continue
+                codegen_models.append(model)
+                try:
+                    identity = identity_reader(model)
+                except Exception:
+                    identity = None
+                if isinstance(identity, dict) and identity.get("model") == model:
+                    codegen_identities[model] = identity
+        manifest = load_assist_manifest(
+            self.config, code_generation_runtime_identity=codegen_identities,
+        )
         fs = FeatureSet({**self.config, "_assist_manifest": manifest})
         feature_status = fs.capability_status()
         vision = feature_status.get("vision", {})
@@ -859,6 +880,18 @@ class AppRuntimeMixin:
             "model_capabilities": {
                 "generation_id": manifest["generation_id"],
                 "capabilities": {
+                    "code_generation": {
+                        "state": manifest["capabilities"]["code_generation"]["state"],
+                        "reason": manifest["capabilities"]["code_generation"]["reason"],
+                        "available": bool(manifest["capabilities"]["code_generation"]["routes"]),
+                        "provider_readiness": (
+                            "verified_loaded" if manifest["capabilities"]["code_generation"]["routes"]
+                            else "not_ready"
+                        ),
+                        "routes": [{key: route.get(key) for key in (
+                            "action", "model", "purpose", "receipt_id", "host_fingerprint",
+                        )} for route in manifest["capabilities"]["code_generation"]["routes"]],
+                    },
                     "reranking": {
                         **reranking,
                         "routes": [{key: route.get(key) for key in (

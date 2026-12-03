@@ -540,9 +540,40 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
         timeout: float | None = None, *, on_thinking: Any | None = None,
         should_stop: Any | None = None, deadline: float | None = None,
+        expected_model_identity: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        return self._request_stream_tracked(endpoint, payload, on_chunk, timeout,
-                                            on_thinking=on_thinking, should_stop=should_stop, deadline=deadline)
+        if expected_model_identity is not None:
+            model = str(payload.get("model", "")) if isinstance(payload, dict) else ""
+            if (endpoint != "/api/generate"
+                    or self.qualified_model_identity(model, deadline=deadline) != expected_model_identity):
+                return {"success": False, "error_code": "managed_model_identity_changed",
+                        "error": "The admitted managed model session is no longer current.",
+                        "terminal": True, "retryable": False, "_cacheable": False,
+                        "_lah_provider": "llama.cpp"}
+        result = self._request_stream_tracked(
+            endpoint, payload, on_chunk, timeout,
+            on_thinking=on_thinking, should_stop=should_stop, deadline=deadline,
+        )
+        if expected_model_identity is not None:
+            model = str(payload.get("model", "")) if isinstance(payload, dict) else ""
+            if self.qualified_model_identity(model, deadline=deadline) != expected_model_identity:
+                return {**result, "success": False, "error_code": "managed_model_identity_changed",
+                        "error": "The managed model session changed during generation; this output is unqualified.",
+                        "terminal": True, "retryable": False, "outcome_unknown": True,
+                        "_cacheable": False, "_lah_provider": "llama.cpp"}
+            result["_lah_managed_model_identity"] = expected_model_identity
+        return result
+
+    def qualified_model_identity(self, model: str, *, deadline: float | None = None) -> dict[str, str] | None:
+        managed = getattr(self, "llama_cpp_managed", None)
+        identity = getattr(managed, "qualified_model_identity", None)
+        if not callable(identity):
+            return None
+        try:
+            value = identity(model, deadline=deadline)
+        except Exception:
+            return None
+        return value if isinstance(value, dict) else None
 
     def _reserve_mixed_cuda_endpoint(self) -> socket.socket | None:
         managed = self.llama_cpp_managed
@@ -1133,6 +1164,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     def request_interruptible(
         self, endpoint: str, payload: dict[str, Any] | None, should_stop: Any,
         *, timeout: float | None = None, deadline: float | None = None,
+        expected_model_identity: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Use shared streaming with one generic attempt and bounded OOM recovery.
 
@@ -1140,9 +1172,27 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         A confirmed pre-output allocation failure may use the single reduced-context
         attempt within the original deadline, as on the foreground streaming path.
         """
-        return self._request_stream_tracked(endpoint, payload, None, timeout,
-                                            should_stop=should_stop, deadline=deadline,
-                                            single_attempt=True)
+        if expected_model_identity is not None:
+            model = str(payload.get("model", "")) if isinstance(payload, dict) else ""
+            if (endpoint != "/api/generate"
+                    or self.qualified_model_identity(model, deadline=deadline) != expected_model_identity):
+                return {"success": False, "error_code": "managed_model_identity_changed",
+                        "error": "The admitted managed model session is no longer current.",
+                        "terminal": True, "retryable": False, "_cacheable": False,
+                        "_lah_provider": "llama.cpp"}
+        result = self._request_stream_tracked(
+            endpoint, payload, None, timeout, should_stop=should_stop,
+            deadline=deadline, single_attempt=True,
+        )
+        if expected_model_identity is not None:
+            model = str(payload.get("model", "")) if isinstance(payload, dict) else ""
+            if self.qualified_model_identity(model, deadline=deadline) != expected_model_identity:
+                return {**result, "success": False, "error_code": "managed_model_identity_changed",
+                        "error": "The managed model session changed during generation; this output is unqualified.",
+                        "terminal": True, "retryable": False, "outcome_unknown": True,
+                        "_cacheable": False, "_lah_provider": "llama.cpp"}
+            result["_lah_managed_model_identity"] = expected_model_identity
+        return result
 
     def is_online(self) -> bool:
         now = time.monotonic()

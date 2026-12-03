@@ -177,15 +177,32 @@ class ServiceGenerationMixin:
         )
         if prepared.estimated_tokens + fixed_input_tokens > execution_profile.prompt_budget_tokens:
             raise ValueError("selected context cannot fit the prepared prompt and system input")
+        codegen_runtime_identity: dict[str, str] | None = None
         if admission_action in {"complete_code", "generate_tests", "scaffold", "speculative_draft"}:
             from .model_capability_matrix import current_code_generation_route
 
+            identity_reader = getattr(self.runtime, "qualified_model_identity", None)
+            identity = identity_reader(model, deadline=request_deadline) if callable(identity_reader) else None
+            if (not isinstance(identity, dict) or identity.get("model") != model
+                    or identity.get("provider") != "llama.cpp"
+                    or not isinstance(identity.get("model_digest"), str)
+                    or len(identity["model_digest"]) != 64
+                    or not isinstance(identity.get("session_id"), str)
+                    or not identity["session_id"]
+                    or any(not isinstance(identity.get(key), str) or len(identity[key]) != 64
+                           for key in ("preset_sha256", "server_sha256", "runtime_fingerprint"))):
+                return {
+                    "success": False, "error_code": "code_generation_not_qualified",
+                    "error": "No locked managed model session is available for this request.",
+                    "terminal": True, "retryable": False, "validated": False,
+                }
             qualification = current_code_generation_route(
                 self.config, self.runtime, admission_action, model=model,
                 input_tokens=prepared.estimated_tokens + fixed_input_tokens,
                 output_tokens=max_tokens, prompt_contract_id=code_generation_prompt_contract_id,
+                runtime_identity=identity, deadline=request_deadline,
             )
-            if qualification is None:
+            if (qualification is None or qualification.get("model_digest") != identity["model_digest"]):
                 return {
                     "success": False, "error_code": "code_generation_not_qualified",
                     "error": "No current model, task, prompt, and host qualification covers this request.",
@@ -196,7 +213,14 @@ class ServiceGenerationMixin:
                 "code_generation_generation_id": qualification.get("generation_id"),
                 "receipt_id": qualification.get("receipt_id"),
                 "host_fingerprint": qualification.get("host_fingerprint"),
+                "managed_model_digest": identity["model_digest"],
+                "managed_model_session_id": identity["session_id"],
+                "managed_model_preset_sha256": identity.get("preset_sha256"),
+                "managed_model_server_sha256": identity["server_sha256"],
+                "managed_model_runtime_fingerprint": identity["runtime_fingerprint"],
+                "managed_model_device": identity.get("device"),
             })
+            codegen_runtime_identity = identity
             allow_model_fallback = False
         if format:
             base_payload["format"] = format
@@ -228,6 +252,13 @@ class ServiceGenerationMixin:
             "context": norm_context_fp, "source": source.split(":", 1)[0], "app_version": __version__,
             "repository_revision": repository_revision,
         }
+        if codegen_runtime_identity is not None:
+            semantic_scope_data["managed_model_digest"] = codegen_runtime_identity["model_digest"]
+            semantic_scope_data["managed_model_session_id"] = codegen_runtime_identity["session_id"]
+            semantic_scope_data["managed_model_preset_sha256"] = codegen_runtime_identity.get("preset_sha256")
+            semantic_scope_data["managed_model_server_sha256"] = codegen_runtime_identity["server_sha256"]
+            semantic_scope_data["managed_model_runtime_fingerprint"] = codegen_runtime_identity["runtime_fingerprint"]
+            semantic_scope_data["managed_model_device"] = codegen_runtime_identity.get("device")
         if project_config_digest or project_namespace:
             semantic_scope_data.update({
                 "project_config_digest": project_config_digest,
@@ -406,18 +437,32 @@ class ServiceGenerationMixin:
                     if project_settings is not None or trace_system_override is not None:
                         trace_payload["system"] = trace_system
                     def request_candidate() -> dict[str, Any]:
+                        expected_identity = codegen_runtime_identity
+
+                        def bind_identity(response: dict[str, Any]) -> dict[str, Any]:
+                            if expected_identity is None or response.get("_lah_managed_model_identity") == expected_identity:
+                                return response
+                            return {
+                                **response, "success": False,
+                                "error_code": "managed_model_identity_changed",
+                                "error": "The managed model session changed during generation; this output is unqualified.",
+                                "terminal": True, "retryable": False, "outcome_unknown": True,
+                                "_cacheable": False,
+                            }
+
                         stream = getattr(self.runtime, "request_stream", None)
                         if callable(stream):
                             if trace_observer is not None:
                                 trace_observer.model_request(trace_payload)
-                            return stream(
+                            return bind_identity(stream(
                                 "/api/generate", payload,
                                 trace_observer.output_delta if trace_observer is not None else (lambda _chunk: None),
                                 on_thinking=getattr(trace_observer, "thinking_delta", None) if trace_observer is not None else None,
                                 timeout=max(0.05, request_deadline - time.monotonic()),
                                 deadline=request_deadline,
                                 should_stop=cancel_event.is_set,
-                            )
+                                **({"expected_model_identity": expected_identity} if expected_identity is not None else {}),
+                            ))
                         interruptible = getattr(self.runtime, "request_interruptible", None)
                         if cancel_event is not None and callable(interruptible):
                             if trace_observer is not None:
@@ -426,19 +471,25 @@ class ServiceGenerationMixin:
                                 "/api/generate", payload, should_stop=cancel_event.is_set,
                                 timeout=max(0.05, request_deadline - time.monotonic()),
                                 deadline=request_deadline,
+                                **({"expected_model_identity": expected_identity} if expected_identity is not None else {}),
                             )
                             if trace_observer is not None and result.get("response"):
                                 trace_observer.output_delta(str(result["response"]))
-                            return result
+                            return bind_identity(result)
                         if trace_observer is not None:
                             trace_observer.model_request(trace_payload)
-                            return self.runtime.request_stream(
+                            return bind_identity(self.runtime.request_stream(
                                 "/api/generate", payload, trace_observer.output_delta,
                                 on_thinking=getattr(trace_observer, "thinking_delta", None),
                                 timeout=max(0.05, request_deadline - time.monotonic()),
                                 deadline=request_deadline,
                                 should_stop=cancel_event.is_set,
-                            )
+                                **({"expected_model_identity": expected_identity} if expected_identity is not None else {}),
+                            ))
+                        if expected_identity is not None:
+                            return bind_identity({"success": False, "error_code": "managed_model_identity_changed",
+                                                  "error": "The provider cannot bind this request to its admitted model session.",
+                                                  "terminal": True, "retryable": False, "_cacheable": False})
                         return self.runtime.request("/api/generate", payload)
 
                     admission = getattr(self, "inference_admission", None)
@@ -783,6 +834,14 @@ class ServiceGenerationMixin:
         )
         if mode_pause_result is not None:
             return mode_pause_result
+        if (codegen_runtime_identity is not None
+                and self.runtime.qualified_model_identity(model, deadline=request_deadline) != codegen_runtime_identity):
+            return {
+                "success": False, "error_code": "managed_model_identity_changed",
+                "error": "The managed model session changed before the result could be accepted.",
+                "terminal": True, "retryable": False, "validated": False,
+                "_cacheable": False,
+            }
         origin = str(raw.get("_lah_cache_origin", "")) if isinstance(raw, dict) else ""
         if not use_cache:
             cache_layer = "disabled"

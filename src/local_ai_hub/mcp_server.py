@@ -376,6 +376,25 @@ def _refresh_assist_capability_projection() -> bool:
     if not isinstance(old_manifest, dict):
         return False
     fresh = FeatureSet.from_config(CFG)
+    # Code generation is advertised only when the serving API can verify a
+    # currently loaded managed session. API failure leaves the static manifest
+    # grey, so the enum cannot promise an unavailable action.
+    if getattr(fresh, "local_code_generation_opt_in", False):
+        try:
+            live = CLIENT.get(
+                "/api/capabilities", timeout=1.0, startup_preflight_complete=True,
+            )
+            model_caps = live.get("model_capabilities") if isinstance(live, dict) and live.get("success") is True else None
+            codegen = model_caps.get("capabilities", {}).get("code_generation") if isinstance(model_caps, dict) else None
+            if (isinstance(codegen, dict) and isinstance(codegen.get("routes"), list)
+                    and model_caps.get("generation_id")):
+                manifest = dict(getattr(fresh, "assist_manifest", {}))
+                capabilities = dict(manifest.get("capabilities", {}))
+                capabilities["code_generation"] = codegen
+                manifest.update(capabilities=capabilities, generation_id=model_caps["generation_id"])
+                fresh = FeatureSet({**CFG, "_assist_manifest": manifest})
+        except Exception:
+            pass
     new_manifest = getattr(fresh, "assist_manifest", None)
     if not isinstance(new_manifest, dict):
         return False

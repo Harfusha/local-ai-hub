@@ -1,9 +1,33 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.trace_context import scoped_observer
+from local_ai_hub import model_capability_matrix as matrix
+
+
+def _qualified_manifest(_config, *, code_generation_runtime_identity=None):
+    identity = code_generation_runtime_identity or {}
+    model = identity.get("model", "")
+    return {"capabilities": {"code_generation": {
+        "state": "green",
+        "routes": [{
+            "action": "complete_code",
+            "purpose": matrix.CODE_GENERATION_PURPOSES["complete_code"],
+            "model": model,
+            "model_digest": identity.get("model_digest"),
+            "provider": identity.get("provider"),
+            "runtime_fingerprint": identity.get("runtime_fingerprint"),
+            "runtime_closure_sha256": identity.get("runtime_closure_sha256"),
+            "output_schema_id": matrix.CODE_GENERATION_OUTPUT_SCHEMAS["complete_code"],
+            "prompt_contract_id": matrix.CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+            "limits": {"max_input_tokens": 10000, "max_output_tokens": 256, "max_context_tokens": 10256},
+            "receipt_id": "synthetic-test-receipt",
+            "host_fingerprint": "d" * 64,
+        }],
+    }}}
 
 
 class CaptureScheduler:
@@ -22,10 +46,24 @@ class ImmediateCache:
 class CaptureRuntime:
     def __init__(self, result=None):
         self.result = result or {"response": "completion"}
+        self.expected_model_identity = None
+        self.qualified_models = []
 
-    def request(self, _endpoint, payload, timeout=None):
+    def qualified_model_identity(self, model, *, deadline=None):
+        self.qualified_models.append((model, deadline))
+        return {
+            "model": model, "provider": "llama.cpp", "model_digest": "a" * 64,
+            "runtime_fingerprint": "b" * 64, "runtime_closure_sha256": "c" * 64,
+            "session_id": "synthetic-session", "preset_sha256": "e" * 64,
+        }
+
+    def request_interruptible(self, _endpoint, payload, *, should_stop, timeout=None,
+                              deadline=None, expected_model_identity=None):
         self.model = payload["model"]
-        return self.result
+        self.expected_model_identity = expected_model_identity
+        if self.result.get("error"):
+            return self.result
+        return {**self.result, "_lah_managed_model_identity": expected_model_identity}
 
 
 class CaptureObserver:
@@ -41,6 +79,11 @@ class CaptureObserver:
 
 
 class CompletionModelRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest_patch = patch.object(matrix, "load_assist_manifest", side_effect=_qualified_manifest)
+        self.manifest_patch.start()
+        self.addCleanup(self.manifest_patch.stop)
+
     def test_code_completion_uses_fast_model_not_preprocessing_model(self):
         services = object.__new__(LocalAIServices)
         services.config = {"models": {
@@ -55,6 +98,8 @@ class CompletionModelRoutingTests(unittest.TestCase):
 
         self.assertEqual(result["model"], "qwen2.5-coder:3b")
         self.assertEqual(services.runtime.model, "qwen2.5-coder:3b")
+        self.assertEqual(services.runtime.expected_model_identity["model"], "qwen2.5-coder:3b")
+        self.assertTrue(all(deadline is not None for _model, deadline in services.runtime.qualified_models))
 
     def test_code_completion_records_model_request_and_output_in_trace(self):
         services = object.__new__(LocalAIServices)
@@ -70,6 +115,7 @@ class CompletionModelRoutingTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(observer.model_payload["model"], "qwen2.5-coder:7b")
         self.assertEqual("".join(observer.output), "return 42")
+        self.assertEqual(services.runtime.expected_model_identity["model"], "qwen2.5-coder:7b")
 
     def test_code_completion_falls_back_to_fast_default(self):
         services = object.__new__(LocalAIServices)

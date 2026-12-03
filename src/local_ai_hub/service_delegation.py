@@ -623,19 +623,24 @@ class ServiceDelegationMixin:
         use_cascade_default = bool(draft_model and draft_model != fast_model)
         use_cascade = bool(args.get("use_cascade", use_cascade_default))
         if "use_cascade" not in args and use_cascade_default:
-            from .model_capability_matrix import current_code_generation_route
+            from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
+
+            def qualified_route(candidate_model: str, prompt_contract_id: str) -> dict[str, Any] | None:
+                deadline = time.monotonic() + 5.0
+                identity_reader = getattr(self.runtime, "qualified_model_identity", None)
+                try:
+                    identity = identity_reader(candidate_model, deadline=deadline) if callable(identity_reader) else None
+                except Exception:
+                    return None
+                return current_code_generation_route(
+                    self.config, self.runtime, "speculative_draft", model=candidate_model,
+                    input_tokens=0, output_tokens=1, prompt_contract_id=prompt_contract_id,
+                    runtime_identity=identity, deadline=deadline,
+                )
 
             use_cascade = bool(
-                current_code_generation_route(
-                    self.config, self.runtime, "speculative_draft", model=draft_model,
-                    input_tokens=0, output_tokens=1,
-                    prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier1"],
-                )
-                and current_code_generation_route(
-                    self.config, self.runtime, "speculative_draft", model=fast_model,
-                    input_tokens=0, output_tokens=1,
-                    prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier3"],
-                )
+                qualified_route(draft_model, CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier1"])
+                and qualified_route(fast_model, CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier3"])
             )
         cascade_layers: list[str] = []
         laya_model_route = None
@@ -652,11 +657,19 @@ class ServiceDelegationMixin:
                 )
                 if laya_model_route is not None:
                     suggested_model = str(route["model"])
-                    if suggested_model == fast_model or current_code_generation_route(
+                    identity_reader = getattr(self.runtime, "qualified_model_identity", None)
+                    deadline = time.monotonic() + 5.0
+                    try:
+                        identity = identity_reader(suggested_model, deadline=deadline) if callable(identity_reader) else None
+                    except Exception:
+                        identity = None
+                    qualified_route = bool(identity and current_code_generation_route(
                         self.config, self.runtime, "speculative_draft", model=suggested_model,
                         input_tokens=0, output_tokens=1,
                         prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft"],
-                    ):
+                        runtime_identity=identity, deadline=deadline,
+                    ))
+                    if suggested_model == fast_model or qualified_route:
                         fast_model = suggested_model
                     else:
                         laya_model_route = None

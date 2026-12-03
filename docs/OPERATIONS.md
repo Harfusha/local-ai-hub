@@ -101,6 +101,24 @@ With `telemetry.mode="off"`, operator actions remain available without telemetry
 
 Inspect service and queue timings before changing deadlines. `server.max_concurrent_requests` bounds HTTP admission; overloaded calls report retryable unavailability. Model wait/preparation deadlines, repository Git budgets and SQLite busy/retry limits are separate. Back off after retryable failures rather than duplicating active requests.
 
+### Reranker deadlines, cancellation and GPU leases
+
+RAG reranking with a caller deadline or cancellation token runs through a
+process-wide executor with two worker threads and four admission slots: at most
+two calls run and two more wait. Each caller has its own budget; a cancelled or
+expired waiter does not cancel another caller's request. The caller receives a
+cancelled or retryable `deadline_exceeded` result without late ranking output.
+
+Cancellation can stop a queued future. For a future already running, it stops
+the caller's wait and discards the eventual ranking result; it does not stop
+the model's in-flight `predict` call. The worker and, when CUDA admission is
+used, its active external GPU lease remain held until inference actually
+finishes. Do not clear the lease because the caller timed out. Retrieval can
+continue with its non-reranked candidates or lexical fallback; report that as
+degraded retrieval, not successful reranking. These controls are implemented in
+[reranker.py](../src/local_ai_hub/reranker.py), [rag_search.py](../src/local_ai_hub/rag_search.py)
+and [external_gpu_reservation.py](../src/local_ai_hub/external_gpu_reservation.py).
+
 Use current process telemetry after an update, then compare a sufficiently sampled retained window. Missing/partial measurements are not zeros. A context budget or cache hit does not by itself prove cloud-token savings; those require the corresponding measured baseline.
 
 If Serena is degraded, inspect its executable/environment and code-intelligence status. Built-in indexed paths may still work; a failed optional backend does not justify repeated full reindexing. Before clearing any cache, distinguish derived index data from canonical project records and local operational history.

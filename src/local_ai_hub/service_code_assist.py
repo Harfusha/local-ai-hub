@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -298,15 +299,24 @@ def complete_code(
     max_tokens = min(256, max(8, int(args.get("max_tokens", 80))))
     model = str(services.config.get("models", {}).get("fast_code", "qwen2.5-coder:3b"))
     request_timeout = max(6.0, min(30.0, max_tokens / 4))
+    request_deadline = time.monotonic() + request_timeout
+    identity_check_reserve = min(1.0, request_timeout / 10)
+    inference_deadline = request_deadline - identity_check_reserve
 
     # Standard Qwen FIM prompt template
     prompt = f"<|fim_prefix|>{prefix[-3000:]}<|fim_suffix|>{suffix[:1500]}<|fim_middle|>"
     from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
 
+    identity_reader = getattr(services.runtime, "qualified_model_identity", None)
+    try:
+        runtime_identity = identity_reader(model, deadline=inference_deadline) if callable(identity_reader) else None
+    except Exception:
+        runtime_identity = None
     qualification = current_code_generation_route(
         services.config, services.runtime, "complete_code", model=model,
         input_tokens=estimate_tokens(prompt), output_tokens=max_tokens,
         prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+        runtime_identity=runtime_identity, deadline=inference_deadline,
     )
     if qualification is None:
         return {
@@ -330,16 +340,37 @@ def complete_code(
         "qualification_generation_id": qualification.get("generation_id"),
         "qualification_receipt_id": qualification.get("receipt_id"),
         "host_fingerprint": qualification.get("host_fingerprint"),
+        "runtime_identity": runtime_identity,
     })
+
+    def identity_matches(deadline: float) -> bool:
+        try:
+            return (callable(identity_reader)
+                    and identity_reader(model, deadline=deadline) == runtime_identity)
+        except Exception:
+            return False
+
     def compute() -> dict[str, Any]:
         def execute() -> dict[str, Any]:
             trace_observer = observer()
             if trace_observer is not None:
                 trace_observer.model_request(payload)
-            if cancel_event is not None:
-                result = services.runtime.request_interruptible("/api/generate", payload, should_stop=cancel_event.is_set, timeout=request_timeout)
-            else:
-                result = services.runtime.request("/api/generate", payload, timeout=request_timeout)
+            request = getattr(services.runtime, "request_interruptible", None)
+            if not callable(request):
+                return {"success": False, "error_code": "managed_model_identity_changed",
+                        "error": "The provider cannot bind completion to its qualified model session.",
+                        "terminal": True, "retryable": False, "validated": False}
+            remaining = inference_deadline - time.monotonic()
+            if remaining <= 0:
+                return {"success": False, "error_code": "model_request_deadline_exceeded",
+                        "error": "The completion request deadline expired before model dispatch.",
+                        "terminal": True, "retryable": False, "validated": False}
+            result = request(
+                "/api/generate", payload,
+                should_stop=cancel_event.is_set if cancel_event is not None else (lambda: False),
+                timeout=remaining, deadline=inference_deadline,
+                expected_model_identity=runtime_identity,
+            )
             if trace_observer is not None and isinstance(result, dict):
                 output = result.get("response")
                 if isinstance(output, str):
@@ -400,6 +431,10 @@ def complete_code(
                 "error": "Model returned an empty completion.",
                 "validated": False,
             }
+        if not identity_matches(request_deadline):
+            return {"success": False, "error_code": "managed_model_identity_unverified",
+                    "error": "The managed model session could not be revalidated within the request deadline.",
+                    "terminal": True, "retryable": False, "validated": False, "_cacheable": False}
         return {
             "success": True,
             "model": model,
@@ -412,7 +447,12 @@ def complete_code(
         raw, hit, coalesced = services.generation_cache.get_or_compute(cache_key, compute)
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled", "validated": False}
+    if (hit or coalesced) and not identity_matches(request_deadline):
+        return {"success": False, "error_code": "managed_model_identity_changed",
+                "error": "The managed model session changed before completion could be accepted.",
+                "terminal": True, "retryable": False, "validated": False}
     result = copy.deepcopy(raw)
+    result.pop("_cacheable", None)
     result["cache_hit"] = hit or coalesced
     return result
 
