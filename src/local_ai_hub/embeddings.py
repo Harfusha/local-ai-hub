@@ -12,8 +12,11 @@ import shutil
 import tempfile
 import threading
 import time
+import ctypes
+from ctypes import wintypes
 import urllib.error
 import urllib.request
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -34,6 +37,335 @@ from .auxiliary_execution import (
 
 logger = logging.getLogger(__name__)
 
+
+_QUALIFIED_SNAPSHOT_MAX_FILES = 20_000
+_QUALIFIED_SNAPSHOT_MAX_DIRECTORIES = 4_096
+_QUALIFIED_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
+_QUALIFIED_SNAPSHOT_MAX_SECONDS = 30.0
+
+
+class _WindowsModelSnapshotPin:
+    """Private staged model bytes held against writes and renames on Windows."""
+
+    def __init__(self, path: Path, root: Path, digest: str, handles: list[Any]):
+        self.path, self.root, self.digest, self.handles = path, root, digest, handles
+        self.closed = False
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        handles, self.handles = self.handles, []
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if os.name == "nt" else None
+        if kernel32 is not None:
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+        for handle in reversed(handles):
+            try:
+                if hasattr(handle, "close"):
+                    handle.close()
+                else:
+                    kernel32.CloseHandle(handle)
+            except Exception:
+                logger.exception("Failed to release qualified embedding snapshot handle")
+        root = self.root.resolve()
+        if root.parent != Path(tempfile.gettempdir()).resolve() or not root.name.startswith("lah-embed-pin-"):
+            raise RuntimeError("qualified embedding snapshot cleanup root changed")
+        shutil.rmtree(root)
+        self.closed = True
+
+
+def _check_qualified_work(deadline: float, cancel_event: Any = None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("qualified embedding request was cancelled")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("qualified embedding snapshot exceeded its work deadline")
+
+
+def _copy_qualified_file(source: Path, target: Path, max_bytes: int, deadline: float,
+                         cancel_event: Any = None) -> int:
+    copied = 0
+    with source.open("rb") as src, target.open("xb") as dst:
+        while chunk := src.read(min(1024 * 1024, max_bytes - copied + 1)):
+            _check_qualified_work(deadline, cancel_event)
+            copied += len(chunk)
+            if copied > max_bytes:
+                raise RuntimeError("qualified embedding snapshot exceeds its byte limit")
+            dst.write(chunk)
+    return copied
+
+
+def _pin_windows_snapshot(source: Path, expected_digest: str, *, deadline: float | None = None,
+                          cancel_event: Any = None) -> _WindowsModelSnapshotPin:
+    """Copy local model bytes, then hash and deny writes/deletes under held Win32 handles."""
+    if os.name != "nt":
+        raise RuntimeError("immutable embedding snapshots require Windows file-sharing enforcement")
+    if not isinstance(expected_digest, str) or len(expected_digest) != 64 or any(
+        char not in "0123456789abcdef" for char in expected_digest.lower()
+    ):
+        raise RuntimeError("qualified embedding route has no valid SHA-256 digest")
+    deadline = deadline if deadline is not None else time.monotonic() + _QUALIFIED_SNAPSHOT_MAX_SECONDS
+    _check_qualified_work(deadline, cancel_event)
+    source = source.resolve(strict=True)
+    if not source.is_dir():
+        raise RuntimeError("qualified embedding source is not a local directory")
+    temp_parent = Path(tempfile.gettempdir()).resolve()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    security_descriptor = ctypes.c_void_p()
+    convert_sddl = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert_sddl.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+                             ctypes.POINTER(ctypes.c_uint32)]
+    convert_sddl.restype = ctypes.c_int
+    if not convert_sddl("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", 1,
+                        ctypes.byref(security_descriptor), None):
+        raise OSError(ctypes.get_last_error(), "could not build private model snapshot ACL")
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p),
+                    ("bInheritHandle", wintypes.BOOL)]
+
+    attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), security_descriptor, False)
+    create_directory = kernel32.CreateDirectoryW
+    create_directory.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(SecurityAttributes)]
+    create_directory.restype = ctypes.c_int
+    try:
+        for _attempt in range(3):
+            root = temp_parent / f"lah-embed-pin-{uuid.uuid4().hex}"
+            if create_directory(str(root), ctypes.byref(attributes)):
+                break
+            if ctypes.get_last_error() != 183:
+                raise OSError(ctypes.get_last_error(), "could not create private model snapshot")
+        else:
+            raise FileExistsError("could not allocate unique private model snapshot")
+    finally:
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        kernel32.LocalFree(security_descriptor)
+    root = root.resolve()
+    staged = root / "model"
+    handles: list[Any] = []
+    create_file = kernel32.CreateFileW
+    create_file.restype = ctypes.c_void_p
+    create_file.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.GetFileAttributesW.argtypes = [ctypes.c_wchar_p]
+    kernel32.GetFileAttributesW.restype = ctypes.c_uint32
+    invalid = ctypes.c_void_p(-1).value
+    generic_read, share_read, open_existing, backup_semantics = 0x80000000, 0x1, 3, 0x02000000
+
+    def locked_handle(path: Path, *, directory: bool) -> Any:
+        flags = backup_semantics if directory else 0
+        handle = create_file(str(path), generic_read, share_read, None, open_existing, flags, None)
+        if handle == invalid:
+            raise OSError(ctypes.get_last_error(), "could not lock qualified embedding snapshot")
+        return handle
+
+    try:
+        file_count = directory_count = total_bytes = 0
+        staged.mkdir()
+        stack = [(source, staged)]
+        while stack:
+            current, target_dir = stack.pop()
+            _check_qualified_work(deadline, cancel_event)
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    _check_qualified_work(deadline, cancel_event)
+                    attrs = kernel32.GetFileAttributesW(entry.path)
+                    if attrs == 0xFFFFFFFF:
+                        raise RuntimeError("qualified embedding source changed during snapshot copy")
+                    target = target_dir / entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.is_symlink() or attrs & 0x400:
+                            raise RuntimeError("qualified embedding source contains a directory reparse point")
+                        directory_count += 1
+                        if directory_count > _QUALIFIED_SNAPSHOT_MAX_DIRECTORIES:
+                            raise RuntimeError("qualified embedding snapshot exceeds its directory limit")
+                        target.mkdir()
+                        stack.append((Path(entry.path), target))
+                    else:
+                        if entry.is_dir(follow_symlinks=True):
+                            raise RuntimeError("qualified embedding source contains a directory reparse point")
+                        file_count += 1
+                        if file_count > _QUALIFIED_SNAPSHOT_MAX_FILES:
+                            raise RuntimeError("qualified embedding snapshot exceeds its file limit")
+                        source_file = Path(entry.path).resolve(strict=True)
+                        if not source_file.is_file():
+                            raise RuntimeError("qualified embedding source contains a non-file reparse point")
+                        total_bytes += _copy_qualified_file(
+                            source_file, target, _QUALIFIED_SNAPSHOT_MAX_BYTES - total_bytes,
+                            deadline, cancel_event,
+                        )
+        if file_count == 0:
+            raise RuntimeError("qualified embedding snapshot is empty")
+        modules_path = staged / "modules.json"
+        if modules_path.stat().st_size > 1024 * 1024:
+            raise RuntimeError("qualified embedding module manifest exceeds its size limit")
+        _check_qualified_work(deadline, cancel_event)
+        try:
+            modules = json.loads(modules_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise RuntimeError("qualified embedding snapshot has no valid SentenceTransformers manifest") from exc
+        if not isinstance(modules, list):
+            raise RuntimeError("qualified embedding snapshot has an invalid module manifest")
+        staged_root = staged.resolve()
+        for module in modules:
+            relative = module.get("path") if isinstance(module, dict) else None
+            if not isinstance(relative, str):
+                raise RuntimeError("qualified embedding module path is missing")
+            module_path = (staged / relative).resolve(strict=True)
+            if (module_path != staged_root and staged_root not in module_path.parents) or not module_path.is_dir():
+                raise RuntimeError("qualified embedding module path escapes its snapshot")
+
+        # Lock root and staging parent before enumerating any child. Then lock each
+        # directory before os.walk enters it, preventing concurrent rename races.
+        handles.append(locked_handle(root, directory=True))
+        handles.append(locked_handle(staged, directory=True))
+        pinned_files: list[tuple[str, Path, Any]] = []
+        pinned_bytes = 0
+        directory_count = 1
+        for current, dirs, files in os.walk(staged, followlinks=False):
+            _check_qualified_work(deadline, cancel_event)
+            current_path = Path(current)
+            for name in sorted(dirs):
+                directory_count += 1
+                if directory_count > _QUALIFIED_SNAPSHOT_MAX_DIRECTORIES:
+                    raise RuntimeError("qualified embedding snapshot exceeds its directory limit")
+                child = current_path / name
+                attrs = kernel32.GetFileAttributesW(str(child))
+                if child.is_symlink() or attrs == 0xFFFFFFFF or attrs & 0x400:
+                    raise RuntimeError("qualified embedding staging contains a reparse point")
+                handles.append(locked_handle(child, directory=True))
+            for name in sorted(files):
+                _check_qualified_work(deadline, cancel_event)
+                path = current_path / name
+                attrs = kernel32.GetFileAttributesW(str(path))
+                if attrs == 0xFFFFFFFF or attrs & 0x400:
+                    raise RuntimeError("qualified embedding staging contains a reparse point")
+                file_handle = locked_handle(path, directory=False)
+                import msvcrt
+                fd = msvcrt.open_osfhandle(file_handle, os.O_RDONLY | os.O_BINARY)
+                stream = os.fdopen(fd, "rb")
+                handles.append(stream)
+                pinned_bytes += os.fstat(stream.fileno()).st_size
+                if len(pinned_files) + 1 > _QUALIFIED_SNAPSHOT_MAX_FILES or pinned_bytes > _QUALIFIED_SNAPSHOT_MAX_BYTES:
+                    raise RuntimeError("qualified embedding snapshot exceeds its file or byte limit")
+                pinned_files.append((path.relative_to(staged).as_posix(), path, stream))
+        digest = hashlib.sha256()
+        for relative_name, path, stream in sorted(pinned_files):
+            _check_qualified_work(deadline, cancel_event)
+            relative = relative_name.encode("utf-8")
+            digest.update(len(relative).to_bytes(4, "big"))
+            digest.update(relative)
+            size = os.fstat(stream.fileno()).st_size
+            digest.update(size.to_bytes(8, "big"))
+            while chunk := stream.read(1024 * 1024):
+                _check_qualified_work(deadline, cancel_event)
+                digest.update(chunk)
+            stream.seek(0)
+        observed = digest.hexdigest()
+        if observed != expected_digest.lower():
+            raise RuntimeError("qualified embedding snapshot digest differs from its evaluated route")
+        return _WindowsModelSnapshotPin(staged, root, observed, handles)
+    except BaseException:
+        for handle in reversed(handles):
+            try:
+                handle.close() if hasattr(handle, "close") else kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+
+
+def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        if isinstance(val, float) and not math.isfinite(val):
+            return default
+        i = int(val)
+        return max(min_val, i)
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
+def _openvino_export_cache_path(
+    config: dict[str, Any], model_name: str, *, revision: str | None,
+    max_seq_length: int, device: str,
+) -> Path:
+    """Return a versioned local path for a reusable SentenceTransformers OpenVINO IR."""
+    root = configured_state_dir(config, create=True) / "openvino-models"
+    versions: dict[str, str] = {}
+    for package in ("sentence-transformers", "transformers", "optimum-intel", "openvino"):
+        try:
+            versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            versions[package] = "missing"
+    key = stable_hash({
+        "format": 1,
+        "model": str(model_name),
+        "revision": revision,
+        "max_seq_length": int(max_seq_length),
+        "device": str(device).upper(),
+        "packages": versions,
+    })
+    return root / key
+
+
+def _openvino_export_cache_ready(path: Path) -> bool:
+    """Require the SentenceTransformers manifest and a complete OpenVINO IR."""
+    try:
+        modules = json.loads((path / "modules.json").read_text(encoding="utf-8"))
+        if not isinstance(modules, list):
+            return False
+        root = path.resolve()
+        for module in modules:
+            relative = module.get("path") if isinstance(module, dict) else None
+            if not isinstance(relative, str):
+                continue
+            module_path = (path / relative).resolve()
+            if module_path != root and root not in module_path.parents:
+                continue
+            xml = module_path / "openvino" / "openvino_model.xml"
+            if xml.is_file() and (xml.with_suffix(".bin").is_file() or xml.with_suffix(".BIN").is_file()):
+                return True
+        return False
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _persist_openvino_export(model: Any, path: Path) -> bool:
+    """Save a successful in-memory export atomically; cache failure stays non-fatal."""
+    if _openvino_export_cache_ready(path):
+        return True
+    root = path.parent.resolve()
+    target = path.resolve()
+    if target.parent != root:
+        return False
+    temp_path: Path | None = None
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        temp_path = Path(tempfile.mkdtemp(prefix=f".{path.name}.tmp-", dir=root))
+        model.save(str(temp_path), create_model_card=False)
+        if not _openvino_export_cache_ready(temp_path):
+            raise RuntimeError("SentenceTransformers save did not produce a complete OpenVINO IR")
+        if _openvino_export_cache_ready(path):
+            return True
+        if path.exists():
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        os.replace(temp_path, path)
+        temp_path = None
+        return True
+    except Exception as exc:
+        logger.warning("OpenVINO export cache save failed (%s)", type(exc).__name__)
+        return False
+    finally:
+        if temp_path is not None:
+            shutil.rmtree(temp_path, ignore_errors=True)
 
 def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
     if val is None or isinstance(val, bool):
@@ -220,6 +552,7 @@ class EmbeddingModel:
         self._model_instance_epochs: dict[str, str] = {}
         self._loaded_model_revision: str | None = None
         self._loaded_model_digest: str | None = None
+        self._snapshot_pin: _WindowsModelSnapshotPin | None = None
         self._encoder_lock_state = threading.RLock()
         self._execution_local_state = threading.local()
 
@@ -246,6 +579,67 @@ class EmbeddingModel:
     @_execution_local.setter
     def _execution_local(self, value: threading.local) -> None:
         self._execution_local_state = value
+
+    def encode_qualified(
+        self, texts: list[str], *, expected_model_digest: str, query: bool = False,
+        priority: int = 3, wait_timeout_seconds: float | None = None, cancel_event: Any = None,
+    ) -> dict[str, Any]:
+        """Use a route-digest-bound Windows snapshot without changing ordinary loads."""
+        if not isinstance(expected_model_digest, str) or len(expected_model_digest) != 64:
+            return {"success": False, "error_code": "qualified_embedding_model_unavailable",
+                    "error": "qualified route has no SHA-256 digest"}
+        try:
+            budget = _QUALIFIED_SNAPSHOT_MAX_SECONDS if wait_timeout_seconds is None else max(0.0, float(wait_timeout_seconds))
+            request_budget = current_execution_budget()
+            deadline = min(time.monotonic() + min(budget, _QUALIFIED_SNAPSHOT_MAX_SECONDS),
+                           request_budget.deadline.deadline if request_budget is not None else float("inf"))
+            with acquire_locks((self._encoder_lock,), max(0.0, deadline - time.monotonic())) as acquired:
+                if not acquired:
+                    return {"success": False, "error_code": "qualified_embedding_busy",
+                            "error": "qualified embedding lock wait exceeded its deadline",
+                            "timed_out": True, "operation_not_started": True, "retryable": True}
+                if cancel_event is not None and cancel_event.is_set():
+                    return {"success": False, "cancelled": True, "operation_not_started": True}
+                pin = self._snapshot_pin
+                if self._model is not None and (pin is None or pin.digest != expected_model_digest.lower()):
+                    return {"success": False, "error_code": "qualified_embedding_model_unavailable",
+                            "error": "a different embedding model is already active"}
+                if self.backend not in {"sentence-transformers", "openvino"}:
+                    return {"success": False, "error_code": "qualified_embedding_backend_unavailable",
+                            "error": "qualified snapshots require SentenceTransformers/OpenVINO"}
+                self._execution_local.qualified_pin_digest = expected_model_digest.lower()
+                self._execution_local.qualified_pin_deadline = deadline
+                self._execution_local.qualified_cancel_event = cancel_event
+                try:
+                    loaded_here = self._model is None
+                    if loaded_here and not self._ensure_st_model():
+                        return {"success": False, "error_code": "qualified_embedding_model_unavailable",
+                                "error": "qualified immutable model snapshot could not be loaded"}
+                    if cancel_event is not None and cancel_event.is_set() or time.monotonic() >= deadline:
+                        cleanup = self.release() if loaded_here else True
+                        return {"success": False, "cancelled": cancel_event is not None and cancel_event.is_set(),
+                                "timed_out": time.monotonic() >= deadline,
+                                "operation_not_started": True, "cleanup_confirmed": cleanup}
+                    pin = self._snapshot_pin
+                    if pin is None or pin.digest != expected_model_digest.lower():
+                        return {"success": False, "error_code": "qualified_embedding_model_unavailable",
+                                "error": "active model does not hold the qualified immutable snapshot"}
+                    result = self.encode(texts, query=query, priority=priority,
+                                         wait_timeout_seconds=max(0.0, deadline - time.monotonic()))
+                    if cancel_event is not None and cancel_event.is_set() or time.monotonic() >= deadline:
+                        result = dict(result)
+                        result.update(success=False, cancelled=cancel_event is not None and cancel_event.is_set(),
+                                      timed_out=time.monotonic() >= deadline, outcome_unknown=True)
+                        result.pop("embeddings", None)
+                    return result
+                finally:
+                    self._execution_local.qualified_pin_digest = None
+                    self._execution_local.qualified_pin_deadline = None
+                    self._execution_local.qualified_cancel_event = None
+        except (OverflowError, TypeError, ValueError) as exc:
+            return {"success": False, "error_code": "qualified_embedding_model_unavailable",
+                    "error": f"invalid qualified embedding deadline: {exc}"}
+
 
     @staticmethod
     def _valid_cached_vector(cached: Any, identity: str, expected_dimension: int | None) -> list[float] | None:
@@ -555,6 +949,7 @@ class EmbeddingModel:
         # instead of respecting the cooldown after all fallbacks were exhausted.
         self._st_candidates = candidates
         self._st_candidate_index = index
+        snapshot_pin: _WindowsModelSnapshotPin | None = None
         try:
             _limit_embedding_cpu_threads(backend, device)
             loaded_model_name = self.model_name
@@ -565,6 +960,27 @@ class EmbeddingModel:
             models = self.config.get("models", {})
             configured_revision = models.get("embedding_revision")
             resolved_model_name = self.model_name
+            expected_snapshot_digest = getattr(self._execution_local, "qualified_pin_digest", None)
+            qualified_deadline = getattr(self._execution_local, "qualified_pin_deadline", None)
+            qualified_cancel_event = getattr(self._execution_local, "qualified_cancel_event", None)
+            if expected_snapshot_digest is not None:
+                if self.trust_remote_code or backend not in {"sentence-transformers", "openvino"}:
+                    raise RuntimeError("qualified snapshots require trusted in-process SentenceTransformers")
+                source_path = Path(self.model_name)
+                if not source_path.is_dir():
+                    _check_qualified_work(qualified_deadline, qualified_cancel_event)
+                    from huggingface_hub import snapshot_download
+                    source_path = Path(snapshot_download(
+                        repo_id=self.model_name,
+                        revision=configured_revision if isinstance(configured_revision, str) else None,
+                        local_files_only=True,
+                    ))
+                    _check_qualified_work(qualified_deadline, qualified_cancel_event)
+                snapshot_pin = _pin_windows_snapshot(
+                    source_path, expected_snapshot_digest, deadline=qualified_deadline,
+                    cancel_event=qualified_cancel_event,
+                )
+                resolved_model_name = str(snapshot_pin.path)
             if self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
                 from .trained_models import download_trained_model
                 resolved_model_name = str(download_trained_model(
@@ -576,6 +992,8 @@ class EmbeddingModel:
                 configured_revision = None
             if isinstance(configured_revision, str) and configured_revision.strip():
                 kwargs["revision"] = configured_revision.strip()
+            if snapshot_pin is not None:
+                kwargs.pop("revision", None)
             if backend == "openvino":
                 # SentenceTransformers is still an nn.Module and calls .to(device) on
                 # its pooling/output modules.  Passing "npu" there can make PyTorch
@@ -615,6 +1033,8 @@ class EmbeddingModel:
             def _load_openvino_or_source(name: str, kw: dict[str, Any]) -> tuple[Any, Path | None, bool]:
                 if backend != "openvino":
                     return _load_st(name, kw), None, False
+                if snapshot_pin is not None:
+                    return _load_st(str(snapshot_pin.path), kw), None, False
                 revision = kw.get("revision")
                 cache_path = _openvino_export_cache_path(
                     self.config,
@@ -635,6 +1055,8 @@ class EmbeddingModel:
 
             def create_model():
                 nonlocal loaded_model_name
+                if snapshot_pin is not None:
+                    _check_qualified_work(qualified_deadline, qualified_cancel_event)
                 if uses_torch_cuda(backend, device):
                     from .owned_model import OwnedNLPModel
                     model = OwnedNLPModel("embedding", resolved_model_name, kwargs,
@@ -676,15 +1098,21 @@ class EmbeddingModel:
                 factory=create_model,
             )
             self._model = model
+            self._snapshot_pin = snapshot_pin
             self._loaded_model_name = loaded_model_name
             self.active_backend = backend
             self.active_device = str(device)
             identity = f"{backend}:{device}:{loaded_model_name}"
-            self._record_model_provenance(identity, model=model)
+            self._record_model_provenance(
+                identity, model=model,
+                digest=snapshot_pin.digest if snapshot_pin is not None else None,
+            )
             self._fallback_reason = self._load_error if index > 0 else None
             self._load_error = None
             return True
         except Exception as exc:
+            if snapshot_pin is not None:
+                snapshot_pin.close()
             self._load_error = f"{backend}/{device}: {exc}"
             self._load_error_time = time.time()
             self._model = None
@@ -699,6 +1127,8 @@ class EmbeddingModel:
             if self._model is not None:
                 return True
             candidates = self._candidate_specs(ollama_fallback=ollama_fallback)
+            if getattr(self._execution_local, "qualified_pin_digest", None) is not None:
+                candidates = candidates[:1]
             start = max(0, self._st_candidate_index + 1) if self._st_candidates == candidates else 0
             for index in range(start, len(candidates)):
                 if self._load_candidate(index, ollama_fallback=ollama_fallback):
@@ -724,8 +1154,11 @@ class EmbeddingModel:
             self._loaded_model_name = self.model_name
             self._active_cache_identity = None
             self._active_embedding_dimension = None
+            snapshot_pin, self._snapshot_pin = self._snapshot_pin, None
             del model
             release_model(self, used_cuda=used_cuda)
+            if snapshot_pin is not None:
+                snapshot_pin.close()
             return True
 
     def close(self, timeout_seconds: float = 3.0) -> bool:
