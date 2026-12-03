@@ -1776,9 +1776,9 @@ def operation_tool_input_schema(
                     language = route.get("language")
                     if isinstance(purpose, str) and purpose and isinstance(language, str) and language:
                         assist_routes.setdefault(kind, {}).setdefault(purpose, set()).add(language)
-            purposes = sorted({purpose for routes in assist_routes.values() for purpose in routes})
-            if purposes:
-                schema["properties"]["purpose"]["enum"] = purposes
+            all_purposes = sorted({purpose for routes in assist_routes.values() for purpose in routes})
+            if all_purposes:
+                schema["properties"]["purpose"]["enum"] = all_purposes
                 schema["properties"]["purpose"]["description"] = (
                     "Purpose values come from current qualified task routes; the task kind and language "
                     "must match the same route."
@@ -1918,15 +1918,15 @@ def operation_tool_input_schema(
                 "then": {"not": {"required": [field]}},
             })
     if tool == "local_ai_task" and "assist" in actions:
-        for kind, purposes in assist_routes.items():
+        for kind, routes_by_purpose in assist_routes.items():
             conditions.append({
                 "if": {
                     "properties": {selector: {"const": "assist"}, "task_kind": {"const": kind}},
                     "required": [selector, "task_kind"],
                 },
-                "then": {"properties": {"purpose": {"enum": sorted(purposes)}}},
+                "then": {"properties": {"purpose": {"enum": sorted(routes_by_purpose)}}},
             })
-            for purpose, languages in purposes.items():
+            for purpose, languages in routes_by_purpose.items():
                 if "*" in languages:
                     continue
                 conditions.append({
