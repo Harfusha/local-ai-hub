@@ -48,6 +48,7 @@ def _validated_suite(suite: Any, max_calls: int) -> tuple[dict[str, Any], list[d
     scope = suite.get("scope")
     if not isinstance(scope, dict) or scope.get("task_kind") not in ASSIST_KINDS:
         raise ValueError("the live adapter supports exact bounded assist tasks")
+    scope = dict(scope)
     for key in ("purpose", "language", "domain"):
         if type(scope.get(key)) is not str or not scope[key].strip() or scope[key] == "*":
             raise ValueError(f"explicit {key} required")
@@ -55,6 +56,15 @@ def _validated_suite(suite: Any, max_calls: int) -> tuple[dict[str, Any], list[d
         raise ValueError("bounded assist currently uses the general text contract")
     if type(scope.get("max_output_tokens")) is not int or not 64 <= scope["max_output_tokens"] <= 512:
         raise ValueError("assist output budget must be 64-512 tokens")
+    if "latency_budget_ms" in scope:
+        value = scope["latency_budget_ms"]
+        try:
+            latency_budget = float(value) if type(value) in (int, float) else 0.0
+        except (OverflowError, ValueError):
+            latency_budget = 0.0
+        if not math.isfinite(latency_budget) or latency_budget <= 0:
+            raise ValueError("latency_budget_ms must be a finite positive suite limit")
+        scope["latency_budget_ms"] = latency_budget
     cases = suite.get("cases")
     if not isinstance(cases, list) or not 1 <= len(cases) <= max_calls:
         raise ValueError("the complete case set must fit the explicit call budget")
@@ -171,7 +181,8 @@ class BackendMemorySampler:
                     "gpu_name": self.gpu_name, "observed_vram_budget_bytes": self.vram_budget_bytes or None}
 
 
-def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any]) -> list[dict[str, Any]]:
+def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
+                       latency_budget_ms: float | None = None) -> list[dict[str, Any]]:
     buckets: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
     for row in rows:
         measured = row.get("measurement", {})
@@ -215,6 +226,7 @@ def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any]) ->
             "device_kind": "gpu" if vram else "cpu", "runtime_version": inventory["runtime_version"],
             "measured": True, "measurement_kind": "live", "sample_count": len(members),
             "load_state": state, "concurrency": 1, "p95_total_ms": p95,
+            **({"latency_budget_ms": latency_budget_ms} if latency_budget_ms is not None else {}),
             "max_input_tokens": max(row["input_tokens"] for row in members),
             "max_output_tokens": min(row["output_limit"] for row in members), "max_context_tokens": context,
             "peak_memory_bytes": ram + vram, "memory_budget_bytes": ram_budget + vram_budget,
@@ -533,7 +545,10 @@ def run_task_cases(
         })
         if observed.get("outcome_unknown") is True or observed.get("in_progress") is True:
             break
-    host_records = _host_observations(rows, execution) if execution else []
+    host_records = (
+        _host_observations(rows, execution, latency_budget_ms=scope.get("latency_budget_ms"))
+        if execution else []
+    )
     hardware, physical_profile = _observed_hardware(runner.config)
     return {
         "schema": "task_qualification_run.v1", "run_id": uuid.uuid4().hex,
@@ -729,7 +744,7 @@ def profile_evidence_rows(runs: list[Mapping[str, Any]], *,
                                  else "reviewed_fail" if receipt.get("operator_reviewed") is True else "unreviewed",
                 "quality_metrics": receipt.get("metrics"),
                 "host_buckets": [{key: entry.get(key) for key in (
-                    "device", "device_kind", "load_state", "sample_count", "p95_total_ms",
+                    "device", "device_kind", "load_state", "sample_count", "p95_total_ms", "latency_budget_ms",
                     "peak_ram_bytes", "peak_vram_bytes", "max_input_tokens", "max_output_tokens", "max_context_tokens")}
                     for entry in measurements if isinstance(entry, Mapping)],
             })

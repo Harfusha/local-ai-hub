@@ -19,11 +19,14 @@ from local_ai_hub.task_qualification import (
 )
 
 
-def suite(count=20):
+def suite(count=20, *, latency_budget_ms=30_000):
+    scope = {"task_kind": "classify", "purpose": "log_level", "language": "en",
+             "domain": "general", "modality": "text", "max_output_tokens": 128}
+    if latency_budget_ms is not None:
+        scope["latency_budget_ms"] = latency_budget_ms
     return {
         "schema": "task_qualification_suite.v1", "suite_version": "test-1",
-        "scope": {"task_kind": "classify", "purpose": "log_level", "language": "en",
-                  "domain": "general", "modality": "text", "max_output_tokens": 128},
+        "scope": scope,
         "cases": [{"id": f"case-{i}", "group": f"repo-{i % 2}", "text": f"ERROR item {i}",
                    "labels": ["ERROR", "INFO"], "expected": {"label": "ERROR"}} for i in range(count)],
     }
@@ -87,7 +90,8 @@ def recorded_run(count=40):
     return {
         "schema": "task_qualification_run.v1", "run_id": "recorded-test", "suite_version": "1",
         "inventory": model(), "scope": {"task_kind": "classify", "purpose": "log_level",
-            "language": "en", "domain": "general", "modality": "text", "max_output_tokens": 128},
+            "language": "en", "domain": "general", "modality": "text", "max_output_tokens": 128,
+            "latency_budget_ms": 1800},
         "requested_case_count": count, "complete": True, "profile": "cpu", "host_id": "test-host",
         "measurement_mode": "live", "observed_hardware_profile": "cpu",
         "hardware_fingerprint": "synthetic-test-hardware", "hardware": {"os": "test", "cpu": {"name": "fixture"}},
@@ -97,7 +101,7 @@ def recorded_run(count=40):
                    "source_shape_valid": True, "executed_tools": [], "input_tokens": 256,
                    "output_limit": 128, "num_ctx": 4096, "label_count": 2}
                   for i in range(count)],
-        "host_measurements": [perf()],
+        "host_measurements": [{**perf(), "latency_budget_ms": 1800}],
     }
 
 
@@ -130,6 +134,17 @@ def test_call_budget_and_installed_identity_are_checked_before_inference(tmp_pat
         run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
     assert engine.scheduler.calls == []
     assert not any(endpoint == "/api/pull" for endpoint, _ in engine.runtime.calls)
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, None, float("nan"), float("inf"), 10 ** 10000],
+                         ids=["bool", "zero", "negative", "none", "nan", "infinite", "overflow"])
+def test_invalid_suite_latency_budget_is_rejected_before_inference(tmp_path, value):
+    engine = runner(tmp_path)
+    request = suite(1)
+    request["scope"]["latency_budget_ms"] = value
+    with pytest.raises(ValueError, match="latency_budget_ms"):
+        run_task_cases(engine, request, model="small:1.5b", timeout_seconds=30, max_calls=1)
+    assert engine.runtime.calls == []
 
 
 @pytest.mark.parametrize("count", [2, 40])
@@ -187,6 +202,7 @@ def test_cli_run_selects_configured_native_or_explicit_ollama_on_private_config_
                 "llama_cpp": {"managed_with_ollama": True, "mode": "on"}}
     before = deepcopy(original)
     calls = {}
+    balancer = SimpleNamespace(status=lambda *, force: calls.update(vram_refresh=force))
 
     class Runtime:
         def __init__(self, cfg):
@@ -195,6 +211,7 @@ def test_cli_run_selects_configured_native_or_explicit_ollama_on_private_config_
     class Scheduler:
         def __init__(self, runtime, cfg):
             assert cfg is calls["config"]
+            assert runtime.vram_balancer is balancer
 
         def close(self):
             calls["closed"] = True
@@ -216,7 +233,7 @@ def test_cli_run_selects_configured_native_or_explicit_ollama_on_private_config_
     monkeypatch.setattr(cli, "load_config", lambda *_: original)
     monkeypatch.setattr(cli, "OllamaRuntime", Runtime)
     monkeypatch.setattr(cli, "AffinityScheduler", Scheduler)
-    monkeypatch.setattr(cli, "VRAMBalancer", lambda *_: None)
+    monkeypatch.setattr(cli, "VRAMBalancer", lambda *_: balancer)
     monkeypatch.setattr(cli, "HardwareBenchmarkRunner", lambda *_, **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(cli, "ArtifactStore", lambda *_: object())
     monkeypatch.setattr(cli, "run_task_cases", execute)
@@ -233,6 +250,7 @@ def test_cli_run_selects_configured_native_or_explicit_ollama_on_private_config_
                             "calibrate_cold": True, **({"provider": "llama_cpp"} if native else {})}
     assert calls["persist"] == {"reviewed": False, "activate": False}
     assert calls["closed"] is True
+    assert calls.get("vram_refresh") is (None if native else True)
     assert json.loads(output_path.read_text())["measurement_mode"] == "simulation"
     assert json.loads(capsys.readouterr().out)["quality_eligible"] is False
 
@@ -327,6 +345,18 @@ def test_persist_preserves_other_routes_and_revalidates_current_manifest(tmp_pat
     assert len(json.loads(path.read_text())["qualifications"]) == 1
 
 
+def test_persist_without_explicit_latency_budget_stays_host_unqualified(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    run = recorded_run()
+    run["scope"].pop("latency_budget_ms")
+    run["host_measurements"][0].pop("latency_budget_ms")
+    result = persist_task_qualification(ArtifactStore(tmp_path), cfg, run, reviewed=True, activate=True)
+    assert result["activated"] is True
+    assert result["quality_eligible"] is True
+    assert result["host_qualified"] is False
+    assert result["effective_state"] == "amber"
+
+
 def test_unreviewed_or_legacy_evidence_never_overwrites_current_state(tmp_path):
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
     store = ArtifactStore(tmp_path)
@@ -406,6 +436,8 @@ def test_initial_cpu_calibration_produces_actual_measured_host_bucket(tmp_path, 
     assert measured["sample_count"] == 20
     assert measured["peak_ram_bytes"] == 600_000_000
     assert measured["device_kind"] == "cpu"
+    assert measured["latency_budget_ms"] == report["scope"]["latency_budget_ms"]
+    assert measured["p95_total_ms"] <= measured["latency_budget_ms"]
     assert report["inventory"]["device"] == measured["device"]
     cfg = {**engine.config, "server": {"state_dir": str(tmp_path)}}
     result = persist_task_qualification(ArtifactStore(tmp_path), cfg, report, reviewed=True, activate=True)

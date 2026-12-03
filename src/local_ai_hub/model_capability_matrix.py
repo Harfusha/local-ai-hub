@@ -30,6 +30,10 @@ ASSIST_OUTPUT_SCHEMAS = {
     "extract": "bounded_assist.extract.v1",
     "summarize": "bounded_assist.summarize.v1",
 }
+EMBEDDING_RETRIEVAL_PURPOSES = {
+    "query": "embedding_retrieval.query.v1",
+    "document": "embedding_retrieval.document.v1",
+}
 AUXILIARY_KINDS = ("embedding", "reranking", "laya_advice")
 _AUXILIARY_COUNT = {"embedding": "items", "reranking": "candidates", "laya_advice": "payload_bytes"}
 # These are projections of the existing operation registry, not another router.
@@ -83,12 +87,23 @@ def _positive_int(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+def _finite_float(value: Any) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    try:
+        result = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
 def _nonnegative_int(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
 def _positive_finite(value: Any) -> float:
-    return float(value) if type(value) in (int, float) and math.isfinite(float(value)) and value > 0 else 0.0
+    number = _finite_float(value)
+    return number if number is not None and number > 0 else 0.0
 
 
 def _digest(value: Any) -> str:
@@ -564,8 +579,14 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
         return "host_execution_bucket_missing"
     if host.get("load_state") == "warm" and not _positive_finite(host.get("cold_load_p95_ms")):
         return "cold_load_measurement_missing"
-    if not _positive_finite(host.get("p95_total_ms")):
+    p95_total = _positive_finite(host.get("p95_total_ms"))
+    if not p95_total:
         return "host_latency_unknown"
+    latency_budget = _positive_finite(host.get("latency_budget_ms"))
+    if not latency_budget:
+        return "host_latency_budget_unknown"
+    if p95_total > latency_budget:
+        return "host_latency_budget_exceeded"
     peak = _positive_int(host.get("peak_memory_bytes"))
     memory_budget = _positive_int(host.get("memory_budget_bytes"))
     if not peak or not memory_budget:
@@ -583,6 +604,17 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
     if not _not_expired(host):
         return "host_measurement_expired"
     return None
+
+
+def _embedding_retrieval_cell(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep vector retrieval unavailable until its own task/backend evidence exists."""
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    if features.get("rag", True) is not True:
+        return {"state": "red", "reason": "rag_disabled", "routes": []}
+    if features.get("local_models", True) is not True:
+        return {"state": "grey", "reason": "local_models_disabled", "routes": []}
+    return {"state": "grey", "reason": "embedding_retrieval_evidence_unavailable", "routes": []}
 
 
 def _safe_records(records: Any) -> list[Mapping[str, Any]]:
@@ -621,6 +653,8 @@ def resolve_execution_manifest(
         diagnostics: list[dict[str, str]] = []
         quality_eligible = False
         blocked = False
+        latency_rejected = False
+        host_incomplete = False
         for record in receipts:
             if record.get("task_kind") != kind:
                 continue
@@ -633,6 +667,7 @@ def resolve_execution_manifest(
                           and _identity_matches(item, record)), None)
             quality_eligible = True
             if model is None:
+                host_incomplete = True
                 diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "verified_execution_identity_missing"})
                 continue
             if model.get("installed") is not True or model.get("identity_verified") is not True:
@@ -645,8 +680,9 @@ def resolve_execution_manifest(
                 blocked = True
                 diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "backend_incompatible_or_disabled"})
                 continue
-            matching = [host for host in measurements if host.get("model") == model.get("model")
-                        and _host_reason(host, model, host_id, hardware_fingerprint) is None]
+            candidates = [host for host in measurements if host.get("model") == model.get("model")]
+            matching = [host for host in candidates
+                        if _host_reason(host, model, host_id, hardware_fingerprint) is None]
             admitted = False
             for host in matching:
                 limits = effective_context_envelope(cfg, model, record, host)
@@ -684,7 +720,7 @@ def resolve_execution_manifest(
                     "qualification_id": qualification_id, "host_id": host_id,
                     "device": host["device"], "device_kind": host["device_kind"],
                     "runtime_version": host["runtime_version"],
-                    "p95_total_ms": p95,
+                    "p95_total_ms": p95, "latency_budget_ms": host["latency_budget_ms"],
                     "quality_metrics": dict(record["metrics"]), "case_count": record["case_count"],
                     "performance": {key: host.get(key) for key in (
                         "sample_count", "load_state", "concurrency", "p95_total_ms", "cold_load_p95_ms",
@@ -707,6 +743,11 @@ def resolve_execution_manifest(
                 routes.append(route)
                 admitted = True
             if not admitted:
+                reasons = [_host_reason(host, model, host_id, hardware_fingerprint) for host in candidates]
+                if reasons and all(reason == "host_latency_budget_exceeded" for reason in reasons):
+                    latency_rejected = True
+                else:
+                    host_incomplete = True
                 diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "compatible_host_envelope_missing"})
         routes.sort(key=lambda route: (route["model"], route["qualification_id"], route["device"]))
         # Several timing buckets can admit the same stable envelope. Keep the
@@ -723,6 +764,8 @@ def resolve_execution_manifest(
             state, reason = "green", "qualified_and_measured"
         elif blocked:
             state, reason = "red", "qualification_or_installation_unavailable"
+        elif latency_rejected and not host_incomplete:
+            state, reason, routes = "red", "latency_budget_exceeded", []
         elif quality_eligible:
             state, reason = "amber", "compatible_host_envelope_missing"
         else:
@@ -737,6 +780,7 @@ def resolve_execution_manifest(
     result = {"schema_version": SCHEMA_VERSION, "profile": hardware.get("profile", "unknown"),
               "host_id": host_id, "tasks": cells, "capabilities": {"reranking": reranking},
               "available_kinds": [kind for kind in TASK_KINDS if cells[kind]["state"] == "green"]}
+    result["capabilities"]["embedding_retrieval"] = _embedding_retrieval_cell(cfg)
     stable = {**result, "tasks": {kind: {**cell, "routes": [_stable_route(route) for route in cell["routes"]]}
                                    for kind, cell in cells.items()}}
     result["generation_id"] = _digest(stable)
@@ -1038,6 +1082,62 @@ def select_assist_route(manifest: Mapping[str, Any], kind: str, *, purpose: str,
         manifest, kind, purpose=purpose, language=language, input_tokens=input_tokens,
         output_tokens=output_tokens, variant=variant, label_count=label_count,
         field_count=field_count, prompt_contract_id=prompt_contract_id,
+    )
+
+
+def select_embedding_retrieval_route(
+    manifest: Mapping[str, Any], *, operation: str, model: str, backend: str,
+    device: str, language: str | None = None,
+) -> dict[str, Any] | None:
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("embedding_retrieval") if isinstance(capabilities, Mapping) else None
+    purpose = EMBEDDING_RETRIEVAL_PURPOSES.get(operation)
+    if not isinstance(cell, Mapping) or cell.get("state") != "green" or purpose is None:
+        return None
+    if not all(type(value) is str and value.strip() for value in (model, backend, device)):
+        return None
+    if (type(language) is not str or not language.strip() or language != language.strip()
+            or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
+        return None
+    unresolved = {"auto", "default", "unknown", "unspecified", "none"}
+    if any(value.strip().casefold() in unresolved for value in (backend, device)):
+        return None
+    if backend.strip().casefold() == "ollama":
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if (route.get("purpose") != purpose or route.get("model") != model
+                or route.get("backend") != backend or route.get("device") != device
+                or route.get("language") != language):
+            continue
+        artifact = route.get("artifact_attestation")
+        if not isinstance(artifact, Mapping):
+            continue
+        if (artifact.get("artifact_digest") != route.get("model_digest")
+                or artifact.get("pin_mode") != "immutable_digest"
+                or not isinstance(artifact.get("attestation_id"), str)
+                or not artifact.get("attestation_id")):
+            continue
+        if (not _sha256_digest(route.get("model_digest"))
+                or not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]
+                or not isinstance(route.get("host_fingerprint"), str) or not route["host_fingerprint"]
+                or not isinstance(route.get("runtime_fingerprint"), str) or not route["runtime_fingerprint"]):
+            continue
+        return dict(route)
+    return None
+
+
+def current_embedding_retrieval_route(
+    config: Mapping[str, Any], *, operation: str, language: str | None = None,
+) -> dict[str, Any] | None:
+    models = config.get("models", {})
+    models = models if isinstance(models, Mapping) else {}
+    return select_embedding_retrieval_route(
+        load_assist_manifest(config), operation=operation,
+        model=str(models.get("embedding", "")),
+        backend=str(models.get("embedding_backend", "")),
+        device=str(models.get("embedding_device", "")), language=language,
     )
 
 

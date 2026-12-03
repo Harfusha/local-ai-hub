@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from capability_evidence_support import config, evidence, identity, model, perf, receipt
+from capability_evidence_support import config, evidence, identity, model, perf as _base_perf, receipt
 from local_ai_hub.model_capability_matrix import (
     ASSIST_OUTPUT_SCHEMAS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
     EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
@@ -18,6 +18,10 @@ from local_ai_hub.model_capability_matrix import (
 HOST = {"platform": "Windows", "os": "windows", "arch": "amd64",
         "cpu": {"name": "Test CPU", "logical_cores": 8},
         "ram": {"total_gb": 16}, "gpus": [], "npus": []}
+
+
+def perf(**changes):
+    return {**_base_perf(), "latency_budget_ms": 1800, **changes}
 
 
 def resolve(*, cfg=None, models=None, receipts=None, measurements=None):
@@ -85,6 +89,7 @@ def reranker_perf(**changes):
             "runtime_fingerprint": "f" * 64,
             "dataset_hash": "d" * 64, "max_candidates": 16, "max_length": 512,
             "measured": True, "backend": "torch", "device": "cpu", "p95_total_ms": 800,
+            "latency_budget_ms": 800,
             "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
             "host_fingerprint": host_fingerprint(HOST), "valid_until": "2099-01-01T00:00:00Z", **changes}
 
@@ -213,6 +218,54 @@ def test_missing_host_measurement_keeps_quality_separate_from_feasibility():
     assert result["tasks"]["classify"]["quality"] == "qualified"
 
 
+def test_host_measurement_requires_latency_budget_and_rejects_over_budget():
+    for changed in ({}, {"latency_budget_ms": None}, {"latency_budget_ms": True},
+                    {"latency_budget_ms": float("nan")}, {"latency_budget_ms": float("inf")},
+                    {"latency_budget_ms": 10 ** 10000}):
+        measurement = perf()
+        measurement.pop("latency_budget_ms")
+        measurement.update(changed)
+        result = resolve(measurements=[measurement])
+        assert result["tasks"]["classify"]["state"] == "amber"
+        assert result["available_kinds"] == []
+    for p95 in (True, float("nan"), float("inf"), 10 ** 10000):
+        result = resolve(measurements=[{**perf(), "p95_total_ms": p95}])
+        assert result["tasks"]["classify"]["state"] == "amber"
+
+    exceeded = resolve(measurements=[{**perf(), "latency_budget_ms": 1799}])
+    assert exceeded["tasks"]["classify"]["state"] == "red"
+    assert exceeded["tasks"]["classify"]["reason"] == "latency_budget_exceeded"
+
+    eligible = resolve()
+    assert eligible["tasks"]["classify"]["state"] == "green"
+    assert choose(eligible)["latency_budget_ms"] == 1800
+
+
+def test_embedding_retrieval_route_requires_qualified_exact_language_identity():
+    import local_ai_hub.model_capability_matrix as matrix
+
+    route = {
+        "purpose": "embedding_retrieval.query.v1", "model": "embed-v1", "backend": "openvino",
+        "device": "NPU", "language": "en", "model_digest": "a" * 64,
+        "receipt_id": "receipt-1", "host_fingerprint": "b" * 64, "runtime_fingerprint": "c" * 64,
+        "artifact_attestation": {"artifact_digest": "a" * 64, "pin_mode": "immutable_digest",
+                                 "attestation_id": "attestation-1"},
+    }
+    manifest = {"capabilities": {"embedding_retrieval": {"state": "green", "routes": [route]}}}
+    assert matrix.select_embedding_retrieval_route(
+        manifest, operation="query", model="embed-v1", backend="openvino", device="NPU", language="en",
+    ) == route
+    assert matrix.select_embedding_retrieval_route(
+        manifest, operation="query", model="embed-v1", backend="openvino", device="NPU", language="cs",
+    ) is None
+    assert matrix.select_embedding_retrieval_route(
+        manifest, operation="query", model="embed-v1", backend="openvino", device="NPU",
+    ) is None
+    current = matrix.current_embedding_retrieval_route(config(), operation="query", language="en")
+    assert current is None
+    assert resolve()["capabilities"]["embedding_retrieval"]["state"] == "grey"
+
+
 @pytest.mark.parametrize("change", [
     {"host_id": "some-other-computer"}, {"runtime_version": "changed"},
     {"device": "other-device"}, {"sample_count": 2}, {"measurement_kind": "simulation"},
@@ -225,9 +278,10 @@ def test_other_host_or_unmeasured_execution_bucket_cannot_qualify(change):
 
 
 def test_transient_readiness_residency_and_queue_do_not_change_manifest_generation():
-    before = resolve()
+    before = resolve(measurements=[{**perf(), "latency_budget_ms": 3000}])
     after = resolve(models=[{**model(), "backend_ready": False, "resident": False}],
                     measurements=[{**perf(), "queue_p95_ms": 600, "p95_total_ms": 2400,
+                                   "latency_budget_ms": 3000,
                                    "sample_count": 80}])
     assert after["available_kinds"] == ["classify"]
     assert before["generation_id"] == after["generation_id"]
@@ -340,7 +394,9 @@ def test_capabilities_endpoint_projects_live_task_states(tmp_path):
 
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
     path = tmp_path / "model-capability-evidence.json"
-    path.write_text(json.dumps(evidence()))
+    payload = evidence()
+    payload["host_results"] = [{**row, "latency_budget_ms": 1800} for row in payload["host_results"]]
+    path.write_text(json.dumps(payload))
     app = SimpleNamespace(config=cfg, external_tools=SimpleNamespace(status=lambda: {}))
     capability = AppRuntimeMixin.capabilities(app)["model_capabilities"]
     assert capability["tasks"]["classify"]["state"] == "green"

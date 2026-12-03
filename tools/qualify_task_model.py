@@ -120,8 +120,11 @@ def main() -> None:
             provider = _evaluation_provider(config, args)
             config["server"]["request_timeout_seconds"] = args.timeout_seconds
             runtime = OllamaRuntime(config)
-            scheduler = AffinityScheduler(runtime, config)
             balancer = VRAMBalancer(config)
+            runtime.vram_balancer = balancer
+            if provider == "ollama":
+                balancer.status(force=True)
+            scheduler = AffinityScheduler(runtime, config)
             runner = HardwareBenchmarkRunner(args.state_dir / "benchmarks.json", runtime=runtime,
                                              scheduler=scheduler, vram_balancer=balancer, config=config)
             run_options = {"provider": provider} if provider == "llama_cpp" else {}
