@@ -635,9 +635,12 @@ mod tests {
         context.enable_accesskit();
         theme::install(&context);
         let mut app = Desktop::new();
+        app.inventory_prefetch.enable();
+        app.inventory_prefetch.watch_initialized = true;
+        app.service = Some(true);
         app.auto_probe = false;
         app.repo = std::env::var("LOCAL_AI_DESKTOP_MEASURE_ROOT").expect("set the repository root");
-        let (page, view) = view_destination("Run history").unwrap();
+        (app.page, app.view) = view_destination("Projects").unwrap();
         let frame = |app: &mut Desktop| {
             crate::run_ui_frame(
                 &context,
@@ -651,14 +654,40 @@ mod tests {
                 |ui| app.render_ui(ui),
             )
         };
+        let (page, view) = view_destination("Run history").unwrap();
+        let history_request = app.inventory_request("Run history", true);
+        let prefetch_deadline = Instant::now() + Duration::from_secs(30);
+        while !app.inventory_prefetch.attempted.contains(&"Run history")
+            && Instant::now() < prefetch_deadline
+        {
+            frame(&mut app);
+            thread::sleep(Duration::from_millis(8));
+        }
+        assert!(
+            app.inventory_prefetch
+                .running
+                .as_ref()
+                .is_some_and(|running| { running.request == history_request }),
+            "Run history prefetch did not start: {}",
+            app.inventory_prefetch.attempted.join(", ")
+        );
+        let history_prefetch_started = Instant::now();
+        let prefetch_requests = app.inventory_prefetch.attempted.len();
         let cold = Instant::now();
+        let requests_before_navigation = app.next_request_id;
         app.open_destination(&context, page, view);
         while app.current_read_is_pending() && cold.elapsed() < Duration::from_secs(30) {
             frame(&mut app);
             thread::sleep(Duration::from_millis(8));
         }
         let first = frame(&mut app);
-        let cold_ms = cold.elapsed().as_millis();
+        let prefetch_ms = history_prefetch_started.elapsed().as_millis();
+        let first_ms = cold.elapsed().as_millis();
+        let first_navigation_requests = app.next_request_id - requests_before_navigation;
+        assert_eq!(
+            first_navigation_requests, 0,
+            "first display must join prefetch"
+        );
         let rows = app
             .snapshot
             .as_ref()
@@ -669,15 +698,21 @@ mod tests {
         assert!(first.platform_output.accesskit_update.is_some());
         assert!(app.navigate(0, 0));
         let warm = Instant::now();
+        let requests_before_warm_navigation = app.next_request_id;
         app.open_destination(&context, page, view);
         frame(&mut app);
+        let warm_navigation_requests = app.next_request_id - requests_before_warm_navigation;
+        assert_eq!(
+            warm_navigation_requests, 0,
+            "warm visit must reuse cached data"
+        );
         println!(
-            "desktop run history: first display {cold_ms} ms, cached display {} ms, {count} rows",
+            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
             warm.elapsed().as_millis()
         );
         assert!(
             app.operations.is_empty(),
-            "a warm visit must not start a second request"
+            "prefetched and warm visits must not start a navigation request"
         );
     }
 }

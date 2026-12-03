@@ -297,17 +297,19 @@ $env:LOCAL_AI_DESKTOP_MEASURE_ROOT = 'C:\path\to\repository-with-run-history'
 cargo test --manifest-path desktop/Cargo.toml measure_live_run_history_in_desktop_frames -- --ignored --nocapture
 ```
 
-The test needs a configured live Hub and non-empty run history. Its output gives
-the first display time (opening history and waiting for its read), the cached
-display time (reopening it in the same process, without a second request), and
-the number of history rows. Check that the row count is non-zero and comparable
-across measurements; different history sizes can change the first-read timing.
-Run it several times under comparable host, Hub, repository and history
-conditions before comparing timings. The reported 8.7 seconds remains a
-historical user-reported baseline. A measurement attempt on 2026-12-03 reached
-the live adapter but received `internal server error` from
-`/api/agent-state/tasks`; it emitted no timing. The cause and current host
-timing are **NOT VERIFIED**.
+The test needs a configured live Hub and non-empty run history. It starts at
+Projects with idle prefetch enabled, waits for Run history prefetch to start,
+then navigates while that request is in flight. Its output gives the in-flight
+prefetch wait, first display time, cached display time (reopening in the same
+process without another navigation request), background inventory request
+count and number of history rows. Check that the row count is non-zero and
+comparable across measurements; different history sizes can change timing. Run
+it several times under comparable host, Hub, repository and history conditions
+before comparing timings. The reported 8.7 seconds remains a historical
+user-reported baseline. A live attempt on 2026-12-03 did not complete the Run
+history prefetch within 30 seconds and emitted no timing. An earlier attempt
+reached the live adapter but received `internal server error` from
+`/api/agent-state/tasks`. The cause and current host timing are **NOT VERIFIED**.
 
 ### Recommended order
 
