@@ -547,7 +547,7 @@ def test_length_without_boolean_completion_does_not_claim_backend_completed(done
     assert result.get("_lah_backend_completed") is not True
 
 
-def test_generate_exposes_retryable_scheduler_timeout_metadata() -> None:
+def test_generate_preserves_unresolved_scheduler_timeout_metadata() -> None:
     services = _offline_services()
     services.runtime = type("OnlineRuntime", (), {"is_online": lambda self: True})()
     services.scheduler = _TimeoutScheduler()
@@ -564,10 +564,14 @@ def test_generate_exposes_retryable_scheduler_timeout_metadata() -> None:
     )
 
     assert result["success"] is False
-    assert result["retryable"] is True
+    assert result["retryable"] is False
     assert result["terminal"] is False
-    assert result["error_code"] == "model_request_timeout"
-    assert "scheduler_job_id" not in result  # final failure stays compact and safe
+    assert result["error_code"] == "scheduler_caller_timeout"
+    assert result["scheduler_job_id"] == 17
+    assert result["scheduler_state"] == "running"
+    assert result["outcome_unknown"] is True
+    assert result["in_progress"] is True
+    assert "job 17 did not finish" in result["error"]
     assert services.scheduler.calls == 1  # do not start a fallback beside a timed-out job
     assert len(services.scheduler.cancel_events) == 1
     assert services.scheduler.cancel_events[0].is_set()
