@@ -311,6 +311,11 @@ history prefetch within 30 seconds and emitted no timing. An earlier attempt
 reached the live adapter but received `internal server error` from
 `/api/agent-state/tasks`. The cause and current host timing are **NOT VERIFIED**.
 
+The inventory watcher compares modification time, size and file identity for
+database and canonical task files. Unix uses device/inode; Windows uses file
+creation time. Windows filesystems that report no creation time fall back to
+modification time and size.
+
 ### Recommended order
 
 1. Reconcile stale plan bullets against current code; finish the five-state

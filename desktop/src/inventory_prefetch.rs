@@ -8,8 +8,30 @@ const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
 const PREFETCH_VIEWS: &[&str] = &["Projects", "Search workspaces", "Tasks", "Run history"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
-type FileStamp = Option<(std::time::SystemTime, u64)>;
-type CanonicalStamps = Option<Vec<(std::ffi::OsString, std::time::SystemTime, u64)>>;
+type FileStamp = Option<(std::time::SystemTime, u64, (u64, u64))>;
+type CanonicalStamps = Option<Vec<(std::ffi::OsString, std::time::SystemTime, u64, (u64, u64))>>;
+
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(windows)]
+fn file_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::windows::fs::MetadataExt;
+    // shortcut: use a file-ID API if creation-time-less filesystems must detect replacements.
+    (0, metadata.creation_time())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map_or((0, 0), |time| (0, time.as_nanos() as u64))
+}
 struct InventoryStamps {
     databases: [[FileStamp; 2]; 3],
     canonical_tasks: CanonicalStamps,
@@ -19,7 +41,11 @@ fn inventory_stamps(root: &std::path::Path, repo: Option<&std::path::Path>) -> I
     let databases = INVENTORY_FILES.map(|name| {
         [root.join(name), root.join(format!("{name}-wal"))].map(|path| {
             let metadata = path.metadata().ok()?;
-            Some((metadata.modified().ok()?, metadata.len()))
+            Some((
+                metadata.modified().ok()?,
+                metadata.len(),
+                file_identity(&metadata),
+            ))
         })
     });
     let canonical_tasks = repo.map_or(Some(Vec::new()), |repo| {
@@ -34,7 +60,12 @@ fn inventory_stamps(root: &std::path::Path, repo: Option<&std::path::Path>) -> I
             let entry = entry.ok()?;
             if entry.path().extension().is_some_and(|ext| ext == "json") {
                 let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
-                stamps.push((entry.file_name(), metadata.modified().ok()?, metadata.len()));
+                stamps.push((
+                    entry.file_name(),
+                    metadata.modified().ok()?,
+                    metadata.len(),
+                    file_identity(&metadata),
+                ));
             }
         }
         stamps.sort();
@@ -472,6 +503,32 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
+
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(prefix: &str) -> Self {
+            let unique = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("{prefix}-{}-{unique}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn projects(app: &mut Desktop, ctx: &egui::Context) {
         let (page, view) = view_destination("Projects").unwrap();
@@ -549,6 +606,38 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_database_with_same_size_and_mtime_invalidates_it() {
+        let root = TestDir::new("hub-inventory-stamps");
+        let root = root.path();
+        let path = root.join("preprocess.sqlite3");
+        let replacement = root.join("replacement.sqlite3");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        std::fs::write(&path, b"first").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let before = inventory_stamps(&root, None);
+
+        thread::sleep(Duration::from_millis(2));
+        std::fs::write(&replacement, b"other").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        let after = inventory_stamps(&root, None);
+        assert_ne!(before.databases[0][0], after.databases[0][0]);
+    }
+
+    #[test]
     fn first_watch_observation_fences_inventory_read_before_the_baseline() {
         let mut app = Desktop::new();
         let (page, view) = view_destination("Run history").unwrap();
@@ -573,30 +662,42 @@ mod tests {
 
     #[test]
     fn canonical_task_file_change_invalidates_task_inventories() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("hub-watch-{}-{unique}", std::process::id()));
-        let tasks = root.join(".local-ai-hub/agent-os/tasks");
+        let root = TestDir::new("hub-watch");
+        let tasks = root.path().join(".local-ai-hub/agent-os/tasks");
         std::fs::create_dir_all(&tasks).unwrap();
         let path = tasks.join("task.json");
         std::fs::write(&path, "old").unwrap();
+        let replacement = tasks.join("replacement.json");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
         let mut app = Desktop::new();
-        app.observe_inventory_changes(inventory_stamps(&root, Some(&root)));
+        app.observe_inventory_changes(inventory_stamps(root.path(), Some(root.path())));
         let project = app.inventory_request("Projects", true);
         let history = app.inventory_request("Run history", true);
         app.inventory_prefetch
             .cache(project, json!({"projects":[]}), Instant::now());
         app.inventory_prefetch
             .cache(history, json!({"tasks":[]}), Instant::now());
-        std::fs::write(&path, "updated task contents").unwrap();
-        app.observe_inventory_changes(inventory_stamps(&root, Some(&root)));
+        thread::sleep(Duration::from_millis(2));
+        std::fs::write(&replacement, "new").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        app.observe_inventory_changes(inventory_stamps(root.path(), Some(root.path())));
         let history = app.inventory_request("Run history", true);
         let project = app.inventory_request("Projects", true);
         assert!(app.inventory_prefetch.take(&history).is_none());
         assert!(app.inventory_prefetch.take(&project).is_some());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -617,7 +718,7 @@ mod tests {
             databases: [[None, None]; 3],
             canonical_tasks: Some(vec![]),
         };
-        changed.databases[2][1] = Some((std::time::SystemTime::UNIX_EPOCH, 42));
+        changed.databases[2][1] = Some((std::time::SystemTime::UNIX_EPOCH, 42, (0, 0)));
         app.observe_inventory_changes(changed);
         let task_request = app.inventory_request("Run history", true);
         let project_request = app.inventory_request("Projects", true);
