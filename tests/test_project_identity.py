@@ -35,10 +35,14 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
         if timeout < 3.0:
             raise subprocess.TimeoutExpired(command, timeout)
         if "config" in command:
-            output = project_id
+            return subprocess.CompletedProcess(command, 0, stdout=project_id)
+        if "symbolic-ref" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="refs/heads/main\n")
+        if "show-ref" in command:
+            return subprocess.CompletedProcess(command, 1 if unborn else 0, stdout="")
         elif "--revs-only" in command:
             output = (f"{root}\n.git\n.git/HEAD" if unborn else
-                      f"{root}\n.git\n.git/HEAD\n{revision}\n{revision}\nrefs/heads/main")
+                      f"{root}\n.git\n{revision}\n{revision}\nrefs/heads/main\nrefs/heads/main")
         else:
             raise AssertionError(f"unexpected git probe: {command[3:]}")
         return subprocess.CompletedProcess(command, 0, stdout=output)

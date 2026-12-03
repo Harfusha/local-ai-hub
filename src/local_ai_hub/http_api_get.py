@@ -533,14 +533,11 @@ class HttpGetMixin:
             if path == "/api/agent-state/blackboard":
                 if not getattr(services_module.APP, "agent_blackboard", None):
                     self._send(503, {"success": False, "error": "blackboard unavailable"}); return
-                board_id = query["board_id"][0]
                 section = (query.get("section") or [None])[0]
                 from .agent_blackboard import scoped_board_id
 
                 storage_id = scoped_board_id("task", query["root"][0], query["task_id"][0])
                 result = services_module.APP.agent_blackboard.get(storage_id, section=section)
-                if "board_id" in result:
-                    result["board_id"] = board_id
                 self._send(200, result); return
             if path == "/api/agent-state/swarm":
                 if not getattr(services_module.APP, "swarm", None):

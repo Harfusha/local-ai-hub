@@ -29,6 +29,25 @@ def _write(root: Path, relative: str, content: str) -> Path:
     return path
 
 
+def _symlink_or_mark_reparse(
+    monkeypatch, link: Path, target: Path, *, target_is_directory: bool = False,
+) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            original_lstat = Path.lstat
+
+            def lstat(path):
+                if path == link:
+                    return SimpleNamespace(st_mode=0, st_file_attributes=0x400)
+                return original_lstat(path)
+
+            monkeypatch.setattr(Path, "lstat", lstat)
+            return
+        raise
+
+
 def _history(root: Path, **kwargs):
     pages = []
     before = None
@@ -167,11 +186,11 @@ def test_agent_source_does_not_create_directories_or_infer_rotations(monkeypatch
 def test_agent_source_rejects_symlink_and_non_regular_configured_file(monkeypatch, tmp_path):
     private = _write(tmp_path, "private.jsonl", "do not disclose\n")
     configured = tmp_path / "agents.jsonl"
-    configured.symlink_to(private)
+    configured.mkdir()
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(tmp_path, source="agent_telemetry")
-    configured.unlink()
-    configured.mkdir()
+    configured.rmdir()
+    _symlink_or_mark_reparse(monkeypatch, configured, private)
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(tmp_path, source="agent_telemetry")
 
@@ -305,17 +324,17 @@ def test_cursor_fields_are_typed_and_bound_to_one_source(tmp_path, field, value)
 
 
 @pytest.mark.parametrize("target", ["file", "directory"])
-def test_sources_cannot_follow_symlinks_outside_managed_root(tmp_path, target):
+def test_sources_cannot_follow_symlinks_outside_managed_root(monkeypatch, tmp_path, target):
     root = tmp_path / "state"
     root.mkdir()
     private = tmp_path / "private"
     private.mkdir()
     _write(private, "hub.log", "do not disclose\n")
     if target == "directory":
-        (root / "logs").symlink_to(private, target_is_directory=True)
+        _symlink_or_mark_reparse(monkeypatch, root / "logs", private, target_is_directory=True)
     else:
         (root / "logs").mkdir()
-        (root / "logs" / "hub.log").symlink_to(private / "hub.log")
+        _symlink_or_mark_reparse(monkeypatch, root / "logs" / "hub.log", private / "hub.log")
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(root)
     catalog = logs.list_log_sources(root)

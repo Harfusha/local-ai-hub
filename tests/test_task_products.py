@@ -224,17 +224,35 @@ def test_named_gap_symlink_escape_and_old_hash_never_return_foreign_or_stale_tex
     workspace.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("foreign private text")
-    (workspace / "link.txt").symlink_to(outside)
+    try:
+        (workspace / "link.txt").symlink_to(outside)
+    except NotImplementedError as error:
+        pytest.skip(f"symlink creation unavailable: {error}")
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip(f"symlink creation unavailable: {error}")
     _source(workspace, text="current source\n")
     result = lookup_named_gaps(RepositoryTools({}), root=str(workspace), gaps=[
         {"name": "link", "path": "link.txt"},
-        {"name": "old revision", "path": "module.py", "expected_file_sha256": "f" * 64},
     ])
     assert not result["complete"] and result["sources"] == []
     assert "foreign private text" not in json.dumps(result)
-    assert {item["reason"] for item in result["unresolved"]} == {
-        "source_missing_or_unsafe", "source_revision_changed_or_unavailable",
-    }
+    assert result["unresolved"] == [{
+        "name": "link", "path": "link.txt", "reason": "source_missing_or_unsafe",
+    }]
+
+
+def test_named_gap_old_hash_never_returns_stale_text(tmp_path):
+    _source(tmp_path, text="current source\n")
+    result = lookup_named_gaps(RepositoryTools({}), root=str(tmp_path), gaps=[
+        {"name": "old revision", "path": "module.py", "expected_file_sha256": "f" * 64},
+    ])
+    assert not result["complete"] and result["sources"] == []
+    assert result["unresolved"] == [{
+        "name": "old revision", "path": "module.py",
+        "reason": "source_revision_changed_or_unavailable",
+    }]
 
 
 @pytest.mark.parametrize("stop", ["deadline", "cancel"])
