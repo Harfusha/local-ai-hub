@@ -12,6 +12,7 @@ from local_ai_hub.frontend_review import (
     project_live_dom,
 )
 from local_ai_hub.services import LocalAIServices
+from capability_evidence_support import install_synthetic_vision_admission
 
 
 def test_build_model_context_includes_screenshot_dom_and_prompt() -> None:
@@ -231,7 +232,7 @@ def test_dom_rejects_semantic_redaction_without_silent_projection() -> None:
     assert projected["error"]["code"] == "semantic_dom_redaction_not_allowed"
 
 
-def test_service_passes_screenshot_and_dom_bundle_to_vision_model(tmp_path: Path) -> None:
+def test_service_passes_screenshot_and_dom_bundle_to_vision_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = MagicMock()
     runtime.request.side_effect = [
         {"capabilities": ["vision"]},
@@ -298,16 +299,19 @@ def test_service_passes_screenshot_and_dom_bundle_to_vision_model(tmp_path: Path
             "next_offset": None,
         },
     ]
+    scheduler = MagicMock()
     services = LocalAIServices(
         config={"models": {"vision": "qwen3-vl:4b"}, "server": {"state_dir": str(tmp_path)}},
         runtime=runtime,
-        scheduler=MagicMock(),
+        scheduler=scheduler,
         embeddings=MagicMock(),
         artifacts=artifacts,
         telemetry=MagicMock(),
         repo_tools=MagicMock(),
         deterministic=None,
     )
+    # This contract test isolates payload/result handling; admission is tested separately.
+    install_synthetic_vision_admission(monkeypatch, scheduler)
 
     result = services.vision(
         {

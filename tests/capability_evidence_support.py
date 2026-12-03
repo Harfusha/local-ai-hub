@@ -98,3 +98,17 @@ def execution_manifest_for_operations(operations):
 
 def execution_manifest_for_task_actions(actions):
     return execution_manifest_for_operations(("local_ai_task", action) for action in actions)
+
+
+def install_synthetic_vision_admission(monkeypatch, scheduler):
+    """Use only in service contract tests; admission/security tests stay real."""
+    from local_ai_hub import vision_service
+
+    def admit(_config, _runtime, *, model, source, payload, **_kwargs):
+        assert source == "vision"
+        assert payload["model"] == model
+        assert payload["images"]
+        return {"success": True, "qualification": {"device_kind": "gpu"}}
+
+    monkeypatch.setattr(vision_service, "admit_generation", admit)
+    scheduler.submit.side_effect = lambda _model, *, execute, **_kwargs: execute()
