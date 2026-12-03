@@ -1026,7 +1026,11 @@ class HTTPPostRoutesMixin:
                     if not (
                         isinstance(semantic_result, dict)
                         and semantic_result.get("success") is True
-                        and semantic_result.get("fallback") == "embedding_backend"
+                        and semantic_result.get("fallback") in (
+                            "embedding_backend",
+                            "embedding_qualification_unavailable",
+                            "document_embedding_qualification_unavailable",
+                        )
                     ):
                         return semantic_result
 
@@ -1044,12 +1048,24 @@ class HTTPPostRoutesMixin:
                         and lexical_result.get("results")
                     ):
                         return semantic_result
+                    fallback_code = semantic_result["fallback"]
+                    fallback_reason = semantic_result.get(
+                        "reason",
+                        "embedding_backend_unavailable"
+                        if fallback_code == "embedding_backend" else fallback_code,
+                    )
                     return {
                         **lexical_result,
+                        **{
+                            key: semantic_result[key]
+                            for key in ("reindex_required", "embedding_retrieval_available")
+                            if key in semantic_result
+                        },
                         "degraded": True,
+                        "semantic_fallback": fallback_code,
                         "semantic_fallback_used": True,
-                        "semantic_fallback_reason": semantic_result.get("reason", "embedding_backend_unavailable"),
-                        "reason": semantic_result.get("reason", "embedding_backend_unavailable"),
+                        "semantic_fallback_reason": fallback_reason,
+                        "reason": fallback_reason,
                     }
 
                 if connection is None:
@@ -1064,7 +1080,7 @@ class HTTPPostRoutesMixin:
                 if laya_strategy is not None and isinstance(result, dict):
                     result["laya_retrieval_strategy"] = laya_strategy
                     if laya_strategy == "dense_rag" and result.get("semantic_fallback_used") is True:
-                        result["laya_retrieval_fallback"] = "embedding_backend"
+                        result["laya_retrieval_fallback"] = result.get("semantic_fallback", "embedding_backend")
                 self._send(200, result); return
             if 'post_speculative_draft_1' in post_route_ids:
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None

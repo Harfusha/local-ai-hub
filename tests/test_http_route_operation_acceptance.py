@@ -447,8 +447,15 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
     )
 
 
-def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailable(
-    running_http_hub, monkeypatch, tmp_path
+@pytest.mark.parametrize(("fallback", "reason", "reindex_required"), [
+    ("embedding_backend", "GPU admission is unavailable", False),
+    ("embedding_qualification_unavailable",
+     "query embedding lacks task, language, model, backend, and host qualification", False),
+    ("document_embedding_qualification_unavailable",
+     "no indexed document route remains qualified for this query space", True),
+])
+def test_http_rag_search_falls_back_to_lexical_when_embedding_unavailable(
+    running_http_hub, monkeypatch, tmp_path, fallback, reason, reindex_required
 ):
     base_url, app = running_http_hub
     calls = []
@@ -459,9 +466,10 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
             return {
                 "success": True,
                 "degraded": True,
-                "fallback": "embedding_backend",
-                "reason": "GPU admission is unavailable",
+                "fallback": fallback,
+                "reason": reason,
                 "results": [],
+                **({"reindex_required": True} if reindex_required else {}),
             }
         return {
             "success": True,
@@ -474,7 +482,7 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
 
     monkeypatch.setattr(app.rag, "require_workspace_root", lambda **_kwargs: None)
     monkeypatch.setattr(app.rag, "search", search)
-    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: "dense_rag")
     request = urllib_request.Request(
         f"{base_url}/api/rag/search",
         data=json.dumps({
@@ -495,9 +503,56 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
     assert result["success"] is True
     assert result["degraded"] is True
     assert result["semantic_fallback_used"] is True
-    assert result["semantic_fallback_reason"] == "GPU admission is unavailable"
+    assert result["semantic_fallback"] == fallback
+    assert result["laya_retrieval_fallback"] == fallback
+    assert result["semantic_fallback_reason"] == reason
+    assert result.get("reindex_required") is (True if reindex_required else None)
+    if fallback == "embedding_backend":
+        assert result["fallback"] == "bm25_fts"
     assert result["retrieval_mode"] == "lexical_fallback"
     assert result["results"][0]["path"] == "src/auth.py"
+
+
+@pytest.mark.parametrize("semantic_result", [
+    {"success": True, "degraded": True, "fallback": "source_read_uncertain", "results": []},
+    {"success": False, "cancelled": True, "terminal": True, "retryable": False,
+     "error": "search cancelled", "results": []},
+])
+def test_http_rag_search_does_not_retry_unrelated_fallbacks_or_refusals(
+    running_http_hub, monkeypatch, tmp_path, semantic_result
+):
+    base_url, app = running_http_hub
+    calls = []
+
+    def search(query, **kwargs):
+        calls.append((query, kwargs))
+        return semantic_result
+
+    monkeypatch.setattr(app.rag, "require_workspace_root", lambda **_kwargs: None)
+    monkeypatch.setattr(app.rag, "search", search)
+    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: None)
+    request = urllib_request.Request(
+        f"{base_url}/api/rag/search",
+        data=json.dumps({
+            "root": str(tmp_path.resolve()), "workspace": "project:test",
+            "query": "authenticate", "top_k": 3,
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    if semantic_result["success"]:
+        response = _urlopen_with_error_body(request)
+    else:
+        with pytest.raises(HTTPError) as error:
+            urllib_request.urlopen(request)
+        response = error.value
+    with response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    assert len(calls) == 1
+    assert {key: result[key] for key in semantic_result} == semantic_result
+    assert "semantic_fallback_used" not in result
 
 
 def test_http_rag_search_applies_laya_lexical_strategy_and_semantic_fallback(

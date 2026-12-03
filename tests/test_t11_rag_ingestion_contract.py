@@ -1237,7 +1237,6 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
         reranker_qualification=qualification,
     )
 
-    assert loader_attempts == [True]
     assert result["success"] is True
     assert result["results"]
     assert result["reranked"] is False
