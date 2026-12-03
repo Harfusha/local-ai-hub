@@ -6,11 +6,14 @@ import pytest
 import threading
 import time
 from contextlib import closing, nullcontext
+from contextvars import copy_context
 
 import local_ai_hub.async_jobs as async_jobs_module
 from local_ai_hub import sqlite_support
 from local_ai_hub.async_jobs import AsyncJobManager
-from local_ai_hub.request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget
+from local_ai_hub.request_budget import (
+    BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope,
+)
 
 
 def test_rag_index_is_a_durable_gpu_admitted_job():
@@ -401,6 +404,39 @@ def test_async_job_retry_requires_known_safe_review_failure_and_deduplicates(tmp
         retry_payload = json.loads(retried[0])
         assert retry_payload["request_id"] != json.loads(manager._row(original["job_id"])["payload_json"])["request_id"]
         assert retry_payload["task"] == "review this patch"
+    finally:
+        manager.close()
+
+
+def test_nested_async_retry_preserves_parent_scope_without_reserving_twice(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    root = str(tmp_path.resolve())
+    parent = ExecutionBudget.from_request(manager.config)
+    try:
+        with execution_budget_scope(parent):
+            original = manager.submit(
+                "review", {"root": root, "task": "retry nested review"}, dispatch_delay_seconds=30,
+            )
+        original_row = manager._row(original["job_id"])
+        original_payload = json.loads(original_row["payload_json"])
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?",
+                (
+                    "scheduler full",
+                    json.dumps({"success": False, "state": "failed", "error_code": "scheduler_queue_full", "safe_to_retry": True, "retryable": False}),
+                    original["job_id"],
+                ),
+            )
+            con.commit()
+
+        retried = manager.retry(original["job_id"], root)
+        retry_payload = json.loads(manager._row(retried["job_id"])["payload_json"])
+
+        assert retried["success"] is True
+        assert retry_payload[AsyncJobManager.PARENT_BUDGET_ID] == original_payload[AsyncJobManager.PARENT_BUDGET_ID]
+        assert retry_payload[AsyncJobManager.EXECUTION_BUDGET_STATE]["budget_id"] == original_payload[AsyncJobManager.EXECUTION_BUDGET_STATE]["budget_id"]
+        assert parent.snapshot()["usage"]["model_calls"] == 1
     finally:
         manager.close()
 
@@ -1836,6 +1872,181 @@ def test_async_budget_reservation_is_durable_before_backend_handoff(tmp_path):
         manager.close()
 
 
+def test_nested_async_submissions_reserve_against_the_parent_budget(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    parent = ExecutionBudget.from_request(manager.config)
+    try:
+        with execution_budget_scope(parent):
+            first = manager.submit("reason", {"task": "first child"}, dispatch_delay_seconds=30)
+            second = manager.submit("reason", {"task": "second child"}, dispatch_delay_seconds=30)
+
+        assert first["success"] is True
+        assert second["success"] is False
+        assert second["error_code"] == "execution_budget_exceeded"
+        assert parent.snapshot()["usage"]["model_calls"] == 1
+    finally:
+        manager.close()
+
+
+def test_concurrent_nested_async_submissions_share_parent_capacity(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    parent = ExecutionBudget.from_request(manager.config)
+    barrier = threading.Barrier(3)
+    contexts = []
+    with execution_budget_scope(parent):
+        contexts = [copy_context(), copy_context()]
+    results = [None, None]
+
+    def submit(index):
+        barrier.wait()
+        results[index] = contexts[index].run(
+            manager.submit, "reason", {"task": f"concurrent child {index}"}, dispatch_delay_seconds=30,
+        )
+
+    threads = [threading.Thread(target=submit, args=(index,)) for index in range(2)]
+    try:
+        for thread in threads:
+            thread.start()
+        barrier.wait()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        assert all(not thread.is_alive() for thread in threads)
+        assert sum(result["success"] is True for result in results) == 1
+        rejected = next(result for result in results if result["success"] is False)
+        assert rejected["error_code"] == "execution_budget_exceeded"
+        assert parent.snapshot()["usage"]["model_calls"] == 1
+    finally:
+        manager.close()
+
+
+def test_unparented_submit_observes_mode_lock_before_manager_lock(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+
+    class ObservedModeLock:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.attempted = threading.Event()
+
+        def acquire(self, *args, **kwargs):
+            self.attempted.set()
+            return self.lock.acquire(*args, **kwargs)
+
+        def release(self):
+            self.lock.release()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, _type, _value, _traceback):
+            self.release()
+
+    observed = ObservedModeLock()
+    manager._mode_transition_lock = observed
+    result = []
+    observed.acquire()
+    thread = threading.Thread(
+        target=lambda: result.append(manager.submit("reason", {"task": "lock order"}, dispatch_delay_seconds=30)),
+    )
+    try:
+        thread.start()
+        assert observed.attempted.wait(2)
+        assert manager._lock.acquire(timeout=1)
+        manager._lock.release()
+    finally:
+        observed.release()
+        thread.join(timeout=5)
+        manager.close()
+
+    assert not thread.is_alive()
+    assert result and result[0]["success"] is True
+
+
+def test_nested_async_coalescing_is_scoped_to_parent_budget(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    payload = {"task": "identical nested work"}
+    parent1 = ExecutionBudget.from_request(manager.config, {"execution_budget": {"max_model_calls": 3}})
+    parent2 = ExecutionBudget.from_request(manager.config, {"execution_budget": {"max_model_calls": 3}})
+    try:
+        with execution_budget_scope(parent1):
+            first = manager.submit("reason", payload, dispatch_delay_seconds=30)
+            replay = manager.submit("reason", payload, dispatch_delay_seconds=30)
+        with execution_budget_scope(parent2):
+            second = manager.submit("reason", payload, dispatch_delay_seconds=30)
+
+        assert first["success"] is True
+        assert replay["job_id"] == first["job_id"]
+        assert replay["coalesced"] is True
+        assert parent1.snapshot()["usage"]["model_calls"] == 1
+        assert second["success"] is True
+        assert first["job_id"] != second["job_id"]
+    finally:
+        manager.close()
+
+
+def test_nested_async_child_reservation_rolls_back_with_failed_insert(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    parent_job = manager.submit("reason", {"task": "parent"}, dispatch_delay_seconds=30)
+    row = manager._row(parent_job["job_id"])
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    payload[AsyncJobManager.EXECUTION_BUDGET_STATE]["limits"]["max_model_calls"] = 2
+    with closing(manager._connect()) as con:
+        con.execute(
+            "UPDATE async_jobs SET state='running',attempts=1,payload_json=? WHERE job_id=?",
+            (json.dumps(payload), parent_job["job_id"]),
+        )
+        con.execute(
+            "CREATE TRIGGER fail_nested_child BEFORE INSERT ON async_jobs "
+            "WHEN json_extract(NEW.payload_json,'$.task')='nested' "
+            "BEGIN SELECT RAISE(FAIL, 'child insert failed'); END",
+        )
+        con.commit()
+    parent = ExecutionBudget.from_snapshot(
+        payload[AsyncJobManager.EXECUTION_BUDGET_STATE],
+        persist=manager._budget_persistence_callback(parent_job["job_id"], 1),
+    )
+    try:
+        with execution_budget_scope(parent):
+            with pytest.raises(sqlite3.IntegrityError, match="child insert failed"):
+                manager.submit("reason", {"task": "nested"}, dispatch_delay_seconds=30)
+
+        assert parent.snapshot()["usage"]["model_calls"] == 0
+        stored = json.loads(manager._row(parent_job["job_id"])["payload_json"])
+        assert stored[AsyncJobManager.EXECUTION_BUDGET_STATE]["usage"]["model_calls"] == 0
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs").fetchone()[0] == 1
+    finally:
+        manager.close()
+
+
+def test_nested_async_descendants_cannot_reuse_reserved_parent_capacity(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.config["hardware"] = {"profile": "high"}
+    parent = ExecutionBudget.from_request(manager.config, {
+        "execution_budget": {"max_model_calls": 3, "max_retries": 2, "max_model_switches": 2},
+    })
+    try:
+        with execution_budget_scope(parent):
+            child = manager.submit("reason", {"task": "child"}, dispatch_delay_seconds=30)
+        child_payload = json.loads(manager._row(child["job_id"])["payload_json"])
+        child_budget = ExecutionBudget.from_snapshot(child_payload[AsyncJobManager.EXECUTION_BUDGET_STATE])
+        assert child_budget is not None
+
+        with execution_budget_scope(child_budget):
+            first = manager.submit("reason", {"task": "grandchild one"}, dispatch_delay_seconds=30)
+            second = manager.submit("reason", {"task": "grandchild two"}, dispatch_delay_seconds=30)
+
+        assert first["success"] is True
+        assert second["success"] is False
+        assert second["error_code"] == "execution_budget_exceeded"
+        assert child_budget.snapshot()["usage"]["model_calls"] == 3
+        assert parent.snapshot()["usage"]["model_calls"] == 3
+    finally:
+        manager.close()
+
+
 def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     forged = ExecutionBudget.from_request({"hardware": {"profile": "max"}}, {
@@ -1844,11 +2055,14 @@ def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
     try:
         submitted = manager.submit("reason", {
             "task": "forged", AsyncJobManager.EXECUTION_BUDGET_STATE: forged,
+            AsyncJobManager.PARENT_BUDGET_ID: "forged-parent-budget",
         }, dispatch_delay_seconds=30)
-        saved = json.loads(manager._row(submitted["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        stored = json.loads(manager._row(submitted["job_id"])["payload_json"])
+        saved = stored[AsyncJobManager.EXECUTION_BUDGET_STATE]
         assert saved["budget_id"] != forged["budget_id"]
         assert saved["limits"]["max_model_calls"] == 1
         assert saved["limits"]["timeout_seconds"] == 15
+        assert AsyncJobManager.PARENT_BUDGET_ID not in stored
     finally:
         manager.close()
 

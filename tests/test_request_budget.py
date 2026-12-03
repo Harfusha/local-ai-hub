@@ -217,3 +217,24 @@ def test_incomplete_or_forged_snapshot_never_gets_a_new_deadline():
     snapshot["usage"]["model_calls"] = True
     with pytest.raises(ValueError):
         ExecutionBudget.from_snapshot(snapshot)
+
+
+def test_nested_child_inherits_parent_model_switch_budget():
+    parent = budget(max_model_calls=2, max_model_switches=0)
+    child_request = budget(max_model_calls=1)
+    parent.reserve("model-a", 1, 1)
+
+    with parent.reserve_child(child_request.limits) as child:
+        with pytest.raises(BudgetExceededError, match="model_switches"):
+            child.reserve("model-b", 1, 1)
+
+
+def test_nested_child_can_spend_one_parent_model_switch():
+    parent = budget(max_model_calls=2, max_model_switches=1)
+    child_request = budget(max_model_calls=1)
+    parent.reserve("model-a", 1, 1)
+
+    with parent.reserve_child(child_request.limits) as child:
+        child.reserve("model-b", 1, 1)
+
+    assert parent.snapshot()["usage"]["model_switches"] == 1
