@@ -111,6 +111,39 @@ unrelated provider installations and independently managed Ollama logs are
 outside this catalog. Unrecorded/expired events cannot be reconstructed from
 current counters.
 
+## Historical web operator workflows
+
+The final retained web dashboard sources at `027ea609` include 91 static
+buttons, 23 selectors and 37 inputs, alongside dynamically rendered actions.
+The inventory below uses those sources and their authenticated Hub operations
+as the comparison point for the native workflows. See the [historical HTML](https://github.com/Harfusha/local-ai-hub/blob/027ea609b0ef3eef52d643f429503371c6aafa2e/src/local_ai_hub/ui_static/dashboard.html).
+
+| Web section | Native workflow | Current evidence |
+| --- | --- | --- |
+| Overview | Home, Performance & health, Hardware and Models | Native cards map reported counts, health, pricing-profile estimates, timing and cache evidence. The Windows window displayed aggregate project scope against an isolated live Hub. |
+| Requests | Request history, Active requests, Request traces and Endpoint analytics | Native filters, cursor reads, exact request identities and structured event redaction have focused tests. Request lifecycle and recorded outcomes stay separate. |
+| Tasks | Tasks, Run history, Work Center, Incidents, Memory and verification | Task forms and retained runs use exact project scope. The Windows window accepted keyboard input and marked the task draft unsaved. Trace payload reads retain their selected-field confirmation. |
+| Coordination | Plans, Plan board, Semaphores, File leases, Session briefing and Worktrees | Native list navigation uses the observed Hub continuation cursor. Tests cover its passage through the desktop adapter, scope preservation and plan drafts. Mutating controls retain their explicit review. |
+| Projects | Projects, Search indexes, Project settings and Knowledge | Native cards identify exact roots. The Windows window displayed four synthetic registrations, distinguished a missing folder, paged the Home inventory and opened the selected project. |
+| Commands | Commands and Approved actions | Native actions use a typed catalog. Tests cover catalog states, explicit recovery and the unchanged operation confirmation. |
+| Models & search | Models, Accelerators, Installed and Loaded models, Retrieval runtimes, Benchmarks and Evaluation | The native views distinguish reported settings, measured availability, estimates and model execution. Capture-based vision review is tracked separately below. |
+| Service health | Service logs, Runtime health, Recovery journal, Diagnostics and Repair priorities | Native views keep log source, pagination, reliability and diagnostic authority. Operational errors and missing evidence have distinct states. |
+| Settings | Settings, Activity mode, Updates, Agent setup and Client integrations | Native scope and revision checks protect settings changes. Telemetry and activity changes use the explicit confirmation flows. |
+| Transfers | Export & restore and Maintenance | Native dialogs and exact-root receipts cover archive selection, partial results and recovery. Windows archive behavior has targeted export and restore tests. |
+| Activity | Activity, Agent events and full-page records | Native history and event views keep exact request links and distinguish retained evidence, failed operations and unknown outcomes. |
+
+The old Vision review modal supported file upload and the browser extension's
+user-initiated capture for the selected tab. The native Vision workspace owns
+file review. The browser extension still owns permission and capture for the
+exact tab. A native handoff for previously committed browser captures remains
+a parity item until a scoped selection, readiness check and confirmed review
+work through the current API.
+
+The desktop test suite renders every native destination at both 800 × 500 and
+1200 × 760 with accessibility enabled and the Hub offline. These checks cover
+layout entry and the absence of unexpected adapter operations or confirmation
+dialogs. The live Windows observations above used isolated synthetic data.
+
 ## CLI entrypoint inventory
 
 Supported actions are checked against the current `tools/hubctl.py` parser by
