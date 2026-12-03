@@ -142,12 +142,14 @@ def test_public_rag_index_then_search_share_workspace_for_root_aliases(
     expected_workspace = canonical_workspace_id(root)
 
     for action in ("index", "search"):
-        _call_rag({
+        arguments = {
             "action": action,
             "root": str(tmp_path),
             "workspace": workspace,
-            "query": "needle",
-        })
+        }
+        if action == "search":
+            arguments["query"] = "needle"
+        _call_rag(arguments)
 
     assert [path for path, _payload in client.posts] == [
         "/api/rag/index",
@@ -196,12 +198,14 @@ def test_public_rag_index_then_search_preserve_opaque_workspace_id(
     workspace = "curated:handbook/v1"
 
     for action in ("index", "search"):
-        _call_rag({
+        arguments = {
             "action": action,
             "root": str(tmp_path),
             "workspace": workspace,
-            "query": "needle",
-        })
+        }
+        if action == "search":
+            arguments["query"] = "needle"
+        _call_rag(arguments)
 
     assert [payload["workspace"] for _path, payload in client.posts] == [
         workspace,

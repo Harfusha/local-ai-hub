@@ -45,8 +45,10 @@ class RAGWorkspaceMixin:
         counts: dict[str, dict[str, int]] = {}
         # Inventory counts can use covering indexes without reading embedding payloads.
         vector_counts = (
-            "SUM(CASE WHEN embedding IS NOT NULL AND length(embedding)>0 AND trim(embedding) NOT IN ('','[]') THEN 1 ELSE 0 END), "
-            "SUM(CASE WHEN embedding IS NULL OR trim(embedding) IN ('','[]') THEN 1 ELSE 0 END)"
+            "SUM(CASE WHEN embedding IS NOT NULL AND length(embedding)>0 AND trim(embedding) NOT IN ('','[]') "
+            "AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN embedding IS NULL OR length(embedding)=0 OR trim(embedding) IN ('','[]') "
+            "OR (typeof(embedding)='blob' AND embedding=X'5B5D') THEN 1 ELSE 0 END)"
             if include_vector_coverage else "0, 0"
         )
         for offset in range(0, len(selected), 400):
@@ -385,8 +387,9 @@ class RAGWorkspaceMixin:
                     with closing(self._connect()) as check_con:
                         existing_vectors = check_con.execute(
                             """SELECT 1 FROM chunks WHERE workspace=? AND path=?
-                               AND embedding IS NOT NULL AND length(trim(CAST(embedding AS TEXT)))>0
-                               AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                               AND embedding IS NOT NULL AND length(embedding)>0
+                               AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                               AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
                             (clean_ws, doc_path),
                         ).fetchone()
                     if existing_vectors is not None and not provenance_changed:
@@ -409,8 +412,9 @@ class RAGWorkspaceMixin:
                     if lexical_only:
                         existing_vectors = con.execute(
                             """SELECT 1 FROM chunks WHERE workspace=? AND path=?
-                               AND embedding IS NOT NULL AND length(trim(CAST(embedding AS TEXT)))>0
-                               AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                               AND embedding IS NOT NULL AND length(embedding)>0
+                               AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                               AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
                             (clean_ws, doc_path),
                         ).fetchone()
                         if existing_vectors is not None and not provenance_changed:

@@ -380,11 +380,12 @@ class RAGMaintenanceMixin:
                 with closing(self._connect()) as con:
                     existing_vectors = con.execute(
                         """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
-                           AND length(trim(CAST(embedding AS TEXT)))>0
-                           AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                           AND length(embedding)>0
+                           AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                           AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
                         (workspace,),
                     ).fetchone()
-                if existing_vectors is not None and not provenance_changed_paths:
+                if existing_vectors is not None and (file_data or deleted_unique):
                     return {
                         "success": False, "workspace": workspace, "degraded": True,
                         "error_code": "embedding_retrieval_unavailable_index_preserved",
@@ -392,9 +393,6 @@ class RAGMaintenanceMixin:
                         "index_preserved": True, "request_not_sent": True,
                         "retryable": False, "fallback": "embedding_qualification_unavailable",
                     }
-                if existing_vectors is not None and provenance_changed_paths:
-                    deferred_paths = sorted(item["rel"] for item in file_data if not item["provenance_changed"])
-                    file_data = [item for item in file_data if item["provenance_changed"]]
                 if stored_space is not None:
                     embedding_space = stored_space
             else:
@@ -435,7 +433,11 @@ class RAGMaintenanceMixin:
                     batch_rels = all_rels[i:i+500]
                     placeholders = ",".join("?" for _ in batch_rels)
                     rows = con.execute(
-                        f"SELECT path,chunk_no,content_hash,embedding,embedding_space FROM chunks WHERE workspace=? AND path IN ({placeholders})",
+                        f"SELECT path,chunk_no,content_hash,embedding,embedding_space FROM chunks "
+                        f"WHERE workspace=? AND path IN ({placeholders}) "
+                        "AND embedding IS NOT NULL AND length(embedding)>0 "
+                        "AND NOT (typeof(embedding)='text' AND trim(embedding)='[]') "
+                        "AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D')",
                         (workspace, *batch_rels),
                     ).fetchall()
                     for r in rows:
@@ -494,7 +496,10 @@ class RAGMaintenanceMixin:
                         placeholders = ",".join("?" for _ in batch_hashes)
                         rows = con.execute(
                             f"SELECT content_hash,chunk_index,chunk_text,embedding_blob "
-                            f"FROM content_rag_chunks WHERE embedding_space=? AND content_hash IN ({placeholders})",
+                            f"FROM content_rag_chunks WHERE embedding_space=? AND content_hash IN ({placeholders}) "
+                            "AND embedding_blob IS NOT NULL AND length(embedding_blob)>0 "
+                            "AND NOT (typeof(embedding_blob)='text' AND trim(embedding_blob)='[]') "
+                            "AND NOT (typeof(embedding_blob)='blob' AND embedding_blob=X'5B5D')",
                             (embedding_space, *batch_hashes),
                         ).fetchall()
                         cached_chunks.update(
@@ -526,7 +531,10 @@ class RAGMaintenanceMixin:
                         batch_h = missing_hashes[i:i + 500]
                         placeholders = ",".join("?" for _ in batch_h)
                         rows = con.execute(
-                            f"SELECT content_hash, embedding FROM chunks WHERE embedding_space=? AND embedding_space<>'' AND content_hash IN ({placeholders})",
+                            f"SELECT content_hash, embedding FROM chunks WHERE embedding_space=? AND embedding_space<>'' AND content_hash IN ({placeholders}) "
+                            "AND embedding IS NOT NULL AND length(embedding)>0 "
+                            "AND NOT (typeof(embedding)='text' AND trim(embedding)='[]') "
+                            "AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D')",
                             (embedding_space, *batch_h),
                         ).fetchall()
                         for r in rows:
@@ -780,7 +788,9 @@ class RAGMaintenanceMixin:
                             "SELECT f.content_hash,c.embedding_space,c.chunk_no,c.text,c.embedding,? "
                             "FROM chunks c JOIN files f ON f.workspace=c.workspace AND f.path=c.path "
                             f"WHERE c.workspace=? AND c.path IN ({placeholders}) "
-                            "AND c.embedding IS NOT NULL AND c.embedding_space<>''",
+                            "AND c.embedding IS NOT NULL AND length(c.embedding)>0 AND c.embedding_space<>'' "
+                            "AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]') "
+                            "AND NOT (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')",
                             (time.time(), workspace, *batch_rels),
                         )
                         _check_rag_publish_budget(
@@ -803,6 +813,8 @@ class RAGMaintenanceMixin:
                     stale_vectors = con.execute(
                         """SELECT 1 FROM chunks WHERE workspace=?
                            AND embedding IS NOT NULL AND length(embedding)>0
+                           AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                           AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D')
                            AND COALESCE(embedding_space,'')<>? LIMIT 1""",
                         (workspace, embedding_space),
                     ).fetchone() if embedding_space else None
