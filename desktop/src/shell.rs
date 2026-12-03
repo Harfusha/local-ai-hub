@@ -540,6 +540,13 @@ impl Desktop {
                         .response
                         .on_hover_text(format!("All {} views", PAGES[self.page].0));
                     }
+                    if self.current() == "Trace index"
+                        && theme::quiet_button(ui, "Vision review").clicked()
+                    {
+                        let (page, view) =
+                            view_destination("Vision review").expect("Known navigation view");
+                        self.open_destination(ctx, page, view);
+                    }
                     if inline_tools {
                         ui.separator();
                         if self.workspace_mode_in_heading() {

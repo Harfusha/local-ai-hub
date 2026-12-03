@@ -99,6 +99,51 @@ fn click(
 }
 
 #[test]
+fn trace_index_opens_vision_review_in_the_current_project() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.install.root = PathBuf::from("/nonexistent-trace-vision-test-installation");
+    app.repo = "/example-project".into();
+    (app.page, app.view) = view_destination("Trace index").unwrap();
+    let render = |app: &mut Desktop, events| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1024.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        )
+    };
+    render(&mut app, Vec::new());
+    let output = render(&mut app, Vec::new());
+    let position = button(&output, "Vision review").center();
+    for pressed in [true, false] {
+        render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.current(), "Vision review");
+    assert_eq!(app.repo, "/example-project");
+}
+
+#[test]
 fn retained_unicode_windows_cover_the_server_page_without_skips_or_extra_reads() {
     let text = "č秘密😀\n".repeat(10_000);
     let total = text.chars().count() as u64 + 300;
