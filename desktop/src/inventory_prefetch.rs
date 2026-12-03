@@ -763,8 +763,11 @@ mod tests {
         app.auto_probe = false;
         app.repo = std::env::var("LOCAL_AI_DESKTOP_MEASURE_ROOT").expect("set the repository root");
         (app.page, app.view) = view_destination("Projects").unwrap();
-        let frame = |app: &mut Desktop| {
-            crate::run_ui_frame(
+        let mut max_render_frame = Duration::ZERO;
+        let measure_render_frames = std::cell::Cell::new(true);
+        let mut frame = |app: &mut Desktop| {
+            let started = Instant::now();
+            let output = crate::run_ui_frame(
                 &context,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -774,7 +777,11 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| app.render_ui(ui),
-            )
+            );
+            if measure_render_frames.get() {
+                max_render_frame = max_render_frame.max(started.elapsed());
+            }
+            output
         };
         let (page, view) = view_destination("Run history").unwrap();
         let history_request = app.inventory_request("Run history", true);
@@ -808,6 +815,7 @@ mod tests {
             thread::sleep(Duration::from_millis(8));
         }
         let first = frame(&mut app);
+        measure_render_frames.set(false);
         let prefetch_ms = history_prefetch_started.elapsed().as_millis();
         let first_ms = cold.elapsed().as_millis();
         let first_navigation_requests = app.next_request_id - requests_before_navigation;
@@ -834,7 +842,7 @@ mod tests {
             "warm visit must reuse cached data"
         );
         println!(
-            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
+            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, maximum render-frame duration while waiting {max_render_frame:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
             warm.elapsed().as_millis()
         );
         assert!(
