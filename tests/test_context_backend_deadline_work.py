@@ -18,6 +18,23 @@ from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub.services import LocalAIServices
 
 
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_deadline_search_tests(monkeypatch):
+    # These tests exercise request deadlines and cancellation through a synthetic
+    # embedder. Give that embedder an explicit retrieval route so they reach it
+    # under the current fail-closed qualification policy.
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, **_kwargs: {
+            "operation": operation,
+            "model": "deadline-test-embedder",
+            "backend": "synthetic",
+            "device": "cpu",
+            "model_digest": "deadline-test-digest",
+        },
+    )
+
+
 @pytest.fixture
 def rag_with_many_chunks(tmp_path: Path) -> tuple[RAGStore, str]:
     db_path = str(tmp_path / "rag.db")
@@ -77,8 +94,9 @@ def test_rag_search_aborts_immediately_on_cancel_event(rag_with_many_chunks, mon
     cancel_event.set()  # Pre-cancelled
 
     result = rag.search("compute_task", workspace=ws, cancel_event=cancel_event)
-    assert result["success"] is True
-    assert "deadline_exceeded" in result.get("fallbacks", [])
+    assert result["success"] is False
+    assert result["cancelled"] is True
+    assert result["retryable"] is False and result["results"] == []
 
 
 def test_cancelling_rag_owner_removes_pending_ollama_embedding(rag_with_many_chunks, monkeypatch):
@@ -147,14 +165,19 @@ def test_rag_preserves_uncertain_ollama_embedding_outcome(rag_with_many_chunks, 
     assert parent_cancel.is_set() is (outcome == "cancelled")
 
 
-def test_cancelled_rag_waiter_leaves_shared_search_running(rag_with_many_chunks, monkeypatch):
+def test_cancelled_rag_request_isolated_from_shared_search(rag_with_many_chunks, monkeypatch):
     rag, workspace = rag_with_many_chunks
-    owner_started, release_owner, cancel = (threading.Event() for _ in range(3))
+    owner_started, release_owner, waiter_started, cancel = (threading.Event() for _ in range(4))
     calls = []
     monkeypatch.setattr(rag, "_embedding_space_cache_identity_known", lambda: True)
 
-    def search(*_args, **_kwargs):
+    def search(*_args, cancel_event=None, **_kwargs):
         calls.append("search")
+        if cancel_event is not None:
+            waiter_started.set()
+            assert cancel_event.wait(3)
+            return {"success": False, "cancelled": True, "terminal": True,
+                    "retryable": False, "results": []}
         owner_started.set()
         assert release_owner.wait(8)
         return {"success": True, "results": []}
@@ -165,22 +188,19 @@ def test_cancelled_rag_waiter_leaves_shared_search_running(rag_with_many_chunks,
         try:
             assert owner_started.wait(3)
             waiter = pool.submit(rag.search, "shared query", workspace=workspace, cancel_event=cancel)
-            wait_until = time.monotonic() + 3
-            while not rag.search_flight.coalesced_waiters and time.monotonic() < wait_until:
-                time.sleep(0.01)
-            assert rag.search_flight.coalesced_waiters == 1
+            assert waiter_started.wait(3)
+            assert rag.search_flight.coalesced_waiters == 0
             cancel.set()
             result = waiter.result(timeout=1)
             assert result["cancelled"] is True
             assert result["success"] is False and result["retryable"] is False
-            assert result["search_cache"]["coalesced"] is True
             assert not owner.done()
         finally:
             release_owner.set()
         assert owner.result(timeout=3)["success"] is True
 
     assert rag.search("shared query", workspace=workspace)["search_cache"]["hit"] is True
-    assert calls == ["search"]
+    assert calls == ["search", "search"]
 
 
 def test_coalesced_rag_waiter_keeps_unknown_outcome_without_replay(rag_with_many_chunks, monkeypatch):

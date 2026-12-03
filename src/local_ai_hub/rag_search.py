@@ -304,9 +304,15 @@ class RAGSearchMixin:
                     )
                 )
             except TimeoutError:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {
+                        "success": False, "cancelled": True, "terminal": True,
+                        "retryable": False, "error": "search cancelled", "results": [],
+                    }
                 return {
                     "success": True, "workspace": workspace, "results": [], "degraded": True,
-                    "fallback": "deadline_exceeded", "reason": "search deadline was exceeded",
+                    "fallback": "deadline_exceeded", "fallbacks": ["deadline_exceeded"],
+                    "reason": "search deadline was exceeded",
                 }
         cache_identity_known = self._embedding_space_cache_identity_known()
         query_space = self._embedding_space_id()
@@ -350,10 +356,11 @@ class RAGSearchMixin:
             )
 
         def compute_search() -> dict[str, Any]:
+            compute_cancel_event = cancel_event
             if deadline is not None or cancel_event is not None:
                 raw_result = self._search_uncached(
                     clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                    deadline=deadline, cancel_event=cancel_event,
+                    deadline=deadline, cancel_event=compute_cancel_event,
                     allow_cpu_fallback=False, **retrieval_options,
                 )
             else:
@@ -367,7 +374,7 @@ class RAGSearchMixin:
                 return {**raw_result, "_cacheable": False}
             deadline_fallbacks = ("deadline_exceeded", "reranker_deadline_skipped")
             if isinstance(raw_result, dict) and raw_result.get("success") is True and (
-                _search_limit_reached(deadline, cancel_event)
+                _search_limit_reached(deadline, compute_cancel_event)
                 or raw_result.get("fallback") in deadline_fallbacks
                 or any(flag in (raw_result.get("fallbacks") or ()) for flag in deadline_fallbacks)
             ):
@@ -378,9 +385,13 @@ class RAGSearchMixin:
             return raw_result
 
         def get_cached_search(search_key: str, compute: Callable[[], dict[str, Any]]) -> tuple[dict[str, Any], bool, bool]:
+            if deadline is not None or cancel_event is not None:
+                # Per-request deadlines and cancellation cannot own shared work.
+                cached = self.search_flight.cache.get(search_key)
+                if isinstance(cached, dict):
+                    return cached, True, False
+                return compute(), False, False
             wait_options: dict[str, Any] = {}
-            if deadline is not None:
-                wait_options["wait_timeout_seconds"] = max(0.01, deadline - time.perf_counter())
             if cancel_event is not None:
                 wait_options["cancel_event"] = cancel_event
             return self.search_flight.get_or_compute(search_key, compute, **wait_options)
@@ -413,12 +424,22 @@ class RAGSearchMixin:
                     allow_cpu_fallback=False, **retrieval_options,
                 )
             hit, coalesced = False, False
+        if cancel_event is not None and cancel_event.is_set() and not search_execution_stopped(raw):
+            return {
+                "success": False, "cancelled": True, "terminal": True,
+                "retryable": False, "error": "search cancelled", "results": [],
+                "index_revision": revision,
+                "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision},
+            }
         if search_execution_stopped(raw):
             result = {**raw, "index_revision": revision,
                       "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision}}
             result.pop("_cacheable", None)
             return result
-        if embedding_unqualified and isinstance(raw, dict):
+        if embedding_unqualified and isinstance(raw, dict) and not search_execution_stopped(raw) and (
+            raw.get("fallback") != "deadline_exceeded"
+            and "deadline_exceeded" not in (raw.get("fallbacks") or ())
+        ):
             raw = {
                 **raw, "degraded": True,
                 "fallback": "embedding_qualification_unavailable",

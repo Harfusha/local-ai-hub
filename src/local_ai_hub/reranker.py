@@ -5,10 +5,12 @@ import importlib.metadata
 import json
 import math
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, TieredCache, stable_hash
@@ -21,10 +23,59 @@ _SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 _SNAPSHOT_MAX_FILES = 8192
 _DEFERRED_RELEASE_ATTEMPTS = 30
 _DEFERRED_RELEASE_WAIT_SECONDS = 0.1
+_RERANKER_DEADLINE_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reranker-deadline")
+_RERANKER_DEADLINE_ADMISSION = threading.BoundedSemaphore(4)
 
 
 class _QualificationRevoked(RuntimeError):
     pass
+
+
+def _deadline_expired(deadline: float | None) -> bool:
+    return deadline is not None and time.perf_counter() >= deadline
+
+
+def _deadline_failure() -> dict[str, Any]:
+    return {"success": False, "error_code": "deadline_exceeded",
+            "error": "reranker request deadline was exceeded", "retryable": True, "results": []}
+
+
+def _cancelled_result() -> dict[str, Any]:
+    return {"success": False, "cancelled": True, "terminal": True,
+            "retryable": False, "error": "reranker request was cancelled", "results": []}
+
+
+def _bounded_rerank(reranker: Any, query: str, documents: list[str], options: dict[str, Any],
+                    deadline: float | None, cancel_event: Any | None) -> dict[str, Any]:
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_result()
+        remaining = deadline - time.perf_counter() if deadline is not None else 0.05
+        if deadline is not None and remaining <= 0:
+            return _deadline_failure()
+        if _RERANKER_DEADLINE_ADMISSION.acquire(timeout=min(remaining, 0.05)):
+            break
+
+    try:
+        future = _RERANKER_DEADLINE_EXECUTOR.submit(reranker.rerank, query, documents, **options)
+    except Exception:
+        _RERANKER_DEADLINE_ADMISSION.release()
+        raise
+    future.add_done_callback(lambda _future: _RERANKER_DEADLINE_ADMISSION.release())
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            future.cancel()
+            return _cancelled_result()
+        remaining = deadline - time.perf_counter() if deadline is not None else 0.05
+        if deadline is not None and remaining <= 0:
+            future.cancel()
+            return _deadline_failure()
+        try:
+            result = future.result(timeout=min(remaining, 0.05))
+            return result if isinstance(result, dict) else {"success": False, "error": "reranker failed"}
+        except FutureTimeoutError:
+            if future.done():
+                raise
 
 
 def _package_version(name: str) -> str:
@@ -796,8 +847,11 @@ class Reranker:
             return False
 
     def _ensure_model(self, *, allow_cpu_fallback: bool = True,
-                      qualification: dict[str, Any] | None = None) -> bool:
+                      qualification: dict[str, Any] | None = None,
+                      deadline: float | None = None) -> bool:
         if not self.enabled or self._release_is_pending():
+            return False
+        if _deadline_expired(deadline):
             return False
         if qualification is None and self._qualification_required():
             return False
@@ -810,7 +864,10 @@ class Reranker:
                 and str(self.active_device or "").casefold() == str(qualification.get("device") or "").casefold()
                 and self._runtime_fingerprint_value == qualification.get("runtime_fingerprint")
             )
-        with self._load_lock:
+        timeout = max(0.0, deadline - time.perf_counter()) if deadline is not None else threading.TIMEOUT_MAX
+        with acquire_locks((self._load_lock,), timeout) as acquired:
+            if not acquired or _deadline_expired(deadline):
+                return False
             if self._model is not None:
                 if qualification is None:
                     return True
@@ -837,6 +894,8 @@ class Reranker:
             if self._load_error is not None and start >= len(candidates) and time.time() - self._load_error_time < 15.0:
                 return False
             for index in attempts:
+                if _deadline_expired(deadline):
+                    return False
                 if (
                     not allow_cpu_fallback
                     and index > 0
@@ -844,7 +903,7 @@ class Reranker:
                 ):
                     continue
                 if self._load_candidate(index, qualification=qualification):
-                    return True
+                    return not _deadline_expired(deadline)
             return False
 
     def release(self, timeout_seconds: float = 3.0) -> bool:
@@ -885,39 +944,56 @@ class Reranker:
     def _predict(
         self, pairs: list[tuple[str, str]], *, priority: int, allow_cpu_fallback: bool = True,
         qualification: dict[str, Any] | None = None,
+        deadline: float | None = None, cancel_event: Any | None = None,
     ) -> Any | None:
         while True:
-            if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback, qualification=qualification):
+            if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
+                return None
+            if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback, qualification=qualification,
+                                      **({"deadline": deadline} if deadline is not None else {})):
                 return None
 
             if self._model is None:
                 continue
             try:
-                with self._cpu_gate.slot(priority):
-                    with self._predict_lock:
-                        model = self._model
-                        if model is None:
-                            continue
-                        is_openvino_npu = (
-                            self.active_backend == "openvino"
-                            and str(self.active_device or "").upper().startswith("NPU")
-                        )
-                        predict_pairs = pairs
-                        predict_kwargs: dict[str, Any] = {"batch_size": self.batch_size}
-                        if is_openvino_npu:
-                            remainder = len(pairs) % self.batch_size
-                            if pairs and remainder:
-                                predict_pairs = pairs + [pairs[-1]] * (self.batch_size - remainder)
-                            predict_kwargs["processing_kwargs"] = {
-                                "text": {
-                                    "padding": "max_length",
-                                    "max_length": self.max_length,
-                                    "truncation": True,
-                                }
+                with ExitStack() as stack:
+                    if deadline is None:
+                        stack.enter_context(self._cpu_gate.slot(priority))
+                        stack.enter_context(self._predict_lock)
+                    else:
+                        stack.enter_context(self._cpu_gate.slot(
+                            priority, timeout=max(0.0, deadline - time.perf_counter()),
+                        ))
+                        if not self._predict_lock.acquire(timeout=max(0.0, deadline - time.perf_counter())):
+                            return None
+                        stack.callback(self._predict_lock.release)
+                    model = self._model
+                    if model is None:
+                        continue
+                    is_openvino_npu = (
+                        self.active_backend == "openvino"
+                        and str(self.active_device or "").upper().startswith("NPU")
+                    )
+                    predict_pairs = pairs
+                    predict_kwargs: dict[str, Any] = {"batch_size": self.batch_size}
+                    if is_openvino_npu:
+                        remainder = len(pairs) % self.batch_size
+                        if pairs and remainder:
+                            predict_pairs = pairs + [pairs[-1]] * (self.batch_size - remainder)
+                        predict_kwargs["processing_kwargs"] = {
+                            "text": {
+                                "padding": "max_length",
+                                "max_length": self.max_length,
+                                "truncation": True,
                             }
-                        if not self._qualification_is_live(qualification):
-                            raise _QualificationRevoked("reranker qualification changed while waiting for inference")
-                        scores = model.predict(predict_pairs, show_progress_bar=False, **predict_kwargs)
+                        }
+                    if not self._qualification_is_live(qualification):
+                        raise _QualificationRevoked("reranker qualification changed while waiting for inference")
+                    if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
+                        return None
+                    scores = model.predict(predict_pairs, show_progress_bar=False, **predict_kwargs)
+                if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
+                    return None
                 if self._release_is_pending():
                     self.release(timeout_seconds=0.1)
                 return scores[:len(pairs)] if is_openvino_npu else scores
@@ -1006,12 +1082,22 @@ class Reranker:
         allow_cpu_fallback: bool | None = None,
         qualification: dict[str, Any] | None = None,
         cancel_event: Any | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         if cancel_event is not None and cancel_event.is_set():
             return {
                 "success": False, "cancelled": True, "terminal": True, "retryable": False,
                 "error": "reranker request was cancelled before GPU admission", "results": [],
             }
+        if _deadline_expired(deadline):
+            return _deadline_failure()
+        if (deadline is not None or cancel_event is not None) and not threading.current_thread().name.startswith("reranker-deadline"):
+            return _bounded_rerank(self, query, documents, {
+                "top_k": top_k, "priority": priority,
+                "allow_cpu_fallback": allow_cpu_fallback,
+                "qualification": qualification, "cancel_event": cancel_event,
+                "deadline": deadline,
+            }, deadline, cancel_event)
         if qualification is None and self._qualification_required():
             return {"success": False, "error_code": "reranker_unqualified",
                     "error": "reranker lacks exact model, host and retrieval evaluation evidence",
@@ -1039,7 +1125,7 @@ class Reranker:
                 and openvino_cfg.get("cpu_fallback") is True
             )
         if not self.enabled or not documents or not isinstance(documents, (list, tuple)):
-            return self._rerank_without_admission(
+            result = self._rerank_without_admission(
                 query,
                 documents,
                 top_k=top_k,
@@ -1047,7 +1133,11 @@ class Reranker:
                 allow_cpu_fallback=allow_cpu_fallback,
                 qualification=qualification,
                 cancel_event=cancel_event,
+                **({"deadline": deadline} if deadline is not None else {}),
             )
+            if cancel_event is not None and cancel_event.is_set():
+                return _cancelled_result()
+            return _deadline_failure() if _deadline_expired(deadline) else result
         reservation = self._claim_gpu_reservation() if self._needs_gpu_admission() else None
         if reservation is False:
             return {
@@ -1087,6 +1177,7 @@ class Reranker:
                         allow_cpu_fallback=allow_cpu_fallback,
                         qualification=qualification,
                         cancel_event=cancel_event,
+                        **({"deadline": deadline} if deadline is not None else {}),
                     )
                     if lease_lost.is_set():
                         result = {
@@ -1096,7 +1187,9 @@ class Reranker:
                             "retryable": True,
                             "results": [],
                         }
-                return result
+                if cancel_event is not None and cancel_event.is_set():
+                    return _cancelled_result()
+                return _deadline_failure() if _deadline_expired(deadline) else result
             result = self._rerank_without_admission(
                 query,
                 documents,
@@ -1105,8 +1198,11 @@ class Reranker:
                 allow_cpu_fallback=allow_cpu_fallback,
                 qualification=qualification,
                 cancel_event=cancel_event,
+                **({"deadline": deadline} if deadline is not None else {}),
             )
-            return result
+            if cancel_event is not None and cancel_event.is_set():
+                return _cancelled_result()
+            return _deadline_failure() if _deadline_expired(deadline) else result
         finally:
             if isinstance(reservation, tuple) and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
@@ -1120,12 +1216,15 @@ class Reranker:
         allow_cpu_fallback: bool = True,
         qualification: dict[str, Any] | None = None,
         cancel_event: Any | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         if cancel_event is not None and cancel_event.is_set():
             return {
                 "success": False, "cancelled": True, "terminal": True, "retryable": False,
                 "error": "reranker request was cancelled before inference", "results": [],
             }
+        if _deadline_expired(deadline):
+            return _deadline_failure()
         if not self._qualification_is_live(qualification):
             return {"success": False, "error_code": "reranker_unqualified",
                     "error": "reranker qualification changed while waiting for execution",
@@ -1135,8 +1234,13 @@ class Reranker:
         clean_docs = [str(d or "").replace("\x00", "") for d in documents if d is not None]
         if not clean_docs:
             return {"success": True, "model": self.model_name, "results": []}
-        if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback, qualification=qualification):
+        if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback, qualification=qualification,
+                                  **({"deadline": deadline} if deadline is not None else {})):
+            if _deadline_expired(deadline):
+                return _deadline_failure()
             return {"success": False, "error": self._load_error or "reranker disabled", "results": []}
+        if _deadline_expired(deadline):
+            return _deadline_failure()
         if not allow_cpu_fallback and str(self.active_device or "").strip().lower().startswith("cpu"):
             return {"success": False, "error": "CPU reranking disabled for this request", "results": []}
 
@@ -1159,24 +1263,31 @@ class Reranker:
             "top_k": clean_top_k,
             "allow_cpu_fallback": allow_cpu_fallback,
         })
-        try:
-            result, _coalesced = self.flight_group.do(
-                request_key,
-                lambda: self._rerank_uncached(
-                    clean_query,
-                    clean_docs,
-                    top_k=clean_top_k,
-                    priority=clean_priority,
-                    allow_cpu_fallback=allow_cpu_fallback,
-                    qualification=qualification,
-                ),
-                cancel_event=cancel_event,
+        if deadline is not None or cancel_event is not None:
+            result = self._rerank_uncached(
+                clean_query, clean_docs, top_k=clean_top_k, priority=clean_priority,
+                allow_cpu_fallback=allow_cpu_fallback, qualification=qualification,
+                cancel_event=cancel_event, deadline=deadline,
             )
-        except SingleFlightWaitCancelled:
-            return {
-                "success": False, "cancelled": True, "terminal": True, "retryable": False,
-                "error": "waiting for shared reranker inference was cancelled", "results": [],
-            }
+        else:
+            try:
+                result, _coalesced = self.flight_group.do(
+                    request_key,
+                    lambda: self._rerank_uncached(
+                        clean_query,
+                        clean_docs,
+                        top_k=clean_top_k,
+                        priority=clean_priority,
+                        allow_cpu_fallback=allow_cpu_fallback,
+                        qualification=qualification,
+                    ),
+                    cancel_event=cancel_event,
+                )
+            except SingleFlightWaitCancelled:
+                return {
+                    "success": False, "cancelled": True, "terminal": True, "retryable": False,
+                    "error": "waiting for shared reranker inference was cancelled", "results": [],
+                }
         if not self._qualification_is_live(qualification):
             return {"success": False, "error_code": "reranker_unqualified",
                     "error": "reranker qualification changed while queued",
@@ -1229,7 +1340,19 @@ class Reranker:
         priority: int = 3,
         allow_cpu_fallback: bool = True,
         qualification: dict[str, Any] | None = None,
+        cancel_event: Any | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
+
+        def stopped() -> dict[str, Any] | None:
+            if cancel_event is not None and cancel_event.is_set():
+                return {"success": False, "cancelled": True, "terminal": True,
+                        "retryable": False, "error": "reranker request was cancelled", "results": []}
+            return _deadline_failure() if _deadline_expired(deadline) else None
+
+        result = stopped()
+        if result is not None:
+            return result
 
         # OpenVINO may compile successfully for NPU and then reject a real input
         # shape at predict time.  Keep each logical ranking on exactly one
@@ -1242,6 +1365,9 @@ class Reranker:
                     "retryable": False, "results": []}
         max_restarts = max(1, len(self._candidate_specs()) + 1)
         for _restart in range(max_restarts):
+            result = stopped()
+            if result is not None:
+                return result
             if not self._qualification_is_live(qualification):
                 return {"success": False, "error_code": "reranker_unqualified",
                         "error": "reranker qualification changed before cache access",
@@ -1261,6 +1387,9 @@ class Reranker:
             ]
             cached_scores: dict[str, Any] = {}
             if use_cache:
+                result = stopped()
+                if result is not None:
+                    return result
                 if not self._qualification_is_live(qualification):
                     return {"success": False, "error_code": "reranker_unqualified",
                             "error": "reranker qualification changed before cache read",
@@ -1303,6 +1432,9 @@ class Reranker:
                 micro_batch_size = 2
                 for start in range(0, len(missing_pairs), micro_batch_size):
                     stop = min(len(missing_pairs), start + micro_batch_size)
+                    result = stopped()
+                    if result is not None:
+                        return result
                     if not self._qualification_is_live(qualification):
                         return {"success": False, "error_code": "reranker_unqualified",
                                 "error": "reranker qualification changed before prediction",
@@ -1313,13 +1445,26 @@ class Reranker:
                             priority=priority,
                             allow_cpu_fallback=allow_cpu_fallback,
                             qualification=qualification,
+                            deadline=deadline,
+                            cancel_event=cancel_event,
                         )
                     except _QualificationRevoked:
                         return {"success": False, "error_code": "reranker_unqualified",
                                 "error": "reranker qualification changed before prediction",
                                 "retryable": False, "results": []}
+                    except TimeoutError:
+                        return _deadline_failure() if _deadline_expired(deadline) else {
+                            "success": False, "error": "reranker timed out waiting for an execution slot",
+                            "retryable": True, "results": [],
+                        }
                     if predicted is None:
+                        result = stopped()
+                        if result is not None:
+                            return result
                         return {"success": False, "error": self._load_error or "reranker backend unavailable", "results": []}
+                    result = stopped()
+                    if result is not None:
+                        return result
                     if not self._qualification_is_live(qualification):
                         return {"success": False, "error_code": "reranker_unqualified",
                                 "error": "reranker qualification changed during prediction",
@@ -1352,6 +1497,9 @@ class Reranker:
                 return {"success": False, "error": "reranker returned incomplete scores", "results": []}
 
             if use_cache:
+                result = stopped()
+                if result is not None:
+                    return result
                 if not self._qualification_is_live(qualification):
                     return {"success": False, "error_code": "reranker_unqualified",
                             "error": "reranker qualification changed before cache write",
@@ -1372,6 +1520,9 @@ class Reranker:
             )
             if top_k is not None:
                 ranked = ranked[: max(1, int(top_k))]
+            result = stopped()
+            if result is not None:
+                return result
             if not self._qualification_is_live(qualification):
                 return {"success": False, "error_code": "reranker_unqualified",
                         "error": "reranker qualification changed before returning scores",
