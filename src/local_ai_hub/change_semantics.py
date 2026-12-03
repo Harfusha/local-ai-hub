@@ -125,8 +125,8 @@ def summarize_source_patch(
 ) -> dict[str, Any]:
     """Summarize only full object identities that Git can actually resolve.
 
-    Missing unstaged blobs are reconstructed from the observed patch and
-    verified against their full Git object ID; no filesystem read or write.
+    Reconstruct the postimage from the observed patch when its Git object hash
+    verifies; no filesystem read or write.
     """
     match = _INDEX.search(patch)
     if match is None:
@@ -143,28 +143,38 @@ def summarize_source_patch(
         if not oid.strip("0"):
             sources.append(b"")
             continue
-        try:
-            object_type = git("cat-file", "-t", oid).strip()
-        except ValueError:
-            object_type = b"missing"
-        if object_type == b"missing" and side == 1:
+        if side == 1:
             content = reconstruct_blob(sources[0], patch, oid)
-            if content is None:
-                return {"status": "unavailable", "reason": "patch_reconstruction_failed"}
-            sources.append(content)
-            continue
-        if object_type != b"blob":
-            return {"status": "unavailable", "reason": "not_blob"}
+            if content is not None:
+                sources.append(content)
+                continue
         try:
             size = int(git("cat-file", "-s", oid).strip())
-            if not 0 <= size <= _MAX_SOURCE:
-                return {"status": "unavailable", "reason": "source_budget"}
-            content = git("cat-file", "blob", oid)
-            if len(content) != size or not _blob_matches(content, oid):
-                return {"status": "unavailable", "reason": "blob_hash_mismatch"}
-            sources.append(content)
         except ValueError:
+            try:
+                object_type = git("cat-file", "-t", oid).strip()
+            except ValueError:
+                object_type = b"missing"
+            if object_type == b"missing" and side == 1:
+                return {"status": "unavailable", "reason": "patch_reconstruction_failed"}
+            if object_type != b"blob":
+                return {"status": "unavailable", "reason": "not_blob"}
             return {"status": "unavailable", "reason": "blob_unavailable"}
+        if not 0 <= size <= _MAX_SOURCE:
+            return {"status": "unavailable", "reason": "source_budget"}
+        try:
+            content = git("cat-file", "blob", oid)
+        except ValueError:
+            try:
+                object_type = git("cat-file", "-t", oid).strip()
+            except ValueError:
+                object_type = b"missing"
+            if object_type != b"blob":
+                return {"status": "unavailable", "reason": "not_blob"}
+            return {"status": "unavailable", "reason": "blob_unavailable"}
+        if len(content) != size or not _blob_matches(content, oid):
+            return {"status": "unavailable", "reason": "blob_hash_mismatch"}
+        sources.append(content)
     return summarize_source_bytes(*sources, path=path, cache=cache, key=key, fact_extractor=fact_extractor)
 
 

@@ -374,7 +374,7 @@ def test_pinned_corpus_checkout_preserves_bytes_with_crlf_git_defaults(tmp_path)
     corpus = json.loads((root / "benchmarks/git_change_evaluation_corpus.json").read_text(encoding="utf-8"))
     corpus["cases"] = [case for case in corpus["cases"] if case["source"]["kind"] == "synthetic_fixture"]
     fixtures = {
-        item["fixture"]: (root / item["fixture"]).read_bytes()
+        item["fixture"]: subprocess.check_output(["git", "show", f"HEAD:{item['fixture']}"], cwd=root)
         for case in corpus["cases"] for item in case["source"]["files"]
     }
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True, capture_output=True)
@@ -411,7 +411,7 @@ def test_pinned_corpus_rejects_changed_bytes_without_normalizing_them(tmp_path, 
         for item in case["source"]["files"]:
             target = tmp_path / item["fixture"]
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes((root / item["fixture"]).read_bytes())
+            target.write_bytes(subprocess.check_output(["git", "show", f"HEAD:{item['fixture']}"], cwd=root))
     validate_corpus_sources(corpus, tmp_path)
 
     target = tmp_path / "benchmarks/fixtures/git_change_evaluation/payments.py"

@@ -95,11 +95,13 @@ The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS 
 | Ollama disabled, `llama_cpp.mode = "on"` | Opt into a managed pinned llama.cpp runtime and model under the state directory. |
 | `llama_cpp.mode = "off"` | Disable llama.cpp. |
 | Embedding/reranker `auto` | Choose among installed compatible providers/devices; optional dependencies and cached/downloadable weights still matter. |
-| Laya selected | Install isolated runtime packages, obtain a missing pinned checkpoint when its download policy permits, and verify the CPU route when CPU use is enabled. |
+| Laya selected | Install isolated runtime packages and obtain a missing pinned checkpoint when its download policy permits. Setup verifies eligible GPU devices or CPU readiness when enabled. |
 
 The ordinary provider choices above are separate. An explicitly configured experimental managed CUDA/Ollama mixed route is described in [the advanced runtime guide](LLAMA_CPP_SYCL.md); it has additional model, residency and admission requirements. Setup does not silently switch providers to hide a failure. The default retrieval models, revisions and hashes are declared in [`defaults.toml`](../src/local_ai_hub/defaults.toml). Preprocessing uses its own configured model. Foreground roles depend on [hardware profiles](MODEL_CAPABILITIES.md), so a fixed model list in an installation guide would be misleading.
 
-OpenVINO installation is conditional on configuration/hardware and install flags. CUDA, ROCm, DirectML and vendor drivers need compatible external runtimes; automatic device routing does not install them. See [Configuration](CONFIGURATION.md) and [Intel llama.cpp SYCL](LLAMA_CPP_SYCL.md).
+OpenVINO installation is conditional on configuration, hardware and install flags. Other GPU runtimes and vendor drivers are external prerequisites. See [Configuration](CONFIGURATION.md) and [Intel llama.cpp SYCL](LLAMA_CPP_SYCL.md).
+
+On eligible Windows x64 systems, setup uses the pinned CUDA Torch wheel in Laya's isolated environment when a supported GPU runtime is missing. This path requires CPython 3.11–3.14, detected desktop NVIDIA Blackwell with compute capability 12.0, and a driver in branch 615 or newer. The configured wheel is `torch==2.15.0+cu134` from the PyTorch CUDA 13.4 index. The setup report records `laya_gpu_device_verified`. Device verification and successful model inference have separate results.
 
 ## Useful setup options
 
@@ -225,9 +227,10 @@ default installations. Downloads start when you confirm the review. The
 optional components follow their prerequisites, hardware profile and detected
 coding agents. For example, OpenVINO follows the configured Intel route and
 Laya is selected on every hardware profile when enabled and configured.
-Setup can download its pinned weights separately from the search models and
-verifies a CPU route. The recommended page has a separate Laya checkbox, so
-foreground inference, search models and Laya can be selected independently.
+Setup can download its pinned weights separately from the search models. On
+eligible Windows Blackwell systems, setup probes the GPU device. CPU fallback
+requires `allow_cpu=true`. The recommended page has a separate checkbox for
+Laya, so it can be selected independently from foreground inference and search.
 Profiling and the optional style policy
 remain user choices. Custom setup adds paths, ports, service, hardware and
 backends, individual Ollama downloads, model IDs by role, optional tooling,
