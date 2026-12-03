@@ -14,9 +14,33 @@ DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     "deterministic-oversized",
     "deterministic-unreadable",
 })
+PATH_SENSITIVE_FILE_CARD_SOURCES = {
+    "deterministic": "deterministic",
+    "deterministic-stub": "deterministic-stub",
+    "deterministic-barrel": "deterministic-barrel",
+}
+
+
+def path_file_card_key(content_hash: str, source: str, root: str, path: str) -> str:
+    from . import preprocess as services_module
+    return services_module.stable_hash({
+        "app_version": services_module.PREPROCESS_ANALYZER_VERSION,
+        "sha": content_hash,
+        "source": source,
+        "root": root,
+        "path": path,
+    })
+
+
+def path_file_card_identity_matches(card_key: str, content_hash: str, model: str, root: str, path: str) -> bool:
+    source = PATH_SENSITIVE_FILE_CARD_SOURCES.get(model)
+    return source is None or card_key == path_file_card_key(content_hash, source, root, path)
 
 
 class PreprocessCardStoreMixin:
+    def _path_file_card_key(self, content_hash: str, source: str, root: str, path: str) -> str:
+        return path_file_card_key(content_hash, source, root, path)
+
     def candidate_paths(
         self, root: str, query: str, limit: int = 32, *, include_semantic: bool = True,
     ) -> list[str]:
@@ -149,8 +173,18 @@ class PreprocessCardStoreMixin:
             "qualified_preprocessing": qualification,
         })
 
-    def _reusable_file_card(self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False) -> bool:
+    def _reusable_file_card(
+        self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False,
+        root: str | None = None, path: str | None = None,
+    ) -> bool:
         from . import preprocess as services_module
+        if row["model"] in PATH_SENSITIVE_FILE_CARD_SOURCES and (
+            not allow_deterministic or root is None or path is None
+            or not path_file_card_identity_matches(
+                str(row["card_key"]), str(row["content_hash"]), str(row["model"]), root, path,
+            )
+        ):
+            return False
         deterministic = allow_deterministic and row["model"] in DETERMINISTIC_FILE_CARD_MODELS
         if not deterministic and (
             row["model"] not in models or row["card_key"] != self._content_card_key(row["content_hash"])
@@ -581,12 +615,16 @@ class PreprocessCardStoreMixin:
         groups: dict[str, list[dict[str, Any]]] = {}
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = con.execute(
-                """SELECT f.path,f.content_hash,c.card_json,c.model,c.analyzer_version FROM file_refs f
+                """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,c.analyzer_version FROM file_refs f
                    LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL ORDER BY f.path""",
                 (root,),
             ).fetchall()
             existing = {r["module"]: r["revision_hash"] for r in con.execute("SELECT module,revision_hash FROM module_cards WHERE root=?", (root,)).fetchall()}
         for r in rows:
+            if not path_file_card_identity_matches(
+                str(r["card_key"]), str(r["content_hash"]), str(r["model"]), root, str(r["path"]),
+            ):
+                continue
             module = self._module_for(str(r["path"]))
             try:
                 card = services_module.json.loads(r["card_json"] or "{}")
@@ -689,6 +727,11 @@ class PreprocessCardStoreMixin:
             except (TypeError, ValueError, RecursionError):
                 data = None
             valid = row["cached_hash"] == row["content_hash"] and isinstance(data, dict)
+            if valid and not path_file_card_identity_matches(
+                str(row["card_key"]), str(row["content_hash"]), str(row["model"]),
+                str(row["root"]), str(row["path"]),
+            ):
+                valid = False
             if valid and row["model"] == "deterministic-stub":
                 valid = (
                     row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
@@ -703,14 +746,27 @@ class PreprocessCardStoreMixin:
             if not valid:
                 damaged.append((row["root"], row["path"], row["content_hash"], row["card_key"]))
         if damaged:
-            con.executemany(
-                "UPDATE file_refs SET card_key=NULL,updated_at=? WHERE root=? AND path=? AND content_hash=? AND card_key=?",
-                [(now, *ref) for ref in damaged],
-            )
+            rejected = []
+            for ref in damaged:
+                cur = con.execute(
+                    "UPDATE file_refs SET card_key=NULL,updated_at=? WHERE root=? AND path=? AND content_hash=? AND card_key=?",
+                    (now, *ref),
+                )
+                if cur.rowcount:
+                    rejected.append(ref)
+            if rejected:
+                con.executemany(
+                    "DELETE FROM module_cards WHERE root=? AND module=?",
+                    [(root, self._module_for(path)) for root, path, *_ in rejected],
+                )
+                con.executemany(
+                    "DELETE FROM project_cards WHERE root=?",
+                    [(root,) for root in sorted({ref[0] for ref in rejected})],
+                )
             con.executemany(
                 """UPDATE projects SET phase='files',status='queued',retry_after=0,next_check_at=?,updated_at=?,last_error=NULL
                    WHERE root=? AND phase='complete' AND status='complete' AND paused=0""",
-                [(now, now, root) for root in sorted({ref[0] for ref in damaged})],
+                [(now, now, root) for root in sorted({ref[0] for ref in rejected})],
             )
         if len(rows) < batch_size:
             return "", ""

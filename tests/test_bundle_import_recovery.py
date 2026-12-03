@@ -15,6 +15,8 @@ import pytest
 from local_ai_hub import app as app_module
 from local_ai_hub.agent_memory import MemoryRecord
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.preprocess import PREPROCESS_ANALYZER_VERSION
+from local_ai_hub.preprocess_card_store import path_file_card_key
 
 
 class SimulatedProcessCrash(BaseException):
@@ -142,6 +144,39 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
         indexed = app.rag.index_paths_step(str(source), workspace=source_workspace, paths=[source_file])
         assert indexed["success"] and indexed["processed_paths"] == [source_file]
 
+        stored_root = app.preprocessor._root(str(source))
+        with closing(app.preprocessor._connect()) as con:
+            source_ref = con.execute(
+                "SELECT content_hash FROM file_refs WHERE root=? AND path=?", (stored_root, source_file),
+            ).fetchone()
+            digest = str(source_ref[0])
+            source_card_key = path_file_card_key(
+                digest, "deterministic-stub", stored_root, source_file,
+            )
+            card_json = json.dumps({
+                "purpose": "portable source file", "symbols": [], "dependencies": [],
+                "side_effects": [], "risks": [], "tests": [], "keywords": [],
+                "epistemic_class": "deterministic_fact",
+            })
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) "
+                "VALUES(?,?,?,?,?,0,0,0)",
+                (source_card_key, digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION, card_json),
+            )
+            con.execute(
+                "UPDATE file_refs SET card_key=? WHERE root=? AND path=?",
+                (source_card_key, stored_root, source_file),
+            )
+            con.execute(
+                "INSERT INTO module_cards(root,module,revision_hash,card_json,updated_at) VALUES(?,?,?,?,0)",
+                (stored_root, "<root>", "valid-module-revision", '{"purpose":"valid module summary"}'),
+            )
+            con.execute(
+                "INSERT INTO project_cards(root,revision_hash,card_json,updated_at) VALUES(?,?,?,0)",
+                (stored_root, "valid-project-revision", '{"purpose":"valid project summary"}'),
+            )
+            con.commit()
+
         bundle = app.export_bundle(str(source))
         with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
             payload = json.loads(archive.read("bundle.json"))
@@ -149,7 +184,14 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
         assert payload["root"] == portable_source
         tables = payload["tables"]
         assert [row["root"] for row in tables["projects"]] == [portable_source]
-        assert [row["path"] for row in tables["file_refs"]] == [source_file]
+        exported_refs = {row["path"]: row["card_key"] for row in tables["file_refs"]}
+        assert exported_refs == {source_file: path_file_card_key(digest, "deterministic-stub", portable_source, source_file)}
+        assert [row["card_key"] for row in tables["content_cards"]] == [exported_refs[source_file]]
+        assert tables["module_cards"] == [{
+            "root": portable_source, "module": "<root>", "revision_hash": "valid-module-revision",
+            "card_json": '{"purpose":"valid module summary"}', "updated_at": 0.0,
+        }]
+        assert tables["project_cards"][0]["card_json"] == '{"purpose":"valid project summary"}'
         assert [row["path"] for row in tables["deterministic_files"]] == [source_file]
         assert any(row["name"] == "portable_topic" for row in tables["deterministic_facts"])
         assert tables["rag_project_file_owners"] == [
@@ -164,6 +206,27 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
         assert {row["root"] for row in registered} == {str(source.resolve()), native_target}
         restored = next(row for row in registered if row["root"] == native_target)
         assert restored["status"] == "complete" and restored["workspace"] == target_workspace
+        with closing(app.preprocessor._connect()) as read:
+            refs = {
+                row["path"]: row["card_key"] for row in read.execute(
+                    "SELECT path,card_key FROM file_refs WHERE root=?", (native_target,),
+                )
+            }
+            assert refs == {
+                source_file: path_file_card_key(digest, "deterministic-stub", native_target, source_file),
+            }
+            imported = read.execute(
+                "SELECT card_json FROM content_cards WHERE card_key=?", (refs[source_file],),
+            ).fetchone()
+            assert imported[0] == card_json
+            module = read.execute(
+                "SELECT card_json FROM module_cards WHERE root=? AND module='<root>'", (native_target,),
+            ).fetchone()
+            project = read.execute(
+                "SELECT card_json FROM project_cards WHERE root=?", (native_target,),
+            ).fetchone()
+            assert module[0] == '{"purpose":"valid module summary"}'
+            assert project[0] == '{"purpose":"valid project summary"}'
         with closing(app.deterministic._connect()) as read:
             saved = read.execute("SELECT path FROM files WHERE root=?", (native_target,)).fetchall()
             assert [row[0] for row in saved] == [source_file]
@@ -175,6 +238,70 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
             ).fetchall()
             assert [tuple(row) for row in owners] == [(native_target, source_file)]
         assert app.rag.indexed_paths(workspace=source_workspace, paths=[source_file]) == {source_file}
+
+        stale_target = tmp_path / "stale-target"
+        stale_target.mkdir()
+        with closing(app.preprocessor._connect()) as con:
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) "
+                "VALUES(?,?,?,?,?,0,0,0)",
+                ("legacy-pathless", digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                 '{"epistemic_class":"deterministic_fact","keywords":["wrong"]}'),
+            )
+            con.execute(
+                "INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,card_key,updated_at) "
+                "VALUES(?,?,?,1,0,1,'legacy-pathless',0)",
+                (stored_root, "bad/legacy.py", digest),
+            )
+            con.execute(
+                "INSERT INTO module_cards(root,module,revision_hash,card_json,updated_at) VALUES(?,?,?,?,0)",
+                (stored_root, "bad", "stale-module-revision", '{"purpose":"stale path claim"}'),
+            )
+            con.execute(
+                "UPDATE project_cards SET card_json=? WHERE root=?",
+                ('{"purpose":"stale aggregate claim"}', stored_root),
+            )
+            con.commit()
+        stale_bundle = app.export_bundle(str(source))
+        with zipfile.ZipFile(io.BytesIO(stale_bundle)) as archive:
+            stale_tables = json.loads(archive.read("bundle.json"))["tables"]
+        stale_refs = {row["path"]: row["card_key"] for row in stale_tables["file_refs"]}
+        assert stale_refs == {
+            source_file: path_file_card_key(digest, "deterministic-stub", portable_source, source_file),
+            "bad/legacy.py": None,
+        }
+        assert [row["module"] for row in stale_tables["module_cards"]] == ["<root>"]
+        assert stale_tables["project_cards"] == []
+        assert (stale_tables["projects"][0]["status"], stale_tables["projects"][0]["phase"]) == ("queued", "files")
+
+        stale_result = app.import_bundle(stale_bundle, str(stale_target))
+        assert stale_result["success"] and stale_result["status"] == "complete"
+        stale_root = str(stale_target.resolve())
+        with closing(app.preprocessor._connect()) as read:
+            stale_project = read.execute(
+                "SELECT status,phase,last_complete_at FROM projects WHERE root=?", (stale_root,),
+            ).fetchone()
+            assert tuple(stale_project[:2]) == ("queued", "files")
+            assert stale_project[2] == 0
+            refs = {
+                row["path"]: row["card_key"] for row in read.execute(
+                    "SELECT path,card_key FROM file_refs WHERE root=?", (stale_root,),
+                )
+            }
+            assert refs == {
+                source_file: path_file_card_key(digest, "deterministic-stub", stale_root, source_file),
+                "bad/legacy.py": None,
+            }
+            modules = read.execute(
+                "SELECT module,card_json FROM module_cards WHERE root=?", (stale_root,),
+            ).fetchall()
+            assert [row["module"] for row in modules] == ["<root>"]
+            assert modules[0]["card_json"] == '{"purpose":"valid module summary"}'
+            assert read.execute(
+                "SELECT COUNT(*) FROM project_cards WHERE root=?", (stale_root,),
+            ).fetchone()[0] == 0
+        assert "stale path claim" not in json.dumps(app.preprocessor.lookup(stale_root, ""))
+        assert "stale aggregate claim" not in json.dumps(app.preprocessor.lookup(stale_root, ""))
     finally:
         app.close()
 

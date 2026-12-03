@@ -4,6 +4,7 @@ from local_ai_hub.operational_mode import (
     publish_preprocessing_ready,
     set_operational_mode,
 )
+from local_ai_hub.preprocess_card_store import path_file_card_key
 
 
 def test_preprocessing_mode_persists_blocks_requests_and_can_be_exited(tmp_path):
@@ -840,6 +841,8 @@ def test_stale_epistemic_file_cache_requeues_without_deleting_cached_content():
             needs_hash INTEGER, updated_at REAL);
         CREATE TABLE content_cards(card_key TEXT, content_hash TEXT, card_json TEXT,
             analyzer_version TEXT, model TEXT);
+        CREATE TABLE module_cards(root TEXT, module TEXT, revision_hash TEXT, card_json TEXT, updated_at REAL);
+        CREATE TABLE project_cards(root TEXT, revision_hash TEXT, card_json TEXT, updated_at REAL);
         CREATE TABLE projects(root TEXT, phase TEXT, status TEXT, paused INTEGER,
             retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT);
     """)
@@ -849,14 +852,17 @@ def test_stale_epistemic_file_cache_requeues_without_deleting_cached_content():
         "epistemic_class": "llm_enriched", "confidence": 0.95,
     }
     stub_card = {**card, "purpose": "legacy stub content", "epistemic_class": "deterministic_fact"}
+    current_stub_key = path_file_card_key(
+        "current-stub-hash", "deterministic-stub", "root", "current-stub",
+    )
     rows = [
         ("stale", "same-hash", "old-key", "same-hash", "7.1.0", "configured-model"),
         ("current", "current-hash", "current-key", "current-hash", PREPROCESS_ANALYZER_VERSION, "configured-model"),
         ("fallback", "fallback-hash", "fallback-key", "fallback-hash", PREPROCESS_ANALYZER_VERSION, "fallback-model"),
         ("changed", "new-hash", "changed-key", "old-hash", "7.1.0", "configured-model"),
-        ("old-stub", "old-stub-hash", "old-stub-key", "old-stub-hash", "7.1.1", "deterministic-stub"),
-        ("current-stub", "current-stub-hash", "current-stub-key", "current-stub-hash", PREPROCESS_ANALYZER_VERSION, "deterministic-stub"),
-        ("draft-stub", "draft-stub-hash", "draft-stub-key", "draft-stub-hash", PREPROCESS_ANALYZER_VERSION, "deterministic-stub"),
+        ("old-stub", "old-stub-hash", path_file_card_key("old-stub-hash", "deterministic-stub", "root", "old-stub"), "old-stub-hash", "7.1.1", "deterministic-stub"),
+        ("current-stub", "current-stub-hash", current_stub_key, "current-stub-hash", PREPROCESS_ANALYZER_VERSION, "deterministic-stub"),
+        ("draft-stub", "draft-stub-hash", path_file_card_key("draft-stub-hash", "deterministic-stub", "root", "draft-stub"), "draft-stub-hash", PREPROCESS_ANALYZER_VERSION, "deterministic-stub"),
     ]
     for path, ref_hash, key, cached_hash, version, model in rows:
         row_card = stub_card if path in {"old-stub", "current-stub"} else card
@@ -876,24 +882,24 @@ def test_stale_epistemic_file_cache_requeues_without_deleting_cached_content():
     refs = {row["path"]: row["card_key"] for row in con.execute("SELECT path,card_key FROM file_refs")}
     assert refs == {
         "stale": None, "current": "current-key", "fallback": "fallback-key", "changed": None,
-        "old-stub": None, "current-stub": "current-stub-key", "draft-stub": None,
+        "old-stub": None, "current-stub": current_stub_key, "draft-stub": None,
     }
     assert con.execute("SELECT COUNT(*) FROM content_cards").fetchone()[0] == 7
     assert processor._reusable_file_card({
         "model": "deterministic-stub", "content_hash": "current-stub-hash",
-        "card_key": "current-stub-key", "card_json": json.dumps(stub_card),
+        "card_key": current_stub_key, "card_json": json.dumps(stub_card),
         "analyzer_version": PREPROCESS_ANALYZER_VERSION,
-    }, set(), allow_deterministic=True)
+    }, set(), allow_deterministic=True, root="root", path="current-stub")
     assert not processor._reusable_file_card({
         "model": "deterministic-stub", "content_hash": "draft-stub-hash",
-        "card_key": "draft-stub-key", "card_json": json.dumps(stub_card),
+        "card_key": path_file_card_key("draft-stub-hash", "deterministic-stub", "root", "draft-stub"), "card_json": json.dumps(stub_card),
         "analyzer_version": "7.1.1",
-    }, set(), allow_deterministic=True)
+    }, set(), allow_deterministic=True, root="root", path="draft-stub")
     assert not processor._reusable_file_card({
         "model": "deterministic-stub", "content_hash": "draft-stub-hash",
-        "card_key": "draft-stub-key", "card_json": json.dumps({**stub_card, "epistemic_class": "llm_draft"}),
+        "card_key": path_file_card_key("draft-stub-hash", "deterministic-stub", "root", "draft-stub"), "card_json": json.dumps({**stub_card, "epistemic_class": "llm_draft"}),
         "analyzer_version": PREPROCESS_ANALYZER_VERSION,
-    }, set(), allow_deterministic=True)
+    }, set(), allow_deterministic=True, root="root", path="draft-stub")
     assert tuple(con.execute("SELECT phase,status FROM projects WHERE root='root'").fetchone()) == ("files", "queued")
     con.close()
 

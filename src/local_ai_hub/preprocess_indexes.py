@@ -58,6 +58,10 @@ class PreprocessIndexesMixin:
         allowed_models = {model, *self._file_card_fallbacks(model)} if model else set()
         models = sorted(allowed_models | DETERMINISTIC_FILE_CARD_MODELS)
         placeholders = ",".join("?" for _ in models)
+        refs = con.execute(f"SELECT path,content_hash FROM file_refs WHERE {scope}", params).fetchall()
+        paths_by_hash: dict[str, list[str]] = {}
+        for ref in refs:
+            paths_by_hash.setdefault(str(ref["content_hash"]), []).append(str(ref["path"]))
         candidates = con.execute(
             f"""SELECT content_hash,card_key,model,card_json,analyzer_version FROM content_cards
                 WHERE analyzer_version=? AND model IN ({placeholders})
@@ -65,18 +69,20 @@ class PreprocessIndexesMixin:
                 ORDER BY content_hash,hits DESC,card_key""",
             (services_module.PREPROCESS_ANALYZER_VERSION, *models, *params),
         )
-        selected: dict[str, tuple[str, bool]] = {}
+        selected: dict[tuple[str, str], tuple[str, bool]] = {}
         for card in candidates:
-            digest = card["content_hash"]
+            digest = str(card["content_hash"])
             enriched = card["model"] in allowed_models
-            prior = selected.get(digest)
-            if (prior is None or (enriched and not prior[1])) and self._reusable_file_card(
-                card, allowed_models, allow_deterministic=True,
-            ):
-                selected[digest] = (card["card_key"], enriched)
+            for path in paths_by_hash.get(digest, ()):
+                key = (digest, path)
+                prior = selected.get(key)
+                if (prior is None or (enriched and not prior[1])) and self._reusable_file_card(
+                    card, allowed_models, allow_deterministic=True, root=root, path=path,
+                ):
+                    selected[key] = (str(card["card_key"]), enriched)
         con.executemany(
-            f"UPDATE file_refs SET card_key = ? WHERE {scope} AND content_hash=?",
-            [(key, *params, digest) for digest, (key, _) in selected.items()],
+            "UPDATE file_refs SET card_key=? WHERE root=? AND path=? AND content_hash=? AND card_key IS NULL",
+            [(key, root, path, digest) for (digest, path), (key, _) in selected.items()],
         )
 
     def _insert_fts_rows(self, con: sqlite3.Connection, rows: Sequence[tuple[str, str, str]]) -> None:
