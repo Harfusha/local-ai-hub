@@ -1319,6 +1319,55 @@ impl Desktop {
             ui.add_space(14.0);
             ui.separator();
             theme::section(ui, "Review a finding");
+            self.knowledge_button(
+                ui,
+                ctx,
+                "Refresh finding inbox",
+                "Knowledge audit",
+                json!({}),
+                true,
+            );
+            if let Some(findings) = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Knowledge audit")
+                .filter(|result| result["success"] == true && result["exit_code"] == 0)
+                .and_then(|result| result["report"]["findings"].as_array())
+            {
+                ui.label(format!("Findings returned: {}", findings.len()));
+                egui::ComboBox::from_label("Finding inbox")
+                    .height(300.0)
+                    .selected_text(if self.knowledge_finding.is_empty() {
+                        "Select a finding"
+                    } else {
+                        self.knowledge_finding.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        for finding in findings {
+                            let (Some(id), Some(subject)) = (
+                                finding["id"].as_str().filter(|id| !id.is_empty()),
+                                finding["subject_digest"].as_str().filter(|digest| !digest.is_empty()),
+                            ) else {
+                                continue;
+                            };
+                            let label = format!(
+                                "{} · {id}",
+                                finding["type"].as_str().unwrap_or("finding")
+                            );
+                            if ui
+                                .selectable_label(
+                                    self.knowledge_finding == id
+                                        && self.knowledge_subject == subject,
+                                    label,
+                                )
+                                .clicked()
+                            {
+                                self.knowledge_finding = id.into();
+                                self.knowledge_subject = subject.into();
+                            }
+                        }
+                    });
+            }
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Finding ID");
                 ui.text_edit_singleline(&mut self.knowledge_finding)
@@ -1702,6 +1751,7 @@ mod tests {
                     "Initialize knowledge",
                     "Preview record batch",
                     "Save knowledge record",
+                    "Refresh finding inbox",
                     "Record finding review",
                 ][..],
             ),

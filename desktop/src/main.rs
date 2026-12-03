@@ -2606,11 +2606,20 @@ fn install_native_window_shortcuts(ctx: &egui::Context) {
 }
 
 fn native_options() -> eframe::NativeOptions {
+    let persistence_path = std::env::var_os("LOCAL_AI_DESKTOP_STORAGE_PATH").map(|path| {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            eprintln!("LOCAL_AI_DESKTOP_STORAGE_PATH must be an absolute path.");
+            std::process::exit(2);
+        }
+        path
+    });
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([800.0, 500.0]),
         renderer: eframe::Renderer::Glow,
+        persistence_path,
         ..Default::default()
     }
 }

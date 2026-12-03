@@ -1,6 +1,14 @@
 use super::*;
 
 impl Desktop {
+    fn open_raster_review(&mut self, ctx: &egui::Context) {
+        let (page, view) = view_destination("Vision review").expect("Vision review view");
+        self.open_destination(ctx, page, view);
+        if self.current() == "Vision review" && self.prompt.trim().is_empty() {
+            self.prompt = "Review this raster diagram for visible components, relationships, and labels. Flag anything unreadable or uncertain.".into();
+        }
+    }
+
     pub(super) fn render_ui(&mut self, ui: &mut egui::Ui) {
         let ctx_handle = ui.ctx().clone();
         let ctx = &ctx_handle;
@@ -173,6 +181,7 @@ impl Desktop {
         let mut open_request_trace = None;
         let mut open_project = None;
         let mut open_telemetry_settings = false;
+        let mut review_raster = false;
         let mut edit_plan_details = false;
         let mut close_record_detail = false;
         let mut open_task_payload = None;
@@ -586,9 +595,14 @@ impl Desktop {
                                     );
                                 }
                             });
-                        if ui.button("Review indexes").clicked() {
-                            self.record_detail = records::workspace_review(snapshot);
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Review indexes").clicked() {
+                                self.record_detail = records::workspace_review(snapshot);
+                            }
+                            review_raster = ui
+                                .add_enabled(can_navigate, egui::Button::new("Review raster with vision"))
+                                .clicked();
+                        });
                     }
                     if self.current() == "Endpoint analytics" { ui.label("Endpoint and MCP calls do not prove model execution. Select an explicit repository to scope counts."); }
                     if let Some(table) = records::records(self.current(), snapshot) {
@@ -831,6 +845,9 @@ impl Desktop {
             });
             });
         });
+        if review_raster {
+            self.open_raster_review(ctx);
+        }
         if open_filtered_requests {
             if let Some((page, view)) = view_destination("Requests") {
                 if self.navigate(page, view) {
@@ -977,6 +994,23 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod event_follow_tests {
     use super::*;
+
+    #[test]
+    fn raster_review_prefills_a_prompt_without_overwriting_existing_text() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = view_destination("Vision review").unwrap();
+        app.snapshot = Some(json!({"success": true, "artifacts": []}));
+        let ctx = egui::Context::default();
+
+        app.open_raster_review(&ctx);
+        assert!(app.prompt.contains("raster diagram"));
+        app.prompt = "Ask only about the labels".into();
+        app.open_raster_review(&ctx);
+
+        assert_eq!(app.prompt, "Ask only about the labels");
+        assert!(app.pending.is_none() && app.operations.is_empty());
+    }
 
     #[test]
     fn confirmed_trace_content_is_visible_without_a_second_reveal_step() {

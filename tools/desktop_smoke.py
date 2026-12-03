@@ -508,6 +508,7 @@ def main() -> int:
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("LOCAL_AI_DESKTOP_PYTHON", None)
         env["LOCAL_AI_HUB_ROOT"] = directory
+        env["LOCAL_AI_DESKTOP_STORAGE_PATH"] = str((temp / "app.ron").resolve())
         if args.online_hub_root is not None:
             root = args.online_hub_root.resolve(strict=True)
             if not (root / "tools" / "desktop.py").is_file():

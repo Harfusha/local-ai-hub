@@ -278,6 +278,30 @@ def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
         assert observed.wait(timeout=2)
 
 
+def test_smoke_uses_fixture_owned_desktop_storage_path(tmp_path, monkeypatch, capsys):
+    binary = tmp_path / "desktop.exe"
+    binary.touch()
+    observed = {}
+
+    class TemporaryDirectory:
+        def __enter__(self):
+            return str(tmp_path)
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(desktop_smoke.tempfile, "TemporaryDirectory", lambda **_kwargs: TemporaryDirectory())
+    monkeypatch.setattr(desktop_smoke.sys, "argv", ["desktop_smoke", str(binary)])
+    monkeypatch.setattr(
+        desktop_smoke, "measure",
+        lambda _binary, _temp, env, *_args, **_kwargs: observed.update(env=env.copy()) or {},
+    )
+
+    assert desktop_smoke.main() == 0
+    assert observed["env"]["LOCAL_AI_DESKTOP_STORAGE_PATH"] == str((tmp_path / "app.ron").resolve())
+    assert Path(observed["env"]["LOCAL_AI_DESKTOP_STORAGE_PATH"]).is_absolute()
+    capsys.readouterr()
+
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(desktop_smoke, "time", SimpleNamespace(

@@ -1,5 +1,22 @@
 use super::super::*;
 
+fn request_action_counts(snapshot: &Value) -> (usize, BTreeMap<String, usize>) {
+    let Some(table) = records::records("Requests", snapshot) else {
+        return (0, BTreeMap::new());
+    };
+    let total = table.values.len();
+    let counts = table
+        .values
+        .into_iter()
+        .filter_map(|row| row.get("action").and_then(Value::as_str))
+        .filter(|action| !action.is_empty())
+        .fold(BTreeMap::new(), |mut counts, action| {
+            *counts.entry(action.to_owned()).or_default() += 1;
+            counts
+        });
+    (total, counts)
+}
+
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Trace search filters the full retained set before paging. Results still honor the selected request ID and other filters.";
 
 fn trace_content_label(field: &str) -> &'static str {
@@ -910,6 +927,32 @@ impl Desktop {
                 let label = ui.label("Exact action");
                 ui.text_edit_singleline(&mut self.request_action)
                     .labelled_by(label.id);
+                let (request_count, action_counts) = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Requests")
+                    .map(request_action_counts)
+                    .unwrap_or_default();
+                egui::ComboBox::from_label("Actions on this page")
+                    .selected_text(if self.request_action.is_empty() {
+                        format!("All actions ({request_count})")
+                    } else {
+                        self.request_action.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.request_action,
+                            String::new(),
+                            format!("All actions ({request_count})"),
+                        );
+                        for (action, count) in &action_counts {
+                            ui.selectable_value(
+                                &mut self.request_action,
+                                action.clone(),
+                                format!("{action} ({count})"),
+                            );
+                        }
+                    });
                 ui.label("Time period");
                 egui::ComboBox::from_label("Request period")
                     .selected_text(records::request_period_label(&self.request_period))
