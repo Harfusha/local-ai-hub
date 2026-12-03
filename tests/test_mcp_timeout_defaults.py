@@ -211,7 +211,7 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nport = {server.server_port}\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         'auto_start_ollama = false\n'
-        '[hardware]\nprofile = "auto"\n[features]\nlocal_semantic_analysis = true\n'
+        '[hardware]\nprofile = "balanced"\n[features]\nlocal_semantic_analysis = true\n'
         '[mcp]\nlong_timeout_seconds = 1\n', encoding="utf-8"
     )
     state_dir = tmp_path / "state"
@@ -236,7 +236,15 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
     )
     env.update(LOCAL_AI_CONFIG=str(config), PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
                PYTHONDONTWRITEBYTECODE="1")
-    params = StdioServerParameters(command=sys.executable, args=["-B", "-m", "local_ai_hub.mcp_server"],
+    # Bind the synthetic receipt to the host fingerprint with a balanced test profile.
+    runner = (
+        "import runpy; import local_ai_hub.config as config; "
+        "config.load_mcp_config = config.load_config; "
+        "runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')"
+    )
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-B", "-c", runner],
                                    env=env, cwd=str(tmp_path))
 
     async def call():
