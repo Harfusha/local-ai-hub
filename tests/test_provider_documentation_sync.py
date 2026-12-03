@@ -19,7 +19,12 @@ from local_ai_hub.generator import (
 from local_ai_hub.operation_contracts import operation_actions, validate_operation_call
 from local_ai_hub.verified_execution import contract_evidence_types
 from tools.check_provider_assets import violations
-from tools.sync_provider_docs import expected_files
+from tools.sync_provider_docs import (
+    expected_files,
+    provider_capability_manifests,
+    verify_provider_capability_cache,
+    write_provider_capability_manifests,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,6 +39,48 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     stale = [str(path.relative_to(ROOT)) for path, content in expected_files().items()
              if not path.is_file() or path.read_bytes() != content]
     assert stale == []
+
+
+def test_provider_cache_markers_invalidate_on_generation_and_verify_assets(tmp_path):
+    import shutil
+
+    from tools.sync_provider_docs import PROVIDERS
+
+    root = tmp_path / "hub"
+    for relative in (
+        "defaults.toml", "AGENTS.md", "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md", "plugins/codex/local-ai-hub/AGENTS.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    ):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    for provider in PROVIDERS:
+        (root / "plugins" / provider / "local-ai-hub").mkdir(parents=True, exist_ok=True)
+    for path, content in expected_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    write_provider_capability_manifests(root)
+    assert all(verify_provider_capability_cache(root, provider) for provider in PROVIDERS)
+
+    codex_marker = root / "plugins/codex/local-ai-hub/capability-generation.json"
+    old_generation = json.loads(codex_marker.read_text(encoding="utf-8"))["capability_generation"]
+    generated_input = root / "skills/local-ai-orchestrator/agents/openai.yaml"
+    generated_input.write_bytes(generated_input.read_bytes() + b"\n# capability change\n")
+    new_generation = json.loads(
+        provider_capability_manifests(root)[codex_marker].decode("utf-8")
+    )["capability_generation"]
+    assert new_generation != old_generation
+    assert not verify_provider_capability_cache(root, "codex")
+
+    for path, content in expected_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    write_provider_capability_manifests(root)
+    assert verify_provider_capability_cache(root, "codex")
+    (root / "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/SKILL.md").write_bytes(b"stale")
+    assert not verify_provider_capability_cache(root, "codex")
 
 
 def test_release_provider_asset_check_matches_current_operator_prompts():

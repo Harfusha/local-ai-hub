@@ -302,7 +302,19 @@ class FeatureSet:
         return (self.ollama or self.llama_cpp) and bool(self.fast_model)
 
     def capability_status(self) -> dict[str, dict[str, Any]]:
-        """Return public, configuration-only capability decisions and reasons."""
+        """Return evidence states separately from current operational availability."""
+        def _state_from_cell(cell: dict[str, Any]) -> str:
+            state = cell.get("state")
+            if state == "green":
+                return "green"
+            if state == "red" and cell.get("reason") in {
+                "latency_budget_exceeded", "retrieval_evaluation_failed",
+                "semantic_evaluation_failed", "vision_evaluation_failed",
+                "transcription_evaluation_failed", "evaluation_failed",
+            }:
+                return "red"
+            return "grey"
+
         declarations = {
             "search_summaries": ("local_ai_repo", "search_summaries", self.search_summaries),
             "semantic_analysis": ("local_ai_task", "reason", self.tasks and self.local_semantic_analysis),
@@ -323,8 +335,13 @@ class FeatureSet:
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
             vision_capability = capability_id == "vision"
             transcription_capability = capability_id == "transcription"
+            semantic_action = {
+                "semantic_analysis": "local_ai_task:reason",
+                "repository_review": "local_ai_repo:review_diff",
+                "cross_file_design": "local_ai_repo:solve",
+            }.get(capability_id)
             qualification_ok = (
-                self.local_semantic_analysis_qualified if semantic_capability else
+                semantic_action in self.semantic_qualified_actions if semantic_capability else
                 self.local_vision_qualified if vision_capability else
                 self.local_transcription_qualified if transcription_capability else True
             )
@@ -339,16 +356,73 @@ class FeatureSet:
                 if capability_id == "transcription" and enabled else
                 f"requires_{minimum}_profile" if not tier_ok else "qualification_or_feature_gate_disabled"
             )
+            configured = {
+                "search_summaries": self.search_summaries_opt_in,
+                "semantic_analysis": self.local_semantic_analysis,
+                "repository_review": self.repo and self.local_semantic_analysis,
+                "cross_file_design": self.repo and self.local_semantic_analysis,
+                "vision": self.vision and self.local_vision_opt_in,
+                "transcription": self.transcription_enabled,
+                "code_generation": self.local_code_generation_opt_in,
+                "automation": self.local_automation_qualified,
+                "reranking": self.rag and self.local_reranking_opt_in,
+                "bounded_local_work": self.bounded_work_qualified,
+            }[capability_id]
+            if semantic_capability:
+                cell_state = _state_from_cell(self.semantic_capability)
+                evidence_state = (
+                    "green" if semantic_action in self.semantic_qualified_actions else
+                    "red" if cell_state == "red" else "grey"
+                )
+            elif capability_id == "search_summaries":
+                task_cells = self.assist_manifest.get("tasks", {})
+                summarize_cell = task_cells.get("summarize", {}) if isinstance(task_cells, dict) else {}
+                cell_state = _state_from_cell(summarize_cell) if isinstance(summarize_cell, dict) else "grey"
+                evidence_state = (
+                    "green" if self.repository_search_summary_qualified else
+                    "red" if cell_state == "red" else "grey"
+                )
+            elif capability_id == "vision":
+                evidence_state = _state_from_cell(self.vision_capability)
+            elif capability_id == "transcription":
+                evidence_state = _state_from_cell(self.transcription_capability)
+            elif capability_id == "reranking":
+                evidence_state = _state_from_cell(self.reranking_capability)
+            elif capability_id == "embedding_retrieval":
+                evidence_state = "green" if self.local_embedding_retrieval_qualified else "grey"
+            elif capability_id == "code_generation":
+                capability_cells = self.assist_manifest.get("capabilities", {})
+                code_generation_cell = (
+                    capability_cells.get("code_generation", {})
+                    if isinstance(capability_cells, dict) else {}
+                )
+                cell_state = _state_from_cell(code_generation_cell) if isinstance(code_generation_cell, dict) else "grey"
+                evidence_state = (
+                    "green" if self.code_generation_qualified_actions else
+                    "red" if cell_state == "red" else "grey"
+                )
+            elif capability_id == "bounded_assistance":
+                task_cells = self.assist_manifest.get("tasks", {})
+                task_states = [
+                    _state_from_cell(task_cells[kind])
+                    for kind in ("classify", "extract", "summarize")
+                    if isinstance(task_cells, dict) and isinstance(task_cells.get(kind), dict)
+                ]
+                evidence_state = (
+                    "green" if self.assist_kinds else
+                    "red" if task_states and all(state == "red" for state in task_states) else "grey"
+                )
+            else:
+                evidence_state = "grey"
+            if evidence_state not in {"green", "amber", "red", "grey"}:
+                evidence_state = "grey"
             result[capability_id] = {
                 "available": usable,
-                "state": (self.semantic_capability.get("state", "grey")
-                          if capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
-                          and enabled and tier_ok and not qualification_ok else
-                          self.vision_capability.get("state", "grey")
-                          if capability_id == "vision" and enabled and tier_ok and not qualification_ok else
-                          self.transcription_capability.get("state", "grey")
-                          if capability_id == "transcription" and enabled and tier_ok and not qualification_ok else
-                          "profile_blocked" if not tier_ok else "enabled_by_operator" if enabled else "feature_disabled"),
+                "state": evidence_state,
+                "operational_state": (
+                    "available" if usable else "profile_blocked" if not tier_ok else
+                    "feature_disabled" if not configured else "unqualified"
+                ),
                 "minimum_profile": minimum,
                 "reason": reason,
                 "backend": definition.get("backend", "local_model"),
@@ -366,10 +440,11 @@ class FeatureSet:
         result["reranking"].update(
             available=False,
             qualified=self.local_reranking_qualified,
-            qualification_state=("green" if self.local_reranking_qualified else
-                                 "red" if self.reranking_capability.get("state") == "red" else "grey"),
-            state=("amber" if self.local_reranking_qualified else
+            qualification_state=result["reranking"]["state"],
+            state=("green" if self.local_reranking_qualified else
                    "red" if self.reranking_capability.get("state") == "red" else "grey"),
+            operational_state=("runtime_not_ready" if self.local_reranking_qualified else
+                               result["reranking"]["operational_state"]),
             reason=("verified_runtime_load_required" if self.local_reranking_qualified else reranker_reason),
             provider_readiness="not_checked",
             model_digest=(self.reranker_qualification or {}).get("model_digest"),
@@ -378,7 +453,9 @@ class FeatureSet:
         )
         result["embedding_retrieval"] = {
             "available": self.local_embedding_retrieval_qualified,
-            "state": self.embedding_retrieval_capability.get("state", "grey"),
+            "state": "green" if self.local_embedding_retrieval_qualified else "grey",
+            "operational_state": ("available" if self.local_embedding_retrieval_qualified else
+                                  "unqualified" if self.rag else "feature_disabled"),
             "reason": self.embedding_retrieval_capability.get(
                 "reason", "embedding_retrieval_evidence_unavailable",
             ),
@@ -392,20 +469,23 @@ class FeatureSet:
                 self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries"))
                 and not self.repository_search_summary_qualified):
             result["search_summaries"].update(
-                available=False, state="unqualified",
+                available=False, state="grey", operational_state=(
+                    "unqualified" if self.search_summaries_opt_in else "feature_disabled"
+                ),
                 reason="no_qualified_repository_search_summary_route",
             )
         codegen = result["code_generation"]
         codegen["qualified"] = bool(self.code_generation_qualified_actions)
         codegen["eligible_actions"] = list(self.code_generation_qualified_actions)
         if not self.code_generation_qualified_actions and self.local_code_generation_opt_in:
-            codegen.update(available=False, state="unqualified", reason="no_qualified_code_generation_route")
+            codegen.update(available=False, state="grey", operational_state="unqualified",
+                           reason="no_qualified_code_generation_route")
         elif self.code_generation_qualified_actions:
-            codegen.update(state="qualified" if codegen["available"] else codegen["state"],
-                           reason=None if codegen["available"] else codegen["reason"])
+            codegen.update(reason=None if codegen["available"] else codegen["reason"])
         result["bounded_assistance"] = {
             "available": bool(self.tasks and self.assist_kinds),
-            "state": "qualified" if self.tasks and self.assist_kinds else "unqualified",
+            "state": "green" if self.assist_kinds else "grey",
+            "operational_state": "available" if self.tasks and self.assist_kinds else "unqualified",
             "minimum_profile": "cpu",
             "provider_readiness": "measured" if self.assist_kinds else "not_checked",
             "eligible_kinds": list(self.assist_kinds),

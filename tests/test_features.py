@@ -139,7 +139,8 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert low["search_summaries"]["available"] is False
     assert low["search_summaries"]["minimum_profile"] == "cpu"
     assert low["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
-    assert low["search_summaries"]["state"] == "unqualified"
+    assert low["search_summaries"]["state"] == "grey"
+    assert low["search_summaries"]["operational_state"] == "unqualified"
     assert low["search_summaries"]["authority"] == "advisory"
     assert low["search_summaries"]["quality_gate"] == "repository_search_assist_receipt_and_source_span_validation"
     assert balanced["search_summaries"]["available"] is False
@@ -181,7 +182,61 @@ def test_high_profile_does_not_promote_unqualified_capabilities():
     assert {"reason", "review", "vision", "complete_code", "scaffold", "automation"}.isdisjoint(fs.supported_task_actions())
     assert {"review_diff", "solve"}.isdisjoint(fs.supported_repo_actions())
     assert "submit" not in fs.supported_work_actions()
-    assert fs.capability_status()["semantic_analysis"]["state"] == "feature_disabled"
+    assert fs.capability_status()["semantic_analysis"]["state"] == "grey"
+    assert fs.capability_status()["semantic_analysis"]["operational_state"] == "feature_disabled"
+
+
+def test_capability_status_uses_evidence_states_and_exact_semantic_actions():
+    fs = FeatureSet({
+        "features": {"local_semantic_analysis": True},
+        "hardware": {"profile": "high"},
+        "_assist_manifest": {"capabilities": {"semantic_analysis": {
+            "state": "green", "routes": [{"action": "reason"}],
+        }}},
+    })
+
+    status = fs.capability_status()
+
+    assert {item["state"] for item in status.values()} <= {"green", "amber", "red", "grey"}
+    assert status["semantic_analysis"]["state"] == "green"
+    assert status["repository_review"]["state"] == "grey"
+    assert status["repository_review"]["available"] is False
+    assert status["cross_file_design"]["state"] == "grey"
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected_state"),
+    [("semantic_evaluation_failed", "red"), ("tasks_disabled", "grey")],
+)
+def test_capability_status_preserves_evaluation_failure_but_not_config_block(reason, expected_state):
+    status = FeatureSet({
+        "features": {"local_semantic_analysis": True},
+        "hardware": {"profile": "high"},
+        "_assist_manifest": {"capabilities": {"semantic_analysis": {
+            "state": "red", "reason": reason, "routes": [],
+        }}},
+    }).capability_status()
+
+    assert status["semantic_analysis"]["state"] == expected_state
+
+
+def test_reranking_evidence_state_is_separate_from_runtime_readiness():
+    fs = FeatureSet({
+        "features": {"local_reranking": True},
+        "_assist_manifest": {"capabilities": {"reranking": {
+            "state": "green", "routes": [{
+                "model": "BAAI/bge-reranker-v2-m3", "model_digest": "c" * 64,
+                "receipt_id": "rerank-receipt",
+            }],
+        }}},
+    })
+
+    status = fs.capability_status()["reranking"]
+
+    assert status["state"] == "green"
+    assert status["qualification_state"] == "green"
+    assert status["operational_state"] == "runtime_not_ready"
+    assert status["available"] is False
 
 
 def test_transcription_is_hidden_without_task_language_model_host_evidence():

@@ -20,6 +20,7 @@ from .cache import stable_hash
 from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, write_transaction
 from .process_utils import terminate_tree
 from .scheduler import QueueFullError
+from .request_budget import RequestBudget, bind_request_budget
 
 
 _JOB_PROGRESS: ContextVar[Callable[[float, str], bool] | None] = ContextVar("async_job_progress", default=None)
@@ -56,6 +57,7 @@ class AsyncJobManager:
     INFERENCE_ADMISSION_ACTIONS = INFERENCE_ACTIONS | DIRECT_INFERENCE_ACTIONS
     TERMINAL_STATES = frozenset({"done", "failed", "cancelled", "expired", "outcome_unknown"})
     REQUEST_ID_SUPPLIED_MARKER = "_async_request_id_supplied"
+    REQUEST_BUDGET_FIELD = "_async_request_budget"
     RETIRED_TENANT_FIELDS = frozenset({"tenant", "tenant_id", "tenant_key", "tenant_scope"})
     TASK_VALIDATION_MAX_DEPTH = 16
     TASK_VALIDATION_MAX_ITEMS = 4096
@@ -72,6 +74,7 @@ class AsyncJobManager:
         telemetry: Any | None = None,
         execution_pool: Any | None = None,
     ):
+        self.config = config
         cfg = config.get("async_jobs", {})
         self.enabled = bool(cfg.get("enabled", True))
         self.max_pending = max(1, int(cfg.get("max_pending", 64)))
@@ -240,7 +243,7 @@ class AsyncJobManager:
             "task", "context", "candidate", "complexity", "max_tokens", "tasks", "task_id", "root", "cwd", "paths", "command",
             "repository_id", "session_id", "clone_id", "worktree_id", "branch",
             "instructions", "base", "staged", "mode", "diff", "diff_tokens", "consensus", "_async_job", "request_id",
-            "workspace",
+            "workspace", "phase", "focus", "preload_profile", "changed_paths", "repository_revision",
         }
         return {key: payload[key] for key in allowed if key in payload}
 
@@ -1126,7 +1129,25 @@ class AsyncJobManager:
             and failure.get("outcome_unknown") is not True
         )
 
-    def submit(self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0, **fields: Any) -> dict[str, Any]:
+    def _new_request_budget(self, action: str, payload: dict[str, Any]) -> RequestBudget:
+        resilience = self.config.get("resilience", {})
+        resilience = resilience if isinstance(resilience, dict) else {}
+        review = self.config.get("review", {})
+        review = review if isinstance(review, dict) else {}
+        fallbacks = resilience.get("max_model_fallbacks", 2)
+        segments = review.get("max_async_chunks", 32)
+        return RequestBudget.create(
+            action, payload, max_attempts=self.max_attempts,
+            deadline_seconds=self.wait_max_seconds,
+            completion_reserve_seconds=min(5.0, self.wait_max_seconds * 0.1),
+            fallback_calls=1 + (min(15, max(0, fallbacks)) if type(fallbacks) is int else 2),
+            review_segments=min(64, max(1, segments)) if type(segments) is int else 32,
+        )
+
+    def submit(
+        self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0,
+        _budget_snapshot: dict[str, Any] | None = None, **fields: Any,
+    ) -> dict[str, Any]:
         self._reject_retired_fields(fields)
         if self._shutdown.is_set():
             return {"success": False, "error": "async job manager is closed", "terminal": True, "retryable": False}
@@ -1147,7 +1168,14 @@ class AsyncJobManager:
             # submissions still coalesce onto one active job.
             request_hash_payload = dict(clean)
             clean["request_id"] = uuid.uuid4().hex
+        if _budget_snapshot is None:
+            request_budget = self._new_request_budget(action, clean)
+        else:
+            request_budget = RequestBudget.from_snapshot(_budget_snapshot)
+            if request_budget is None:
+                return {"success": False, "error": "stored async request budget is invalid", "terminal": True, "retryable": False}
         stored_payload = dict(clean)
+        stored_payload[self.REQUEST_BUDGET_FIELD] = request_budget.snapshot()
         stored_payload[self.REQUEST_ID_SUPPLIED_MARKER] = bool(caller_request_id)
         encoded = json_dumps(stored_payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > 2_000_000:
@@ -1457,6 +1485,39 @@ class AsyncJobManager:
                     return False
         return update
 
+    def _reserve_provider_call(
+        self, job_id: str, attempt: int, input_tokens: int, output_tokens: int,
+    ) -> dict[str, Any]:
+        with self._lock, closing(self._connect()) as con:
+            con.row_factory = sqlite3.Row
+            with write_transaction(
+                con, max_duration_seconds=1.0, rollback_label="async request provider budget",
+            ):
+                row = con.execute(
+                    "SELECT payload_json FROM async_jobs WHERE job_id=? AND state='running' "
+                    "AND attempts=? AND cancel_requested=0",
+                    (job_id, attempt),
+                ).fetchone()
+                if row is None:
+                    return {"accepted": False, "reason": "async_attempt_no_longer_active"}
+                payload = json.loads(str(row["payload_json"] or "{}"))
+                budget = RequestBudget.from_snapshot(payload.get(self.REQUEST_BUDGET_FIELD))
+                if budget is None:
+                    return {"accepted": False, "reason": "stored_budget_invalid"}
+                admission = budget.reserve_provider_call(input_tokens, output_tokens)
+                if admission.get("accepted") is not True:
+                    return admission
+                snapshot = budget.snapshot()
+                payload[self.REQUEST_BUDGET_FIELD] = snapshot
+                changed = con.execute(
+                    "UPDATE async_jobs SET payload_json=?,updated_at=? WHERE job_id=? "
+                    "AND state='running' AND attempts=? AND cancel_requested=0",
+                    (json_dumps(payload, ensure_ascii=False, separators=(",", ":")), time.time(), job_id, attempt),
+                ).rowcount
+                if changed != 1:
+                    return {"accepted": False, "reason": "async_attempt_no_longer_active"}
+                return {"accepted": True, "budget_id": budget.budget_id, "snapshot": snapshot}
+
     def _execute(self, job_id: str) -> dict[str, Any]:
         # The mode-change hook cancels affected queued/running jobs, and executor
         # admission is authoritative. Do not rescan the entire queue per job.
@@ -1470,22 +1531,33 @@ class AsyncJobManager:
                 cancelled = bool(row["cancel_requested"]) or current_state == "cancelled"
                 state = "cancelled" if cancelled else current_state
                 return {"success": False, "job_id": job_id, "state": state, "error": "async job cancelled before execution" if cancelled else "async job is not queued", "outcome_unknown": state == "outcome_unknown", "terminal": state in self.TERMINAL_STATES, "retryable": state in {"queued", "running"}}
+            action, stored_payload, trace_id = str(row["action"]), json.loads(str(row["payload_json"])), str(row["trace_id"] or "")
+            if not isinstance(stored_payload, dict):
+                stored_payload = {}
+            budget_snapshot = stored_payload.get(self.REQUEST_BUDGET_FIELD)
+            request_budget = RequestBudget.from_snapshot(budget_snapshot)
+            now = time.time()
+            if budget_snapshot is None:
+                request_budget = self._new_request_budget(action, stored_payload)
+            budget_admission = request_budget.reserve_attempt(now=now) if request_budget is not None else {
+                "accepted": False, "reason": "stored_budget_invalid",
+            }
+            if request_budget is not None:
+                stored_payload[self.REQUEST_BUDGET_FIELD] = request_budget.snapshot()
+            updated_payload = json_dumps(stored_payload, ensure_ascii=False, separators=(",", ":"))
             claimed = con.execute(
-                "UPDATE async_jobs SET state='running',attempts=attempts+1,lease_until=?,updated_at=? "
+                "UPDATE async_jobs SET state='running',attempts=attempts+1,lease_until=?,updated_at=?,payload_json=? "
                 "WHERE job_id=? AND state='queued' AND cancel_requested=0 AND attempts=?",
-                (time.time() + self.lease_seconds, time.time(), job_id, int(row["attempts"])),
+                (now + self.lease_seconds, now, updated_payload, job_id, int(row["attempts"])),
             ).rowcount
             con.commit()
             if claimed != 1:
                 return {"success": False, "job_id": job_id, "error": "async job claim lost", "retryable": False}
-            action, stored_payload, trace_id = str(row["action"]), json.loads(str(row["payload_json"])), str(row["trace_id"] or "")
-            if not isinstance(stored_payload, dict):
-                stored_payload = {}
             request_id = self._replay_request_id(stored_payload)
             payload = {
                 key: value
                 for key, value in stored_payload.items()
-                if key != self.REQUEST_ID_SUPPLIED_MARKER
+                if key not in {self.REQUEST_ID_SUPPLIED_MARKER, self.REQUEST_BUDGET_FIELD}
                 and (key != "request_id" or bool(request_id))
             }
             task_id = str(row["task_id"] or "") if "task_id" in row.keys() else ""
@@ -1505,7 +1577,24 @@ class AsyncJobManager:
         cancel_token = _JOB_CANCELLED.set(self._cancellation_callback(job_id, int(row["attempts"]) + 1))
         attempt_token = _JOB_ATTEMPT.set((job_id, int(row["attempts"]) + 1))
         try:
-            result = self._invoke_executor_if_allowed(job_id, action, payload)
+            if budget_admission.get("accepted") is not True or request_budget is None:
+                result = {
+                    "success": False,
+                    "error": "async request execution budget exhausted",
+                    "error_code": str(budget_admission.get("reason") or "stored_budget_invalid"),
+                    "terminal": True,
+                    "retryable": False,
+                    "operation_not_started": True,
+                }
+            else:
+                attempt_number = int(row["attempts"]) + 1
+                with bind_request_budget(
+                    request_budget.snapshot(),
+                    reserve=lambda input_tokens, output_tokens: self._reserve_provider_call(
+                        job_id, attempt_number, input_tokens, output_tokens,
+                    ),
+                ):
+                    result = self._invoke_executor_if_allowed(job_id, action, payload)
             if isinstance(result, dict) and result.get("success") is True:
                 report_job_progress(99.0, "finalizing")
             if not isinstance(result, dict):
@@ -1909,7 +1998,8 @@ class AsyncJobManager:
         payload.pop("request_id", None)
         payload.pop(self.REQUEST_ID_SUPPLIED_MARKER, None)
         payload["request_id"] = uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub:async-retry:{job_id}").hex
-        result = self.submit(action, payload)
+        budget_snapshot = payload.get(self.REQUEST_BUDGET_FIELD)
+        result = self.submit(action, payload, _budget_snapshot=budget_snapshot)
         if result.get("success") is True:
             return {**result, "retried_from_job_id": job_id}
         return result

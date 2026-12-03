@@ -105,6 +105,7 @@ class ServiceGenerationMixin:
                     "request_sent": False,
                 }
         trace_system = system if trace_system_override is None else str(trace_system_override)
+        from .request_budget import remaining_request_seconds, reserve_request_call
         mode_pause_result: dict[str, Any] | None = None
         effective_route = dict(route) if isinstance(route, Mapping) else {}
         if cancel_event is None:
@@ -147,6 +148,16 @@ class ServiceGenerationMixin:
             if not math.isfinite(timeout_override) or timeout_override <= 0:
                 raise ValueError("request_timeout_seconds must be finite and positive")
             request_timeout = min(request_timeout, max(0.05, timeout_override))
+        request_budget_remaining = remaining_request_seconds()
+        if request_budget_remaining is not None:
+            if request_budget_remaining <= 0:
+                return {
+                    "success": False, "error": "async request completion reserve exhausted",
+                    "error_code": "deadline_completion_reserve_exhausted",
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False,
+                }
+            request_timeout = min(request_timeout, request_budget_remaining)
         request_deadline = time.monotonic() + request_timeout
         max_tokens = max(64, min(int(max_tokens), int(saving.get("max_local_output_tokens", 8192))))
         role = source.rsplit(":", 1)[-1].lower()
@@ -419,6 +430,18 @@ class ServiceGenerationMixin:
                             "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
                         }
                     candidate_prepared = fit_text(prepared.text, candidate_prompt_budget)
+                    budget_call = reserve_request_call(
+                        candidate_prepared.estimated_tokens + fixed_input_tokens,
+                        max_tokens,
+                    )
+                    if budget_call.get("accepted") is not True:
+                        return {
+                            "success": False,
+                            "error": "async request provider-call budget exhausted",
+                            "error_code": str(budget_call.get("reason") or "provider_call_budget_exhausted"),
+                            "request_not_sent": True, "operation_not_started": True,
+                            "terminal": True, "retryable": False,
+                        }
                     payload, candidate_profile = self.model_policy.apply_payload(
                         candidate_model,
                         {"model": candidate_model, "prompt": candidate_prepared.text, "system": system, "stream": False,

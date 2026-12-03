@@ -733,7 +733,8 @@ def test_rag_reranking_capability_needs_exact_evidence_and_verified_runtime(prof
 
     assert status["available"] is False
     assert status["qualified"] is opted_in
-    assert status["state"] == ("amber" if opted_in else "grey")
+    assert status["state"] == ("green" if opted_in else "grey")
+    assert status["operational_state"] == ("runtime_not_ready" if opted_in else "feature_disabled")
     assert status["minimum_profile"] == "cpu"
     assert "search" in feature_set.supported_rag_actions()
     if not opted_in:
@@ -754,7 +755,8 @@ def test_rag_reranking_qualification_is_independent_of_task_tool_toggle():
     status = feature_set.capability_status()["reranking"]
     assert status["qualified"] is True
     assert status["available"] is False
-    assert status["state"] == "amber"
+    assert status["state"] == "green"
+    assert status["operational_state"] == "runtime_not_ready"
 
 
 def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
@@ -1519,16 +1521,34 @@ def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
     config = _config()
     config["features"]["tasks"] = True
     config["_assist_manifest"] = {"tasks": {
-        "classify": {"state": "green", "routes": [{"model": "model-a"}]},
+        "classify": {"state": "green", "routes": [{
+            "model": "model-a", "purpose": "log_level", "language": "en",
+        }]},
         "extract": {"state": "grey", "routes": []},
         "summarize": {"state": "red", "routes": []},
     }}
     features = FeatureSet.from_config(config)
 
-    schema = operation_tool_input_schema("local_ai_task", features, compact=True)
+    schema = operation_tool_input_schema("local_ai_task", features)
 
     assert "assist" in schema["properties"]["action"]["enum"]
-    assert schema["properties"]["task_kind"]["enum"] == ["classify"]
+    assert schema["properties"]["purpose"]["enum"] == ["log_level"]
+    kind_rule = next(
+        rule for rule in schema["then"]["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+        and "task_kind" in rule.get("then", {}).get("properties", {})
+    )
+    assert kind_rule["then"]["properties"]["task_kind"]["enum"] == ["classify"]
+    language_rule = next(
+        rule for rule in schema["then"]["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("purpose", {}).get("const") == "log_level"
+    )
+    assert language_rule["then"]["properties"]["language"]["enum"] == ["en"]
+    assert language_rule["then"]["properties"]["language"]["default"] == "en"
+    assert "language" in language_rule["then"]["required"]
+
+    compact = operation_tool_input_schema("local_ai_task", features, compact=True)
+    assert compact["properties"]["purpose"]["enum"] == ["log_level"]
 
     config["_assist_manifest"]["tasks"]["classify"] = {"state": "grey", "routes": []}
     no_qualified_kinds = FeatureSet.from_config(config)
@@ -1812,6 +1832,7 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
     import asyncio
     import local_ai_hub.mcp_server as mcp_server
 
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
     result: dict[str, Any] = {"success": True}
     if tool_name == "local_ai_status":
         result.update({
@@ -1957,6 +1978,14 @@ def test_status_brief_output_requires_identity_and_preserves_failures():
     assert schema["anyOf"]
     assert validate_operation_output("local_ai_status", "brief", payload) is None
     assert validate_operation_output("local_ai_status", "brief", {"success": False, "error": "unavailable"}) is None
+    reranking = payload["capabilities"]["reranking"]
+    assert reranking["state"] in {"green", "amber", "red", "grey"}
+    assert reranking["operational_state"] in {
+        "available", "profile_blocked", "feature_disabled", "unqualified", "runtime_not_ready",
+    }
+    assert validate_operation_output("local_ai_status", "brief", {
+        **payload, "capabilities": {"reranking": {**reranking, "state": "enabled_by_operator"}},
+    }) is not None
     for field in payload:
         assert validate_operation_output("local_ai_status", "brief", {key: value for key, value in payload.items() if key != field}) is not None
 

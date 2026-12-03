@@ -1866,15 +1866,25 @@ def test_async_job_submit_forwards_body_request_id(monkeypatch):
                  "has_any_model": lambda self: True},
         )(),
     )
-    monkeypatch.setattr(local_ai_mcp, "_load_task_context", lambda **_kwargs: ("", {"success": True}))
+    monkeypatch.setattr(
+        local_ai_mcp, "_load_task_context",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("submit must defer task context to the budgeted worker")),
+    )
     monkeypatch.setattr(local_ai_mcp, "_compact", lambda value, _kind: value)
     result = local_ai_mcp.local_ai_task(
         action="submit", job_action="review", request_id="stable-submit-1", task="review this",
+        task_id="task-42", root="C:/repo", phase="implementation", focus=["async budget"],
+        preload_profile="focused", changed_paths=["src/file.py"], repository_revision="abc123",
     )
     assert result["success"] is True
     assert captured["path"] == "/api/async-jobs"
     assert captured["payload"]["request_id"] == "stable-submit-1"
     assert captured["payload"]["job_action"] == "review"
+    assert captured["payload"]["task_id"] == "task-42"
+    assert captured["payload"]["phase"] == "implementation"
+    assert captured["payload"]["focus"] == ["async budget"]
+    assert captured["payload"]["changed_paths"] == ["src/file.py"]
+    assert captured["payload"]["repository_revision"] == "abc123"
     assert captured["request_id"] == "stable-submit-1"
 
 

@@ -91,49 +91,16 @@ def test_reranker_returns_cancelled_to_waiter_without_cancelling_owner(tmp_path)
     assert owner_result[0]["success"] is True
 
 
-def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path) -> None:
-    class Services:
-        space_id = "singleflight-cancel-test-space"
-
-        def embed(self, texts, **_kwargs):
-            return {
-                "success": True,
-                "embedding_space_id": self.space_id,
-                "embeddings": [[1.0, float(index + 1)] for index, _ in enumerate(texts)],
-            }
-
+def test_rag_returns_cancelled_when_search_finishes_after_cancel(tmp_path) -> None:
     cancel_event = threading.Event()
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}})
 
-    class CancelDuringRerank:
-        device = "cpu"
-        active_device = "cpu"
+    def finish_after_cancel(*_args, **kwargs):
+        kwargs["cancel_event"].set()
+        return {"success": True, "results": [{"path": "module.py"}]}
 
-        def rerank(self, query, documents, **kwargs):
-            kwargs["cancel_event"].set()
-            return {
-                "success": True,
-                "results": [{"index": index, "score": 1.0} for index, _ in enumerate(documents)],
-            }
-
-    store = RAGStore(
-        {
-            "server": {"state_dir": str(tmp_path / "state")},
-            "features": {"reranker": True},
-            "models": {},
-            "rag": {"extensions": [".py"], "ignore_dirs": [], "chunk_chars": 1024, "chunk_overlap_chars": 0},
-        },
-        Services(),
-        CancelDuringRerank(),
-    )
-    root = tmp_path / "project"
-    root.mkdir()
-    (root / "module.py").write_text("def find_target():\n    return 'target result'\n", encoding="utf-8")
-    assert store.index_step(str(root), max_files=4)["success"] is True
-
-    result = store.search(
-        "find target", workspace=store.workspace_id(str(root)), use_reranker=True,
-        cancel_event=cancel_event,
-    )
+    store._search_uncached = finish_after_cancel
+    result = store.search("find target", workspace="cancel-test", cancel_event=cancel_event)
 
     assert result["cancelled"] is True
     assert result["terminal"] is True

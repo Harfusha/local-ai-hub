@@ -583,7 +583,8 @@ def test_live_qualification_activates_once_revokes_during_load_and_never_downloa
     from local_ai_hub.app import AppRuntimeMixin
     warming = AppRuntimeMixin.capabilities(app)["model_capabilities"]["capabilities"]["reranking"]
     assert warming["available"] is False
-    assert warming["state"] == "amber"
+    assert warming["state"] == "green"
+    assert warming["operational_state"] == "runtime_not_ready"
     assert warming["provider_readiness"] == "warming"
 
     evidence_path.write_text(json.dumps({"schema_version": 2, "installed": [],

@@ -1761,6 +1761,37 @@ def operation_tool_input_schema(
 
     schema = operation_parameters_schema(tool, features)
     schema["additionalProperties"] = False
+    assist_routes: dict[str, dict[str, set[str]]] = {}
+    if tool == "local_ai_task" and features is not None and "assist" in operation_actions(tool, features):
+        manifest = getattr(features, "assist_manifest", {})
+        tasks = manifest.get("tasks", {}) if isinstance(manifest, dict) else {}
+        if isinstance(tasks, dict):
+            for kind in getattr(features, "assist_kinds", ()):
+                cell = tasks.get(kind)
+                routes = cell.get("routes", ()) if isinstance(cell, dict) else ()
+                for route in routes:
+                    if not isinstance(route, dict):
+                        continue
+                    purpose = route.get("purpose")
+                    language = route.get("language")
+                    if isinstance(purpose, str) and purpose and isinstance(language, str) and language:
+                        assist_routes.setdefault(kind, {}).setdefault(purpose, set()).add(language)
+            purposes = sorted({purpose for routes in assist_routes.values() for purpose in routes})
+            if purposes:
+                schema["properties"]["purpose"]["enum"] = purposes
+                schema["properties"]["purpose"]["description"] = (
+                    "Purpose values come from current qualified task routes; the task kind and language "
+                    "must match the same route."
+                )
+                supported = "; ".join(
+                    f"{kind}/{purpose} ({', '.join(sorted(languages))})"
+                    for kind, routes in sorted(assist_routes.items())
+                    for purpose, languages in sorted(routes.items())
+                )
+                schema["properties"]["language"]["description"] = (
+                    "Qualified task/purpose language routes: " + supported
+                    + ". Use `auto` only when that route lists `*`."
+                )
     if compact:
         # Compact clients omit conditional schemas; keep assist's qualified
         # task-kind fence on its only field consumer.
@@ -1886,6 +1917,34 @@ def operation_tool_input_schema(
                 },
                 "then": {"not": {"required": [field]}},
             })
+    if tool == "local_ai_task" and "assist" in actions:
+        for kind, purposes in assist_routes.items():
+            conditions.append({
+                "if": {
+                    "properties": {selector: {"const": "assist"}, "task_kind": {"const": kind}},
+                    "required": [selector, "task_kind"],
+                },
+                "then": {"properties": {"purpose": {"enum": sorted(purposes)}}},
+            })
+            for purpose, languages in purposes.items():
+                if "*" in languages:
+                    continue
+                conditions.append({
+                    "if": {
+                        "properties": {
+                            selector: {"const": "assist"}, "task_kind": {"const": kind},
+                            "purpose": {"const": purpose},
+                        },
+                        "required": [selector, "task_kind", "purpose"],
+                    },
+                    "then": {
+                        "required": ["language"],
+                        "properties": {"language": {
+                            "enum": sorted(languages),
+                            **({"default": next(iter(languages))} if len(languages) == 1 else {}),
+                        }},
+                    },
+                })
     existing_all_of = list(schema.get("allOf", []))
     combined_all_of = [*existing_all_of, *conditions]
     if combined_all_of:
@@ -2007,19 +2066,31 @@ def _status_output_variants(action: str) -> list[dict[str, Any]]:
                 "type": "object",
                 "additionalProperties": {
                     "type": "object",
-                    "required": ["available", "state", "minimum_profile", "reason", "backend", "feature_gate", "provider_readiness", "authority", "quality_gate"],
+                    "required": ["available", "state", "operational_state"],
                     "properties": {
                         "available": {"type": "boolean"},
-                        "state": {"type": "string", "enum": ["profile_blocked", "feature_disabled", "enabled_by_operator"]},
+                        "qualified": {"type": "boolean"},
+                        "state": {"type": "string", "enum": ["green", "amber", "red", "grey"]},
+                        "operational_state": {"type": "string", "enum": [
+                            "available", "profile_blocked", "feature_disabled", "unqualified", "runtime_not_ready",
+                        ]},
                         "minimum_profile": {"type": "string", "enum": list(HARDWARE_PROFILE_ORDER)},
                         "reason": {"type": ["string", "null"]},
                         "backend": {"type": "string"},
                         "feature_gate": {"type": ["string", "null"]},
-                        "provider_readiness": {"type": "string", "const": "not_checked"},
+                        "provider_readiness": {"type": "string", "enum": [
+                            "not_checked", "measured", "verified_loaded", "warming", "not_ready",
+                        ]},
                         "authority": {"type": "string"},
                         "quality_gate": {"type": "string"},
+                        "eligible_actions": {"type": "array", "items": {"type": "string"}},
+                        "eligible_kinds": {"type": "array", "items": {"type": "string"}},
+                        "qualification_state": {"type": "string", "enum": ["green", "amber", "red", "grey"]},
+                        "model_digest": {"type": ["string", "null"]},
+                        "receipt_id": {"type": ["string", "null"]},
+                        "host_fingerprint": {"type": ["string", "null"]},
                     },
-                    "additionalProperties": False,
+                    "additionalProperties": True,
                 },
             },
             "vram_pressure": {"type": "string"},
@@ -2235,15 +2306,25 @@ def _validate_output_schema(value: Any, schema: dict[str, Any], path: str = "res
         return f"{path} has the wrong JSON type"
     if "const" in schema and value != schema["const"]:
         return f"{path} must equal {schema['const']!r}"
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        return f"{path} must be one of the declared values"
     if isinstance(value, dict):
         for field in schema.get("required", ()):
             if field not in value:
                 return f"{path}.{field} is required"
-        for field, field_schema in schema.get("properties", {}).items():
+        properties = schema.get("properties", {})
+        for field, field_schema in properties.items():
             if field in value and isinstance(field_schema, dict):
                 error = _validate_output_schema(value[field], field_schema, f"{path}.{field}")
                 if error:
                     return error
+        additional = schema.get("additionalProperties")
+        if isinstance(additional, dict):
+            for field, item in value.items():
+                if field not in properties:
+                    error = _validate_output_schema(item, additional, f"{path}.{field}")
+                    if error:
+                        return error
     if isinstance(value, list) and isinstance(schema.get("items"), dict):
         for index, item in enumerate(value):
             error = _validate_output_schema(item, schema["items"], f"{path}[{index}]")

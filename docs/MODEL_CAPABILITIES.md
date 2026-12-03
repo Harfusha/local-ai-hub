@@ -14,6 +14,27 @@ RAG reranking also accepts request deadlines and cancellation. Its deadline
 wrapper bounds how long the caller waits, but a running model call cannot be
 preempted; see [Operations](OPERATIONS.md#reranker-deadlines-cancellation-and-gpu-leases).
 
+## Capability semaphore
+
+Capability `state` is evidence status: `green` qualifies the exact bounded
+route, `amber` qualifies only stated and runtime-enforced conditions, `red`
+records a known quality or compatibility failure, and `grey` means evidence is
+missing, stale or otherwise unverified. Model names, parameter counts and
+profiles are estimates only; they never promote a route to green. Qualification
+is scoped to model artifact and variant, task, language, context, backend,
+output schema, budgets and host evidence.
+
+`operational_state` is separate: it reports whether a qualified capability is
+currently available, blocked by profile/configuration, unqualified, or waiting
+for its verified runtime to become ready. A busy queue is temporary admission
+pressure, not a change to qualification. Discovery and runtime handlers both
+recheck current evidence, so stale client schemas cannot authorize a removed
+route. Portable provider markers bind generated file content and invalidate
+stale same-version caches; they do not encode host identity or qualification
+evidence. Effective setup output is configuration-aware, but qualification
+changes after setup require regenerating installed instructions. The live MCP
+schema and runtime gate remain authoritative while provider clients reload.
+
 Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 [hardware.py](../src/local_ai_hub/hardware.py),
 [features.py](../src/local_ai_hub/features.py),

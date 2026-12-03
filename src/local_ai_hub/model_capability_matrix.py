@@ -1093,9 +1093,9 @@ def select_assist_route(
     cell = tasks.get(kind) if isinstance(tasks, Mapping) else None
     if not isinstance(cell, Mapping) or cell.get("state") != "green":
         return None
-    if not isinstance(input_tokens, int) or input_tokens < 0:
+    if type(input_tokens) is not int or input_tokens < 0:
         return None
-    if not isinstance(output_tokens, int) or output_tokens < 1:
+    if type(output_tokens) is not int or output_tokens < 1:
         return None
     for route in cell.get("routes", ()):
         if not isinstance(route, Mapping):
@@ -1109,7 +1109,11 @@ def select_assist_route(
             continue
         if variant and route.get("model") != variant:
             continue
-        if input_tokens > _positive_int(limits.get("max_input_tokens")) or output_tokens > _positive_int(limits.get("max_output_tokens")):
+        if (
+            input_tokens > _positive_int(limits.get("max_input_tokens"))
+            or output_tokens > _positive_int(limits.get("max_output_tokens"))
+            or input_tokens + output_tokens > _positive_int(limits.get("max_context_tokens"))
+        ):
             continue
         if kind == "classify" and (label_count < 1 or label_count > _positive_int(limits.get("max_labels"))):
             continue

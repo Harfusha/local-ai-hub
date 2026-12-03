@@ -658,6 +658,28 @@ def test_one_task_evaluation_does_not_promote_other_tasks():
                                input_tokens=100, output_tokens=32, label_count=9) is None
 
 
+def test_assist_route_enforces_combined_context_envelope():
+    manifest = {"tasks": {"classify": {
+        "state": "green",
+        "routes": [{
+            "purpose": "log_level", "language": "en",
+            "limits": {
+                "max_input_tokens": 800, "max_output_tokens": 300,
+                "max_context_tokens": 1024, "max_labels": 5,
+            },
+        }],
+    }}}
+
+    assert select_assist_route(
+        manifest, "classify", purpose="log_level", language="en",
+        input_tokens=800, output_tokens=300, label_count=5,
+    ) is None
+    assert select_assist_route(
+        manifest, "classify", purpose="log_level", language="en",
+        input_tokens=700, output_tokens=300, label_count=5,
+    ) is not None
+
+
 def test_repository_search_route_requires_its_exact_assist_prompt_and_wildcard_language():
     repository_receipt = {
         **receipt(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
