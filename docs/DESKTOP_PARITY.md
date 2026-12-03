@@ -331,15 +331,21 @@ $env:LOCAL_AI_DESKTOP_MEASURE_ROOT = 'C:\path\to\repository-with-run-history'
 cargo test --manifest-path desktop/Cargo.toml measure_live_run_history_in_desktop_frames -- --ignored --nocapture
 ```
 
-Check the reported row count. The first display time includes the adapter read.
-The cached time measures reopening within the same process, and the test checks
-that it sends no second request. Repeat under comparable host, Hub and history
-conditions before comparing timings.
-
-An earlier 2026-12-03 attempt returned `internal server error` from
-`/api/agent-state/tasks` and produced no timing. The isolated live Windows
-frame run on `d83cb606` completed with six rows at 785 ms on first display and
-16 ms on cached reopen. This run measures the frame path against a live Hub.
+The test needs a configured live Hub and non-empty run history. It starts at
+Projects with idle prefetch enabled, waits for Run history prefetch to start,
+then navigates while that request is in flight. Its output gives the in-flight
+prefetch wait, first display time, cached display time (reopening in the same
+process without another navigation request), background inventory request
+count and number of history rows. Check that the row count is non-zero and
+comparable across measurements; different history sizes can change timing. Run
+it several times under comparable host, Hub, repository and history conditions
+before comparing timings. The 8.7-second figure is a historical user-reported
+baseline. A separate live attempt on 2026-12-03 did not complete prefetch within
+30 seconds; an earlier attempt returned `internal server error` from
+`/api/agent-state/tasks`. An older live frame run on `d83cb606` completed with
+six rows at 785 ms on first display and 16 ms on cached reopen, but it did not
+measure the revised in-flight prefetch path. The current prefetch timing and the
+cause of the failed attempt remain **NOT VERIFIED**.
 
 ### Recommended order
 
