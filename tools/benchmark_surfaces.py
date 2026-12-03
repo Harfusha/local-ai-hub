@@ -3849,6 +3849,8 @@ def run_benchmark(
                     "query": clean_query,
                     "top_k": 10,
                     "reranker": False,
+                    "reranker_receipt": None,
+                    "reranker_digest": None,
                     "semantic_only": False,
                     "lexical_only": False,
                     "semantic_query": clean_query,
