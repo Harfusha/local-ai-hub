@@ -943,6 +943,21 @@ class ServiceGenerationMixin:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     preempted_error = True
+                    attempt_failures.append({
+                        "model": candidate,
+                        "error": str(result.get("error") or "model request cancelled"),
+                        "error_type": str(result.get("error_type", "")),
+                        "error_code": str(result.get("error_code", "")),
+                        "retryable": bool(result.get("retryable", False)),
+                        "_lah_backend_completed": result.get("_lah_backend_completed") is True,
+                        "_lah_repetition_loop_detected": repetition_loop,
+                        **{key: result[key] for key in (
+                            "preempted", "timed_out", "outcome_unknown", "cleanup_unconfirmed",
+                            "in_progress", "_lah_partial_response", "terminal",
+                        ) if type(result.get(key)) is bool},
+                        "admission": result.get("admission") if isinstance(result.get("admission"), dict) else {},
+                        **{key: result[key] for key in ("scheduler_job_id", "scheduler_state") if key in result},
+                    })
                     errors.append(f"{candidate}: {result.get('error') or 'model request cancelled'}")
                     break
                 if result.get("timed_out"):
@@ -996,14 +1011,18 @@ class ServiceGenerationMixin:
             if attempt_failures:
                 last_failure = attempt_failures[-1]
                 failure["error_type"] = last_failure["error_type"]
-                failure["error_code"] = last_failure["error_code"]
+                if last_failure["error_code"]:
+                    failure["error_code"] = last_failure["error_code"]
                 for key in ("scheduler_job_id", "scheduler_state"):
                     if key in last_failure:
                         failure[key] = last_failure[key]
                 for key in ("_lah_backend_completed", "_lah_repetition_loop_detected"):
                     if last_failure.get(key) is True:
                         failure[key] = True
-                for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal"):
+                for key in (
+                    "preempted", "timed_out", "outcome_unknown", "cleanup_unconfirmed", "in_progress",
+                    "_lah_partial_response", "terminal",
+                ):
                     if key in last_failure:
                         failure[key] = last_failure[key]
                 last_admission = last_failure.get("admission", {})
@@ -1025,7 +1044,10 @@ class ServiceGenerationMixin:
             if timeout_error:
                 failure.setdefault("error_code", "model_request_timeout")
             if preempted_error:
-                failure.update({"terminal": True, "retryable": False, "preempted": True, "error_code": "model_request_cancelled"})
+                failure.setdefault("terminal", True)
+                failure["retryable"] = False
+                failure["preempted"] = True
+                failure.setdefault("error_code", "model_request_cancelled")
             if cancel_requested:
                 failure["cancel_requested"] = True
             if scheduler_state:
