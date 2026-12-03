@@ -53,7 +53,7 @@ def test_repair_model_uses_only_low_confidence_artifact_preview():
         "additionalProperties": False,
     }
     assert "_hub_timeout_seconds" not in payload
-    assert services.proxy_request.call_args.args[3] == "local_ai_task"
+    assert services.proxy_request.call_args.kwargs["source"] == "proxy:diagnostic"
     assert services.proxy_request.call_args.kwargs["diagnostic_timeout_seconds"] == 20
 
 
