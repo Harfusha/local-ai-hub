@@ -769,6 +769,8 @@ for config, enabled in zip(sys.argv[1:], (False, True), strict=True):
         importlib.reload(mcp_server)
     expected_state = Path(config).with_name(f"{Path(config).stem}-state")
     assert Path(mcp_server.CFG["server"]["state_dir"]) == expected_state
+    assert mcp_server.FEATURES.execution_manifest is not None
+    assert not mcp_server.FEATURES.operation_qualified("local_ai_repo", "review_diff")
     tools = mcp_server.mcp._tool_manager._tools
     repo = tools["local_ai_repo"]
     properties = repo.parameters["properties"]
@@ -781,12 +783,12 @@ for config, enabled in zip(sys.argv[1:], (False, True), strict=True):
         assert (name in signature) == enabled
     for name in ("edits", "dry_run", "owner", "lease_id"):
         assert (name in properties) == enabled
-    assert ("review_diff" in properties["action"]["enum"]) == enabled
+    # This isolated state directory has no reviewed route for repository review.
+    assert "review_diff" not in properties["action"]["enum"]
     if enabled:
         assert "request_id" in tools["local_ai_task"].parameters["properties"]
         coord_actions = tools["local_ai_coord"].parameters["properties"]["action"]["enum"]
         assert not {"memory_reap", "relation_record", "relation_find", "relation_traverse"}.intersection(coord_actions)
-        repo.fn_metadata.arg_model.model_validate({"action": "review_diff", "root": str(expected_state)})
 """, str(disabled_config), str(enabled_config)],
         cwd=ROOT,
         env={**os.environ, "LOCAL_AI_CONFIG": str(disabled_config), "PYTHONPATH": str(ROOT / "src")},
