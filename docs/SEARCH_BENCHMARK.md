@@ -22,6 +22,10 @@ configuration, environment, fixture identity and command. A runner returning a
 report does not mean every request succeeded or met its quality target.
 The embedding candidate reports the operator's held-out claim without verifying
 it. Its time limits are cooperative: a synchronous model call can exceed them.
+The same tool can review an existing candidate report against an explicit
+reviewer policy and the exact dataset; see `--help` for the policy format.
+Review recomputes ranking metrics, but reviewer identity and label provenance
+remain unauthenticated claims. Passing review does not qualify or enable a model.
 
 ## Synthetic engine and service checks
 
