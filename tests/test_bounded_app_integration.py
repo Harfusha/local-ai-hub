@@ -56,6 +56,47 @@ def test_http_bounded_work_admission_rejects_revoked_current_qualification(monke
     assert rejected["terminal"] is True and rejected["retryable"] is False
 
 
+def test_http_bounded_work_reloads_revoked_disk_evidence_over_stale_app_config(tmp_path):
+    from capability_evidence_support import model, perf, receipt
+    from local_ai_hub.http_server import _http_hardware_capability_error
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "_capability_host_id": "test-host",
+        "_hardware": {"profile": "high"},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    qualification = receipt() | {
+        "task_kind": "bounded_local_work",
+        "purpose": "local_ai_work.submit",
+        "modality": "text",
+    }
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence = {
+        "schema_version": 2,
+        "installed": [model()],
+        "qualifications": [qualification],
+        "host_results": [perf()],
+    }
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    config["_execution_manifest"] = load_execution_manifest(config)
+    config["_assist_manifest"] = config["_execution_manifest"]
+    request = {"action": "submit", "mode": "bounded"}
+
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+
+    evidence["qualifications"][0]["revoked"] = True
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
+
+    assert config["_execution_manifest"]["tasks"]["bounded_local_work"]["state"] == "green"
+    assert rejected["error_code"] == "capability_feature_disabled"
+    assert rejected["required_feature"] == "bounded_local_work"
+    assert rejected["terminal"] is True and rejected["retryable"] is False
+
+
 def test_http_bounded_work_continue_rechecks_current_qualification(monkeypatch, tmp_path):
     from local_ai_hub import model_capability_matrix
     from local_ai_hub.http_server import _http_hardware_capability_error

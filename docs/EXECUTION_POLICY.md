@@ -247,6 +247,16 @@ separate residency condition. Backend RSS measurements require verified listener
 process ownership; unavailable memory telemetry cannot be replaced with process-
 wide or guessed numbers.
 
+For embedding retrieval, `python -m tools.qualify_embedding_retrieval` measures
+an operator-supplied held-out corpus against an existing local snapshot, with
+downloads disabled. Its candidate report binds the dataset, evaluator, embedding
+source, snapshot digest, runtime identity and host identity; reviewer policy can
+check report integrity, per-language quality thresholds and measured latency and
+memory limits. This workflow issues no capability receipt and never activates a
+route. A candidate review therefore cannot turn embedding retrieval green; live
+execution still requires separately admitted capability evidence and compatible
+host measurements.
+
 ### Native CPU qualification
 
 `--provider auto` preserves the configured backend. The shipped native
