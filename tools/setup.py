@@ -150,6 +150,7 @@ from local_ai_hub.generator import (
     generate_global_policy,
     generate_operator_prompt_guidance,
     generate_token_economy_policy,
+    should_include_profiled_plugin_assets,
     write_all_generated,
 )  # noqa: E402
 _state_migrations_spec = importlib.util.spec_from_file_location("_local_ai_hub_state_migrations", Path(__file__).with_name("state_migrations.py"))
@@ -5667,7 +5668,11 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
         write_all_generated(
-            cfg, SOURCE_ROOT, hub_python, portable_root=_verified_portable_source_root(),
+            cfg, SOURCE_ROOT, hub_python,
+            portable_root=_verified_portable_source_root(),
+            include_profiled_plugin_assets=should_include_profiled_plugin_assets(
+                cfg, SOURCE_ROOT, source_root=SOURCE_ROOT,
+            ),
         )
         try:
             generate_provider_plugin_skills()

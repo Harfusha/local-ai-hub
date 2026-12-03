@@ -1124,13 +1124,18 @@ def main() -> int:
             return 0
     if args.action == "generate":
         cfg = load_config(_config_arg(args.config))
-        from local_ai_hub.generator import write_all_generated
+        from local_ai_hub.generator import should_include_profiled_plugin_assets, write_all_generated
         from tools import setup as setup_mod
         python_bin = setup_mod.venv_python(ROOT / ".venv")
         if not python_bin.exists():
             python_bin = Path(sys.executable)
-        res = write_all_generated(cfg, ROOT, python_bin)
         install_dir = setup_mod.expand(cfg.get("setup", {}).get("install_dir", "~/.local-ai-hub"))
+        res = write_all_generated(
+            cfg, ROOT, python_bin,
+            include_profiled_plugin_assets=should_include_profiled_plugin_assets(
+                cfg, ROOT, source_root=ROOT,
+            ),
+        )
         if install_dir.resolve() != ROOT.resolve():
             write_all_generated(cfg, install_dir, python_bin)
         if args.install or bool(cfg.get("setup", {}).get("install_agent_configs", False)):

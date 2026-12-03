@@ -1484,9 +1484,10 @@ def write_all_generated(
     serena: Path | None = None,
     *,
     portable_root: Path | str | None = None,
+    include_profiled_plugin_assets: bool = True,
 ) -> dict[str, list[str]]:
     """Render and validate a coherent generation before replacing managed files."""
-    from .generated_assets import publish_generation
+    from .generated_assets import publish_generation, read_generation
     import hashlib
 
     target_root = Path(target_root).absolute()
@@ -1523,23 +1524,47 @@ def write_all_generated(
         schema["x-capability-generation"] = fs.capability_generation
         add("schemas", f"generated/schemas/{name}.json", json_dumps(schema))
 
-    # Installed plugin payloads receive the same filtered generation. Portable
-    # repository snapshots are generated separately from explicit defaults.
-    if fs.execution_manifest is not None:
+    # Source bundles stay portable; installed bundles receive the effective profile.
+    if fs.execution_manifest is not None or not include_profiled_plugin_assets:
+        previous_files = read_generation(target_root).get("files", {})
+        if not isinstance(previous_files, dict):
+            previous_files = {}
+        plugin_orchestrator = orchestrator
+        plugin_references = references
+        if not include_profiled_plugin_assets:
+            import tomllib
+
+            portable_cfg = tomllib.loads((target_root / "defaults.toml").read_text(encoding="utf-8"))
+            plugin_orchestrator = generate_skill_markdown(portable_cfg)
+            plugin_references = generate_skill_references(portable_cfg)
         for provider in ("antigravity", "claude", "codex", "copilot", "cursor", "devin", "gemini"):
             plugin = f"plugins/{provider}/local-ai-hub"
             if not (target_root / plugin).is_dir():
                 continue
-            add("skill", f"{plugin}/skills/local-ai-orchestrator/SKILL.md", orchestrator)
-            for name, content in references.items():
+            add("skill", f"{plugin}/skills/local-ai-orchestrator/SKILL.md", plugin_orchestrator)
+            for name, content in plugin_references.items():
                 add("skill", f"{plugin}/skills/local-ai-orchestrator/references/{name}", content)
             add("skill", f"{plugin}/skills/token-economizer/SKILL.md", TOKEN_ECONOMIZER_SKILL_MD)
             for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "rules/AGENTS.md"):
-                if (target_root / plugin / name).is_file():
-                    add("instructions", f"{plugin}/{name}", policy)
+                instruction_path = target_root / plugin / name
+                asset_name = f"{plugin}/{name}"
+                if not instruction_path.is_file():
+                    continue
+                if include_profiled_plugin_assets:
+                    add("instructions", asset_name, policy)
+                elif asset_name in previous_files:
+                    if provider == "antigravity" and name == "rules/AGENTS.md":
+                        add("instructions", asset_name, generate_antigravity_skill_policy())
+                    elif provider == "codex" and name == "AGENTS.md":
+                        add("instructions", asset_name, generate_codex_plugin_policy())
+                    else:
+                        content = instruction_path.read_bytes()
+                        assets[asset_name] = content
+                        results["instructions"].append(str(target_root / asset_name))
             files = {name[len(plugin) + 1:]: hashlib.sha256(content).hexdigest()
                      for name, content in sorted(assets.items()) if name.startswith(plugin + "/")}
-            marker_basis = {"schema_version": 1, "capability_generation": fs.capability_generation,
+            marker_basis = {"schema_version": 1,
+                            "capability_generation": fs.capability_generation if include_profiled_plugin_assets else "portable",
                             "generator_contract": 2, "files": files}
             marker = json_dumps({**marker_basis, "content_id": hashlib.sha256(
                 json_dumps(marker_basis, sort_keys=True).encode("utf-8")).hexdigest()})
@@ -1552,6 +1577,23 @@ def write_all_generated(
     results["generation"] = [published["generation_id"]]
     results["activation"] = ["published_pending_provider_reload"]
     return results
+
+
+def should_include_profiled_plugin_assets(
+    cfg: dict[str, Any],
+    target_root: Path | str,
+    *,
+    source_root: Path | str | None = None,
+) -> bool:
+    """Keep source checkout snapshots portable unless it is the install target."""
+    target = Path(target_root).resolve()
+    source = Path(source_root).resolve() if source_root is not None else Path(__file__).resolve().parents[2]
+    if target != source:
+        return True
+    setup_cfg = cfg.get("setup", {}) if isinstance(cfg, dict) else {}
+    configured_install = setup_cfg.get("install_dir", "~/.local-ai-hub") if isinstance(setup_cfg, dict) else "~/.local-ai-hub"
+    install_path = Path(os.path.expanduser(os.path.expandvars(str(configured_install)))).resolve()
+    return install_path == source
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1588,7 +1630,10 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     target = Path(args.output_dir).resolve()
     py_bin = Path(args.python_bin) if args.python_bin else Path(sys.executable)
-    res = write_all_generated(cfg, target, py_bin)
+    res = write_all_generated(
+        cfg, target, py_bin,
+        include_profiled_plugin_assets=should_include_profiled_plugin_assets(cfg, target),
+    )
     if args.sync_agents:
         try:
             import importlib.util
