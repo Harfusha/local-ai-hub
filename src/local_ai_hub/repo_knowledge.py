@@ -56,7 +56,7 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
         identity = subprocess.run(
             [*base, "rev-parse", "--revs-only", "--show-toplevel", "--git-common-dir",
              "--git-path", "HEAD", "HEAD", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
-            timeout=4.0, **options,
+            timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
         )
         fields = identity.stdout.splitlines()
         if identity.returncode != 0 or len(fields) not in {3, 6} or not all(fields):

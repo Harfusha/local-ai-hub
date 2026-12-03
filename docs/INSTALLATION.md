@@ -9,13 +9,25 @@ The following requirements and commands cover source installations.
 
 ## Requirements
 
-- Windows, macOS or Linux; Python 3.11 or newer with `venv`.
+- Windows, macOS or Linux; Python 3.11 or newer with `venv` and `ensurepip`.
 - **Git is required by the bootstrap** to verify the source revision and clean working tree.
 - Network access for selected packages, optional tools and permitted model downloads.
 - A GPU is optional for the core service. Individual inference/accelerator routes have their own drivers, packages and model requirements.
 - For the optional desktop: a native binary, or Rust plus platform graphics libraries to build one; see [Desktop](DESKTOP.md#build-and-launch). The service and agent integration also support headless installation.
 
 The bootstrap probes Python 3.14 through 3.11 and may attempt installation with the platform package manager. Package-manager operations can require administrator privileges. The Hub service itself is installed per user.
+
+Run setup with system Python or a separate source development environment. An
+update must not run from the managed installation's own `.venv`, which setup
+may need to replace or restore.
+
+A source update reuses a valid environment with the same recorded Python
+major/minor version. If that version differs from the selected external Python,
+or the environment metadata or interpreter is missing or unusable, setup keeps
+the old environment for recovery and creates a fresh one. Setup reapplies the
+selected optional components after rebuilding the environment. This does not require
+full reinstall or deletion of Hub state and models; normal link/junction checks
+still apply.
 
 ## Choose the source revision
 
@@ -44,9 +56,26 @@ Replace the placeholder with the verified revision. `--expected-revision` / `-Ex
 
 The examples explicitly open the wizard. With no explicit profile or component flags, an interactive terminal also opens it automatically. Supplying `--profile` / `-Profile` or a component skip flag suppresses that automatic choice unless `--interactive` / `-Interactive` is present. For scripted setup, use `--non-interactive` / `-NonInteractive` with the intended flags; saved choices and defaults supply the rest. Confirm the selected components in the setup report.
 
+Both wrappers validate their options before installing prerequisites. Conflicting
+interactive or desktop modes, missing configuration/choice files and malformed
+revision values fail immediately. Quote paths containing spaces; each path is
+forwarded as one argument.
+
 ## What setup creates
 
 By default, setup writes a managed installation at `~/.local-ai-hub` with its own `.venv`, configuration, generated integrations and `setup-report.json`. `server.state_dir` defaults to `~/.local-ai-hub/state`; `setup.install_dir` can change the installation directory. The source checkout and the managed installation have different roles.
+
+The managed payload also includes the shipped `browser_bridge/` capture
+extension and `docs/` guides. They are updated and restored in the same
+transaction as the runtime files, so the installed browser assets and local
+recovery instructions match the installed source revision.
+
+Setup checks the installation and data paths before replacing files. Neither may
+overlap the source checkout or replace the user's home directory. The data
+directory can live under the installation as `state/` or on a separate drive;
+it cannot overlap managed code, `.venv`, `tool-envs` or other files replaced by
+setup. Files, symlinks and Windows junctions in those directory paths produce a
+specific error before installation starts.
 
 The wizard selects the hardware profile, optional Python packages, Serena, Token Economy, agent integrations, companion skills and model provisioning. Each selected agent has separate MCP, skills and global-instruction choices. Setup preserves unrelated host configuration and reports manual actions when a managed change cannot be completed safely.
 
@@ -66,7 +95,7 @@ The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS 
 | Ollama disabled, `llama_cpp.mode = "on"` | Opt into a managed pinned llama.cpp runtime and model under the state directory. |
 | `llama_cpp.mode = "off"` | Disable llama.cpp. |
 | Embedding/reranker `auto` | Choose among installed compatible providers/devices; optional dependencies and cached/downloadable weights still matter. |
-| Laya selected | Install optional isolated runtime packages and verify the configured pinned checkpoint; selection does not prove successful inference. |
+| Laya selected | Install isolated runtime packages, obtain a missing pinned checkpoint when its download policy permits, and verify the CPU route when CPU use is enabled. |
 
 The ordinary provider choices above are separate. An explicitly configured experimental managed CUDA/Ollama mixed route is described in [the advanced runtime guide](LLAMA_CPP_SYCL.md); it has additional model, residency and admission requirements. Setup does not silently switch providers to hide a failure. The default retrieval models, revisions and hashes are declared in [`defaults.toml`](../src/local_ai_hub/defaults.toml). Preprocessing uses its own configured model. Foreground roles depend on [hardware profiles](MODEL_CAPABILITIES.md), so a fixed model list in an installation guide would be misleading.
 
@@ -74,31 +103,53 @@ OpenVINO installation is conditional on configuration/hardware and install flags
 
 ## Useful setup options
 
-Run `python tools/setup.py --help` in the source checkout for the authoritative argument list. Python setup accepts the full set; the shell and PowerShell wrappers expose a smaller subset and use different flag spelling.
+Run `python tools/setup.py --help` in the source checkout for the authoritative argument list. The shell bootstrap accepts the common install flags below with the same spelling; PowerShell uses the names in the middle column. Generation-only and targeted host-maintenance commands use Python directly.
 
-| Python setup option | Effect |
-| --- | --- |
-| `--profile auto|cpu|integrated|low|balanced|medium|high|max` | Select profile detection or an explicit profile. |
-| `--config PATH` | Explicitly import/replace configuration; ordinary reruns preserve the installed configuration. |
-| `--skip-model-pull` | Skip selected model-pull work for this run. Check separate NLP preload/download choices too. |
-| `--skip-local-nlp-preload` | Skip local NLP model preloading. |
-| `--skip-tools` | Skip Serena installation. |
-| `--skip-token-economy` | Skip Token Economy packages and external CLI helper probes. |
-| `--skip-agent-config` | Skip host integration for this run. |
-| `--skip-companion-skills` | Skip companion skills and associated pinned Superpowers deployment. |
-| `--skip-service` | Skip service registration and setup's Hub restart. An existing runtime can still be stopped for the payload update. |
-| `--skip-desktop` | Keep the installation headless and persist `.desktop-disabled`. |
-| `--generate-only` | Regenerate/install selected host artifacts without reinstalling runtime dependencies or the service. |
+| Python / shell option | PowerShell bootstrap | Effect |
+| --- | --- | --- |
+| `--profile auto\|cpu\|integrated\|low\|balanced\|medium\|high\|max` | `-Profile` | Select profile detection or an explicit profile. `auto` remains automatic after hardware detection. |
+| `--config PATH` | `-Config PATH` | Import/replace configuration, including custom installation/data paths; ordinary reruns preserve the installed configuration. |
+| `--setup-choices PATH` | `-SetupChoices PATH` | Supply explicit component choices as a JSON object; requires non-interactive mode. |
+| `--ollama-model ID` | `-OllamaModel` | Limit provisioning to configured Ollama models. Repeat the shell/Python flag for multiple IDs; PowerShell accepts a string array. |
+| `--skip-model-pull` | `-SkipModelPull` | Skip model-pull work for this run. Check separate NLP preload/download choices too. |
+| `--skip-local-nlp-preload` | `-SkipLocalNlpPreload` | Skip local NLP model preloading. |
+| `--skip-tools` | `-SkipTools` | Skip Serena installation. |
+| `--skip-token-economy` | `-SkipTokenEconomy` | Skip Token Economy packages and external CLI helper probes. |
+| `--skip-agent-config` | `-SkipAgentConfig` | Skip host integration for this run. |
+| `--skip-companion-skills` | `-SkipCompanionSkills` | Skip companion skills and associated pinned Superpowers deployment. |
+| `--skip-service` | `-SkipService` | Skip service registration and setup's Hub restart. An existing runtime can still be stopped for the payload update. |
+| `--skip-desktop` | `-SkipDesktop` | Keep the installation headless and persist `.desktop-disabled`. |
+| `--with-desktop` | `-WithDesktop` | Install a matching verified desktop and clear the headless marker after success. |
+| `--generate-only` | Use Python directly | Regenerate/install selected host artifacts without reinstalling runtime dependencies or the service. |
 
-Wizard component skip flags override that run without replacing saved wizard preferences. `--skip-desktop` is a persistent exception: it writes `.desktop-disabled` for later setup/update runs. `--skip-service` does not unregister an existing service or prevent a later explicit start; it leaves startup to the operator. Avoid full reinstall for routine updates; it deletes managed state and requires the dedicated confirmation described in [Recovery](INSTALLER_RECOVERY.md#full-reinstall-and-data-deletion).
+Component skip flags override that run without replacing saved wizard preferences
+or disabling the corresponding persistent configuration. Explicit wizard or JSON
+choices are saved for subsequent setup. Partial JSON choices change only the
+specified persistent settings and preserve unrelated installed policies.
+Existing configuration takes precedence
+over stale saved preferences for settings it owns; package-only choices remain
+available from preferences. `--skip-desktop` is a persistent exception: it writes
+`.desktop-disabled` for later setup/update runs. `--skip-service` does not
+unregister an existing service or prevent a later explicit start; it leaves
+startup to the operator. Avoid full reinstall for routine updates; it deletes
+managed state and requires the dedicated confirmation described in
+[Recovery](INSTALLER_RECOVERY.md#full-reinstall-and-data-deletion).
 
-For a headless source installation, Python setup exposes the persistent desktop opt-out directly:
+For a headless source installation, use the platform bootstrap:
 
 ```sh
-python tools/setup.py --expected-revision '<verified-commit-sha>' --non-interactive --skip-desktop
+sh ./install.sh --expected-revision '<verified-commit-sha>' --non-interactive --skip-desktop
 ```
 
-Run this from the clean verified checkout with Python 3.11 or newer. The command still uses the selected service, agent and model choices; headless means no desktop, not no service or model downloads. Neither bootstrap wrapper currently forwards `--skip-desktop`.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedRevision "<verified-commit-sha>" -NonInteractive -SkipDesktop
+```
+
+Run this from the clean verified checkout. The command still uses the selected
+service, agent and model choices; headless means no desktop, not no service or
+model downloads. Supply `--config '/absolute/path with spaces/hub.toml'` or
+`-Config 'C:\path with spaces\hub.toml'` to import your own TOML. Use
+`--with-desktop` / `-WithDesktop` on a later run to add the desktop.
 
 With an expected revision supplied and no headless marker, setup attempts a verified desktop asset for the exact version/revision. The desktop result appears in the final installer output and in `setup-report.json`. An unreleased development commit may have no matching asset even if the service installation succeeds. For source builds and manually verified binary installation, see [Desktop](DESKTOP.md).
 
@@ -175,7 +226,9 @@ optional components follow their prerequisites, hardware profile and detected
 coding agents. For example, OpenVINO follows the configured Intel route and
 Laya is selected on every hardware profile when enabled and configured.
 Setup can download its pinned weights separately from the search models and
-verifies a CPU route. Profiling and the optional style policy
+verifies a CPU route. The recommended page has a separate Laya checkbox, so
+foreground inference, search models and Laya can be selected independently.
+Profiling and the optional style policy
 remain user choices. Custom setup adds paths, ports, service, hardware and
 backends, individual Ollama downloads, model IDs by role, optional tooling,
 per-agent integrations and Hub feature switches. Standalone Codex HTTP,
@@ -202,9 +255,29 @@ provides them. Setup displays the current phase separately from the detailed log
 
 Review the changes before installing. The final screen shows the setup log,
 the outcome of the service readiness probe when selected, and any manual steps.
-Rerun the same wizard to repair or retry. Resume reloads the choices from the
-last attempted installation for that release so you can review them again.
-Existing data directories stay in place.
+The review binds the resolved component choices and desktop preference as well
+as configuration and model selection. A change to these inputs requires another
+review. Repairs and imported configurations retain their effective download
+permissions; initial discovery of a fresh default installation does not grant
+download permission by itself.
+
+A selected service must report readiness at the version being installed. A
+failed readiness probe makes the result incomplete. Failed optional components
+show **Review and retry**; manual plugin activation alone can finish without
+reinstalling. Retry refreshes the review against the current installation. A
+successfully installed desktop can be opened from the finish screen even when
+automatic service startup was not selected.
+
+The complete log is saved under `%LOCALAPPDATA%\Local AI Hub\Setup logs`, with
+the temporary directory as a fallback if that location is unavailable. The log
+path, **Open full setup log** and **Save setup log** are available on the result
+screen. The visible log retains a bounded recent tail; the saved file contains
+the complete captured output and survives closing the wizard.
+
+Resume reloads choices from the last incomplete installation for that release
+so you can review them again. Existing data directories stay in place. Older
+recognized configuration formats are migrated on temporary review copies;
+installation publishes the migrated files through the managed update path.
 Use [Installer recovery](INSTALLER_RECOVERY.md) for rollback or a confirmed
 full reinstall.
 

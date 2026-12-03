@@ -392,6 +392,11 @@ second_attempt = pathlib.Path(sys.argv[8])
 release_first = pathlib.Path(sys.argv[9])
 write = so._manifest_write
 
+def report_lock(result):
+    temporary = second_attempt.with_suffix(".tmp")
+    temporary.write_text(result, encoding="utf-8")
+    os.replace(temporary, second_attempt)
+
 def delayed(path, entries):
     if name == "process-a" and not first_waiting.exists():
         first_waiting.write_text("ready", encoding="utf-8")
@@ -411,12 +416,12 @@ if name == "process-b":
                 result = original_lock(fd, mode, count)
             except OSError:
                 if mode == msvcrt.LK_NBLCK and not second_attempt.exists():
-                    second_attempt.write_text("blocked", encoding="utf-8")
+                    report_lock("blocked")
                     while not release_first.exists():
                         time.sleep(0.01)
                 raise
             if mode == msvcrt.LK_NBLCK and not second_attempt.exists():
-                second_attempt.write_text("acquired", encoding="utf-8")
+                report_lock("acquired")
             return result
         msvcrt.locking = observed_lock
     else:
@@ -427,12 +432,12 @@ if name == "process-b":
                 result = original_flock(fd, operation)
             except BlockingIOError:
                 if operation == fcntl.LOCK_EX | fcntl.LOCK_NB and not second_attempt.exists():
-                    second_attempt.write_text("blocked", encoding="utf-8")
+                    report_lock("blocked")
                     while not release_first.exists():
                         time.sleep(0.01)
                 raise
             if operation == fcntl.LOCK_EX | fcntl.LOCK_NB and not second_attempt.exists():
-                second_attempt.write_text("acquired", encoding="utf-8")
+                report_lock("acquired")
             return result
         fcntl.flock = observed_flock
 

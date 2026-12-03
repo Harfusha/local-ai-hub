@@ -1,0 +1,110 @@
+"""Acceptance-gate contracts; native runtime evidence comes from Windows CI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tools import windows_setup_acceptance as acceptance
+
+
+def simulated_acceptance(tmp_path, monkeypatch, mutate=lambda *_args: None):
+    attempts, probes = [], []
+
+    def bridge(action, work, request, revision):
+        install = Path(request["install_dir"])
+        if action == "review":
+            return {
+                "existing": install.exists(), "extra_agent_files": request["extra_agent_files"],
+                "review_id": "reviewed",
+            }
+        assert action == "install"
+        assert request["desktop"] is False
+        assert request["review_id"] == "reviewed"
+        attempt = len(attempts)
+        attempts.append(attempt)
+        install.mkdir(exist_ok=True)
+        Path(request["state_dir"]).mkdir(exist_ok=True)
+        desktop_disabled = install / ".desktop-disabled"
+        desktop_disabled.write_text("Headless installation requested.\n", encoding="utf-8")
+        profile = Path(request["extra_agent_files"]["extra_vscode_mcp_paths"][0])
+        entries = json.loads(profile.read_text(encoding="utf-8"))
+        entries["servers"]["local-ai"] = {"command": "simulated-installed-client"}
+        profile.write_text(json.dumps(entries), encoding="utf-8")
+        report_path = install / "setup-report.json"
+        report = {
+            "status": "completed", "needs_repair": False,
+            "installed": {"agent_config": "configured"}, "desktop": {"status": "not_selected"},
+        }
+        result = {
+            "status": "completed", "exit_code": 0, "ready": True,
+            "report": str(report_path), "needs_repair": False,
+            "desktop": {"status": "not_selected"},
+        }
+        mutate(attempt, result, report, desktop_disabled)
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        return result
+
+    def probe(command, **_kwargs):
+        assert "--probe-agent" in command
+        probes.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(acceptance, "bridge", bridge)
+    monkeypatch.setattr(acceptance.subprocess, "run", probe)
+    monkeypatch.setattr(acceptance.sys, "path", list(acceptance.sys.path))
+    return SimpleNamespace(
+        invoke=lambda: acceptance.exercise("a" * 40, tmp_path), attempts=attempts, probes=probes,
+    )
+
+
+def test_complete_headless_installation_and_repair_are_accepted(tmp_path, monkeypatch):
+    simulation = simulated_acceptance(tmp_path, monkeypatch)
+
+    receipt = simulation.invoke()
+
+    assert receipt == {
+        "format": 1, "revision": "a" * 40,
+        "first_install": "passed", "repair": "passed", "agent_mcp": "passed",
+    }
+    assert simulation.attempts == [0, 1]
+    assert len(simulation.probes) == 2
+    assert (tmp_path / "State/operator-note.txt").read_text() == "preserve this state"
+
+
+@pytest.mark.parametrize("attempt", [0, 1], ids=["fresh", "repair"])
+@pytest.mark.parametrize("failure, message", [
+    ("response_repair", "components requiring repair"),
+    ("report_repair", "persisted setup report requires repair"),
+    ("response_desktop", "headless desktop selection"),
+    ("report_desktop", "headless desktop selection"),
+    ("missing_marker", "regular disabled marker"),
+    ("directory_marker", "regular disabled marker"),
+])
+def test_incomplete_headless_installation_cannot_pass_acceptance(tmp_path, monkeypatch, attempt, failure, message):
+    def mutate(current, result, report, desktop_disabled):
+        if current != attempt:
+            return
+        if failure == "response_repair":
+            result.update(status="completed_with_manual_steps", needs_repair=True)
+        elif failure == "report_repair":
+            report.update(status="completed_with_manual_steps", needs_repair=True)
+        elif failure == "response_desktop":
+            result["desktop"] = {"status": "failed", "error": "unexpected desktop download"}
+        elif failure == "report_desktop":
+            report["desktop"] = {"status": "installed", "path": "unexpected-desktop.exe"}
+        else:
+            desktop_disabled.unlink()
+            if failure == "directory_marker":
+                desktop_disabled.mkdir()
+
+    simulation = simulated_acceptance(tmp_path, monkeypatch, mutate)
+
+    with pytest.raises(RuntimeError, match=message):
+        simulation.invoke()
+
+    assert simulation.attempts == list(range(attempt + 1))
+    assert len(simulation.probes) == attempt

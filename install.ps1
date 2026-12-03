@@ -4,6 +4,14 @@ param(
     [string]$ExpectedRevision,
     [ValidateSet('auto','cpu','integrated','low','balanced','medium','high','max')]
     [string]$Profile,
+    [ValidateNotNullOrEmpty()]
+    [string]$Config,
+    [ValidateNotNullOrEmpty()]
+    [string]$SetupChoices,
+    [ValidateNotNullOrEmpty()]
+    [string[]]$OllamaModel,
+    [ValidatePattern('^[a-f0-9]{64}$')]
+    [string]$ExpectedInstallConfig,
     [switch]$Interactive,
     [switch]$NonInteractive,
     [switch]$FullReinstall,
@@ -12,6 +20,8 @@ param(
     [switch]$SkipTools,
     [switch]$SkipAgentConfig,
     [switch]$SkipService,
+    [switch]$SkipDesktop,
+    [switch]$WithDesktop,
     [switch]$SkipOllamaInstall,
     [switch]$SkipLocalNlpPreload,
     [switch]$SkipLayaRuntime,
@@ -20,14 +30,27 @@ param(
     [switch]$SkipProfiling,
     [switch]$SkipTokenEconomy,
     [switch]$SkipCompanionSkills,
-    [switch]$AdoptExistingHubBlocks
+    [switch]$AdoptExistingHubBlocks,
+    [switch]$ProgressEvents
 )
 
 $ErrorActionPreference = 'Stop'
+# Reject incompatible requests before probing or installing prerequisites.
+if ($Interactive -and $NonInteractive) { throw '-Interactive and -NonInteractive are mutually exclusive.' }
+if ($SkipDesktop -and $WithDesktop) { throw '-SkipDesktop and -WithDesktop are mutually exclusive.' }
+if ($SetupChoices -and -not $NonInteractive) { throw '-SetupChoices requires -NonInteractive.' }
+if ($ConfirmFullReinstall -and -not $FullReinstall) { throw '-ConfirmFullReinstall requires -FullReinstall.' }
+if ($FullReinstall -and $NonInteractive -and -not $ConfirmFullReinstall) { throw 'Non-interactive full reinstall requires -ConfirmFullReinstall.' }
+foreach ($option in @('Config', 'SetupChoices')) {
+    if ($PSBoundParameters.ContainsKey($option) -and -not (Test-Path -LiteralPath $PSBoundParameters[$option] -PathType Leaf)) {
+        throw "-$option must name a readable file: $($PSBoundParameters[$option])"
+    }
+}
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is required to verify the installer source commit.' }
-$ActualRevision = (& git -C $Root rev-parse --verify HEAD).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Could not resolve installer source commit. Refusing install/update.' }
+$RevisionOutput = & git -C $Root rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0 -or -not $RevisionOutput) { throw 'Could not resolve installer source commit. Refusing install/update.' }
+$ActualRevision = ([string]$RevisionOutput).Trim()
 if ($ExpectedRevision -and $ActualRevision -ine $ExpectedRevision) {
     throw "Source checkout does not match expected verified commit $ExpectedRevision. Refusing install/update."
 }
@@ -39,7 +62,7 @@ Write-Host "[local-ai-hub] Verified clean source commit: $ActualRevision"
 
 function Test-Python311([string]$Exe, [string[]]$Prefix = @()) {
     try {
-        $code = & $Exe @Prefix -c "import sys; raise SystemExit(0 if sys.version_info >= (3,11) else 1)"
+        & $Exe @Prefix -c "import sys; import venv, ensurepip; raise SystemExit(0 if sys.version_info >= (3,11) else 1)" *> $null
         return $LASTEXITCODE -eq 0
     } catch { return $false }
 }
@@ -61,9 +84,20 @@ foreach ($candidate in @(
     }
 }
 
+if (-not $Python -and $env:LOCALAPPDATA) {
+    # Discover an existing per-user Python even when its launcher/PATH was not
+    # registered (for example, in a terminal opened before Python installation).
+    foreach ($version in @('314', '313', '312', '311')) {
+        $candidate = Join-Path $env:LOCALAPPDATA "Programs\Python\Python$version\python.exe"
+        if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Test-Python311 $candidate)) {
+            $Python = $candidate; $PythonPrefix = @(); break
+        }
+    }
+}
+
 if (-not $Python) {
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "Python 3.11+ was not found and winget is unavailable. Install Python 3.11+ and rerun install.ps1; see $(Join-Path $Root 'docs/INSTALLER_RECOVERY.md')."
+        throw "Python 3.11+ with venv and ensurepip was not found and winget is unavailable. Install Python 3.11+ and rerun install.ps1; see $(Join-Path $Root 'docs/INSTALLER_RECOVERY.md')."
     }
     Write-Host '[local-ai-hub] Installing Python 3.14 with winget...'
     & winget install --id Python.Python.3.14 -e --accept-package-agreements --accept-source-agreements
@@ -91,6 +125,10 @@ if ($LASTEXITCODE -ne 0) { throw "The selected Python build does not provide the
 
 $argsList = @($PythonPrefix) + @((Join-Path $Root 'tools\setup.py'), '--expected-revision', $ExpectedRevision)
 if ($Profile) { $argsList += @('--profile', $Profile) }
+if ($Config) { $argsList += @('--config', $Config) }
+if ($SetupChoices) { $argsList += @('--setup-choices', $SetupChoices) }
+foreach ($model in $OllamaModel) { $argsList += @('--ollama-model', $model) }
+if ($ExpectedInstallConfig) { $argsList += @('--expected-install-config', $ExpectedInstallConfig) }
 if ($Interactive) { $argsList += '--interactive' }
 if ($NonInteractive) { $argsList += '--non-interactive' }
 if ($FullReinstall) { $argsList += '--full-reinstall' }
@@ -99,6 +137,8 @@ if ($SkipModelPull) { $argsList += '--skip-model-pull' }
 if ($SkipTools) { $argsList += '--skip-tools' }
 if ($SkipAgentConfig) { $argsList += '--skip-agent-config' }
 if ($SkipService) { $argsList += '--skip-service' }
+if ($SkipDesktop) { $argsList += '--skip-desktop' }
+if ($WithDesktop) { $argsList += '--with-desktop' }
 if ($SkipOllamaInstall) { $argsList += '--skip-ollama-install' }
 if ($SkipLocalNlpPreload) { $argsList += '--skip-local-nlp-preload' }
 if ($SkipLayaRuntime) { $argsList += '--skip-laya-runtime' }
@@ -108,5 +148,6 @@ if ($SkipProfiling) { $argsList += '--skip-profiling' }
 if ($SkipTokenEconomy) { $argsList += '--skip-token-economy' }
 if ($SkipCompanionSkills) { $argsList += '--skip-companion-skills' }
 if ($AdoptExistingHubBlocks) { $argsList += '--adopt-existing-hub-blocks' }
+if ($ProgressEvents) { $argsList += '--progress-events' }
 & $Python @argsList
 exit $LASTEXITCODE

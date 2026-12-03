@@ -557,7 +557,7 @@ class RepoToolsProjectSearchMixin:
         deadline = time.monotonic() + 60.0
 
         def remaining_candidate_time() -> float:
-            return max(0.001, deadline - time.monotonic())
+            return max(0.001, min(60.0, deadline - time.monotonic()))
 
         extension_check = getattr(self, "_path_extension_is_searchable", None)
         force_patterns = tuple(force_include_paths or ())

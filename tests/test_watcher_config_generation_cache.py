@@ -124,7 +124,7 @@ def test_resolve_project_context_caches_until_config_changes(tmp_path: Path, mon
     state_dir.mkdir()
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True)
     (root / ".local-ai.toml").write_text('project_type = "python"\n', encoding="utf-8")
     monkeypatch.setattr("local_ai_hub.project_config._git_common_dir", lambda _: root / ".git")
     invalidate_project_context_cache(root)
