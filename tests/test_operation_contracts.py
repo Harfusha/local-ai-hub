@@ -1712,9 +1712,9 @@ def _stub_registered_mcp_tool(monkeypatch, tool_name: str, value: Any):
     import local_ai_hub.mcp_server as mcp_server
 
     if tool_name == "local_ai_task":
-        # A fake transport exercises the portable catalog, not real installed
-        # capability admission (covered by the installed-discovery tests).
+        # Keep the fake transport on the portable catalog for these wire tests.
         monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
+        monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
     calls: list[dict[str, Any]] = []
     manager = mcp_server.mcp._tool_manager
     registered_tool = manager._tools.get(tool_name)
@@ -1822,7 +1822,7 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
         monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
     response = asyncio.run(mcp_server.mcp.call_tool(tool_name, arguments))
 
-    assert response[1]["success"] is True, response[1]
+    assert response[1]["success"] is True, response[1].get("error", response[1])
     assert len(calls) == 1
     assert all(calls[0][key] == value for key, value in arguments.items())
 

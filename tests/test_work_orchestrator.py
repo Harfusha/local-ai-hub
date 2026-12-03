@@ -2075,14 +2075,22 @@ def test_work_order_http_schema_rejects_oversized_identifier():
         Handler._validate_payload("/api/work-orders", {"action": "status", "work_id": "x" * 129})
 
 
-def test_direct_http_model_routes_share_capability_tier_registry():
+def test_direct_http_model_routes_share_capability_tier_registry(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
     from local_ai_hub.http_server import _http_hardware_capability_error
 
+    manifest = execution_manifest_for_operations((
+        ("local_ai_task", "reason"), ("local_ai_repo", "delegate"),
+        ("local_ai_repo", "solve"), ("local_ai_repo", "review_diff"),
+    ))
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
     low = {"hardware": {"profile": "low"}}
     balanced = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}
 
     assert _http_hardware_capability_error("/api/reason", {}, low)["minimum_profile"] == "balanced"
     assert _http_hardware_capability_error("/api/reason", {}, balanced) is None
+    assert _http_hardware_capability_error("/api/second-opinion", {}, balanced)["error_code"] == "semantic_action_not_qualified"
     assert _http_hardware_capability_error("/api/delegate/repo", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, low)["minimum_profile"] == "balanced"
     high = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}

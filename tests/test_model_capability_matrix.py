@@ -350,6 +350,23 @@ def test_specific_review_operation_is_not_implicitly_promoted_by_general_analysi
     assert ("local_ai_task", "review") not in TASK_ACTIONS["semantic_analysis"]
 
 
+def test_http_semantic_admission_uses_current_execution_manifest(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _cfg: {
+        "schema_version": 2,
+        "tasks": {"cross_file_design": {"state": "grey", "routes": []}},
+    })
+    error = _http_hardware_capability_error("/api/solve/repo", {}, {
+        **config("high"), "features": {"local_semantic_analysis": True},
+    })
+
+    assert error["error_code"] == "semantic_action_not_qualified"
+    assert error["terminal"] is True
+    assert error["retryable"] is False
+
+
 def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
     path = tmp_path / "model-capability-evidence.json"
@@ -757,6 +774,20 @@ def test_profile_does_not_forge_task_capability_and_manifest_is_stable():
     assert left == right
     assert left["generation_id"] != resolve_bounded_assist_manifest(config("max"),
         installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])["generation_id"]
+
+
+def test_assist_measurement_reranks_routes_without_changing_generation():
+    baseline = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt()], host_results=[perf()],
+    )
+    faster = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt()],
+        host_results=[{**perf(), "p95_total_ms": 1700}],
+    )
+
+    assert baseline["generation_id"] == faster["generation_id"]
+    assert baseline["tasks"]["classify"]["routes"][0]["p95_total_ms"] == 1800
+    assert faster["tasks"]["classify"]["routes"][0]["p95_total_ms"] == 1700
 
 def test_disabled_local_models_remain_red():
     m = resolve_bounded_assist_manifest(config(features={"tasks": False}), installed=[model()],

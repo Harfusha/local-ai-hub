@@ -95,11 +95,16 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
         assist_manifest={"generation_id": "generation-new"}, assist_kinds=("classify",),
     )
     tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_task"]
+    repo_tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_repo"]
     previous_features = mcp_server.FEATURES
     previous_parameters = tool.parameters
     previous_description = tool.description
+    previous_repo_parameters = repo_tool.parameters
+    previous_repo_description = repo_tool.description
     metadata = tool.fn_metadata
     previous_output_schema = getattr(metadata, "output_schema", None)
+    repo_metadata = repo_tool.fn_metadata
+    previous_repo_output_schema = getattr(repo_metadata, "output_schema", None)
     list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
 
     monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
@@ -113,6 +118,8 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     )
     monkeypatch.setattr(mcp_server, "operation_tool_output_schema", lambda name, features: {})
     monkeypatch.setattr(mcp_server, "_desc_task", lambda: "Current capability evidence")
+    monkeypatch.setattr(mcp_server, "_desc_repo", lambda: "Current repository capabilities")
+    monkeypatch.setattr(mcp_server, "_project_repo_batch_schema", lambda *_args: None)
 
     try:
         response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
@@ -124,8 +131,34 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
         mcp_server.FEATURES = previous_features
         tool.parameters = previous_parameters
         tool.description = previous_description
+        repo_tool.parameters = previous_repo_parameters
+        repo_tool.description = previous_repo_description
         if hasattr(metadata, "output_schema"):
             metadata.output_schema = previous_output_schema
+        if hasattr(repo_metadata, "output_schema"):
+            repo_metadata.output_schema = previous_repo_output_schema
+
+
+def test_measurement_ranking_refreshes_features_without_republishing_schema(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import config as config_module, mcp_server
+
+    old = SimpleNamespace(assist_manifest={
+        "generation_id": "stable", "tasks": {"classify": {"routes": [{"p95_total_ms": 1800}]}},
+    })
+    fresh = SimpleNamespace(
+        assist_manifest={
+            "generation_id": "stable", "tasks": {"classify": {"routes": [{"p95_total_ms": 1700}]}},
+        },
+        local_code_generation_opt_in=False,
+    )
+    monkeypatch.setattr(mcp_server, "FEATURES", old)
+    monkeypatch.setattr(config_module, "refresh_mcp_host_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg: fresh))
+
+    assert mcp_server._refresh_assist_capability_projection() is False
+    assert mcp_server.FEATURES is fresh
 
 
 def test_running_tools_call_refreshes_capabilities_before_action_validation(monkeypatch) -> None:
