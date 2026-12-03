@@ -635,23 +635,25 @@ def test_embedding_model_residency_uses_embed_api(tmp_path: Path, monkeypatch: p
     cfg["models"] = {"embedding": "qwen3-embedding:0.6b"}
     runtime = OllamaRuntime(cfg)
     monkeypatch.setattr(runtime, "ensure_running", lambda: True)
-    details = iter(([], [{"name": "qwen3-embedding:0.6b", "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0}]))
-    monkeypatch.setattr(runtime, "loaded_model_details", lambda **_kwargs: next(details))
     requests: list[tuple[str, dict]] = []
+    unloaded: list[str] = []
     monkeypatch.setattr(runtime, "loaded_model_details", lambda **_kwargs: (
         [{"name": "qwen3-embedding:0.6b", "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0}]
         if requests else []
     ))
+    monkeypatch.setattr(runtime, "unload_model", lambda model, **_kwargs: (unloaded.append(model) or True))
 
     def request(endpoint: str, payload: dict, timeout=None, **_kwargs):
         requests.append((endpoint, payload))
-        return {"embeddings": [[0.0]]} if endpoint == "/api/embed" else {"done": True}
+        return {"embeddings": []} if endpoint == "/api/embed" else {"done": True}
 
     monkeypatch.setattr(runtime, "request", request)
-    runtime.prepare_model("qwen3-embedding:0.6b")
+    evicted = runtime.prepare_model("qwen3-embedding:0.6b")
 
+    assert evicted == []
+    assert unloaded == []
     assert requests == [
-        ("/api/embed", {"model": "qwen3-embedding:0.6b", "input": [""], "keep_alive": "24h"}),
+        ("/api/embed", {"model": "qwen3-embedding:0.6b", "input": [], "keep_alive": "24h"}),
     ]
     assert runtime.loaded_model_details()[0]["name"] == "qwen3-embedding:0.6b"
 
