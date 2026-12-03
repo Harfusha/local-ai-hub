@@ -1214,7 +1214,7 @@ impl Desktop {
         if section == Section::Advanced && advanced_panel == 0 {
             theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            knowledge_heading(ui, "Finding remediation", "Review a finding and preview the proposed repair before applying it.");
+            knowledge_heading(ui, "Finding remediation", "Review a finding, preview its proposed repair, then create a new Agent OS task.");
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Finding ID");
@@ -1231,13 +1231,13 @@ impl Desktop {
                 !self.knowledge_finding.trim().is_empty() && !self.knowledge_subject.trim().is_empty(),
             );
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Agent OS task ID");
+                let label = ui.label("New Agent OS task ID");
                 ui.text_edit_singleline(&mut self.knowledge_task_id).labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
                 ctx,
-                "Apply remediation",
+                "Create remediation task",
                 "Knowledge remediation apply",
                 json!({"finding-id":self.knowledge_finding,"subject-digest":self.knowledge_subject,"task-id":self.knowledge_task_id}),
                 !self.knowledge_finding.trim().is_empty()
@@ -1743,7 +1743,7 @@ mod tests {
         for (tab, actions) in [
             (
                 "Finding remediation",
-                &["Preview remediation", "Apply remediation"][..],
+                &["Preview remediation", "Create remediation task"][..],
             ),
             (
                 "Setup, import & reviews",

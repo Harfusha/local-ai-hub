@@ -415,6 +415,7 @@ impl State {
     }
 
     fn latest(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.before = None;
         self.history.clear();
         self.error = None;
@@ -1441,6 +1442,32 @@ mod tests {
             Receipt::Page
         );
         assert!(state.can_follow(7));
+    }
+
+    #[test]
+    fn changing_page_size_restarts_latest_and_rejects_the_old_cursor_response() {
+        let mut state = State::default();
+        let mut first = response("hub", None, &["latest"]);
+        first["has_more"] = json!(true);
+        first["next_cursor"] = json!("opaque-before-1");
+        assert_eq!(read(&mut state, 1, 7, first), Receipt::Page);
+        assert!(state.older());
+
+        state.record_request(2, 7, &state.tail_request(100));
+        let old_page = state.take_request(2).unwrap();
+        state.latest();
+        let latest_request = state.tail_request(500);
+        assert_eq!(latest_request["args"]["lines"], 500);
+        assert!(latest_request["args"].get("before").is_none());
+        assert_eq!(
+            state.observe(
+                &old_page,
+                7,
+                &Ok(response("hub", Some("opaque-before-1"), &["stale"]))
+            ),
+            Receipt::Rejected
+        );
+        assert_eq!(state.page.as_ref().unwrap().lines, ["latest"]);
     }
 
     #[test]
