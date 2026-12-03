@@ -416,7 +416,11 @@ def _refresh_assist_capability_projection() -> bool:
     # refresh that alongside its parameter schema after semantic evidence moves.
     repo_registered = _ALL_REGISTERED_TOOLS.get("local_ai_repo")
     if repo_registered is not None:
-        _project_repo_batch_schema(mcp, local_ai_repo)
+        _project_repo_batch_schema(
+            mcp,
+            local_ai_repo,
+            compact=_client_adapter.capabilities.compact_mcp_schemas,
+        )
     return True
 
 def _tier_repo_description(description: str) -> str:
@@ -1015,13 +1019,13 @@ local_ai_repo = mcp.tool()(_instrumented_tool()(local_ai_repo))
 local_ai_repo.__doc__ = _local_ai_repo_impl.__doc__
 
 
-def _project_repo_batch_schema(mcp_runtime: Any, tool: Any) -> None:
+def _project_repo_batch_schema(mcp_runtime: Any, tool: Any, *, compact: bool = False) -> None:
     """Keep rollout-only fields and action typing aligned with the public schema."""
     if hasattr(mcp_runtime, "_tool_manager") and hasattr(mcp_runtime._tool_manager, "_tools"):
         repo_tool = mcp_runtime._tool_manager._tools.get("local_ai_repo")
         if repo_tool is not None:
             properties = repo_tool.parameters.get("properties", {})
-            schema = operation_tool_input_schema("local_ai_repo", FEATURES)
+            schema = operation_tool_input_schema("local_ai_repo", FEATURES, compact=compact)
             repo_tool.parameters.clear()
             repo_tool.parameters.update(schema)
             properties = repo_tool.parameters.get("properties", {})
@@ -1031,7 +1035,8 @@ def _project_repo_batch_schema(mcp_runtime: Any, tool: Any) -> None:
     action_type = _repo_action_type(FEATURES)
     annotations = getattr(tool, "__annotations__", None)
     if isinstance(annotations, dict):
-        annotations["action"] = action_type
+        # functools.wraps shares the source function's annotations.
+        tool.__annotations__ = {**annotations, "action": action_type}
     parameters = []
     for parameter in inspect.signature(tool).parameters.values():
         if not FEATURES.batch_replacement and parameter.name in {"edits", "dry_run"}:

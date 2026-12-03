@@ -7,9 +7,10 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema.validators import Draft202012Validator
+if TYPE_CHECKING:
+    from jsonschema.validators import Draft202012Validator
 
 MAX_PLAN_FILE_BYTES = 1024 * 1024  # 1 MiB
 MAX_PLAN_TASKS = 1000
@@ -187,6 +188,9 @@ _VALIDATOR: Draft202012Validator | None = None
 def get_plan_validator() -> Draft202012Validator:
     global _LOADED_SCHEMA, _VALIDATOR
     if _VALIDATOR is None:
+        # Installer state migration shares the parser but runs before dependencies are installed.
+        from jsonschema.validators import Draft202012Validator
+
         if not SCHEMA_PATH.exists():
             raise FileNotFoundError(f"Plan schema not found at {SCHEMA_PATH}")
         with open(SCHEMA_PATH, "r", encoding="utf-8") as f:

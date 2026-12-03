@@ -784,7 +784,7 @@ def test_behavioral_links_only_reference_inventoried_operations():
     for route, selector in (
         (
             "/api/agent-state/blackboard",
-            "test_http_get_agent_state_blackboard_forwards_board_and_section",
+            "test_http_get_agent_state_blackboard_forwards_scoped_board_and_section",
         ),
         (
             "/api/agent-state/events",

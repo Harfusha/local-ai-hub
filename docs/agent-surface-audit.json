@@ -1023,8 +1023,8 @@
     "GET /api/preprocess/projects": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "Operator-only read of preprocessing project status; it reports state without starting or mutating indexing.",
-      "response_policy": "Preserve scoped per-project status, progress, failure and incomplete metadata from the preprocessor status producer.",
+      "reason": "Operator-only read of preprocessing project status and the native Projects inventory; it reports state without starting or mutating indexing.",
+      "response_policy": "Preserve registered roots, folder availability, worktree identity, scoped progress, failure and incomplete metadata from the preprocessor status producer.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",

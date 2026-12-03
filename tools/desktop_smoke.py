@@ -4,8 +4,8 @@ Offline mode uses an empty installation. Online mode runs a real isolated Hub
 with inference, preprocessing, managed tools and observability disabled; no
 production state.
 Both modes measure idle, active F5 input and minimized use. Online active F5
-refreshes are confirmed by the isolated Hub. Samples include Rust desktop and
-separately bounded child data.
+refreshes of the startup Projects view are confirmed by the isolated Hub.
+Samples include Rust desktop and separately bounded child data.
 """
 from __future__ import annotations
 
@@ -421,7 +421,7 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
-                _wait_for_initial_view_read(observed_refresh)
+                _wait_for_initial_view_read(observed_refresh, timeout=20)
                 _verified_refresh(process, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
@@ -429,7 +429,7 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
             idle = _sample_resources(process, monitored, sample_seconds)
             if online is not None:
                 active_activity = lambda: _verified_refresh(process, observed_refresh)
-                active_verification = "each F5 followed by isolated Hub status request"
+                active_verification = "each F5 followed by an isolated Hub project inventory request"
             else:
                 active_activity = lambda: _send_refresh_key(process)
                 active_verification = "foreground F5 input injected; Hub absent"

@@ -280,6 +280,7 @@ def test_ci_separates_required_quality_and_release_gates() -> None:
         "platform-smoke",
         "integration",
         "package",
+        "windows-setup",
         "release",
     } <= jobs
 
@@ -289,7 +290,12 @@ def test_ci_separates_required_quality_and_release_gates() -> None:
         assert gate in package.group(1)
 
     release = re.search(r"(?ms)^  release:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", ci)
-    assert release is not None and "needs: [package, native-desktop-release]" in release.group(1)
+    assert release is not None
+    release_needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", release.group(1))
+    assert release_needs is not None
+    assert {"package", "native-desktop-release", "windows-setup"} <= {
+        gate.strip() for gate in release_needs.group(1).split(",")
+    }
 
     assert "tests/test_gitlink_fixtures.py" in ci
     assert "git submodule status" in ci

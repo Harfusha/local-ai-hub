@@ -1,0 +1,460 @@
+use super::*;
+
+fn observed() -> Value {
+    json!({
+        "success":true, "hub_online":true, "snapshot_cached":false, "degraded":false,
+        "dependency_status":{
+            "preprocessing.status":{"degraded":false},
+            "telemetry.summary":{"degraded":false},
+            "scheduler":{"degraded":false}
+        },
+        "preprocessing":{"success":true, "enabled":true, "paused":false, "projects":[
+            {"root":"/projects/atlas-a", "project":"Atlas", "status":"running", "phase":"code_index", "overall_progress_pct":45.0, "is_worktree":false},
+            {"root":"/archive/atlas-b", "project":"Atlas", "status":"complete", "phase":"complete", "overall_progress_pct":100.0, "is_worktree":true},
+            {"root":"/projects/lumen", "project":"Lumen", "status":"waiting", "waiting":true, "waiting_reason":"GPU busy"}
+        ]},
+        "scheduler":{"inflight":2, "inflight_jobs":[{"job_id":"running-1","state":"running"},{"job_id":"running-2","state":"running"}], "queued":0, "pending_jobs_total":0, "pending_jobs":[], "pending_jobs_truncated":false},
+        "observability":{"enabled":true, "scope":"process", "active_request_count":1,
+            "active_requests":[{"request_id":"active-exact-1", "action":"local_ai_repo", "agent":"codex", "age_ms":3200}],
+            "recent_http":[
+                {"id":103, "created_at":100, "request_id":"request-common-prefix-aaaaaaaa", "root":"/projects/atlas-a", "action":"local_ai_repo", "agent":"codex", "status_code":200, "success":true, "duration_ms":95.0, "error_type":""},
+                {"id":102, "created_at":90, "request_id":"request-common-prefix-bbbbbbbb", "root":"/archive/atlas-b", "action":"local_ai_work", "agent":"codex", "status_code":200, "success":false, "duration_ms":350.0, "error_type":"blocked"},
+                {"id":101, "created_at":80, "request_id":"request-unknown", "root":"", "action":"local_ai_artifact", "agent":"codex", "status_code":503, "success":false, "duration_ms":1000.0, "error_type":"outcome_unknown"}
+            ]}
+    })
+}
+
+fn app(snapshot: Value) -> Desktop {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.install.root = "/nonexistent-home-ui-test-installation".into();
+    app.install.python = "/nonexistent-home-ui-test-python".into();
+    app.repo.clear();
+    app.service = Some(true);
+    (app.page, app.view) = view_destination("Overview").unwrap();
+    app.snapshot_view = "Overview".into();
+    app.snapshot = Some(snapshot);
+    app
+}
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    ctx
+}
+
+fn frame(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+    window: bool,
+) -> egui::FullOutput {
+    crate::run_ui_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            if window {
+                app.render_ui(ui);
+            } else {
+                app.home(ui, ctx);
+            }
+        },
+    )
+}
+
+fn labels(output: &egui::FullOutput) -> Vec<&str> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect()
+}
+
+fn click(app: &mut Desktop, ctx: &egui::Context, label: &str, index: usize) {
+    let size = egui::vec2(1200.0, 1800.0);
+    let _ = frame(app, ctx, size, vec![], false);
+    let output = frame(app, ctx, size, vec![], false);
+    let bounds = output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .into_iter()
+        .filter(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+        })
+        .nth(index)
+        .and_then(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("Missing {label} #{index}"));
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = frame(
+            app,
+            ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+    }
+}
+
+#[test]
+fn global_counts_require_observed_sources_and_unique_registered_roots() {
+    let snapshot = observed();
+    let prep = component(Some(&snapshot), "preprocessing", "preprocessing.status");
+    assert_eq!(project_inventory(prep).total, Some(3));
+    assert_eq!(
+        count(
+            component(Some(&snapshot), "scheduler", "scheduler"),
+            "pending_jobs_total"
+        ),
+        "0"
+    );
+    assert_eq!(count(None, "pending_jobs_total"), "—");
+    for patch in [
+        json!({"success":false, "projects":[]}),
+        json!({"success":true}),
+        json!({"success":true, "projects":[{"project":"No root"}]}),
+        json!({"success":true, "projects":[{"root":"/same"},{"root":"/same"}]}),
+    ] {
+        let mut value = observed();
+        value["preprocessing"] = patch;
+        assert_eq!(
+            project_inventory(component(
+                Some(&value),
+                "preprocessing",
+                "preprocessing.status"
+            ))
+            .total,
+            None
+        );
+    }
+    let mut empty = observed();
+    empty["preprocessing"] = json!({"success":true,"enabled":false,"projects":[]});
+    assert_eq!(
+        project_inventory(component(
+            Some(&empty),
+            "preprocessing",
+            "preprocessing.status"
+        ))
+        .total,
+        Some(0),
+        "A successful registration inventory remains known when indexing is disabled"
+    );
+    let mut degraded = observed();
+    degraded["success"] = json!(false);
+    degraded["degraded"] = json!(true);
+    degraded["dependency_status"]["preprocessing.status"]["degraded"] = json!(true);
+    degraded["preprocessing"]["projects"] = json!([]);
+    assert_eq!(
+        project_inventory(component(
+            Some(&degraded),
+            "preprocessing",
+            "preprocessing.status"
+        ))
+        .total,
+        None
+    );
+    assert_eq!(count(component(Some(&degraded), "scheduler", "scheduler"), "inflight"), "2", "An unrelated failed dependency must not discard separately verified scheduler observations");
+}
+
+#[test]
+fn both_home_branches_display_scheduler_producer_totals_without_counting_job_rows() {
+    // AffinityScheduler.status() emits the numeric `inflight` counter. Its
+    // pending_jobs list can be truncated; pending_jobs_total is the full count.
+    // These keys are shared by the light Overview projection without renaming.
+    let inflight_jobs: Vec<_> = (0..7)
+        .map(|id| json!({"job_id":format!("running-{id}"), "state":"running"}))
+        .collect();
+    let scheduler = json!({
+        "inflight":7,
+        "inflight_jobs":inflight_jobs,
+        "queued":11,
+        "pending_jobs_total":11,
+        "pending_jobs":[{"state":"queued"}],
+        "pending_jobs_truncated":true
+    });
+    for root in ["", "/projects/atlas-a"] {
+        let mut value = observed();
+        value["scheduler"] = scheduler.clone();
+        let mut app = app(value);
+        app.repo = root.into();
+        let ctx = context();
+        let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+        let text = labels(&output);
+        assert!(
+            text.contains(&"7"),
+            "{root:?} Home must show the producer's inflight counter: {text:?}"
+        );
+        assert!(
+            text.contains(&"11"),
+            "{root:?} Home must show the total queue, not its bounded rows: {text:?}"
+        );
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
+    for (value, expected) in [
+        (
+            json!({"success":true,"hub_online":true}),
+            "Project inventory not reported",
+        ),
+        (
+            json!({"success":true,"hub_online":true,"snapshot_warming":true,"preprocessing":{"success":true,"projects":[]}}),
+            "Overview warming · Counts have not been reported yet.",
+        ),
+        (
+            json!({"success":true,"hub_online":true,"observability":{"enabled":false}}),
+            "Request telemetry disabled",
+        ),
+        (
+            json!({"success":true,"hub_online":true,"preprocessing":{"success":true,"enabled":false,"projects":[{"root":"/repo","status":"ready","root_available":true}]}}),
+            "Indexing disabled",
+        ),
+        (
+            json!({"success":true,"hub_online":true,"observability":{"enabled":true,"mode":"minimal","requests_total":0}}),
+            "Detailed request history unavailable",
+        ),
+    ] {
+        let mut app = app(value);
+        let ctx = context();
+        let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+        let text = labels(&output);
+        assert!(text.contains(&expected), "Missing {expected}: {text:?}");
+        assert!(!text.contains(&"No registered projects yet"));
+        assert!(
+            app.operations.is_empty(),
+            "Rendering must not schedule extra reads"
+        );
+    }
+    let mut value = observed();
+    value["snapshot_stale"] = json!(true);
+    value["observability"]["summary_cache_stale"] = json!(true);
+    let mut app = app(value);
+    let ctx = context();
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let text = labels(&output);
+    assert!(text
+        .contains(&"Last reported · Some observations are stale. Refresh before acting on them."));
+    assert!(text.contains(&"Last reported · Request history is stale."));
+    assert!(text.contains(&"Outcome unknown · HTTP 503"));
+    assert!(text.contains(&"Failed · HTTP 200"));
+
+    app.service = Some(false);
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let text = labels(&output);
+    assert!(text.contains(&"Offline") && text.contains(&"Start Hub"));
+    assert!(text.contains(
+        &"Last reported · Showing cached observations. Refresh after the Hub reconnects."
+    ));
+    assert!(!text.contains(&"Online") && !text.contains(&"View all requests"));
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn aggregate_primary_action_opens_unfiltered_global_request_history() {
+    let mut app = app(observed());
+    app.request_status = "failed".into();
+    app.request_action = "unrelated action".into();
+    app.request_period = "3600".into();
+    app.filter = "unrelated query".into();
+    app.telemetry_before = 500;
+    let ctx = context();
+    click(&mut app, &ctx, "View all requests", 0);
+    assert_eq!(app.current(), "Requests");
+    assert!(app.repo.is_empty());
+    assert_eq!(app.request_status, "all");
+    assert!(
+        app.request_action.is_empty() && app.request_period.is_empty() && app.filter.is_empty()
+    );
+    assert_eq!(app.telemetry_before, 0);
+    assert_eq!(app.operations.len(), 1);
+    assert_eq!(app.operations[0].label, "Requests");
+    assert!(!app.operations[0].mutating);
+    assert!(app.operations[0].conflict_scope.is_empty());
+}
+
+#[test]
+fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["enabled"] = json!(false);
+    snapshot["snapshot_stale"] = json!(true);
+    snapshot["preprocessing"]["projects"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"project":"Missing root"}),
+            json!({"root":"/archive/atlas-b"}),
+            json!({"root":"/local/unavailable", "root_available":false}),
+            json!({"root":"/local/ember", "root_available":true}),
+            json!({"root":"/local/forge", "root_available":true}),
+            json!({"root":"/worktrees/atlas-c", "project":"Atlas", "is_worktree":true, "root_available":true}),
+        ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+    let size = egui::vec2(1200.0, 1800.0);
+
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let text = labels(&output);
+    assert!(text.contains(&"Next projects"), "{text:?}");
+    assert!(text.contains(&"Browse projects"));
+    assert!(text.contains(&"Open project · /archive/atlas-b"));
+    assert!(!text.contains(&"Open project · /local/ember"));
+
+    click(&mut app, &ctx, "Next projects", 0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let text = labels(&output);
+    for expected in [
+        "Open project · /local/ember",
+        "Open project · /local/forge",
+        "Folder unavailable",
+        "Indexing disabled",
+        "Last reported · Some observations are stale. Refresh before acting on them.",
+    ] {
+        assert!(text.contains(&expected), "{expected} missing: {text:?}");
+    }
+    assert!(!text.contains(&"Open project · /archive/atlas-b"));
+    assert!(!text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, node)| {
+            node.label() == Some("Open project · /local/unavailable") && node.is_disabled()
+        }));
+
+    click(&mut app, &ctx, "Next projects", 0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let text = labels(&output);
+    assert!(text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(text.contains(&"Worktree"));
+    assert!(!text.contains(&"Open project · /local/ember"));
+    click(&mut app, &ctx, "Previous projects", 0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    assert!(labels(&output).contains(&"Open project · /local/ember"));
+    click(&mut app, &ctx, "Next projects", 0);
+    assert!(app.repo.is_empty());
+    assert_eq!(app.current(), "Overview");
+    assert!(app.operations.is_empty());
+
+    click(&mut app, &ctx, "Open project · /worktrees/atlas-c", 0);
+    assert_eq!(app.repo, "/worktrees/atlas-c");
+    assert_eq!(app.operations.len(), 1);
+    assert_eq!(app.operations[0].conflict_scope, "/worktrees/atlas-c");
+}
+
+#[test]
+fn global_project_drilldown_keeps_duplicate_names_distinct_and_preserves_drafts() {
+    let mut app = app(observed());
+    let ctx = context();
+    click(&mut app, &ctx, "Open project · /archive/atlas-b", 0);
+    assert_eq!(app.repo, "/archive/atlas-b");
+    assert_eq!(app.current(), "Overview");
+    assert_eq!(app.operations[0].conflict_scope, "/archive/atlas-b");
+
+    let mut app = self::app(observed());
+    let receipt = json!({"success":true,"file_revision":"revision-1","plan":{"id":"plan-global","title":"Original","description":"","tasks":{}}});
+    let mut draft = PlanDraft::from_response(&receipt, "plan-global", "").unwrap();
+    draft
+        .edited
+        .insert("title".into(), json!("Keep this draft"));
+    app.parked_plan_drafts.push_back(draft);
+    let ctx = context();
+    click(&mut app, &ctx, "Open project · /archive/atlas-b", 0);
+    assert!(app.repo.is_empty());
+    assert!(app.drafts.pending.is_some());
+    assert_eq!(app.parked_plan_drafts[0].edited["title"], "Keep this draft");
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn recent_request_link_preserves_full_identity_and_clears_unrelated_trace_filters() {
+    let mut app = app(observed());
+    app.trace_request_id = "previous-request".into();
+    app.trace_kind = "unrelated-kind".into();
+    app.trace_query = "unrelated-query".into();
+    let ctx = context();
+    click(
+        &mut app,
+        &ctx,
+        "Find request trace · request-common-prefix-bbbbbbbb",
+        0,
+    );
+    assert_eq!(app.current(), "Trace index");
+    assert_eq!(app.trace_request_id, "request-common-prefix-bbbbbbbb");
+    assert!(app.trace_kind.is_empty() && app.trace_query.is_empty());
+    assert!(app.repo.is_empty());
+}
+
+#[test]
+fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetches() {
+    for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
+        let mut app = app(observed());
+        let ctx = context();
+        let _ = frame(&mut app, &ctx, size, vec![], true);
+        let output = frame(&mut app, &ctx, size, vec![], true);
+        for expected in [
+            "View all requests",
+            "All registered projects",
+            "Active request sample",
+            "Running Hub jobs",
+            "Queued Hub jobs",
+        ] {
+            let bounds = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(expected)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing {expected}"));
+            assert!(
+                bounds.x0 >= 0.0
+                    && bounds.x1 <= f64::from(size.x)
+                    && bounds.y0 >= 0.0
+                    && bounds.y1 <= f64::from(size.y),
+                "{expected} outside {size:?}: {bounds:?}"
+            );
+        }
+        assert!(
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "View all requests" => clipped
+                    .clip_rect
+                    .contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size())),
+                _ => false,
+            }),
+            "Primary action must be painted inside its actual clip"
+        );
+        assert!(app.operations.is_empty());
+        assert!(app.pending.is_none());
+    }
+}

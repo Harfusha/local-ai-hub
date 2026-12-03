@@ -1293,15 +1293,19 @@ def test_model_compare_requires_explicit_confirmation():
 
 def test_model_compare_uses_only_named_auto_and_high_routes_after_confirmation():
     control = MagicMock()
-    with patch.object(desktop, "checked_post", side_effect=[{"success": True}, {"success": True}]) as post:
-        result = desktop.dispatch(control, {"op": "compare", "args": {
-            "prompt": "compare prompt", "confirmed": True}})
+    client = control._client.return_value
+    client._online.return_value = True
+    client.post.side_effect = [{"success": True}, {"success": True}]
+    result = desktop.dispatch(control, {"op": "compare", "args": {
+        "prompt": "compare prompt", "confirmed": True}})
     assert result["auto"]["result"] == {"success": True}
     assert result["high"]["result"] == {"success": True}
-    assert [call.args[1:] for call in post.call_args_list] == [
+    assert [call.args for call in client.post.call_args_list] == [
         ("/api/delegate", {"task": "compare prompt", "complexity": "auto"}),
         ("/api/delegate", {"task": "compare prompt", "complexity": "high"}),
     ]
+    assert result["success"] is True
+    assert client.close.call_count == 2
 
 
 @pytest.mark.parametrize("view", ["Model statistics", "Execution profiles", "Cache layers",
@@ -2182,17 +2186,19 @@ def test_model_delete_checks_fresh_exact_inventory_and_receipt():
 
 def test_hardware_benchmark_requires_confirmation_and_bounded_inputs():
     control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.post.return_value = {"success": True}
     args = {"model": "qwen:7b", "prompt": "def add(a, b):", "num_tokens": 40,
             "context_tokens": 8192, "confirmed": True}
-    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
-        with pytest.raises(ValueError, match="confirmation"):
-            desktop.dispatch(control, {"op": "benchmark_run", "args": {**args, "confirmed": False}})
-        with pytest.raises(ValueError, match="context_tokens"):
-            desktop.dispatch(control, {"op": "benchmark_run", "args": {**args, "context_tokens": 2048}})
-        post.assert_not_called()
-        result = desktop.dispatch(control, {"op": "benchmark_run", "args": args})
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": "benchmark_run", "args": {**args, "confirmed": False}})
+    with pytest.raises(ValueError, match="context_tokens"):
+        desktop.dispatch(control, {"op": "benchmark_run", "args": {**args, "context_tokens": 2048}})
+    control._client.assert_not_called()
+    result = desktop.dispatch(control, {"op": "benchmark_run", "args": args})
     assert result["success"] is True
-    post.assert_called_once_with(control, "/api/benchmark/run", {
+    client.post.assert_called_once_with("/api/benchmark/run", {
         "model": "qwen:7b", "prompt": "def add(a, b):", "num_tokens": 40,
         "context_tokens": 8192,
     }, timeout=900.0)
@@ -2208,22 +2214,24 @@ def test_hardware_benchmark_requires_confirmation_and_bounded_inputs():
 ])
 def test_evaluation_operations_are_explicit_and_use_canonical_routes(operation, args, route, payload, timeout):
     control = MagicMock()
-    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
-        with pytest.raises(ValueError, match="confirmation"):
-            desktop.dispatch(control, {"op": operation, "args": {**args, "confirmed": False}})
-        post.assert_not_called()
-        assert desktop.dispatch(control, {"op": operation, "args": {**args, "confirmed": True}}) == {"success": True}
-    post.assert_called_once_with(control, route, payload, timeout=timeout)
+    client = control._client.return_value
+    client._online.return_value = True
+    client.post.return_value = {"success": True}
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": operation, "args": {**args, "confirmed": False}})
+    control._client.assert_not_called()
+    assert desktop.dispatch(control, {"op": operation, "args": {**args, "confirmed": True}}) == {"success": True}
+    client.post.assert_called_once_with(route, payload, timeout=timeout)
 
 
 @pytest.mark.parametrize("variables", ["[]", '{"nested": {}}', '{"value": NaN}'])
 def test_prompt_evaluation_rejects_non_scalar_variables_before_transport(variables):
-    with patch.object(desktop, "checked_post") as post:
-        with pytest.raises(ValueError, match="variables"):
-            desktop.dispatch(MagicMock(), {"op": "prompt_eval", "args": {
-                "template": "Hello", "variables_json": variables, "confirmed": True,
-            }})
-        post.assert_not_called()
+    control = MagicMock()
+    with pytest.raises(ValueError, match="variables"):
+        desktop.dispatch(control, {"op": "prompt_eval", "args": {
+            "template": "Hello", "variables_json": variables, "confirmed": True,
+        }})
+    control._client.assert_not_called()
 
 
 def test_evaluation_report_is_explicit_and_bounded():

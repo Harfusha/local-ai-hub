@@ -463,7 +463,8 @@ jobs:
   critical-coverage:
     needs: [lint, typing, fast-contract]
     runs-on: windows-latest
-    timeout-minutes: 15
+    # A hosted run spent 14 minutes on the first two-thirds of the cohort.
+    timeout-minutes: 30
     env:
       COVERAGE_FILE: ${{ github.workspace }}/.coverage-critical
     steps:

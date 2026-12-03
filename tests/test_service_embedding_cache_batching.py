@@ -3,13 +3,44 @@ from __future__ import annotations
 import hashlib
 from contextlib import closing
 from pathlib import Path
+from time import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from local_ai_hub.cache import SQLiteCache, TieredCache
+from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.services import LocalAIServices
+
+
+_ROUTE_DIGEST = "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_cache_tests(monkeypatch):
+    def route(config, *, operation, language=None):
+        models = config.get("models", {})
+        if (
+            operation not in {"query", "document"}
+            or language != "en"
+            or models.get("embedding_backend") != "sentence-transformers"
+            or models.get("embedding_digest") != _ROUTE_DIGEST
+        ):
+            return None
+        return {
+            "operation": operation,
+            "language": language,
+            "model": models["embedding"],
+            "backend": models["embedding_backend"],
+            "device": models["embedding_device"],
+            "model_digest": models["embedding_digest"],
+        }
+
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route", route
+    )
 
 
 class DummyRuntime:
@@ -57,51 +88,85 @@ def test_services(tmp_path: Path) -> LocalAIServices:
     return services
 
 
-def test_batch_embed_64_items_does_not_reuse_mutable_ollama_tag_cache(test_services: LocalAIServices):
-    cache = test_services.embedding_cache
-    assert isinstance(cache, TieredCache)
+def _activate_model(
+    service: LocalAIServices, state_dir: Path, model_name: str, *, value: float = 1.0,
+) -> EmbeddingModel:
+    service.config = {
+        **service.config,
+        "server": {"state_dir": str(state_dir)},
+        "models": {
+            "embedding_backend": "sentence-transformers",
+            "embedding": model_name,
+            "embedding_dimension": 2,
+            "embedding_device": "cpu",
+            "embedding_digest": _ROUTE_DIGEST,
+        },
+    }
+    model = EmbeddingModel(service.config)
+    model._model = object()
+    model.active_backend = "sentence-transformers"
+    model.active_device = "cpu"
+    model._snapshot_pin = SimpleNamespace(digest=_ROUTE_DIGEST)
+    identity = f"sentence-transformers:cpu:{model_name}"
+    model._active_cache_identity = identity
+    model._record_model_provenance(
+        identity, model=model._model, revision="a" * 40, digest=_ROUTE_DIGEST
+    )
 
-    original_get_many = cache.get_many
-    original_set_many = cache.set_many
-    get_many_spy = MagicMock(side_effect=original_get_many)
-    set_many_spy = MagicMock(side_effect=original_set_many)
-    cache.get_many = get_many_spy
-    cache.set_many = set_many_spy
-    first_runtime = MagicMock(wraps=test_services.runtime.request)
-    test_services.runtime.request = first_runtime
+    def encode(texts, *, query, priority):
+        vector = [0.0, value] if query else [value, 0.0]
+        return [vector for _ in texts], "sentence-transformers"
+
+    model._encode_st_batch = encode
+    service.embeddings = model
+    return model
+
+
+def _qualified_embed(service: LocalAIServices, texts, *, query=False):
+    return service.embed(
+        texts, query=query, language="en",
+        _embedding_operation="query" if query else "document",
+    )
+
+
+def test_batch_embed_64_items_reuses_qualified_embedding_cache(
+    test_services: LocalAIServices, tmp_path: Path,
+):
+    model = _activate_model(test_services, tmp_path, "qualified-batch-model")
+    encode_spy = MagicMock(side_effect=model._encode_st_batch)
+    model._encode_st_batch = encode_spy
 
     texts = [f"Text item number {i} for embedding batch" for i in range(64)]
 
-    res1 = test_services.embed(texts)
+    res1 = _qualified_embed(test_services, texts)
     assert res1["success"] is True
     assert len(res1["embeddings"]) == 64
-    assert all(len(v) == 128 for v in res1["embeddings"])
+    assert all(len(vector) == 2 for vector in res1["embeddings"])
+    assert res1["cache_hits"] == 0
+    assert [len(call.args[0]) for call in encode_spy.call_args_list] == [32, 32]
 
-    retargeted_runtime = MagicMock(side_effect=lambda _path, payload: {
-        "success": True, "embeddings": [[0.123] * 128 for _ in payload["input"]],
-    })
-    test_services.runtime.request = retargeted_runtime
-    res2 = test_services.embed(texts)
+    res2 = _qualified_embed(test_services, texts)
     assert res2["success"] is True
     assert len(res2["embeddings"]) == 64
-    assert res2["embeddings"] != res1["embeddings"]
-    assert all(vector == [0.123] * 128 for vector in res2["embeddings"])
-
-    # A tag can be retargeted between requests; no stale cross-request vectors
-    # may be read or published without execution-bound model identity.
-    assert get_many_spy.call_count == 0
-    assert set_many_spy.call_count == 0
-    assert first_runtime.call_count == retargeted_runtime.call_count == 2
-    assert all(len(call.args[1]["input"]) == 32 for call in first_runtime.call_args_list + retargeted_runtime.call_args_list)
+    assert res2["embeddings"] == res1["embeddings"]
+    assert res2["cache_hits"] == 64
+    assert encode_spy.call_count == 2
 
 
-def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services: LocalAIServices):
-    cache = test_services.embedding_cache
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
+def test_existing_qualified_cache_is_reused_and_order_preserved(
+    test_services: LocalAIServices, tmp_path: Path,
+):
+    model = _activate_model(test_services, tmp_path, "qualified-order-model")
+    cache = model.cache
+    encode_spy = MagicMock(side_effect=model._encode_st_batch)
+    model._encode_st_batch = encode_spy
 
     known_vectors = {
-        test_services._embedding_key(f"item_{i}", backend=backend, model=model, query=False): [float(i)] * 128
+        model._embedding_cache_key(model._active_cache_identity, False, f"item_{i}"): {
+            "identity": model._active_cache_identity,
+            "dimension": 2,
+            "vector": [float(i + 2), 0.0],
+        }
         for i in range(10)
     }
     cache.set_many(known_vectors)
@@ -111,24 +176,33 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
         texts.append(f"item_{i}")
         texts.append(f"item_{i + 10}")
 
-    res = test_services.embed(texts)
+    res = _qualified_embed(test_services, texts)
     assert res["success"] is True
-    assert len(res["embeddings"]) == 20
-
-    for i in range(10):
-        idx_known = i * 2
-        idx_new = i * 2 + 1
-        expected = test_services.runtime.request("/api/embed", {"input": [f"item_{i}"]})["embeddings"][0]
-        assert res["embeddings"][idx_known] == expected
-        assert res["embeddings"][idx_known] != [float(i)] * 128
-        assert len(res["embeddings"][idx_new]) == 128
-        assert res["embeddings"][idx_new] != [float(i)] * 128
+    expected = [
+        [float(i // 2 + 2), 0.0] if i % 2 == 0 else [1.0, 0.0]
+        for i in range(20)
+    ]
+    assert res["embeddings"] == expected
+    assert res["cache_hits"] == 10
+    assert encode_spy.call_count == 1
+    assert len(encode_spy.call_args.args[0]) == 10
 
 
-def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
+def test_duplicate_inputs_in_batch(test_services: LocalAIServices, tmp_path: Path):
+    model = _activate_model(test_services, tmp_path, "duplicate-model")
+
+    def encode_distinct(texts, *, query, priority):
+        vectors = [
+            [float(hashlib.sha256(text.encode()).digest()[0] + 1), 0.0]
+            if not query else [0.0, float(hashlib.sha256(text.encode()).digest()[0] + 1)]
+            for text in texts
+        ]
+        return vectors, "sentence-transformers"
+
+    model._encode_st_batch = encode_distinct
     texts = ["apple", "banana", "apple", "cherry", "banana", "apple", "date"]
 
-    res = test_services.embed(texts)
+    res = _qualified_embed(test_services, texts)
     assert res["success"] is True
     assert len(res["embeddings"]) == 7
 
@@ -138,35 +212,60 @@ def test_duplicate_inputs_in_batch(test_services: LocalAIServices):
     assert res["embeddings"][3] != res["embeddings"][6]
 
 
-def test_query_flag_and_model_separation(test_services: LocalAIServices):
+def test_query_flag_and_model_separation(test_services: LocalAIServices, tmp_path: Path):
     text = "Machine learning representations"
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
+    _activate_model(test_services, tmp_path, "first-model")
+    for query, vector in [(False, [1.0, 0.0]), (True, [0.0, 1.0])]:
+        first = _qualified_embed(test_services, [text], query=query)
+        assert first["embeddings"] == [vector] and first["cache_hits"] == 0
+        repeated = _qualified_embed(test_services, [text], query=query)
+        assert repeated["embeddings"] == [vector] and repeated["cache_hits"] == 1
 
-    key_doc = test_services._embedding_key(text, backend=backend, model=model, query=False)
-    key_query = test_services._embedding_key(text, backend=backend, model=model, query=True)
-    key_other_model = test_services._embedding_key(text, backend=backend, model="other-embed-model", query=False)
-
-    assert key_doc != key_query, "Document and query keys must not collide"
-    assert key_doc != key_other_model, "Different models must not collide"
+    _activate_model(test_services, tmp_path, "other-model", value=2.0)
+    other = _qualified_embed(test_services, [text])
+    assert other["embeddings"] == [[2.0, 0.0]] and other["cache_hits"] == 0
 
 
 def test_corrupted_l2_entry_self_heals_as_miss(test_services: LocalAIServices, tmp_path: Path):
-    cache = test_services.embedding_cache
-    backend = test_services.config["models"]["embedding_backend"]
-    model = test_services.config["models"]["embedding"]
-
+    model = _activate_model(test_services, tmp_path, "test-model")
+    cache = model.cache.l2
     text = "Corrupt entry test text"
-    key = test_services._embedding_key(text, backend=backend, model=model, query=False)
+    identity = model._active_cache_identity
+    key = model._embedding_cache_key(identity, False, text)
+    now = time()
 
-    with cache.l2._lock, closing(cache.l2._connect()) as con:
+    with cache._lock, closing(cache._connect()) as con:
         con.execute(
             "INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits) VALUES(?,?,?,?,?,0)",
-            (cache.l2.namespace, key, "MALFORMED_NON_JSON_DATA", 1234567.0, 1234567.0),
+            (cache.namespace, key, "MALFORMED_NON_JSON_DATA", now, now),
         )
         con.commit()
 
-    res = test_services.embed([text])
+    res = _qualified_embed(test_services, [text])
     assert res["success"] is True
-    assert len(res["embeddings"]) == 1
-    assert len(res["embeddings"][0]) == 128
+    assert res["embeddings"] == [[1.0, 0.0]] and res["cache_hits"] == 0
+    assert cache.get(key) == {"identity": identity, "dimension": 2, "vector": [1.0, 0.0]}
+
+
+def test_unqualified_ollama_embedding_is_rejected_without_runtime_or_cache_use(
+    test_services: LocalAIServices,
+):
+    cache = test_services.embedding_cache
+    assert isinstance(cache, TieredCache)
+    get_many_spy = MagicMock(side_effect=cache.get_many)
+    set_many_spy = MagicMock(side_effect=cache.set_many)
+    cache.get_many = get_many_spy
+    cache.set_many = set_many_spy
+    runtime_request = MagicMock(wraps=test_services.runtime.request)
+    test_services.runtime.request = runtime_request
+
+    result = test_services.embed(
+        ["unqualified Ollama input"], language="en", _embedding_operation="document"
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_qualification_unavailable"
+    assert result["request_not_sent"] is True
+    assert runtime_request.call_count == 0
+    assert get_many_spy.call_count == 0
+    assert set_many_spy.call_count == 0

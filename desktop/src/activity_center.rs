@@ -17,6 +17,7 @@ enum Outcome {
 impl Outcome {
     fn from_result(result: &Result<Value, String>) -> Self {
         match result {
+            Ok(value) if value["outcome_unknown"] == true => Self::Unknown,
             Ok(value) => match value.get("success").and_then(Value::as_bool) {
                 Some(true) => Self::Completed,
                 Some(false) => Self::Failed,
@@ -438,6 +439,14 @@ mod tests {
         let cases = [
             (Ok(json!({"success":true})), Outcome::Completed),
             (Ok(json!({"success":false})), Outcome::Failed),
+            (
+                Ok(json!({"success":false, "outcome_unknown":true})),
+                Outcome::Unknown,
+            ),
+            (
+                Ok(json!({"success":true, "outcome_unknown":true})),
+                Outcome::Unknown,
+            ),
             (Ok(json!({"success":"true"})), Outcome::Unreported),
             (Ok(json!({"status":"completed"})), Outcome::Unreported),
             (
