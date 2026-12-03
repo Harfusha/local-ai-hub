@@ -73,7 +73,7 @@ def test_release_uses_only_current_local_ai_hub_contracts():
             text = text.replace('/' + 'v1' + '/', 'EXTERNAL_API_ROUTE/')
         if path == ROOT / "tests" / "test_llama_cpp_runtime.py":
             # llama.cpp's OpenAI-compatible endpoint is not a Hub API contract.
-            text = text.replace('/' + 'v1' + '/', 'EXTERNAL_API_ROUTE/')
+            text = text.replace('/' + 'v1' + '/chat/completions', 'EXTERNAL_API_ROUTE/chat/completions')
         if path == ROOT / "tests" / "test_t04_current_root_acceptance.py":
             # This negative test asserts that a retired Hub route is rejected.
             text = text.replace('/' + 'v1' + '/', 'RETIRED_ROUTE_REJECTION_FIXTURE/')
