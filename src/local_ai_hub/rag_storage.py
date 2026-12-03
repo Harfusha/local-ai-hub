@@ -130,10 +130,15 @@ class RAGStorageMixin:
                     present.add("chunk_fts")
                 if not present:
                     return
+                for table in sorted(tables):
+                    columns = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
+                    if "tenant" in columns:
+                        raise RuntimeError(
+                            "RAG database has retired tenant-shaped durable schema; database preserved"
+                        )
                 if not canonical.issubset(tables):
                     raise RuntimeError(
-                        "RAG database has an incomplete or incompatible durable schema; "
-                        "explicit offline conversion required"
+                        "RAG database has an incomplete or incompatible durable schema; database preserved"
                     )
                 expected = {
                     "chunks": {"workspace", "path", "chunk_no", "content_hash", "text", "embedding", "embedding_space"},
@@ -143,21 +148,15 @@ class RAGStorageMixin:
                 }
                 for table, required in expected.items():
                     columns = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
-                    if "tenant" in columns:
-                        raise RuntimeError(
-                            "RAG database has tenant-shaped durable schema; explicit offline conversion required"
-                        )
                     if columns != required:
                         raise RuntimeError(
-                            "RAG database has an incompatible durable schema; "
-                            "explicit offline conversion required"
+                            "RAG database has an incompatible durable schema; database preserved"
                         )
                 if "chunk_fts" in tables:
                     fts_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(chunk_fts)")}
                     if "tenant" in fts_columns or fts_columns != {"workspace", "path", "chunk_no", "text"}:
                         raise RuntimeError(
-                            "RAG database has an incompatible durable schema; "
-                            "explicit offline conversion required"
+                            "RAG database has an incompatible durable schema; database preserved"
                         )
                 metadata = con.execute(
                     "SELECT value FROM rag_meta WHERE key='index_fingerprint'"

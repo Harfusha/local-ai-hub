@@ -90,7 +90,7 @@ class AppBundleMixin:
                     record_data = rec.to_dict()
                     if _has_retired_bundle_tenant_field(record_data):
                         raise BundleValidationError(
-                            f"memory record {rid} contains retired tenant provenance; offline conversion required"
+                            f"memory record {rid} contains retired tenant provenance; bundle export refused"
                         )
                     exported_agent_records.append({"type": "memory", "data": record_data})
                 else:
@@ -431,7 +431,7 @@ class AppBundleMixin:
             return {"success": False, "error": "bundle root must be an object"}
 
         if _has_retired_bundle_tenant_field(data):
-            return {"success": False, "error": "bundle contains retired tenant fields; offline conversion required"}
+            return {"success": False, "error": "bundle contains retired tenant fields; import refused"}
 
         version = str(data.get("version", ""))
         if version != __version__:
@@ -614,11 +614,11 @@ class AppBundleMixin:
         if self.rag is not None and not {"rag_files", "rag_chunks", "rag_project_file_owners"} <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
         if any(set(row) != rag_file_fields for row in tables.get("rag_files", [])):
-            return {"success": False, "error": "incompatible RAG file schema; offline conversion required"}
+            return {"success": False, "error": "incompatible RAG file schema; bundle import refused"}
         if any(set(row) != rag_chunk_fields for row in tables.get("rag_chunks", [])):
-            return {"success": False, "error": "incompatible RAG chunk schema; offline conversion required"}
+            return {"success": False, "error": "incompatible RAG chunk schema; bundle import refused"}
         if any(set(row) != rag_owner_fields for row in tables.get("rag_project_file_owners", [])):
-            return {"success": False, "error": "incompatible RAG project ownership schema; offline conversion required"}
+            return {"success": False, "error": "incompatible RAG project ownership schema; bundle import refused"}
 
         orig_root = str(data.get("root", ""))
         source_workspace = str(data.get("workspace", ""))

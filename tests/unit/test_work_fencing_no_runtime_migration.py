@@ -13,7 +13,7 @@ def test_incomplete_legacy_schema_refuses_without_rewrite(tmp_path: Path):
         connection.execute("CREATE TABLE writer_fence_counters(resource TEXT PRIMARY KEY, last_token INTEGER NOT NULL)")
         connection.execute("INSERT INTO writer_fence_counters VALUES ('repository', 7)")
     before = path.read_bytes()
-    with pytest.raises(ValueError, match="offline conversion"):
+    with pytest.raises(ValueError, match="writer fence schema is unsupported"):
         FencingLeaseStore(path)
     assert path.read_bytes() == before
     assert not Path(str(path) + "-wal").exists()

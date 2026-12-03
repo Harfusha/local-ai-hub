@@ -98,18 +98,18 @@ def _validate_fence_schema(connection: sqlite3.Connection) -> None:
             return
         expected = {**_FENCE_TABLE_DDL, **_FENCE_INDEX_DDL}
         if len(rows) != len(expected) or {str(row[0]) for row in rows} != set(expected):
-            raise ValueError("writer fence schema requires explicit offline conversion")
+            raise ValueError("writer fence schema is unsupported by this runtime")
         for name, kind, sql in rows:
             expected_kind = "table" if name in _FENCE_TABLE_DDL else "index"
             if kind != expected_kind or not isinstance(sql, str) or len(sql) > 16384:
-                raise ValueError("invalid writer fence schema; offline conversion required")
+                raise ValueError("writer fence schema contains invalid SQL metadata")
             if _fence_ddl_identity(sql) != _fence_ddl_identity(expected[name]):
-                raise ValueError("writer fence schema differs from the canonical contract; offline conversion required")
+                raise ValueError("writer fence schema differs from the canonical contract")
         for table in ("writer_fence_leases", "writer_fence_attempts"):
             if connection.execute(
                 f"SELECT 1 FROM {table} WHERE scope_id IS NULL OR scope_id='' LIMIT 1"
             ).fetchone() is not None:
-                raise ValueError("writer fence has no scope; explicit offline conversion required")
+                raise ValueError("writer fence entry has no canonical scope identity")
     finally:
         connection.set_progress_handler(None, 0)
 

@@ -348,7 +348,7 @@ def test_workspace_memo_expiry_preserves_last_committed_generation(tmp_path):
     assert store.get(str(root), "decision")["value"] == "restored"
 
 
-def test_workspace_memo_legacy_schema_refuses_runtime_conversion_without_writes(tmp_path):
+def test_workspace_memo_legacy_schema_is_rejected_without_writes(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     root = tmp_path / "repo"
@@ -371,7 +371,7 @@ def test_workspace_memo_legacy_schema_refuses_runtime_conversion_without_writes(
     backup_path = db_path.with_name(db_path.name + ".pre-memo-version.bak")
     backup_path.write_bytes(b"operator-preserved backup")
 
-    with pytest.raises(RuntimeError, match="explicit offline conversion"):
+    with pytest.raises(RuntimeError, match="workspace memo schema is unsupported"):
         WorkspaceMemoryStore(state_dir)
 
     assert db_path.read_bytes() == db_before

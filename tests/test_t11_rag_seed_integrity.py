@@ -400,7 +400,7 @@ def test_parallel_parent_seed_is_idempotent_and_preserves_existing_child_row(tmp
     assert row["rag_hash"] == "child-rag-hash"
 
 
-def test_tenant_shaped_rag_schema_requires_offline_conversion(tmp_path: Path) -> None:
+def test_tenant_shaped_rag_schema_is_rejected_and_preserved(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     db_path = state_dir / "rag.sqlite3"
@@ -434,7 +434,7 @@ def test_tenant_shaped_rag_schema_requires_offline_conversion(tmp_path: Path) ->
         "rag": {},
         "features": {"reranker": False},
     }
-    with pytest.raises(RuntimeError, match="explicit offline conversion required"):
+    with pytest.raises(RuntimeError, match="retired tenant-shaped durable schema"):
         RAGStore(store_config)
 
     with closing(sqlite3.connect(db_path)) as con:

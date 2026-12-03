@@ -250,7 +250,7 @@ def test_relevance_guard_and_trace_context_cover_all_steps_and_reset_between_req
     assert asdict(context) == before
     mismatch = lookup(setup, previous={"tenant_key": "other-tenant"})
     assert mismatch["items"] == []
-    assert mismatch["warnings"] == [{"code": "memory_snapshot_requires_offline_conversion"}]
+    assert mismatch["warnings"] == [{"code": "memory_snapshot_unsupported"}]
 
 
 def test_metadata_heavy_snapshot_budget_counts_entire_serialized_envelope(setup):
@@ -297,7 +297,7 @@ def test_empty_relevant_snapshot_is_silent(setup):
     setup[1].records = []
     assert lookup(setup) is None
     retired = lookup(setup, previous={"tenant_key": ""})
-    assert retired["warnings"] == [{"code": "memory_snapshot_requires_offline_conversion"}]
+    assert retired["warnings"] == [{"code": "memory_snapshot_unsupported"}]
 
 
 def test_unavailable_snapshot_accounts_for_entire_warning_envelope(setup, monkeypatch):

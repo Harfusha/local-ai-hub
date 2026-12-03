@@ -113,7 +113,7 @@ class WorkspaceMemoryStore:
                         }
                         if tables - {"memos", "memo_versions"}:
                             raise RuntimeError(
-                                "workspace memo schema requires explicit offline conversion; original data preserved"
+                                "workspace memo schema is unsupported; original data and sidecars preserved"
                             )
                         memo_shape = table_shape(read_only, "memos")
                         version_shape = table_shape(read_only, "memo_versions")
@@ -122,7 +122,7 @@ class WorkspaceMemoryStore:
                             and (memo_shape != expected_memos or version_shape != expected_versions)
                         ):
                             raise RuntimeError(
-                                "workspace memo schema requires explicit offline conversion; original data preserved"
+                                "workspace memo schema is unsupported; original data and sidecars preserved"
                             )
                         if memo_shape is not None:
                             deadline = time.monotonic() + 0.5
@@ -146,7 +146,7 @@ class WorkspaceMemoryStore:
                                 read_only.set_progress_handler(None, 0)
                             if missing_generation:
                                 raise RuntimeError(
-                                    "workspace memo generations require explicit offline conversion; original data preserved"
+                                    "workspace memo generations are missing; original data preserved"
                                 )
                 except sqlite3.DatabaseError as exc:
                     raise RuntimeError(

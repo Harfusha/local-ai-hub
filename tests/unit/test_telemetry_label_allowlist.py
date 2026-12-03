@@ -110,7 +110,7 @@ def test_phase_measurement_availability_distinguishes_unknown_from_measured_zero
         store.close()
 
 
-def test_legacy_schema_requires_explicit_offline_conversion_and_preserves_durations(tmp_path):
+def test_legacy_schema_is_rejected_and_preserves_durations(tmp_path):
     state_dir = tmp_path / "legacy-telemetry"
     store = TelemetryStore(state_dir, enabled=True)
     try:
@@ -131,6 +131,6 @@ def test_legacy_schema_requires_explicit_offline_conversion_and_preserves_durati
 
     database = store.path
     legacy_bytes = database.read_bytes()
-    with pytest.raises(RuntimeError, match="explicit offline conversion required"):
+    with pytest.raises(RuntimeError, match="telemetry schema is unsupported by this runtime"):
         TelemetryStore(state_dir, enabled=True)
     assert database.read_bytes() == legacy_bytes

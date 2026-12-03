@@ -257,7 +257,7 @@ class DebugTraceStore:
                     columns = {str(row[1]) for row in con.execute(f"PRAGMA table_info({quoted})")}
                     if {"tenant", "tenant_id", "tenant_key", "tenant_scope"}.intersection(columns):
                         raise RuntimeError(
-                            "debug trace store contains retired tenant schema; explicit offline conversion required; database preserved"
+                            "debug trace store contains retired tenant schema; database preserved; only canonical schemas are supported"
                         )
         except RuntimeError:
             raise
