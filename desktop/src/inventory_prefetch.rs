@@ -620,7 +620,7 @@ mod tests {
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();
-        let before = inventory_stamps(&root, None);
+        let before = inventory_stamps(root, None);
 
         thread::sleep(Duration::from_millis(2));
         std::fs::write(&replacement, b"other").unwrap();
@@ -633,7 +633,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::rename(&replacement, &path).unwrap();
 
-        let after = inventory_stamps(&root, None);
+        let after = inventory_stamps(root, None);
         assert_ne!(before.databases[0][0], after.databases[0][0]);
     }
 
