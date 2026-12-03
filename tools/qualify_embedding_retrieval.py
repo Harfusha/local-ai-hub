@@ -111,14 +111,30 @@ def _local_snapshot(root: Path) -> Path:
     import ctypes
     from ctypes import wintypes
 
+    if ".." in root.parts:
+        raise ValueError("snapshot path cannot contain parent traversal")
+    root = Path(os.path.normpath(str(root)))
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
     kernel32.GetDriveTypeW.restype = wintypes.UINT
     if kernel32.GetDriveTypeW(root.drive + "\\") != 3:
         raise ValueError("snapshot must be on a local fixed drive")
-    if root.is_symlink():
-        raise ValueError("model snapshot root cannot be a symlink")
-    return root.resolve(strict=True)
+    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetFileAttributesW.restype = wintypes.DWORD
+    current = Path(root.anchor)
+    for part in root.parts[1:]:
+        current /= part
+        attributes = kernel32.GetFileAttributesW(str(current))
+        if attributes == 0xFFFFFFFF:
+            raise OSError(ctypes.get_last_error(), "cannot inspect snapshot path", str(current))
+        if attributes & 0x400:
+            raise ValueError("snapshot path contains a symlink or reparse point")
+    resolved = root.resolve(strict=True)
+    if (not resolved.is_absolute() or not resolved.drive
+            or str(resolved).startswith(("\\\\", "//"))
+            or kernel32.GetDriveTypeW(resolved.drive + "\\") != 3):
+        raise ValueError("resolved snapshot must remain on a local fixed drive")
+    return resolved
 
 
 def _snapshot_digest(root: Path) -> str:
@@ -128,17 +144,30 @@ def _snapshot_digest(root: Path) -> str:
         raise ValueError("model snapshot must be a local directory")
     files: list[Path] = []
     directories, total_bytes = 1, 0
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetFileAttributesW.restype = wintypes.DWORD
     for current, dirs, names in os.walk(root, followlinks=False):
         current_path = Path(current)
         dirs.sort()
         names.sort()
         for name in dirs:
+            path = current_path / name
+            attributes = kernel32.GetFileAttributesW(str(path))
+            if attributes == 0xFFFFFFFF:
+                raise OSError(ctypes.get_last_error(), "cannot inspect snapshot path", str(path))
             directories += 1
-            if (current_path / name).is_symlink() or directories > MAX_SNAPSHOT_DIRECTORIES:
+            if attributes & 0x400 or directories > MAX_SNAPSHOT_DIRECTORIES:
                 raise ValueError("snapshot contains a symlink or exceeds its directory limit")
         for name in names:
             path = current_path / name
-            if path.is_symlink():
+            attributes = kernel32.GetFileAttributesW(str(path))
+            if attributes == 0xFFFFFFFF:
+                raise OSError(ctypes.get_last_error(), "cannot inspect snapshot path", str(path))
+            if attributes & 0x400:
                 raise ValueError("snapshot contains a symlink")
             files.append(path)
             total_bytes += path.stat().st_size

@@ -448,6 +448,45 @@ def test_unc_snapshot_is_rejected_before_path_access():
         qualification._local_snapshot(Path(r"\\server\share\snapshot"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="qualified snapshots require Windows file-sharing enforcement")
+def test_snapshot_rejects_reparse_ancestor_before_resolving_path(monkeypatch):
+    import ctypes
+
+    class ApiCall:
+        def __init__(self, callback):
+            self.callback = callback
+
+        def __call__(self, *args):
+            return self.callback(*args)
+
+    reparse = 0x400
+    visited = []
+    attributes = {
+        "C:\\": 0x10,
+        "C:\\safe": 0x10,
+        "C:\\safe\\junction": 0x10 | reparse,
+    }
+    kernel32 = type("Kernel32", (), {})()
+    kernel32.GetDriveTypeW = ApiCall(lambda _path: 3)
+
+    def get_file_attributes(path):
+        visited.append(path)
+        return attributes.get(path, 0xFFFFFFFF)
+
+    kernel32.GetFileAttributesW = ApiCall(get_file_attributes)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: kernel32)
+    root = Path(r"C:\safe\junction\snapshot")
+
+    def resolution_is_unsafe(*_args, **_kwargs):
+        raise AssertionError("path resolution followed a reparse point")
+
+    monkeypatch.setattr(type(root), "resolve", resolution_is_unsafe)
+    with pytest.raises(ValueError, match="reparse point"):
+        qualification._local_snapshot(root)
+
+    assert "C:\\safe\\junction\\snapshot" not in visited
+
+
 def test_report_output_uses_exclusive_create(tmp_path: Path):
     output = tmp_path / "existing.json"
     output.write_text("keep", encoding="utf-8")
