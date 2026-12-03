@@ -701,15 +701,17 @@ def _http_hardware_capability_error(
             else:
                 capability = ("local_ai_task", job_action if isinstance(job_action, str) and job_action else "submit")
     if path == "/api/work-orders" and isinstance(payload, Mapping):
-        if payload.get("action", "submit") == "submit":
-            if payload.get("mode") != "bounded":
+        work_action = payload.get("action", "submit")
+        if work_action in ("submit", "continue"):
+            mode = payload.get("mode", "bounded" if work_action == "continue" else None)
+            if mode != "bounded":
                 return {
                     "success": False, "unsupported": True,
                     "error_code": "bounded_mode_required",
-                    "error": "work-order submit requires mode='bounded'",
+                    "error": f"work-order {work_action} requires mode='bounded'",
                     "terminal": True, "retryable": False, "status_code": 400,
                 }
-            capability = ("local_ai_work", "submit")
+            capability = ("local_ai_work", work_action)
     if capability is None:
         return None
     effective = (config or {}).get("_hardware", {})
@@ -744,17 +746,18 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
-    if capability == ("local_ai_work", "submit"):
+    if capability in {("local_ai_work", "submit"), ("local_ai_work", "continue")}:
         from .model_capability_matrix import load_execution_manifest
 
         bounded = FeatureSet({
             **dict(config or {}), "_execution_manifest": load_execution_manifest(config or {}),
         })
         if not bounded.operation_qualified(*capability):
+            operation = "submission" if capability[1] == "submit" else "continuation"
             return {
                 "success": False, "unsupported": True, "status_code": 403,
-                "error_code": "work_submission_not_qualified",
-                "error": "work submission requires current bounded_local_work qualification",
+                "error_code": f"work_{operation}_not_qualified",
+                "error": f"work {operation} requires current bounded_local_work qualification",
                 "terminal": True, "retryable": False,
             }
     if required_feature == "local_semantic_analysis":

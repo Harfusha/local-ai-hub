@@ -474,6 +474,35 @@ def test_unc_snapshot_is_rejected_before_path_access():
         qualification._local_snapshot(Path(r"\\server\share\snapshot"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="snapshot qualification uses local Windows drives")
+@pytest.mark.parametrize("position", ["ancestor", "directory", "file"])
+def test_snapshot_does_not_read_reparse_entries(tmp_path, monkeypatch, position):
+    from types import SimpleNamespace
+
+    snapshot = tmp_path / "model" / "snapshot"
+    nested = snapshot / "weights"
+    nested.mkdir(parents=True)
+    weight = nested / "weights.bin"
+    weight.write_bytes(b"synthetic model weights")
+    blocked = {"ancestor": snapshot.parent, "directory": nested, "file": weight}[position]
+    original_lstat = Path.lstat
+    visited = []
+
+    def lstat(path):
+        metadata = original_lstat(path)
+        visited.append(path)
+        if path == blocked:
+            return SimpleNamespace(st_mode=metadata.st_mode, st_file_attributes=metadata.st_file_attributes | 0x400)
+        return metadata
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(ValueError, match="reparse point"):
+        qualification._snapshot_digest(snapshot)
+    assert blocked in visited
+    if position == "ancestor":
+        assert snapshot not in visited
+
+
 def test_report_output_uses_exclusive_create(tmp_path: Path):
     output = tmp_path / "existing.json"
     output.write_text("keep", encoding="utf-8")

@@ -251,6 +251,16 @@ A suite can specify `scope.latency_budget_ms` as a finite, positive per-request
 target. A measured host observation qualifies only when its p95 fits that target.
 `--timeout-seconds` bounds the complete benchmark run.
 
+### Offline embedding evaluation
+
+Use `python -m tools.qualify_embedding_retrieval` with an operator-attested
+held-out corpus and an existing snapshot on a local Windows fixed drive. The
+snapshot path and its contents must be free of symlinks and other reparse
+points. The candidate report binds the corpus, evaluator, embedding source,
+snapshot digest, runtime and host identity. A reviewer supplies per-language
+quality thresholds and latency and memory limits. Route activation requires
+separate admitted capability evidence and compatible host measurements.
+
 ### Native CPU qualification
 
 `--provider auto` preserves the configured backend. The shipped native

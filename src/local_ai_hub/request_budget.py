@@ -94,7 +94,7 @@ class BudgetReservation:
 
 class ExecutionBudget:
     def __init__(self, limits: Mapping[str, Any], *, expires_at: float | None = None,
-                 budget_id: str = "", persist: Callable[[dict[str, Any]], None] | None = None):
+                 budget_id: str = "", persist: Callable[..., None] | None = None):
         self.limits = _validated_limits(limits)
         self.budget_id = budget_id or uuid.uuid4().hex
         self._lock = threading.RLock()
@@ -169,7 +169,7 @@ class ExecutionBudget:
 
     @classmethod
     def from_snapshot(cls, snapshot: Mapping[str, Any], *,
-                      persist: Callable[[dict[str, Any]], None] | None = None) -> ExecutionBudget:
+                      persist: Callable[..., None] | None = None) -> ExecutionBudget:
         """Restore trusted server storage only. Never accept this from a client."""
         if not isinstance(snapshot, Mapping) or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] != 1:
             raise ValueError("unsupported execution budget snapshot")
@@ -194,9 +194,63 @@ class ExecutionBudget:
         budget._usage, budget._cancelled, budget._last_model = usage, cancelled, last_model
         return budget
 
-    def _save(self) -> None:
+    def _save(self, transaction: Any = None) -> None:
         if self._persist is not None:
-            self._persist(self._snapshot())
+            snapshot = self._snapshot()
+            if transaction is None:
+                self._persist(snapshot)
+            else:
+                self._persist(snapshot, transaction)
+
+    def persist(self, transaction: Any = None) -> None:
+        with self._lock:
+            self._save(transaction)
+
+    @contextmanager
+    def reserve_child(self, requested_limits: Mapping[str, Any]) -> Iterator[ExecutionBudget]:
+        """Reserve a bounded child allowance until its durable handoff commits."""
+        requested = _validated_limits(requested_limits)
+        with self._lock:
+            self._check("nested async submission")
+            remaining_seconds = self.deadline.remaining_seconds
+            if remaining_seconds <= 0:
+                raise BudgetExceededError("deadline:nested async submission", self)
+            child_limits = dict(requested)
+            child_limits["timeout_seconds"] = min(float(requested["timeout_seconds"]), remaining_seconds)
+            reserved_fields = (
+                "model_calls", "input_tokens", "output_tokens", "retries", "model_switches",
+                "auxiliary_calls", "auxiliary_input_tokens",
+            )
+            for name in reserved_fields:
+                limit_name = f"max_{name}"
+                remaining = max(0, int(self.limits[limit_name]) - self._usage[name])
+                child_limits[limit_name] = min(int(requested[limit_name]), remaining)
+            child_limits["max_retries"] = min(
+                int(child_limits["max_retries"]), max(0, int(child_limits["max_model_calls"]) - 1),
+            )
+            boundary_switch = int(bool(self._last_model) and int(child_limits["max_model_calls"]) > 0)
+            child_limits["max_model_switches"] = min(
+                int(requested["max_model_switches"]) + boundary_switch,
+                max(0, int(self.limits["max_model_switches"]) - self._usage["model_switches"]),
+            )
+            child_limits["max_input_tokens_per_call"] = min(
+                int(requested["max_input_tokens_per_call"]),
+                int(self.limits["max_input_tokens_per_call"]),
+                int(child_limits["max_input_tokens"]),
+            )
+            child = ExecutionBudget(
+                child_limits,
+                expires_at=min(self.expires_at, time.time() + float(child_limits["timeout_seconds"])),
+            )
+            child._last_model = self._last_model
+            previous_usage = dict(self._usage)
+            for name in reserved_fields:
+                self._usage[name] += int(child_limits[f"max_{name}"])
+            try:
+                yield child
+            except BaseException:
+                self._usage = previous_usage
+                raise
 
     def _check(self, stage: str) -> None:
         if self._cancelled:

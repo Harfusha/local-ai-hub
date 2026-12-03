@@ -35,6 +35,7 @@ import json
 import math
 import os
 import platform
+import stat
 import tempfile
 import time
 import uuid
@@ -101,6 +102,13 @@ def _validate_dataset(dataset: Any) -> None:
         case_ids.add(row["case_id"])
 
 
+def _snapshot_path_info(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise ValueError(f"snapshot path contains a symlink or reparse point: {path.name}")
+    return info
+
+
 def _local_snapshot(root: Path) -> Path:
     if os.name != "nt":
         raise ValueError("candidate snapshots require a local Windows fixed drive")
@@ -108,6 +116,8 @@ def _local_snapshot(root: Path) -> Path:
         raise ValueError("snapshot must be an absolute local path, not UNC or network")
     if not root.drive:
         raise ValueError("snapshot must be on a local fixed drive")
+    if ".." in root.parts:
+        raise ValueError("snapshot path cannot contain parent traversal")
     import ctypes
     from ctypes import wintypes
 
@@ -116,9 +126,12 @@ def _local_snapshot(root: Path) -> Path:
     kernel32.GetDriveTypeW.restype = wintypes.UINT
     if kernel32.GetDriveTypeW(root.drive + "\\") != 3:
         raise ValueError("snapshot must be on a local fixed drive")
-    if root.is_symlink():
-        raise ValueError("model snapshot root cannot be a symlink")
-    return root.resolve(strict=True)
+    for path in (*reversed(root.parents), root):
+        _snapshot_path_info(path)
+    resolved = root.resolve(strict=True)
+    if resolved.drive.casefold() != root.drive.casefold():
+        raise ValueError("resolved snapshot must remain on the same local fixed drive")
+    return resolved
 
 
 def _snapshot_digest(root: Path) -> str:
@@ -133,15 +146,17 @@ def _snapshot_digest(root: Path) -> str:
         dirs.sort()
         names.sort()
         for name in dirs:
+            _snapshot_path_info(current_path / name)
             directories += 1
-            if (current_path / name).is_symlink() or directories > MAX_SNAPSHOT_DIRECTORIES:
-                raise ValueError("snapshot contains a symlink or exceeds its directory limit")
+            if directories > MAX_SNAPSHOT_DIRECTORIES:
+                raise ValueError("snapshot exceeds its directory limit")
         for name in names:
             path = current_path / name
-            if path.is_symlink():
-                raise ValueError("snapshot contains a symlink")
+            info = _snapshot_path_info(path)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("snapshot contains a non-regular file")
             files.append(path)
-            total_bytes += path.stat().st_size
+            total_bytes += info.st_size
             if len(files) > MAX_SNAPSHOT_FILES or total_bytes > MAX_SNAPSHOT_BYTES:
                 raise ValueError("snapshot exceeds its file or byte limit")
     digest = hashlib.sha256()
@@ -152,7 +167,7 @@ def _snapshot_digest(root: Path) -> str:
         relative = path.relative_to(root).as_posix().encode("utf-8")
         digest.update(len(relative).to_bytes(4, "big"))
         digest.update(relative)
-        digest.update(path.stat().st_size.to_bytes(8, "big"))
+        digest.update(_snapshot_path_info(path).st_size.to_bytes(8, "big"))
         with path.open("rb") as stream:
             while chunk := stream.read(1024 * 1024):
                 if time.monotonic() >= deadline:

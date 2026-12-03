@@ -1,3 +1,5 @@
+import pytest
+
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.generator import generate_mcp_tool_schemas
 from capability_evidence_support import execution_manifest_for_operations
@@ -47,17 +49,26 @@ def test_high_and_max_keep_identical_qualified_actions():
     assert high.supported_work_actions() == maximum.supported_work_actions()
 
 
-def test_http_rechecks_work_qualification_without_blocking_existing_orders(monkeypatch):
+@pytest.mark.parametrize(("action", "error_code"), [
+    ("submit", "work_submission_not_qualified"),
+    ("continue", "work_continuation_not_qualified"),
+])
+def test_http_rechecks_work_qualification_without_blocking_existing_orders(monkeypatch, action, error_code):
     from local_ai_hub import model_capability_matrix
     from local_ai_hub.http_server import _http_hardware_capability_error
 
-    config = _config(qualified=True)
-    submit = {"action": "submit", "mode": "bounded"}
-    rejected = _http_hardware_capability_error("/api/work-orders", submit, config)
-    assert rejected["error_code"] == "work_submission_not_qualified"
+    config = _config()
+    manifest = execution_manifest_for_operations((("local_ai_work", action),))
+    request = {"action": action}
+    if action == "submit":
+        request["mode"] = "bounded"
+    rejected = _http_hardware_capability_error("/api/work-orders", request, {**config, "_execution_manifest": manifest})
+    assert rejected["error_code"] == error_code
     assert rejected["terminal"] is True and rejected["retryable"] is False
     assert _http_hardware_capability_error("/api/work-orders", {"action": "get"}, config) is None
 
-    manifest = config.pop("_execution_manifest")
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
-    assert _http_hardware_capability_error("/api/work-orders", submit, config) is None
+    current = manifest
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current)
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+    current = {}
+    assert _http_hardware_capability_error("/api/work-orders", request, config)["error_code"] == error_code
