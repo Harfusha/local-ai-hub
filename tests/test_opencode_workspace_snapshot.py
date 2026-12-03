@@ -140,6 +140,44 @@ def test_workspace_patch_export_detects_same_size_same_mtime_edit(tmp_path, requ
     assert b"value = 2" in export_workspace_patch(snapshot)
 
 
+def test_workspace_patch_export_rebuilds_allowlisted_index_for_stat_collision(tmp_path, request):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    (source / ".gitignore").write_text("opencode.json\n", encoding="utf-8")
+    (source / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    (source / "deleted.txt").write_text("remove me\n", encoding="utf-8")
+    (source / "old.txt").write_text("rename me\n", encoding="utf-8")
+    _git(source, "add", ".gitignore", "tracked.py", "deleted.txt", "old.txt")
+    _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid",
+         "commit", "--quiet", "-m", "initial")
+
+    snapshot = create_git_workspace_snapshot(source, tmp_path / "stage" / "workspace")
+    request.addfinalizer(snapshot.close)
+    workspace = snapshot.workspace_root
+    tracked = workspace / "tracked.py"
+    baseline_stat = tracked.stat()
+    tracked.write_text("value = 2\n", encoding="utf-8")
+    os.utime(tracked, ns=(baseline_stat.st_atime_ns, baseline_stat.st_mtime_ns))
+    (workspace / "deleted.txt").unlink()
+    (workspace / "old.txt").rename(workspace / "new.txt")
+    (workspace / "asset.bin").write_bytes(b"\x00\xff\x10\x80")
+    (workspace / "opencode.json").write_text('{"private":"runtime"}\n', encoding="utf-8")
+
+    workspace_index = (workspace / ".git" / "index").read_bytes()
+    host_index = (Path(snapshot.host_metadata.name) / "git" / "index").read_bytes()
+    patch = export_workspace_patch(snapshot)
+
+    assert b"value = 2" in patch
+    assert b"deleted.txt" in patch
+    assert b"old.txt" in patch and b"new.txt" in patch
+    assert b"asset.bin" in patch and b"GIT binary patch" in patch
+    assert b"opencode.json" not in patch
+    assert (workspace / ".git" / "index").read_bytes() == workspace_index
+    assert (Path(snapshot.host_metadata.name) / "git" / "index").read_bytes() == host_index
+    assert (source / "tracked.py").read_text(encoding="utf-8") == "value = 1\n"
+
+
 def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkeypatch, request):
     source = tmp_path / "source"
     source.mkdir()
