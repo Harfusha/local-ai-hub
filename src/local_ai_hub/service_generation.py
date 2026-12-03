@@ -732,9 +732,12 @@ class ServiceGenerationMixin:
                             "error": str(response.get("error") or "model request deadline exceeded"),
                             "model": candidate_model,
                             "timed_out": True,
-                            "terminal": False,
-                            "retryable": True,
-                            "error_code": "model_request_timeout",
+                            "terminal": response.get("terminal") if type(response.get("terminal")) is bool else False,
+                            "retryable": response.get("retryable") if type(response.get("retryable")) is bool else True,
+                            "error_code": response.get("error_code") or "model_request_timeout",
+                            **{key: response[key] for key in (
+                                "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response",
+                            ) if type(response.get(key)) is bool},
                         }
                     if "error" in response:
                         retryable = is_retryable_local_backend_error(response["error"])
@@ -955,6 +958,9 @@ class ServiceGenerationMixin:
                     "retryable": bool(result.get("retryable", True)),
                     "_lah_backend_completed": result.get("_lah_backend_completed") is True,
                     "_lah_repetition_loop_detected": repetition_loop,
+                    **{key: result[key] for key in (
+                        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal",
+                    ) if type(result.get(key)) is bool},
                     "admission": result.get("admission") if isinstance(result.get("admission"), dict) else {},
                     **{key: result[key] for key in ("scheduler_job_id", "scheduler_state") if key in result},
                 })
@@ -996,6 +1002,9 @@ class ServiceGenerationMixin:
                 for key in ("_lah_backend_completed", "_lah_repetition_loop_detected"):
                     if last_failure.get(key) is True:
                         failure[key] = True
+                for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal"):
+                    if key in last_failure:
+                        failure[key] = last_failure[key]
                 last_admission = last_failure.get("admission", {})
                 for key in ("state", "reason"):
                     value = last_admission.get(key)
