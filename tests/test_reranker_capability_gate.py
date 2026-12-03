@@ -63,7 +63,8 @@ def _write_green_evidence(path, config) -> None:
             "max_candidates": 16, "max_length": 512,
             "host_fingerprint": host_fingerprint(config["_hardware"]),
             "measured": True, "backend": "torch", "device": "cpu",
-            "p95_total_ms": 600, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+            "p95_total_ms": 600, "latency_budget_ms": 800,
+            "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
             "valid_until": "2099-01-01T00:00:00Z",
         }],
     }), encoding="utf-8")
@@ -539,7 +540,8 @@ def test_live_qualification_activates_once_revokes_during_load_and_never_downloa
                 "dataset_hash": receipt["dataset_hash"], "runtime_fingerprint": runtime_fingerprint,
                 "max_candidates": 16, "max_length": 512, "host_fingerprint": host_fp,
                 "measured": True, "backend": "torch", "device": "cpu",
-                "p95_total_ms": 600, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+                "p95_total_ms": 600, "latency_budget_ms": 800,
+                "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
                 "valid_until": "2099-01-01T00:00:00Z",
             }],
         }), encoding="utf-8")

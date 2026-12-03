@@ -5,6 +5,11 @@ questions. A model name or hardware profile does not prove installed weights,
 image/tool support, GPU residency or acceptable output. The connected MCP schema
 reports the actions available to that configured installation.
 
+For measured model routes, host evidence must include a finite positive
+`latency_budget_ms` and a measured `p95_total_ms` within that budget. Missing or
+invalid limits do not qualify the route. This comparison is qualification
+evidence; it does not by itself interrupt inference at a request deadline.
+
 Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 [hardware.py](../src/local_ai_hub/hardware.py),
 [features.py](../src/local_ai_hub/features.py),

@@ -101,6 +101,8 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     metadata = tool.fn_metadata
     previous_output_schema = getattr(metadata, "output_schema", None)
     list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
+    projected_compact = []
+    expected_compact = mcp_server._client_adapter.capabilities.compact_mcp_schemas
 
     monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
     monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda cls, cfg: refreshed_features))
@@ -114,7 +116,10 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     monkeypatch.setattr(mcp_server, "operation_tool_output_schema", lambda name, features: {})
     monkeypatch.setattr(mcp_server, "_desc_task", lambda: "Current capability evidence")
     monkeypatch.setattr(mcp_server, "_desc_repo", lambda: "Current repository capabilities")
-    monkeypatch.setattr(mcp_server, "_project_repo_batch_schema", lambda *_args: None)
+    monkeypatch.setattr(
+        mcp_server, "_project_repo_batch_schema",
+        lambda *_args, compact=False: projected_compact.append(compact),
+    )
 
     try:
         response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
@@ -122,6 +127,7 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
         assert listed.inputSchema["properties"]["action"]["enum"] == ["classify"]
         assert listed.description == "Current capability evidence"
         assert mcp_server.FEATURES is refreshed_features
+        assert projected_compact == [expected_compact]
     finally:
         mcp_server.FEATURES = previous_features
         tool.parameters = previous_parameters
@@ -198,7 +204,8 @@ def test_real_feature_set_keeps_classify_grey_until_serving_can_pin_digest(monke
         "model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama",
         "quantization": "Q4_K_M", "device": "cpu", "measured": True,
         "backend_ready": True, "max_input_tokens": 256, "max_output_tokens": 64,
-        "p95_total_ms": 1800, "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
+        "p95_total_ms": 1800, "latency_budget_ms": 1800,
+        "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
         "host_fingerprint": host_fingerprint(host), "output_schema_id": "bounded_assist.classify.v1",
         "task_kind": "classify", "purpose": "log_level", "language": "en",
         "qualification_receipt_id": "reviewed-case-set", "max_context_tokens": 1024,

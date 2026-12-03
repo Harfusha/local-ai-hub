@@ -38,7 +38,8 @@ def perf():
     return {"model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama",
             "quantization": "Q4_K_M", "device": "cpu", "measured": True,
             "backend_ready": True, "max_input_tokens": 256, "max_output_tokens": 64,
-            "p95_total_ms": 1800, "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
+            "p95_total_ms": 1800, "latency_budget_ms": 1800,
+            "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
             "host_fingerprint": host_fingerprint(HOST), "output_schema_id": "bounded_assist.classify.v1",
             "task_kind": "classify", "purpose": "log_level", "language": "en",
             "qualification_receipt_id": "reviewed-case-set", "max_context_tokens": 1024,
@@ -74,7 +75,7 @@ def codegen_perf(receipt=None, **changes):
         "provider": receipt["provider"], "quantization": receipt["quantization"],
         "measured": True, "backend_ready": True, "device": "cpu",
         "max_input_tokens": receipt["max_input_tokens"], "max_output_tokens": receipt["max_output_tokens"],
-        "max_context_tokens": receipt["max_context_tokens"], "p95_total_ms": 1800,
+        "max_context_tokens": receipt["max_context_tokens"], "p95_total_ms": 1800, "latency_budget_ms": 1800,
         "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
         "task_kind": receipt["task_kind"], "purpose": receipt["purpose"], "language": receipt["language"],
         "qualification_receipt_id": receipt["receipt_id"],
@@ -119,8 +120,16 @@ def reranker_perf(**changes):
             "runtime_fingerprint": "f" * 64,
             "dataset_hash": "d" * 64, "max_candidates": 16, "max_length": 512,
             "measured": True, "backend": "torch", "device": "cpu", "p95_total_ms": 800,
-            "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+            "peak_memory_bytes": 100, "memory_budget_bytes": 1000, "latency_budget_ms": 800,
             "host_fingerprint": host_fingerprint(HOST), "valid_until": "2099-01-01T00:00:00Z", **changes}
+
+
+def test_large_numeric_evidence_fails_closed_without_overflow():
+    import local_ai_hub.model_capability_matrix as matrix
+
+    enormous = 10 ** 10000
+    assert matrix._positive_finite(enormous) == 0
+    assert matrix.host_fingerprint({**HOST, "ram": {"total_gb": enormous}}) == ""
 
 
 def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(monkeypatch):
@@ -136,6 +145,7 @@ def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(m
     cell = qualified["capabilities"]["reranking"]
     assert cell["state"] == "green"
     assert cell["routes"][0]["model_digest"] == "c" * 64
+    assert cell["routes"][0]["latency_budget_ms"] == 800
 
     tasks_disabled = matrix.resolve_assist_manifest(
         {**reranker_config(), "features": {"tasks": False, "rag": True, "local_reranking": True}},
@@ -152,9 +162,20 @@ def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(m
         ({"retrieval_metrics": {"status": "measured", "k": 8,
           "baseline": {"ndcg_at_k": .8, "reciprocal_rank": .8, "recall_at_k": .8},
           "candidate": {"ndcg_at_k": .6, "reciprocal_rank": .7, "recall_at_k": .8}}}, {}, "red"),
+        ({"retrieval_metrics": {"status": "measured", "k": 8,
+          "baseline": {"ndcg_at_k": 10 ** 10000, "reciprocal_rank": .5, "recall_at_k": .8},
+          "candidate": {"ndcg_at_k": .7, "reciprocal_rank": .6, "recall_at_k": .8}}}, {}, "grey"),
         ({}, {"host_fingerprint": "f" * 64}, "grey"),
         ({}, {"qualification_receipt_id": "different"}, "grey"),
         ({}, {"peak_memory_bytes": 1001}, "grey"),
+        ({}, {"latency_budget_ms": None}, "grey"),
+        ({}, {"latency_budget_ms": True}, "grey"),
+        ({}, {"latency_budget_ms": float("nan")}, "grey"),
+        ({}, {"latency_budget_ms": float("inf")}, "grey"),
+        ({}, {"p95_total_ms": True}, "grey"),
+        ({}, {"p95_total_ms": float("nan")}, "grey"),
+        ({}, {"p95_total_ms": float("inf")}, "grey"),
+        ({}, {"p95_total_ms": 801}, "red"),
     ):
         result = matrix.resolve_assist_manifest(
             {**reranker_config(), "_hardware": host}, installed=[reranker_installed()],
@@ -163,6 +184,75 @@ def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(m
             reranker_host_results=[{**reranker_perf(), "host_fingerprint": matrix.host_fingerprint(host), **bad_host}],
         )
         assert result["capabilities"]["reranking"]["state"] == expected_state
+        if expected_state == "red" and bad_host.get("p95_total_ms") == 801:
+            assert result["capabilities"]["reranking"]["reason"] == "latency_budget_exceeded"
+
+    missing_budget = reranker_perf(host_fingerprint=matrix.host_fingerprint(host))
+    missing_budget.pop("latency_budget_ms")
+    missing = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt()], reranker_host_results=[missing_budget],
+    )["capabilities"]["reranking"]
+    assert missing["state"] == "grey"
+
+
+def test_reranker_over_budget_route_does_not_block_qualified_alternative(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    host = {**HOST, "profile": "cpu"}
+    alternative_receipt = reranker_receipt(
+        receipt_id="rerank-alternative",
+    )
+    routes = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt(), alternative_receipt],
+        reranker_host_results=[
+            reranker_perf(host_fingerprint=matrix.host_fingerprint(host), p95_total_ms=801),
+            reranker_perf(
+                host_fingerprint=matrix.host_fingerprint(host),
+                qualification_receipt_id=alternative_receipt["receipt_id"],
+                p95_total_ms=700,
+            ),
+        ],
+    )["capabilities"]["reranking"]
+    assert routes["state"] == "green", routes
+    assert [route["receipt_id"] for route in routes["routes"]] == ["rerank-alternative"]
+
+    over_budget_and_unknown = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt(), reranker_receipt(receipt_id="unknown-variant")],
+        reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host), p95_total_ms=801)],
+    )["capabilities"]["reranking"]
+    assert over_budget_and_unknown["state"] == "grey"
+
+
+def test_reranker_host_measurement_candidates_are_order_independent(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    host = {**HOST, "profile": "cpu"}
+    fingerprint = matrix.host_fingerprint(host)
+    receipt_row = reranker_receipt()
+    eligible = reranker_perf(host_fingerprint=fingerprint, p95_total_ms=700)
+    over_budget = reranker_perf(host_fingerprint=fingerprint, p95_total_ms=801)
+    unknown = reranker_perf(host_fingerprint=fingerprint, latency_budget_ms=float("nan"))
+
+    def resolve(host_rows):
+        return matrix.resolve_assist_manifest(
+            {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+            reranker_qualifications=[receipt_row], reranker_host_results=host_rows,
+        )["capabilities"]["reranking"]
+
+    for host_rows in ([over_budget, eligible], [eligible, over_budget]):
+        cell = resolve(host_rows)
+        assert cell["state"] == "green"
+        assert cell["routes"][0]["p95_total_ms"] == 700
+
+    for host_rows in ([unknown, over_budget], [over_budget, unknown]):
+        cell = resolve(host_rows)
+        assert cell["state"] == "grey"
+        assert cell["routes"] == []
 
     malformed = matrix.resolve_assist_manifest(
         {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
@@ -200,6 +290,9 @@ def test_missing_evidence_is_grey_not_inferred_from_14b_name():
 
 
 def test_semantic_profile_and_task_actions_remain_grey_without_evidence():
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import operation_actions
+
     manifest = resolve_assist_manifest(
         {"_hardware": {**HOST, "profile": "high"},
          "features": {"local_semantic_analysis": True}},
@@ -210,6 +303,63 @@ def test_semantic_profile_and_task_actions_remain_grey_without_evidence():
     assert cell["state"] == "grey"
     assert cell["routes"] == []
     assert cell["reason"] == "no_semantic_task_evidence"
+    feature_set = FeatureSet.from_config({
+        "_hardware": {**HOST, "profile": "high"}, "hardware": {"profile": "high"},
+        "features": {"local_semantic_analysis": True}, "_assist_manifest": manifest,
+    })
+    assert "local_ai_repo:review_diff" not in feature_set.semantic_qualified_actions
+    assert "review_diff" not in operation_actions("local_ai_repo", feature_set)
+
+
+def test_review_diff_semantic_route_stays_hidden_without_runtime_action_gate(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import operation_actions, operation_tool_input_schema
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    monkeypatch.setattr(matrix, "_SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
+    host = {**HOST, "profile": "high"}
+    reviewed_model = model()
+    purpose = matrix.SEMANTIC_PURPOSES["review_diff"]
+    receipt_row = {
+        **reviewed_model, "receipt_id": "repo-review-diff-receipt", "suite_version": "semantic-v1",
+        "dataset_hash": "d" * 64, "run_id": "semantic-run", "evaluator_id": "reviewed-evaluator",
+        "task_kind": "review_diff", "purpose": purpose, "language": "*", "passed": True,
+        "critical_failures": 0, "case_count": 24, "max_input_tokens": 256,
+        "max_output_tokens": 64, "max_context_tokens": 1024,
+        "output_schema_id": matrix.SEMANTIC_OUTPUT_SCHEMAS["review_diff"],
+        "prompt_contract_id": matrix.SEMANTIC_PROMPT_CONTRACTS["review_diff"],
+        "runtime_fingerprint": "f" * 64, "valid_until": "2099-01-01T00:00:00Z",
+    }
+    host_row = {
+        **reviewed_model, "task_kind": "review_diff", "purpose": purpose, "language": "*",
+        "qualification_receipt_id": receipt_row["receipt_id"], "dataset_hash": receipt_row["dataset_hash"],
+        "runtime_fingerprint": receipt_row["runtime_fingerprint"],
+        "output_schema_id": receipt_row["output_schema_id"],
+        "prompt_contract_id": receipt_row["prompt_contract_id"], "measured": True,
+        "backend_ready": True, "device": "cpu", "max_input_tokens": 256,
+        "max_output_tokens": 64, "max_context_tokens": 1024,
+        "p95_total_ms": 500, "latency_budget_ms": 700,
+        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "host_fingerprint": matrix.host_fingerprint(host), "valid_until": "2099-01-01T00:00:00Z",
+    }
+    manifest = matrix.resolve_assist_manifest(
+        {"_hardware": host, "features": {"local_semantic_analysis": True}},
+        installed=[reviewed_model], qualifications=[], host_results=[],
+        semantic_qualifications=[receipt_row], semantic_host_results=[host_row],
+    )
+    semantic = manifest["capabilities"]["semantic_analysis"]
+    assert semantic["state"] == "green"
+    assert semantic["routes"][0]["action"] == "review_diff"
+    assert semantic["routes"][0]["latency_budget_ms"] == 700
+
+    feature_set = FeatureSet.from_config({
+        "_hardware": host, "hardware": {"profile": "high"},
+        "features": {"local_semantic_analysis": True}, "_assist_manifest": manifest,
+    })
+    assert "local_ai_repo:review_diff" not in feature_set.semantic_qualified_actions
+    assert "review_diff" not in operation_actions("local_ai_repo", feature_set)
+    assert "review_diff" not in operation_tool_input_schema("local_ai_repo", feature_set)["properties"]["action"]["enum"]
 
 
 def test_vision_profile_and_modality_do_not_qualify_image_tasks():
@@ -307,7 +457,7 @@ def _transcription_host(receipt_row, **changes):
         "output_schema_id": receipt_row["output_schema_id"],
         "prompt_contract_id": receipt_row["prompt_contract_id"],
         "measured": True, "backend_ready": True, "host_fingerprint": host_fingerprint(HOST),
-        "device": "cpu", "p95_total_ms": 1200, "peak_memory_bytes": 100,
+        "device": "cpu", "p95_total_ms": 1200, "latency_budget_ms": 1200, "peak_memory_bytes": 100,
         "memory_budget_bytes": 1000, "valid_until": "2099-01-01T00:00:00Z", **changes,
     }
 
@@ -344,6 +494,54 @@ def test_transcription_evidence_binds_language_model_and_host_but_remains_grey_w
     assert select_transcription_route(selected_manifest, model="base", language="en") is None
 
 
+def test_transcription_latency_budget_gates_routes_and_classifies_alternatives(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    monkeypatch.setattr(matrix, "_TRANSCRIPTION_ARTIFACT_PIN_SUPPORTED", True)
+    config_row = {"_hardware": {**HOST, "profile": "high"}, "transcription": {"enabled": True}}
+    installed = [model() | {"model": "base.en"}]
+    receipt_row = _transcription_receipt()
+
+    def resolve(receipts, hosts):
+        return matrix.resolve_assist_manifest(
+            config_row, installed=installed, qualifications=[], host_results=[],
+            transcription_qualifications=receipts, transcription_host_results=hosts,
+        )["capabilities"]["transcription"]
+
+    accepted = resolve([receipt_row], [_transcription_host(receipt_row)])
+    assert accepted["state"] == "green"
+    assert accepted["routes"][0]["latency_budget_ms"] == 1200
+
+    malformed_hosts = []
+    missing = _transcription_host(receipt_row)
+    missing.pop("latency_budget_ms")
+    malformed_hosts.append(missing)
+    malformed_hosts.extend(
+        _transcription_host(receipt_row, latency_budget_ms=value)
+        for value in (None, True, float("nan"), float("inf"), 10 ** 10000)
+    )
+    malformed_hosts.extend(
+        _transcription_host(receipt_row, p95_total_ms=value)
+        for value in (True, float("nan"), float("inf"), 10 ** 10000)
+    )
+    for host_row in malformed_hosts:
+        cell = resolve([receipt_row], [host_row])
+        assert cell["state"] == "grey"
+        assert cell["routes"] == []
+
+    over_budget = _transcription_host(receipt_row, p95_total_ms=1201)
+    assert resolve([receipt_row], [over_budget])["state"] == "red"
+    unknown_receipt = _transcription_receipt(receipt_id="unknown-variant")
+    assert resolve([receipt_row, unknown_receipt], [over_budget])["state"] == "grey"
+
+    alternative_receipt = _transcription_receipt(receipt_id="asr-alternative")
+    alternative_host = _transcription_host(alternative_receipt, p95_total_ms=1100)
+    alternative = resolve([receipt_row, alternative_receipt], [over_budget, alternative_host])
+    assert alternative["state"] == "green"
+    assert [route["receipt_id"] for route in alternative["routes"]] == ["asr-alternative"]
+
+
 def test_transcription_expired_or_mismatched_host_measurements_stay_grey(monkeypatch):
     import local_ai_hub.model_capability_matrix as matrix
     monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
@@ -376,6 +574,8 @@ def test_transcription_rejects_wer_above_limit_and_invalid_metric_bounds(monkeyp
         {"status": "measured", "reference_words": 0, "word_error_rate": 0.08, "max_word_error_rate": 0.1},
         {"status": "measured", "reference_words": 1000, "word_error_rate": 1.01, "max_word_error_rate": 1.0},
         {"status": "measured", "reference_words": 1000, "word_error_rate": 0.08, "max_word_error_rate": -0.1},
+        {"status": "measured", "reference_words": 1000, "word_error_rate": 10 ** 10000, "max_word_error_rate": 1.0},
+        {"status": "measured", "reference_words": 1000, "word_error_rate": 0.08, "max_word_error_rate": 10 ** 10000},
     )
     for metrics in metrics_cases:
         receipt_row = _transcription_receipt(transcription_metrics=metrics)
@@ -515,6 +715,65 @@ def test_host_measurement_must_match_task_and_qualification_envelope():
         m = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()],
                                     host_results=[{**perf(), **changed}])
         assert m["tasks"]["classify"]["state"] == "grey"
+
+
+def test_host_measurement_requires_explicit_finite_latency_budget():
+    import local_ai_hub.model_capability_matrix as matrix
+
+    for changed in (
+        {"latency_budget_ms": None}, {"latency_budget_ms": True},
+        {"latency_budget_ms": float("nan")}, {"latency_budget_ms": float("inf")},
+        {"p95_total_ms": True}, {"p95_total_ms": float("nan")},
+        {"p95_total_ms": float("inf")}, {"p95_total_ms": 1801},
+    ):
+        host = {**perf(), **changed}
+        assert not matrix._measured_host_eligible(host, model(), receipt(), host_fingerprint(HOST))
+    missing = perf()
+    missing.pop("latency_budget_ms")
+    assert not matrix._measured_host_eligible(missing, model(), receipt(), host_fingerprint(HOST))
+
+
+def test_qualified_assist_route_carries_its_measured_latency_budget(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "_SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
+    manifest = matrix.resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt()], host_results=[perf()],
+    )
+    cell = manifest["tasks"]["classify"]
+    assert cell["state"] == "green"
+    assert cell["routes"][0]["p95_total_ms"] == 1800
+    assert cell["routes"][0]["latency_budget_ms"] == 1800
+
+
+def test_assist_latency_incompatibility_requires_complete_variant_evidence(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "_SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
+    over_receipt = receipt()
+    over_host = {**perf(), "p95_total_ms": 1801}
+    over = matrix.resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[over_receipt], host_results=[over_host],
+    )["tasks"]["classify"]
+    assert over["state"] == "red"
+    assert over["reason"] == "latency_budget_exceeded"
+
+    unknown_receipt = {**receipt(), "receipt_id": "unknown-variant", "purpose": "other-purpose"}
+    mixed = matrix.resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[over_receipt, unknown_receipt], host_results=[over_host],
+    )["tasks"]["classify"]
+    assert mixed["state"] == "grey"
+
+    alternative_receipt = {**receipt(), "receipt_id": "eligible-alternative"}
+    alternative_host = {**perf(), "qualification_receipt_id": alternative_receipt["receipt_id"],
+                        "p95_total_ms": 1700}
+    alternative = matrix.resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[over_receipt, alternative_receipt],
+        host_results=[over_host, alternative_host],
+    )["tasks"]["classify"]
+    assert alternative["state"] == "green"
+    assert [route["receipt_id"] for route in alternative["routes"]] == ["eligible-alternative"]
+    assert alternative["routes"][0]["latency_budget_ms"] == 1800
 
 
 def test_unknown_prompt_contract_is_not_qualified_for_any_assistance_kind():
