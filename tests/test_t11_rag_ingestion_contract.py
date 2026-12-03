@@ -67,7 +67,7 @@ def test_rag_batch_publish_budget_failure_reports_stage_and_rolls_back(tmp_path,
                 "embeddings": [[1.0, 0.0] for _ in batch],
             }
 
-    store.services = _Services()
+    _install_test_embedding_route(store, _Services())
     observed_stages = []
 
     def _check_budget(*, started_at, stage, budget_seconds):
@@ -106,6 +106,41 @@ def _store(tmp_path):
             "features": {"reranker": True},
         }
     )
+
+
+_TEST_EMBEDDING_ROUTE = {
+    "language": "en", "model": "t11-fixture-embedding", "backend": "test", "device": "cpu",
+    "model_digest": "e" * 64, "receipt_id": "t11-qualified-fixture-route",
+    "host_fingerprint": "t11-test-host", "runtime_fingerprint": "f" * 64,
+    "artifact_attestation": {
+        "artifact_digest": "e" * 64, "pin_mode": "immutable_digest",
+        "attestation_id": "t11-fixture-attestation",
+    },
+}
+
+
+def _install_test_embedding_route(store, services):
+    """Exercise downstream RAG contracts with a synthetic qualified English route."""
+    store._embedding_retrieval_route = lambda operation, *, language=None: (
+        _TEST_EMBEDDING_ROUTE if operation in {"document", "query"} and language == "en" else None
+    )
+
+    class _QualifiedTestServices:
+        def embed(self, texts, **kwargs):
+            result = services.embed(texts, **kwargs)
+            if not isinstance(result, dict):
+                return result
+            result = dict(result)
+            result.update({key: _TEST_EMBEDDING_ROUTE[key] for key in (
+                "model", "backend", "device", "model_digest",
+            )})
+            result.setdefault("embedding_space_id", "t11-qualified-test-space")
+            return result
+
+        def __getattr__(self, name):
+            return getattr(services, name)
+
+    store.services = _QualifiedTestServices()
 
 
 def _decode_embedding(raw):
@@ -192,8 +227,8 @@ def test_document_ingest_embeds_title_metadata_and_content(tmp_path):
                 "embeddings": [[1.0, 0.0] for _ in batch],
             }
 
-    store.services = _RecordingServices()
-    result = store.ingest_document(root=str(tmp_path),  title="Credential Rotation Plan", metadata={"owner": "identity-team", "revision": 7}, workspace="specs", content="The system rotates service credentials weekly.")
+    _install_test_embedding_route(store, _RecordingServices())
+    result = store.ingest_document(root=str(tmp_path),  title="Credential Rotation Plan", metadata={"language": "en", "owner": "identity-team", "revision": 7}, workspace="specs", content="The system rotates service credentials weekly.")
 
     assert result["success"] is True
     embedded_text = "\n".join(embedded_texts)
@@ -219,31 +254,21 @@ def test_document_ingest_indexes_title_and_metadata(tmp_path):
     assert "Content:\nThe system rotates service credentials weekly." in indexed
 
 
-def test_document_ingest_reports_embedded_only_when_all_chunks_have_vectors(tmp_path):
+def test_document_ingest_rejects_incomplete_embedding_batch_without_publish(tmp_path):
     store = _store(tmp_path)
 
     class _OneVectorServices:
         def embed(self, texts, **_kwargs):
             return {"success": True, "embeddings": [[0.1, 0.2]]}
 
-    store.services = _OneVectorServices()
-    result = store.ingest_document(root=str(tmp_path),  title="Long document", workspace="specs", content="x" * 1200)
+    _install_test_embedding_route(store, _OneVectorServices())
+    result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title="Long document", workspace="specs", content="x" * 1200)
 
-    assert result["success"] is True
-    assert result["chunks_ingested"] > 1
-    assert result["embedded_chunks"] == 1
-    assert result["embedded"] is False
-    assert result["embedding_status"] == "degraded"
-    assert result["degraded"] is True
-    with closing(store._connect()) as con:
-        rows = con.execute(
-            "SELECT text,embedding FROM chunks WHERE workspace=? "
-            "AND path=? ORDER BY chunk_no",
-            ("specs", "doc:Long document"),
-        ).fetchall()
-    assert len(rows) == result["chunks_ingested"]
-    assert _decode_embedding(rows[0][1]) == pytest.approx([0.1, 0.2])
-    assert all(not row[1] for row in rows[1:])
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_count_mismatch"
+    assert result["retryable"] is True
+    files, chunks, fts, *_ = _rag_snapshot(store, "specs")
+    assert files == [] and chunks == [] and fts == []
 
 
 def test_document_ingest_reports_real_embedding_success(tmp_path):
@@ -253,8 +278,8 @@ def test_document_ingest_reports_real_embedding_success(tmp_path):
         def embed(self, texts, **_kwargs):
             return {"success": True, "embeddings": [[0.1, 0.2] for _ in texts]}
 
-    store.services = _VectorServices()
-    result = store.ingest_document(root=str(tmp_path),  title="Embedded", workspace="specs", content="A fully embedded document.")
+    _install_test_embedding_route(store, _VectorServices())
+    result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title="Embedded", workspace="specs", content="A fully embedded document.")
 
     assert result["success"] is True
     assert result["embedded"] is True
@@ -299,7 +324,7 @@ def test_document_ingest_retries_publish_busy_without_reembedding(tmp_path, monk
             return {"success": True, "embeddings": [[0.1, 0.2] for _ in texts]}
 
     services = _CountingServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
     state = {"failures": 1, "begins": 0}
 
     class _FlakyConnection:
@@ -323,7 +348,7 @@ def test_document_ingest_retries_publish_busy_without_reembedding(tmp_path, monk
     connect = store._connect
     monkeypatch.setattr(store, "_connect", lambda: _FlakyConnection(connect()))
 
-    result = store.ingest_document(root=str(tmp_path),  title="Busy", workspace="specs", content="retryable publication")
+    result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title="Busy", workspace="specs", content="retryable publication")
 
     assert result["success"] is True
     # One transaction binds the empty workspace to its physical root before
@@ -384,14 +409,14 @@ def test_incremental_index_fts_write_failure_keeps_previous_snapshot(
                 "embeddings": [[0.25, 0.75] for _ in texts],
             }
 
-    store.services = _VectorServices()
+    _install_test_embedding_route(store, _VectorServices())
     workspace = "atomic-index-workspace"
-    assert store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])["success"] is True
+    assert store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])["success"] is True
     previous = _rag_snapshot(store, workspace)
 
     path.write_text("after = 'new snapshot'\n", encoding="utf-8")
     injected = _inject_sqlite_write_failure(store, monkeypatch, failed_statement)
-    result = store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])
+    result = store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])
 
     assert result["success"] is False
     assert result["retryable"] is False
@@ -416,9 +441,9 @@ def test_incremental_index_updates_only_changed_project_file_owners(tmp_path, mo
                 "embeddings": [[0.25, 0.75] for _ in texts],
             }
 
-    store.services = _VectorServices()
+    _install_test_embedding_route(store, _VectorServices())
     workspace = "owner-row-incremental-workspace"
-    assert store.index(root=str(root),  workspace=workspace)["success"] is True
+    assert store.index(root=str(root), document_languages={"first.py": "en", "second.py": "en"},  workspace=workspace)["success"] is True
 
     first.write_text("first = 3\n", encoding="utf-8")
     owner_statements = []
@@ -440,7 +465,7 @@ def test_incremental_index_updates_only_changed_project_file_owners(tmp_path, mo
             return getattr(self._connection, name)
 
     monkeypatch.setattr(store, "_connect", lambda: _ObservedConnection(connect()))
-    result = store.index(root=str(root),  workspace=workspace)
+    result = store.index(root=str(root), document_languages={"first.py": "en", "second.py": "en"},  workspace=workspace)
 
     assert result["success"] is True
     owner_deletes = [
@@ -482,14 +507,14 @@ def test_full_index_fts_write_failure_keeps_previous_snapshot(
                 "embeddings": [[0.25, 0.75] for _ in texts],
             }
 
-    store.services = _VectorServices()
+    _install_test_embedding_route(store, _VectorServices())
     workspace = "atomic-full-index-workspace"
-    assert store.index(root=str(root),  workspace=workspace)["success"] is True
+    assert store.index(root=str(root), document_languages={"module.py": "en"},  workspace=workspace)["success"] is True
     previous = _rag_snapshot(store, workspace)
 
     path.write_text("after = 'new snapshot'\n", encoding="utf-8")
     injected = _inject_sqlite_write_failure(store, monkeypatch, failed_statement)
-    result = store.index(root=str(root),  workspace=workspace)
+    result = store.index(root=str(root), document_languages={"module.py": "en"},  workspace=workspace)
 
     assert result["success"] is False
     assert result["retryable"] is False
@@ -539,18 +564,18 @@ def test_exhausted_publish_busy_retries_preserve_snapshot_and_report_retryable(
                 }
 
         services = _VectorServices()
-        store.services = services
+        _install_test_embedding_route(store, services)
         workspace = "busy-index-workspace"
-        assert store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])["success"] is True
+        assert store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])["success"] is True
         previous = _rag_snapshot(store, workspace)
         path.write_text("after = 'new snapshot'\n", encoding="utf-8")
-        invoke = lambda: store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])
+        invoke = lambda: store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])
         expected_error = "publish_failed"
     else:
         title = "Busy Document"
-        assert store.ingest_document(root=str(tmp_path),  title=title, workspace="specs", content="before snapshot")["success"] is True
+        assert store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content="before snapshot")["success"] is True
         previous = _rag_snapshot(store, "specs")
-        invoke = lambda: store.ingest_document(root=str(tmp_path),  title=title, workspace="specs", content="after snapshot")
+        invoke = lambda: store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content="after snapshot")
         expected_error = "ingest_publish_failed"
 
     injected = _inject_sqlite_write_failure(
@@ -593,16 +618,16 @@ def test_index_paths_step_rejects_missing_embedding_space_without_inference(tmp_
             }
 
     services = _VectorServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
     workspace = "legacy-incremental-workspace"
-    assert store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])["success"] is True
+    assert store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])["success"] is True
     space_key = store._workspace_embedding_space_key(workspace)
     with closing(store._connect()) as con:
         con.execute("DELETE FROM rag_meta WHERE key=?", (space_key,))
         con.commit()
 
     previous = _rag_snapshot(store, workspace)
-    result = store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])
+    result = store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])
 
     assert result["success"] is False
     assert result["error"] == "embedding_space_rebuild_required"
@@ -625,16 +650,16 @@ def test_index_paths_step_rejects_unbound_vectors_even_without_pending_paths(tmp
                 "embeddings": [[0.5, 0.5] for _ in texts],
             }
 
-    store.services = _VectorServices()
+    _install_test_embedding_route(store, _VectorServices())
     workspace = "legacy-noop-workspace"
-    assert store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])["success"] is True
+    assert store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])["success"] is True
     space_key = store._workspace_embedding_space_key(workspace)
     with closing(store._connect()) as con:
         con.execute("DELETE FROM rag_meta WHERE key=?", (space_key,))
         con.commit()
     previous = _rag_snapshot(store, workspace)
 
-    result = store.index_paths_step(root=str(root),  workspace=workspace, paths=[])
+    result = store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=[])
 
     assert result["success"] is False
     assert result["error"] == "embedding_space_rebuild_required"
@@ -656,9 +681,9 @@ def test_index_paths_step_requests_rebuild_for_mixed_legacy_embedding_spaces(tmp
                 "embeddings": [[0.25, 0.75] for _ in texts],
             }
 
-    store.services = _VectorServices()
+    _install_test_embedding_route(store, _VectorServices())
     workspace = "legacy-mixed-workspace"
-    assert store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])["success"] is True
+    assert store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])["success"] is True
     space_key = store._workspace_embedding_space_key(workspace)
     with closing(store._connect()) as con:
         con.execute(
@@ -670,7 +695,7 @@ def test_index_paths_step_requests_rebuild_for_mixed_legacy_embedding_spaces(tmp
         con.commit()
     previous = _rag_snapshot(store, workspace)
 
-    result = store.index_paths_step(root=str(root),  workspace=workspace, paths=[])
+    result = store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=[])
 
     assert result["success"] is False
     assert result["error"] == "embedding_space_rebuild_required"
@@ -686,7 +711,7 @@ def test_document_ingest_bounds_batches_and_preserves_long_document_order(tmp_pa
         f"section-{index:04d} " + ("payload " * 112)
         for index in range(75)
     )
-    indexed_text = f"Title: {title}\nContent:\n{content.strip()}"
+    indexed_text = f"Title: {title}\nMetadata: {{\"language\":\"en\"}}\nContent:\n{content.strip()}"
     expected_chunks = store._text_chunks(indexed_text, size=1000, overlap=100)
     assert len(expected_chunks) > 64
     assert len(set(expected_chunks)) == len(expected_chunks)
@@ -708,9 +733,9 @@ def test_document_ingest_bounds_batches_and_preserves_long_document_order(tmp_pa
             }
 
     services = _RecordingServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
 
-    result = store.ingest_document(root=str(tmp_path),  title=title, workspace="specs", content=content)
+    result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content=content)
 
     assert result["success"] is True
     assert result["embedded"] is True
@@ -728,14 +753,14 @@ def test_document_ingest_bounds_batches_and_preserves_long_document_order(tmp_pa
     ]
 
 
-def test_document_ingest_keeps_text_and_degrades_remainder_after_later_batch_failure(tmp_path):
+def test_document_ingest_rejects_failed_later_embedding_batch_without_partial_publish(tmp_path):
     store = _store(tmp_path)
     title = "Partial Ordered Document"
     content = " ".join(
         f"section-{index:04d} " + ("payload " * 112)
         for index in range(75)
     )
-    indexed_text = f"Title: {title}\nContent:\n{content.strip()}"
+    indexed_text = f"Title: {title}\nMetadata: {{\"language\":\"en\"}}\nContent:\n{content.strip()}"
     expected_chunks = store._text_chunks(indexed_text, size=1000, overlap=100)
     assert len(expected_chunks) > 64
 
@@ -755,36 +780,26 @@ def test_document_ingest_keeps_text_and_degrades_remainder_after_later_batch_fai
             }
 
     services = _FailSecondBatchServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
 
-    result = store.ingest_document(root=str(tmp_path),  title=title, workspace="specs", content=content)
+    result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content=content)
 
-    assert result["success"] is True
-    assert result["embedded_chunks"] == 64
-    assert result["embedded"] is False
-    assert result["embedding_status"] == "degraded"
-    assert result["degraded"] is True
+    assert result["success"] is False
+    assert result["error"] == "backend unavailable"
     assert [len(batch) for batch in services.calls] == [64, len(expected_chunks) - 64]
     assert [text for batch in services.calls for text in batch] == expected_chunks
-    with closing(store._connect()) as con:
-        rows = con.execute(
-            "SELECT chunk_no,text,embedding FROM chunks "
-            "WHERE workspace=? AND path=? ORDER BY chunk_no",
-            ("specs", f"doc:{title}"),
-        ).fetchall()
-    assert [(int(row[0]), str(row[1])) for row in rows] == list(enumerate(expected_chunks))
-    assert all(bool(row[2]) for row in rows[:64])
-    assert all(not row[2] for row in rows[64:])
+    files, chunks, fts, *_ = _rag_snapshot(store, "specs")
+    assert files == [] and chunks == [] and fts == []
 
 
-def test_document_ingest_rejects_overlong_later_batch_without_misassociation(tmp_path):
+def test_document_ingest_rejects_overlong_later_batch_without_publish(tmp_path):
     store = _store(tmp_path)
     title = "Overlong Ordered Document"
     content = " ".join(
         f"section-{index:04d} " + ("payload " * 112)
         for index in range(75)
     )
-    indexed_text = f"Title: {title}\nContent:\n{content.strip()}"
+    indexed_text = f"Title: {title}\nMetadata: {{\"language\":\"en\"}}\nContent:\n{content.strip()}"
     expected_chunks = store._text_chunks(indexed_text, size=1000, overlap=100)
     assert len(expected_chunks) > 64
     expected_positions = {text: index + 1 for index, text in enumerate(expected_chunks)}
@@ -809,28 +824,17 @@ def test_document_ingest_rejects_overlong_later_batch_without_misassociation(tmp
             }
 
     services = _OverlongSecondBatchServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
 
-    result = store.ingest_document(root=str(tmp_path),  title=title, workspace="specs", content=content)
+    result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content=content)
 
-    assert result["success"] is True
-    assert result["embedded_chunks"] == 64
-    assert result["embedded"] is False
-    assert result["embedding_status"] == "degraded"
-    assert result["degraded"] is True
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_count_mismatch"
+    assert result["retryable"] is True
     assert [len(batch) for batch in services.calls] == [64, len(expected_chunks) - 64]
     assert [text for batch in services.calls for text in batch] == expected_chunks
-    with closing(store._connect()) as con:
-        rows = con.execute(
-            "SELECT chunk_no,text,embedding FROM chunks "
-            "WHERE workspace=? AND path=? ORDER BY chunk_no",
-            ("specs", f"doc:{title}"),
-        ).fetchall()
-    assert [(int(row[0]), str(row[1])) for row in rows] == list(enumerate(expected_chunks))
-    assert [_decode_embedding(row[2]) for row in rows[:64]] == [
-        [float(index + 1), 1.0] for index in range(64)
-    ]
-    assert not rows[64][2]
+    files, chunks, fts, *_ = _rag_snapshot(store, "specs")
+    assert files == [] and chunks == [] and fts == []
 
 
 def test_heuristic_rerank_scores_and_orders_every_candidate(tmp_path):
@@ -841,12 +845,12 @@ def test_heuristic_rerank_scores_and_orders_every_candidate(tmp_path):
             vectors = [[1.0, 0.0] if query or "Credential Rotation Plan" in text else [0.0, 1.0] for text in texts]
             return {"success": True, "model": "fixed", "backend": "test", "embeddings": vectors}
 
-    store.services = _FixedServices()
+    _install_test_embedding_route(store, _FixedServices())
     workspace = "heuristic-rerank"
-    store.ingest_document(root=str(tmp_path),  title="Credential Rotation Plan", workspace=workspace, content="Rotate authentication credentials weekly.")
-    store.ingest_document(root=str(tmp_path),  title="Cafeteria Menu", workspace=workspace, content="Soup and tea are served at lunch.")
+    store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title="Credential Rotation Plan", workspace=workspace, content="Rotate authentication credentials weekly.")
+    store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title="Cafeteria Menu", workspace=workspace, content="Soup and tea are served at lunch.")
 
-    result = store.search("credential rotation", top_k=2, use_reranker=True, workspace=workspace)
+    result = store.search("credential rotation", language="en", top_k=2, use_reranker=True, workspace=workspace)
 
     assert result["success"] is True
     assert result["reranked"] is False
@@ -1186,7 +1190,8 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
         "max_candidates": 16, "max_length": 128,
         "host_fingerprint": host_fingerprint(hardware),
         "measured": True, "backend": "torch", "device": "cpu",
-        "p95_total_ms": 600, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "p95_total_ms": 600, "latency_budget_ms": 1000,
+        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
         "valid_until": "2099-01-01T00:00:00Z",
     }
     evidence_path = capability_evidence_path(store.config)
@@ -1217,7 +1222,7 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
             "embeddings": [[float(len(text)), 1.0] for text in batch],
         }
 
-    store.services = SimpleNamespace(embed=deterministic_embed)
+    _install_test_embedding_route(store, SimpleNamespace(embed=deterministic_embed))
     assert reranker.prewarm(qualification) is False
     assert loader_attempts == [True]
     root = tmp_path / "offline-reranker-project"
@@ -1225,10 +1230,10 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
     (root / "auth.py").write_text(
         "def authenticate_token(token):\n    return token\n", encoding="utf-8"
     )
-    assert store.index_step(root=str(root),  max_files=8)["success"] is True
+    assert store.index_step(root=str(root), document_languages={"auth.py": "en"},  max_files=8)["success"] is True
 
     result = store.search(
-        "authenticate token", use_reranker=True, workspace=store.workspace_id(str(root)),
+        "authenticate token", language="en", use_reranker=True, workspace=store.workspace_id(str(root)),
         reranker_qualification=qualification,
     )
 
@@ -1268,14 +1273,14 @@ def test_index_embedding_calls_are_bounded_for_large_single_file(tmp_path, monke
             }
 
     services = _RecordingServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
     workspace = "bounded-index-workspace"
     if entrypoint == "index":
-        result = store.index(root=str(root),  workspace=workspace)
+        result = store.index(root=str(root), document_languages={"large.py": "en"},  workspace=workspace)
     elif entrypoint == "index_paths_step":
-        result = store.index_paths_step(root=str(root),  workspace=workspace, paths=["large.py"])
+        result = store.index_paths_step(root=str(root), document_languages={"large.py": "en"},  workspace=workspace, paths=["large.py"])
     else:
-        result = store.index_step(root=str(root),  max_files=1, workspace=workspace)
+        result = store.index_step(root=str(root), document_languages={"large.py": "en"},  max_files=1, workspace=workspace)
 
     assert result["success"] is True
     assert [len(batch) for batch in services.calls] == [64, 1]
@@ -1312,12 +1317,12 @@ def test_preemption_after_embed_batch_preserves_published_snapshot(tmp_path, mon
             }
 
     services = _RecordingServices()
-    store.services = services
+    _install_test_embedding_route(store, services)
     chunks = ["baseline chunk"]
     monkeypatch.setattr(store, "_chunks", lambda _text, path="": list(chunks))
     workspace = "preemption-workspace"
 
-    initial = store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])
+    initial = store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  workspace=workspace, paths=["module.py"])
     assert initial["success"] is True
     previous = _rag_snapshot(store, workspace)
 
@@ -1327,7 +1332,7 @@ def test_preemption_after_embed_batch_preserves_published_snapshot(tmp_path, mon
     def should_yield():
         return len(services.calls) >= 2
 
-    result = store.index_paths_step(root=str(root),  should_yield=should_yield, workspace=workspace, paths=["module.py"])
+    result = store.index_paths_step(root=str(root), document_languages={"module.py": "en"},  should_yield=should_yield, workspace=workspace, paths=["module.py"])
 
     assert result["success"] is True
     assert result["preempted"] is True

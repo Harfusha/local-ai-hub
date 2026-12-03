@@ -229,6 +229,22 @@ class RAGMaintenanceMixin:
             with closing(self._connect()) as con:
                 stored_space = self._stored_workspace_embedding_space(con, workspace)
                 reindex_target = self._stored_workspace_reindex_target(con, workspace)
+                if stored_space is None and not reindex_target:
+                    unbound_vectors = con.execute(
+                        """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
+                           AND length(embedding)>0
+                           AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                           AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
+                        (workspace,),
+                    ).fetchone()
+                    if unbound_vectors is not None:
+                        return {
+                            "success": False, "workspace": workspace,
+                            "error": "embedding_space_rebuild_required",
+                            "error_code": "embedding_space_rebuild_required",
+                            "rebuild_required": True, "retryable": False,
+                            "recovery_instruction": "Run an explicit workspace reindex after verifying the configured embedding model.",
+                        }
             if stored_space is not None and not self._embedding_space_is_resolved():
                 embedding_space = stored_space
                 embedding_space_resolved = True
