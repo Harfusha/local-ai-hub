@@ -233,8 +233,16 @@ class CircuitBreakerRegistry:
         backend = {"provider": identity["provider"], "endpoint": endpoint}
         resource = {**backend, **{key: identity[key] for key in fields}, "shape": resource_shape}
         scopes = (
-            ("backend", "backend:" + hashlib.sha256(json.dumps(backend, sort_keys=True).encode()).hexdigest()),
-            ("resource", "resource:" + hashlib.sha256(json.dumps(resource, sort_keys=True).encode()).hexdigest()),
+            (
+                "backend", "backend:" + hashlib.sha256(json.dumps(
+                    backend, sort_keys=True, separators=(",", ":"),
+                ).encode()).hexdigest(),
+            ),
+            (
+                "resource", "resource:" + hashlib.sha256(json.dumps(
+                    resource, sort_keys=True, separators=(",", ":"),
+                ).encode()).hexdigest(),
+            ),
         )
         admitted: list[tuple[str, str, CircuitBreakerAdmission]] = []
         with self._lock:

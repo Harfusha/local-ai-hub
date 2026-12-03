@@ -202,7 +202,9 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                         "audio_seconds": seconds, "payload": payload, "execution": execution,
                         "deadline": budget.deadline.deadline, "output": str(output)}
                     spec_path = root / f"request-{index}.json"
-                    spec_path.write_text(json.dumps(worker_spec, allow_nan=False), encoding="utf-8")
+                    spec_path.write_text(
+                        json.dumps(worker_spec, allow_nan=False, separators=(",", ":")), encoding="utf-8",
+                    )
                     ticket = budget.reserve(model_id, 4, allocation, kind="audio")
                     worker = Path(__file__).with_name("whisper_worker.py")
                     proc = process_utils.run_hidden([sys.executable, "-I", str(worker), str(spec_path)],
