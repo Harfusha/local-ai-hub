@@ -117,21 +117,26 @@ def test_partial_or_unknown_failure_never_replays_another_model_or_stale_cache(t
     service.stale_generation_cache.get.assert_not_called()
 
 
-def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path):
-    service, runtime = _service(tmp_path, {"error": "backend unavailable"})
+def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path, monkeypatch):
+    service, runtime = _service(tmp_path, {"error": "connection refused"})
+    requested_model = "qwen2.5-coder:3b"
+    service.config["models"].update({"fast_code": requested_model, "general": "mistral-nemo:12b"})
+    # This test targets nested fallback budget accounting. Avoid the separate
+    # shared-generation single-flight path, which correctly suppresses retries.
+    monkeypatch.setattr(service.generation_cache, "get_or_compute_shared", None)
     shared = WorkModelCallBudget(1)
     assert shared.reserve()  # outer work executor reserves the logical call
     token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": True, "lock": threading.Lock()})
     try:
-        result = service._generate("requested", "prompt", "system", 32, 0.0,
-                                   source="delegate:test", priority=5)
+        result = service._generate(requested_model, "prompt", "system", 32, 0.0,
+                                   source="delegate:solve", priority=5)
     finally:
         _WORK_MODEL_ATTEMPT.reset(token)
 
     assert result["success"] is False
     assert result["error_code"] == "work_model_call_budget_exhausted"
     assert result["terminal"] is True and result["retryable"] is False
-    assert runtime.calls == ["requested"]
+    assert runtime.calls == [requested_model]
     assert shared.used == 1
     service.stale_generation_cache.get.assert_not_called()
 
