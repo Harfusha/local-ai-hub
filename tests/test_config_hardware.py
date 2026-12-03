@@ -142,7 +142,8 @@ def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_ap
         "purpose": qualification["purpose"], "evaluation_id": qualification["evaluation_id"],
         "dataset_hash": qualification["dataset_hash"], "runtime_fingerprint": qualification["runtime_fingerprint"],
         "max_candidates": 16, "max_length": 512, "measured": True, "backend": "torch", "device": "cpu",
-        "p95_total_ms": 800, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "p95_total_ms": 800, "latency_budget_ms": 800,
+        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
         "host_fingerprint": host_fp, "valid_until": future,
     }
     (state_dir / "model-capability-evidence.json").parent.mkdir(parents=True, exist_ok=True)

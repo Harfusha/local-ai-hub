@@ -13,7 +13,9 @@ import pytest
 
 from local_ai_hub import http_server
 from local_ai_hub.http_routes_post import _verified_reranker_qualification
-from local_ai_hub.model_capability_matrix import RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint
+from local_ai_hub.model_capability_matrix import (
+    RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint, load_assist_manifest,
+)
 from local_ai_hub.reranker import Reranker, _snapshot_digest
 from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
@@ -63,10 +65,53 @@ def _write_green_evidence(path, config) -> None:
             "max_candidates": 16, "max_length": 512,
             "host_fingerprint": host_fingerprint(config["_hardware"]),
             "measured": True, "backend": "torch", "device": "cpu",
-            "p95_total_ms": 600, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+            "p95_total_ms": 600, "latency_budget_ms": 600,
+            "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
             "valid_until": "2099-01-01T00:00:00Z",
         }],
     }), encoding="utf-8")
+
+
+def test_reranker_requires_latency_budget_and_rejects_over_budget_alternatives(tmp_path):
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "features": {"tasks": True, "local_models": True, "rag": True, "local_reranking": True},
+        "models": {"reranker": MODEL}, "cpu_retrieval": {"reranker_max_length": 512},
+        "rag": {"rerank_candidates": 16}, "_hardware": {**HOST, "profile": "cpu"},
+    }
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    _write_green_evidence(evidence_path, config)
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    host = evidence["reranker_host_results"][0]
+    assert load_assist_manifest(config)["capabilities"]["reranking"]["routes"][0]["latency_budget_ms"] == 600
+
+    host.pop("latency_budget_ms")
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    missing = load_assist_manifest(config)["capabilities"]["reranking"]
+    assert missing["state"] == "grey"
+
+    for invalid_budget in (None, True, float("nan"), float("inf")):
+        host["latency_budget_ms"] = invalid_budget
+        evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+        malformed = load_assist_manifest(config)["capabilities"]["reranking"]
+        assert malformed["state"] == "grey"
+
+    host["latency_budget_ms"] = 600
+    host["p95_total_ms"] = 601
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    over = load_assist_manifest(config)["capabilities"]["reranking"]
+    assert over["state"] == "red"
+    assert over["reason"] == "latency_budget_exceeded"
+
+    alternative_receipt = {**evidence["reranker_qualifications"][0],
+                           "receipt_id": "eligible-alternative", "run_id": "alternative-run"}
+    alternative_host = {**host, "qualification_receipt_id": "eligible-alternative", "p95_total_ms": 550}
+    evidence["reranker_qualifications"].append(alternative_receipt)
+    evidence["reranker_host_results"].append(alternative_host)
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    accepted = load_assist_manifest(config)["capabilities"]["reranking"]
+    assert accepted["state"] == "green"
+    assert [route["receipt_id"] for route in accepted["routes"]] == ["eligible-alternative"]
 
 
 def test_stale_mcp_search_client_is_revoked_by_live_evidence_without_restart(tmp_path, monkeypatch):
@@ -492,7 +537,8 @@ def test_live_qualification_activates_once_revokes_during_load_and_never_downloa
                 "dataset_hash": receipt["dataset_hash"], "runtime_fingerprint": runtime_fingerprint,
                 "max_candidates": 16, "max_length": 512, "host_fingerprint": host_fp,
                 "measured": True, "backend": "torch", "device": "cpu",
-                "p95_total_ms": 600, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+                "p95_total_ms": 600, "latency_budget_ms": 600,
+                "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
                 "valid_until": "2099-01-01T00:00:00Z",
             }],
         }), encoding="utf-8")

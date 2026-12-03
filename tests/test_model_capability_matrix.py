@@ -520,11 +520,23 @@ def test_auxiliary_routes_use_measured_zero_generation_input_and_resource_bounds
     assert route is not None
     assert route["limits"]["context_reserve_tokens"] == 0
     assert route["device_kind"] == "cpu"
+    assert route["latency_budget_ms"] == measured["latency_budget_ms"]
     assert select_task_route(result, kind, resource_counts={count: 5}, **kwargs) is None
     assert select_task_route(result, kind, **kwargs) is None
     assert select_task_route(result, kind, resource_counts={count: True}, **kwargs) is None
     assert select_task_route(result, kind, resource_counts={count: 1},
                              **{**kwargs, "output_tokens": 1}) is None
+    missing_budget = {**measured}
+    missing_budget.pop("latency_budget_ms")
+    missing = resolve(receipts=[qualification], measurements=[missing_budget],
+                      models=[{**model(), "max_context_tokens": 512, "provider_max_context_tokens": 512}])
+    assert missing["tasks"][kind]["state"] == "amber"
+    assert select_task_route(missing, kind, resource_counts={count: 4}, **kwargs) is None
+    over_budget = {**measured, "latency_budget_ms": measured["p95_total_ms"] - 1}
+    rejected = resolve(receipts=[qualification], measurements=[over_budget],
+                       models=[{**model(), "max_context_tokens": 512, "provider_max_context_tokens": 512}])
+    assert rejected["tasks"][kind]["reason"] == "latency_budget_exceeded"
+    assert select_task_route(rejected, kind, resource_counts={count: 4}, **kwargs) is None
 
 
 def test_revoked_duplicate_receipt_cannot_be_resurrected_by_an_old_success_row():
@@ -675,6 +687,37 @@ def test_host_measurement_must_match_task_and_qualification_envelope():
         m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()],
                                     host_results=[{**_bounded_perf(), **changed}])
         assert m["tasks"]["classify"]["state"] == "grey"
+
+
+def test_bounded_assist_latency_budget_gates_matching_host_evidence():
+    for changed in ({}, {"latency_budget_ms": None}, {"latency_budget_ms": True},
+                    {"latency_budget_ms": float("nan")}, {"latency_budget_ms": float("inf")}):
+        host = _bounded_perf()
+        host.pop("latency_budget_ms")
+        host.update(changed)
+        cell = resolve_bounded_assist_manifest(
+            config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[host],
+        )["tasks"]["classify"]
+        assert cell["state"] == "grey"
+
+    receipt = _bounded_receipt()
+    over = {**_bounded_perf(), "p95_total_ms": 1801}
+    cell = resolve_bounded_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt], host_results=[over],
+    )["tasks"]["classify"]
+    assert cell["state"] == "red"
+    assert cell["reason"] == "latency_budget_exceeded"
+
+    alternative_receipt = {**receipt, "receipt_id": "eligible-alternative"}
+    alternative_host = {**_bounded_perf(), "qualification_receipt_id": "eligible-alternative",
+                        "p95_total_ms": 1700}
+    cell = resolve_bounded_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt, alternative_receipt],
+        host_results=[over, alternative_host],
+    )["tasks"]["classify"]
+    assert cell["state"] == "green"
+    assert [route["receipt_id"] for route in cell["routes"]] == ["eligible-alternative"]
+
 
 def test_unknown_prompt_contract_is_not_qualified_for_any_assistance_kind():
     m = resolve_bounded_assist_manifest(config(), installed=[model()],

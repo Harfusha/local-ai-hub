@@ -245,6 +245,21 @@ def _reranker_metrics(record: Mapping[str, Any]) -> tuple[bool, bool]:
     return True, all(candidate_value >= baseline_value for baseline_value, candidate_value in values.values())
 
 
+def _reranker_host_status(host: Mapping[str, Any]) -> str:
+    p95 = _positive_finite(host.get("p95_total_ms"))
+    if (host.get("measured") is not True or not _fresh(host)
+            or type(host.get("backend")) is not str or not host["backend"].strip()
+            or type(host.get("device")) is not str or not host["device"].strip()
+            or not p95 or _positive_int(host.get("peak_memory_bytes")) <= 0
+            or _positive_int(host.get("memory_budget_bytes")) <= 0
+            or _positive_int(host.get("peak_memory_bytes")) > _positive_int(host.get("memory_budget_bytes"))):
+        return "incomplete"
+    latency_budget = _positive_finite(host.get("latency_budget_ms"))
+    if not latency_budget:
+        return "incomplete"
+    return "over_budget" if p95 > latency_budget else "eligible"
+
+
 def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
                    qualifications: Sequence[Mapping[str, Any]],
                    host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
@@ -276,6 +291,7 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
     matches: list[dict[str, Any]] = []
     incomplete = False
     rejected = False
+    latency_rejected = False
     for record in qualifications:
         if not isinstance(record, Mapping) or record.get("task_kind") != "rerank":
             continue
@@ -316,7 +332,7 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
                 or _positive_int(record.get("max_length")) != expected_max_length):
             incomplete = True
             continue
-        host = next((item for item in host_results if isinstance(item, Mapping)
+        host_candidates = [item for item in host_results if isinstance(item, Mapping)
                      and item.get("model") == model_name
                      and item.get("model_digest") == model.get("model_digest")
                      and item.get("qualification_receipt_id") == record.get("receipt_id")
@@ -327,16 +343,12 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
                      and item.get("evaluation_id") == record.get("evaluation_id")
                      and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
                      and item.get("max_candidates") == record.get("max_candidates")
-                     and item.get("max_length") == record.get("max_length")
-                     and item.get("measured") is True and _fresh(item)
-                     and type(item.get("backend")) is str and bool(item["backend"].strip())
-                     and type(item.get("device")) is str and bool(item["device"].strip())
-                     and _positive_finite(item.get("p95_total_ms")) > 0
-                     and _positive_int(item.get("peak_memory_bytes")) > 0
-                     and _positive_int(item.get("memory_budget_bytes")) > 0
-                     and _positive_int(item.get("peak_memory_bytes")) <= _positive_int(item.get("memory_budget_bytes"))), None)
+                     and item.get("max_length") == record.get("max_length")]
+        host = next((item for item in host_candidates if _reranker_host_status(item) == "eligible"), None)
         if host is None:
-            incomplete = True
+            statuses = {_reranker_host_status(item) for item in host_candidates}
+            incomplete |= "incomplete" in statuses or not statuses
+            latency_rejected |= "over_budget" in statuses
             continue
         matches.append({
             "model": model_name, "model_digest": model["model_digest"],
@@ -346,7 +358,7 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
             "receipt_id": record["receipt_id"], "dataset_hash": record["dataset_hash"],
             "host_fingerprint": current_host, "backend": host["backend"], "device": host["device"],
             "max_candidates": record["max_candidates"], "max_length": record["max_length"],
-            "p95_total_ms": host["p95_total_ms"],
+            "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
         })
     if not enabled:
         return {"state": "red", "reason": "tasks_disabled", "routes": []}
@@ -355,6 +367,8 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
         return {"state": "green", "reason": "qualified_and_measured", "routes": matches}
     if incomplete:
         return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence", "routes": []}
+    if latency_rejected:
+        return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
     if rejected:
         return {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []}
     return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence" if incomplete else "no_retrieval_qualification", "routes": []}
@@ -380,36 +394,47 @@ def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
 
 def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
                             receipt: Mapping[str, Any], expected_host: str) -> bool:
+    return _measured_host_status(host, model, receipt, expected_host) == "eligible"
+
+
+def _measured_host_status(host: Mapping[str, Any], model: Mapping[str, Any],
+                          receipt: Mapping[str, Any], expected_host: str) -> str:
     if host.get("measured") is not True or not _fresh(host):
-        return False
+        return "incomplete"
     if not _assist_identity_matches(model, host):
-        return False
+        return "incomplete"
     if not expected_host or host.get("host_fingerprint") != expected_host:
-        return False
+        return "incomplete"
     if host.get("output_schema_id") != receipt.get("output_schema_id"):
-        return False
+        return "incomplete"
     if host.get("prompt_contract_id") != receipt.get("prompt_contract_id"):
-        return False
+        return "incomplete"
     if any(host.get(key) != receipt.get(key) for key in ("task_kind", "purpose", "language")):
-        return False
+        return "incomplete"
     if host.get("qualification_receipt_id") != receipt.get("receipt_id"):
-        return False
+        return "incomplete"
     if _positive_int(host.get("max_context_tokens")) < _positive_int(receipt.get("max_context_tokens")):
-        return False
+        return "incomplete"
     if type(host.get("device")) is not str or not host["device"].strip():
-        return False
+        return "incomplete"
     if host.get("backend_ready") is not True:
-        return False
+        return "incomplete"
     if _positive_int(host.get("max_input_tokens")) < _positive_int(receipt.get("max_input_tokens")):
-        return False
+        return "incomplete"
     if _positive_int(host.get("max_output_tokens")) < _positive_int(receipt.get("max_output_tokens")):
-        return False
-    if _positive_finite(host.get("p95_total_ms")) <= 0:
-        return False
+        return "incomplete"
+    p95 = _positive_finite(host.get("p95_total_ms"))
+    if not p95:
+        return "incomplete"
     if _positive_int(host.get("peak_memory_bytes")) <= 0:
-        return False
+        return "incomplete"
     memory_limit = _positive_int(host.get("memory_budget_bytes"))
-    return bool(memory_limit and _positive_int(host["peak_memory_bytes"]) <= memory_limit)
+    if not memory_limit or _positive_int(host["peak_memory_bytes"]) > memory_limit:
+        return "incomplete"
+    latency_budget = _positive_finite(host.get("latency_budget_ms"))
+    if not latency_budget:
+        return "incomplete"
+    return "over_budget" if p95 > latency_budget else "eligible"
 
 
 def _not_expired(record: Mapping[str, Any]) -> bool:
@@ -923,6 +948,7 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
         routes: list[dict[str, Any]] = []
         incomplete = False
         rejected = False
+        latency_rejected = False
         for record in qualifications:
             if not isinstance(record, Mapping) or record.get("task_kind") != kind:
                 continue
@@ -948,11 +974,15 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
             if model.get("backend_ready") is not True or model.get("installed") is not True:
                 incomplete = True
                 continue
-            host = next((item for item in host_results if isinstance(item, Mapping)
-                         and item.get("model") == model_name
-                         and _measured_host_eligible(item, model, record, current_host)), None)
+            host_candidates = [item for item in host_results if isinstance(item, Mapping)
+                               and item.get("model") == model_name]
+            host = next((item for item in host_candidates
+                         if _measured_host_eligible(item, model, record, current_host)), None)
             if host is None:
-                incomplete = True
+                statuses = {_measured_host_status(item, model, record, current_host)
+                            for item in host_candidates}
+                incomplete |= "incomplete" in statuses or not statuses
+                latency_rejected |= "over_budget" in statuses
                 continue
             limits = {
                 "max_input_tokens": record["max_input_tokens"],
@@ -978,17 +1008,19 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
                 "prompt_contract_id": record["prompt_contract_id"],
                 "limits": limits, "receipt_id": record["receipt_id"],
                 "host_fingerprint": current_host, "device": host["device"],
-                "p95_total_ms": host["p95_total_ms"],
+                "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
             })
         if not enabled:
             cell = {"state": "red", "reason": "tasks_disabled", "routes": []}
         elif routes:
             routes.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"], route["purpose"], route["language"]))
             cell = {"state": "green", "reason": "qualified_and_measured", "routes": routes}
-        elif rejected:
-            cell = {"state": "red", "reason": "identity_or_qualification_failed", "routes": []}
         elif incomplete:
             cell = {"state": "grey", "reason": "insufficient_or_stale_evidence", "routes": []}
+        elif latency_rejected:
+            cell = {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
+        elif rejected:
+            cell = {"state": "red", "reason": "identity_or_qualification_failed", "routes": []}
         else:
             cell = {"state": "grey", "reason": "insufficient_task_evidence", "routes": []}
         cells[kind] = cell
