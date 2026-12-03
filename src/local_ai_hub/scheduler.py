@@ -155,6 +155,7 @@ class Job:
     fairness_wait_ms: float = 0.0
     fairness_checked_at: float | None = None
     capacity_retry_at: float = 0.0
+    capacity_estimate_required: bool = False
     model_switch_receipt: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
 
@@ -1417,6 +1418,7 @@ class AffinityScheduler:
         store = getattr(self, "_external_gpu_store", None)
         if store is None or not self._capacity_sharing_active():
             job.capacity_retry_at = 0.0
+            job.capacity_estimate_required = False
             return True
         now = time.monotonic()
         if job.capacity_retry_at > now:
@@ -1424,6 +1426,11 @@ class AffinityScheduler:
         if job.gpu_capacity_lease is not None:
             return True
         admission = self._admission(background=job.background, model=job.model)
+        job.capacity_estimate_required = (
+            admission.get("state") in {"accepted", "degraded"}
+            and admission.get("vram_admission") in {"unknown", "deferred"}
+            and admission.get("vram_estimate_source") == "unknown"
+        )
         if (admission.get("state") not in {"accepted", "degraded"}
                 or admission.get("vram_admission") != "admitted"):
             job.admission = admission
@@ -1964,17 +1971,22 @@ class AffinityScheduler:
 
     def _dispatch_loop(self) -> None:
         pending_initial_inventory: set[str] | None = None
+        next_idle_maintenance = 0.0
         while self._running:
-            if pending_initial_inventory is None:
+            if pending_initial_inventory is None and time.monotonic() >= next_idle_maintenance:
                 self._run_idle_maintenance_callbacks()
+                next_idle_maintenance = time.monotonic() + 1.0
             read_initial_inventory = False
             target_switch: str | None = None
             idle_unload: str | None = None
             selected: Job | None = None
             with self._cond:
                 while self._running:
-                    initial_inventory, pending_initial_inventory = pending_initial_inventory, None
                     now = time.monotonic()
+                    # Let a fresh inventory receive one dispatch pass before maintenance.
+                    if pending_initial_inventory is None and now >= next_idle_maintenance:
+                        break
+                    initial_inventory, pending_initial_inventory = pending_initial_inventory, None
                     if self._gpu_prepare_in_progress:
                         self._cond.wait(timeout=0.10)
                         continue
@@ -2598,6 +2610,7 @@ class AffinityScheduler:
     def _job_public(
         self, job: Job, now: float, *, state: str, position: int = 0,
         external_gpu_blocked: bool | None = None,
+        capacity_sharing_active: bool | None = None,
     ) -> dict[str, Any]:
         wait_ms = max(0, int(((job.started_at or now) - job.created_at) * 1000))
         service_ms = max(0, int((now - job.started_at) * 1000)) if job.started_at and state == "running" else 0
@@ -2606,6 +2619,11 @@ class AffinityScheduler:
             if external_gpu_blocked is None else external_gpu_blocked
         ):
             wait_reason = "gpu-reservation"
+        elif state == "queued" and job.capacity_estimate_required and (
+            self._capacity_sharing_active()
+            if capacity_sharing_active is None else capacity_sharing_active
+        ):
+            wait_reason = "gpu-vram-estimate-required"
         elif state == "queued" and job.admission.get("reason") == "gpu_capacity_deferred":
             wait_reason = "gpu-capacity"
         elif job.background:
@@ -2662,6 +2680,7 @@ class AffinityScheduler:
                     item = self._job_public(
                         job, now, state="queued", position=model_positions[job.model],
                         external_gpu_blocked=external_gpu_blocked,
+                        capacity_sharing_active=capacity_sharing_active,
                     )
                     pending_jobs.append(item)
             inflight_jobs = [self._job_public(job, now, state="running") for job in sorted(self._inflight_jobs.values(), key=lambda j: j.started_at or j.created_at)]

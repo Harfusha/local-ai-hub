@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import sysconfig
 import subprocess
 import os
 import tomllib
@@ -27,6 +28,151 @@ def isolated_agent_config_roots(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "home", lambda: test_home)
     for name in ("XDG_CONFIG_HOME", "OPENCODE_HOME", "COPILOT_HOME", "CODEX_HOME", "APPDATA"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def laya_windows_cuda(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    return {"_hardware": {"gpus": [{"vendor": "nvidia", "backend": "cuda", "driver": "621.24", "compute_cap": 12.0}]}}
+
+
+def test_laya_installs_cuda_torch_before_resolving_optional_requirements(tmp_path, monkeypatch, laya_windows_cuda):
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", "https://unrelated.example.invalid/wheels")
+    python = tmp_path / "tool-envs" / "laya" / "Scripts" / "python.exe"
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        result = ""
+        if "--devices" in command:
+            result = json.dumps([{"device_class": "dgpu", "available": True, "supports_laya": True}])
+        return subprocess.CompletedProcess(command, 0, stdout=result, stderr="")
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "install_requirements", lambda *args, **kwargs: calls.append((args, kwargs)) or True)
+    assert setup.install_laya_requirements(python, tmp_path, laya_windows_cuda, allow_cpu=False) == (True, True)
+
+    torch_index = next(i for i, (command, _) in enumerate(calls) if "torch==2.15.0+cu134" in command)
+    requirements_index = next(i for i, (command, _) in enumerate(calls)
+                              if (tmp_path / "requirements-laya-runtime.txt") in command)
+    assert torch_index < requirements_index
+    command, kwargs = calls[torch_index]
+    assert command[0] == str(python)
+    assert "--no-deps" in command and "--index-url" in command
+    assert "https://download.pytorch.org/whl/cu134" in command
+    assert {key: value for key, value in kwargs["env"].items() if key.startswith("PIP_")} == {
+        "PIP_CONFIG_FILE": os.devnull,
+    }
+    assert "--devices" in calls[-1][0]
+
+
+def test_laya_keeps_preexisting_gpu_torch(tmp_path, monkeypatch, laya_windows_cuda):
+    checks = []
+
+    def run(command, **_kwargs):
+        assert "-c" in command
+        return subprocess.CompletedProcess(command, 0, stdout="2.14.1+cu132\n")
+
+    def gpu_available(*_args):
+        checks.append(True)
+        return {"dgpu", "cpu"}
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "_laya_device_classes", gpu_available)
+
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=False) == (
+        True, True,
+    )
+    assert len(checks) == 2
+
+
+@pytest.mark.parametrize("allow_cpu", [True, False])
+def test_laya_surfaces_cuda_wheel_failure_and_respects_cpu_policy(tmp_path, monkeypatch, laya_windows_cuda, allow_cpu):
+    requirements = []
+    messages = []
+
+    def run(command, **_kwargs):
+        if "-c" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="2.15.0\n")
+        assert "torch==2.15.0+cu134" in command
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "log", messages.append)
+    monkeypatch.setattr(setup, "install_requirements", lambda *args, **_kwargs: requirements.append(args) or True)
+    monkeypatch.setattr(setup, "_laya_device_classes", lambda *_args: {"cpu"})
+
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=allow_cpu) == (
+        allow_cpu, False,
+    )
+    assert bool(requirements) is allow_cpu
+    assert any("installation failed" in message for message in messages)
+
+
+def test_laya_fails_setup_when_replacement_dependencies_do_not_check(tmp_path, monkeypatch, laya_windows_cuda):
+    def run(command, **_kwargs):
+        if command[-2:] == ["pip", "check"]:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0, stdout="")
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "_laya_device_classes", lambda *_args: pytest.fail("GPU check ran with broken packages"))
+
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=True) == (
+        False, False,
+    )
+
+
+@pytest.mark.parametrize("unavailable_probe", ["metadata", "devices"])
+def test_laya_setup_rejects_missing_probe_output(tmp_path, monkeypatch, laya_windows_cuda, unavailable_probe):
+    def run(command, **_kwargs):
+        if "-c" in command:
+            if unavailable_probe == "metadata":
+                return None
+            return subprocess.CompletedProcess(command, 0, stdout="2.15.0+cu134\n")
+        assert command[-1] == "--devices"
+        return None
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
+
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=False) == (
+        False, False,
+    )
+
+
+def test_laya_only_accepts_a_verified_cpu_fallback(tmp_path, monkeypatch, laya_windows_cuda):
+    def run(command, **_kwargs):
+        return subprocess.CompletedProcess(command, 0, stdout="2.15.0+cu134\n")
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "_laya_device_classes", lambda *_args: set())
+
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=True) == (
+        False, False,
+    )
+
+
+@pytest.mark.parametrize("platform,gpu_driver,profile", [
+    ("linux", "621.24", "high"), ("win32", "614.00", "high"), ("win32", "621.24", "cpu"),
+])
+def test_laya_leaves_other_runtime_installation_paths_unchanged(
+    tmp_path, monkeypatch, laya_windows_cuda, platform, gpu_driver, profile,
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    laya_windows_cuda["_hardware"]["gpus"][0]["driver"] = gpu_driver
+    laya_windows_cuda["hardware"] = {"profile": profile}
+    calls = []
+    monkeypatch.setattr(setup, "install_requirements", lambda *args, **kwargs: calls.append((args, kwargs)) or True)
+    monkeypatch.setattr(setup, "run", lambda *_args, **_kwargs: pytest.fail("unexpected CUDA command"))
+    python = tmp_path / "python.exe"
+
+    assert setup.install_laya_requirements(python, tmp_path, laya_windows_cuda, allow_cpu=True) == (True, None)
+    assert calls == [((python, tmp_path / "requirements-laya-runtime.txt"), {"optional": True})]
 
 
 def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_path, monkeypatch):
@@ -2782,6 +2928,7 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
         "[server]\nauto_start_ollama=false\n"
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
+        '[laya.runtime]\nhf_repo_id=""\n'
     )
     (source / "config.toml").write_text(config_text, encoding="utf-8")
     (install / "config.toml").write_text(config_text, encoding="utf-8")
@@ -2822,7 +2969,7 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
         "argv",
         [
             "setup.py", "--skip-model-pull", "--skip-tools", "--skip-token-economy",
-            "--skip-companion-skills", "--skip-local-nlp-preload", "--skip-ollama-install",
+            "--skip-companion-skills", "--skip-local-nlp-preload", "--skip-ollama-install", "--skip-laya-runtime",
         ],
     )
 

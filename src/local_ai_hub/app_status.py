@@ -843,7 +843,7 @@ class AppStatusMixin:
                 if target_root is not None and (not isinstance(target_root, str) or not target_root):
                     raise RuntimeError("bundle import journal target root is invalid")
                 normalized_target_root = (
-                    str(Path(target_root).resolve(strict=False)).replace("\\", "/")
+                    Path(target_root).resolve(strict=False).as_posix()
                     if target_root is not None
                     else None
                 )

@@ -233,12 +233,16 @@ def test_scheduler_status_reaps_expired_reservation_when_gpu_state_is_unknown(tm
         scheduler.close()
 
 
-@pytest.mark.parametrize("request_gib, completes", [(4, True), (9, False)])
-def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, request_gib, completes):
+@pytest.mark.parametrize(
+    "request_gib, wait_reason",
+    [(4, None), (9, "gpu-capacity"), (None, "gpu-vram-estimate-required")],
+)
+def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, request_gib, wait_reason):
+    estimates = {"candidate": request_gib * 1024**3} if request_gib is not None else {}
     config = {
         "server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11434"},
         "ollama": {"enabled": True},
-        "scheduler": {"model_vram_estimates_bytes": {"candidate": request_gib * 1024**3}},
+        "scheduler": {"model_vram_estimates_bytes": estimates},
     }
     runtime = OllamaRuntime(config)
     runtime.loaded_models = lambda: []
@@ -259,14 +263,18 @@ def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, re
     assert resident_result["state"] == "admitted"
     resident = {key: value for key, value in resident_result.items() if key != "state"}
     with scheduler._cond:
-        scheduler._active_model = "candidate" if completes else None
-        scheduler._model_vram_bytes["candidate"] = request_gib * 1024**3
+        scheduler._active_model = "candidate" if wait_reason is None else None
+        scheduler._model_vram_bytes.update(estimates)
     called = threading.Event()
+
+    def execute():
+        called.set()
+        return {"success": True}
+
     try:
-        if completes:
+        if wait_reason is None:
             result = scheduler.submit(
-                "candidate", source="capacity-test",
-                execute=lambda: (called.set() or {"success": True}), wait_timeout=2,
+                "candidate", source="capacity-test", execute=execute, wait_timeout=2,
             )
             assert result["success"] is True
             assert called.is_set()
@@ -275,14 +283,52 @@ def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, re
         else:
             with pytest.raises(SchedulerTimeoutError) as caught:
                 scheduler.submit(
-                    "candidate", source="capacity-test", execute=lambda: {"success": True},
-                    wait_timeout=0.05,
+                    "candidate", source="capacity-test", execute=execute, wait_timeout=0.5,
                 )
             assert caught.value.state == "pending"
-            assert caught.value.wait_reason == "gpu-capacity"
+            assert caught.value.wait_reason == wait_reason
+            assert not called.is_set()
             assert unloaded == []
             assert store.read()["generation"] == reservation["generation"]
             assert store.capacity_snapshot()["leases"] == [resident]
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize("capacity_blocked", [False, True])
+def test_dispatcher_polls_idle_maintenance_without_progress(tmp_path, monkeypatch, capacity_blocked):
+    runtime = SimpleNamespace(loaded_models=lambda: [])
+    scheduler = AffinityScheduler(runtime, {"server": {"state_dir": str(tmp_path)}})
+    capacity_checked = threading.Event()
+    polled_twice = threading.Event()
+    lock_held = []
+
+    def reject_capacity(_job):
+        capacity_checked.set()
+        return False
+
+    def poll_idle():
+        lock_held.append(scheduler._cond._is_owned())
+        if len(lock_held) >= 2:
+            polled_twice.set()
+
+    try:
+        with scheduler._cond:
+            if capacity_blocked:
+                monkeypatch.setattr(scheduler, "_claim_internal_gpu", lambda: True)
+                monkeypatch.setattr(scheduler, "_capacity_sharing_active", lambda: True)
+                monkeypatch.setattr(scheduler, "_claim_job_capacity", reject_capacity)
+                scheduler._pending.append(
+                    Job(id=1, model="waiting", source="test", priority=1, execute=lambda: {})
+                )
+            scheduler.add_idle_maintenance_callback(poll_idle)
+            scheduler._cond.notify_all()
+
+        assert polled_twice.wait(4)
+        assert not any(lock_held)
+        if capacity_blocked:
+            assert capacity_checked.is_set()
+            assert scheduler.pending_count() == 1
     finally:
         scheduler.close()
 
