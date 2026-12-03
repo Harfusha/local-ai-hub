@@ -366,12 +366,16 @@ def test_rag_embedder_queue_exception_handling(tmp_path: Path) -> None:
         "rag": {"extensions": [".py"]},
     }
     store = RAGStore(config=config, services=services, reranker=MagicMock())
+    store._embedding_retrieval_route = lambda operation, *, language=None: {
+        "model": "test-embedding", "backend": "sentence-transformers", "device": "cpu",
+        "model_digest": "a" * 64,
+    } if operation == "document" and language else None
     root = tmp_path / "proj"
     root.mkdir()
     f1 = root / "code.py"
     f1.write_text("def hello():\n    return 'world'\n", encoding="utf-8")
 
-    res = store.index(str(root))
+    res = store.index(str(root), document_languages={"code.py": "en"})
     assert res["success"] is False
     assert res["retryable"] is True
     assert "busy or timed out" in res["error"]

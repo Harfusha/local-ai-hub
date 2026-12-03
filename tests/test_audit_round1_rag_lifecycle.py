@@ -18,13 +18,19 @@ def test_embedding_space_mismatch_yields_reindex_required_without_blocking(tmp_p
     store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}})
     store.services = MagicMock()
     store.services.space_id = "new_embedding_space_v2"
+    store._embedding_retrieval_route = lambda operation, *, language=None: {
+        "purpose": "embedding_retrieval.query.v1", "model": "test-embedding",
+        "model_digest": "a" * 64, "backend": "sentence-transformers", "device": "cpu",
+        "language": language, "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
+        "runtime_fingerprint": "r" * 64,
+    } if operation == "query" and language == "en" else None
     workspace = "known-stale-space"
 
     with closing(store._connect()) as con:
         store._store_workspace_embedding_space(con, workspace, "old_embedding_space_v1")
         con.commit()
 
-    res = store._search_uncached("test query", workspace, top_k=2, semantic_only=True)
+    res = store._search_uncached("test query", workspace, top_k=2, semantic_only=True, embedding_language="en")
     assert res.get("success") is True
     assert res.get("degraded") is True
     assert res.get("fallback") == "embedding_space_mismatch"
@@ -110,7 +116,7 @@ def test_repo_rag_search_passes_configured_deadline(tmp_path):
     assert started + 0.4 <= deadline <= started + 0.7
 
 
-def test_rag_search_caps_singleflight_wait_to_deadline(tmp_path, monkeypatch):
+def test_rag_search_passes_deadline_without_joining_singleflight(tmp_path, monkeypatch):
     import time
 
     store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}})
@@ -118,32 +124,45 @@ def test_rag_search_caps_singleflight_wait_to_deadline(tmp_path, monkeypatch):
     store._embedding_space_cache_identity_known = lambda: True
     store._embedding_space_id = lambda *_args, **_kwargs: "space"
     store._embedding_dimension_cache_identity = lambda: {"dimension": 3}
-    store._search_uncached = lambda *_args, **_kwargs: {"success": True, "results": []}
-
-    observed_timeouts = []
-    original = store.search_flight.get_or_compute
-
-    def capture_timeout(key, compute, *, wait_timeout_seconds=None):
-        observed_timeouts.append(wait_timeout_seconds)
-        if wait_timeout_seconds is None:
-            return original(key, compute)
-        return original(key, compute, wait_timeout_seconds=wait_timeout_seconds)
-
-    monkeypatch.setattr(store.search_flight, "get_or_compute", capture_timeout)
+    route = {
+        "purpose": "embedding_retrieval.query.v1", "model": "test-embedding",
+        "model_digest": "a" * 64, "backend": "sentence-transformers", "device": "cpu",
+        "language": "en", "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
+        "runtime_fingerprint": "r" * 64,
+    }
+    store._embedding_retrieval_route = lambda operation, *, language=None: (
+        route if operation == "query" and language == "en" else None
+    )
+    store._qualified_document_routes_for_query = lambda *_args, **_kwargs: ([], "documents", False)
+    observed_deadlines = []
+    store._search_uncached = lambda *_args, **kwargs: (
+        observed_deadlines.append(kwargs["deadline"]) or {"success": True, "results": []}
+    )
+    monkeypatch.setattr(
+        store.search_flight, "get_or_compute",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("deadline search joined singleflight")),
+    )
     deadline = time.perf_counter() + 0.5
-    store.search("needle", workspace="workspace", deadline=deadline, semantic_only=True)
+    store.search("needle", workspace="workspace", deadline=deadline, semantic_only=True, language="en")
 
-    assert observed_timeouts
-    assert 0 < observed_timeouts[0] <= 0.5
+    assert observed_deadlines == [deadline]
 
 
-def test_auto_embedding_receives_search_wait_timeout():
+def test_auto_embedding_receives_search_wait_timeout(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
     services = LocalAIServices.__new__(LocalAIServices)
     services.config = {"models": {"embedding_backend": "auto", "embedding": "test-model"}}
     services.embeddings = MagicMock()
     services.embeddings.encode.return_value = {"success": True, "embeddings": [[0.1]]}
+    monkeypatch.setattr(matrix, "current_embedding_retrieval_route", lambda *_args, **_kwargs: {
+        "purpose": "embedding_retrieval.query.v1", "model": "test-model",
+        "model_digest": "a" * 64, "backend": "sentence-transformers", "device": "cpu",
+        "language": "en", "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
+        "runtime_fingerprint": "r" * 64,
+    })
 
-    services.embed(["needle"], query=True, wait_timeout=0.25)
+    services.embed(["needle"], query=True, wait_timeout=0.25, _embedding_operation="query", language="en")
 
     services.embeddings.encode.assert_called_once_with(
         ["needle"], query=True, priority=3, wait_timeout_seconds=0.25,
