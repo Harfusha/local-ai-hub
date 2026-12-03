@@ -412,6 +412,21 @@ def test_assist_schema_and_host_fingerprint_bind_routes_fail_closed():
                          measurements=[measurement])) is None
 
 
+def test_host_fingerprint_device_sort_matches_legacy_json_order_for_prefix_names(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "fixture-host")
+    devices = [
+        {"vendor": "fixture", "name": "GPU", "vram_mb": 4096, "backend": "cuda", "kind": "discrete"},
+        {"vendor": "fixture", "name": "GPU+", "vram_mb": 8192, "backend": "cuda", "kind": "discrete"},
+    ]
+    legacy_sorted = sorted(devices, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+    legacy_order_fingerprint = matrix.host_fingerprint({**HOST, "gpus": legacy_sorted})
+    compact_order_fingerprint = matrix.host_fingerprint({**HOST, "gpus": list(reversed(devices))})
+
+    assert compact_order_fingerprint == legacy_order_fingerprint
+
+
 def test_only_assist_projection_uses_assist_kinds_but_preserves_shared_generation():
     general = resolve()
     assist = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[perf()])

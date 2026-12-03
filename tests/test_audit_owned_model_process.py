@@ -143,6 +143,33 @@ def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypa
     assert model._transport.process.poll() is not None
 
 
+@pytest.mark.parametrize("prompt_size,accepted", [(65527, True), (65528, False)])
+def test_owned_model_prompt_metadata_limit_keeps_original_json_byte_count(monkeypatch, prompt_size, accepted):
+    from types import SimpleNamespace
+    from local_ai_hub.owned_model import _load
+
+    class Model:
+        max_seq_length = 128
+        config = SimpleNamespace(_commit_hash="a" * 40)
+
+        def __init__(self):
+            self.prompts = {"x": "a" * prompt_size}
+            self.default_prompt_name = None
+
+    model = Model()
+    fake_library = SimpleNamespace(SentenceTransformer=lambda *args, **kwargs: model,
+                                   CrossEncoder=lambda *args, **kwargs: model)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_library)
+    spec = {"kind": "embedding", "kwargs": {}, "model_name": "synthetic", "max_length": 128}
+
+    if accepted:
+        loaded, _metadata = _load(spec)
+        assert loaded is model
+    else:
+        with pytest.raises(ValueError, match="prompt metadata exceeds its bounded contract"):
+            _load(spec)
+
+
 def test_owned_worker_returns_protocol_error_for_nonfinite_model_output(tmp_path, monkeypatch):
     from local_ai_hub.owned_model import OwnedNLPModel
 
