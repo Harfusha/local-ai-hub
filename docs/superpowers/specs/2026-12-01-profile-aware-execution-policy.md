@@ -1,6 +1,6 @@
 # Profile-aware execution strategy
 
-**Status: proposed design; planning only. No runtime implementation is included.**
+**Status:** Design and acceptance criteria. Implementation is under review in draft [PR #17](https://github.com/Harfusha/local-ai-hub/pull/17). Model/task/host qualification and hardware results remain unverified.
 
 **Date:** 2026-12-01
 
@@ -38,10 +38,9 @@ Increasing available compute expands the set of useful local strategies. It does
 not establish a target percentage of model calls, make a weak model competent,
 or require a larger model for an already solved lookup.
 
-This document specifies the target behavior, integration points, implementation
-sequence and acceptance criteria. It is not a live task board or evidence that
-the behavior already exists. The planning PR changes this specification and its
-documentation-index link only.
+This document specifies target behavior, integration points and acceptance
+criteria. It is not a live task board or proof of completion. PR #16 adds the
+design; implementation and current verification evidence are tracked in PR #17.
 
 ### Relationship to existing work
 
