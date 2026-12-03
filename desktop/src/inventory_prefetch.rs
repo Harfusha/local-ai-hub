@@ -19,21 +19,34 @@ type CanonicalStamps = Option<
 >;
 
 #[cfg(unix)]
-fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+fn file_identity(_path: &std::path::Path, metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Some((metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]
-fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
-    use std::os::windows::fs::MetadataExt;
-    let creation_time = metadata.creation_time();
-    // shortcut: creation time can collide, upgrade when stable Windows file IDs are available.
-    (creation_time != 0).then_some((0, creation_time))
+fn file_identity(path: &std::path::Path, _metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    let success =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) };
+    if success == 0 {
+        return None;
+    }
+    let information = unsafe { information.assume_init() };
+    let file_index =
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+    (information.dwVolumeSerialNumber != 0 && file_index != 0)
+        .then_some((u64::from(information.dwVolumeSerialNumber), file_index))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+fn file_identity(_path: &std::path::Path, metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     metadata
         .created()
         .ok()
@@ -66,7 +79,7 @@ fn inventory_stamps(root: &std::path::Path, repo: Option<&std::path::Path>) -> I
             Some((
                 metadata.modified().ok()?,
                 metadata.len(),
-                file_identity(&metadata),
+                file_identity(&path, &metadata),
             ))
         })
     });
@@ -86,7 +99,7 @@ fn inventory_stamps(root: &std::path::Path, repo: Option<&std::path::Path>) -> I
                     entry.file_name(),
                     metadata.modified().ok()?,
                     metadata.len(),
-                    file_identity(&metadata),
+                    file_identity(&entry.path(), &metadata),
                 ));
             }
         }

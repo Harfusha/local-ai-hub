@@ -350,11 +350,9 @@ cause of the failed attempt remain **NOT VERIFIED**.
 
 The inventory watcher compares modification time, size and file identity for
 database and canonical task files. Unix uses device/inode; Windows uses the
-creation timestamp. If that identity is unavailable, the watcher invalidates
-cached inventories rather than trusting matching timestamps and sizes. The
-Windows timestamp can collide on filesystems with coarse or duplicate creation
-times; a stable Windows file ID is not yet available through this project's
-pinned stable Rust API.
+volume serial number and file index read from an open file handle. If file
+identity is unavailable, the watcher invalidates cached inventories rather
+than trusting matching timestamps and sizes.
 
 ### Recommended order
 
