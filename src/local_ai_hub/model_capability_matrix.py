@@ -188,7 +188,9 @@ def host_fingerprint(hardware: Mapping[str, Any]) -> str:
             if not isinstance(item, Mapping):
                 continue
             result.append({name: item.get(name) for name in ("vendor", "name", "vram_mb", "backend", "kind")})
-        return sorted(result, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+        return sorted(result, key=lambda item: json.dumps(
+            item, sort_keys=True, default=str, separators=(",", ":"),
+        ))
 
     host_id = host_instance_fingerprint()
     if not host_id:
@@ -697,7 +699,9 @@ def resolve_execution_manifest(
                             # Export only material, fingerprint-matching fields;
                             # arbitrary prompts/context/output fields cannot be
                             # injected through recorded reproduction metadata.
-                            route["execution_parameters"] = json.loads(json.dumps(normalized_parameters, allow_nan=False))
+                            route["execution_parameters"] = json.loads(json.dumps(
+                                normalized_parameters, allow_nan=False, separators=(",", ":"),
+                            ))
                     except (TypeError, ValueError, OverflowError):
                         pass
                 routes.append(route)

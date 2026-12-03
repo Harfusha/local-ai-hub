@@ -1602,7 +1602,7 @@ def _installed_assist_routes(features: Any) -> list[dict[str, Any]]:
         *(str(route.get(field, "")) for field in (
             "task_kind", "purpose", "language", "model", "model_digest", "provider", "receipt_id",
         )),
-        json.dumps(route["limits"], sort_keys=True),
+        json.dumps(route["limits"], sort_keys=True, separators=(",", ":")),
     ))
 
 
@@ -3081,7 +3081,9 @@ def _validate_nested_schema(value: Any, schema: dict[str, Any], path: str, actio
             return f"{path} must have at least {schema['minItems']} items for action='{action}'"
         if "maxItems" in schema and len(value) > int(schema["maxItems"]):
             return f"{path} must have at most {schema['maxItems']} items for action='{action}'"
-        if schema.get("uniqueItems") and len({json.dumps(item, sort_keys=True) for item in value}) != len(value):
+        if schema.get("uniqueItems") and len({
+            json.dumps(item, sort_keys=True, separators=(",", ":")) for item in value
+        }) != len(value):
             return f"{path} items must be unique for action='{action}'"
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
