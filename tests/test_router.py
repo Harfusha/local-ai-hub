@@ -145,7 +145,7 @@ def test_hardware_profiles_keep_heavy_review_at_or_above_fast_floor(profile):
             router.apply_model_override(route, models["fast_code"])
 
 
-@pytest.mark.parametrize("profile", ["integrated", "balanced", "high"])
+@pytest.mark.parametrize("profile", ["integrated", "balanced", "high", "max"])
 def test_reasoning_profiles_reject_override_below_reasoning_tier(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
@@ -167,7 +167,7 @@ def test_reasoning_profiles_reject_override_below_reasoning_tier(profile):
         ("balanced", [{"integrated": False, "vram_mb": 8 * 1024}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
         ("medium", [{"integrated": False, "vram_mb": 12 * 1024}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
         ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M"),
-        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen2.5-coder:14b-instruct-q4_K_M"),
+        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M"),
     ],
 )
 def test_detected_hardware_profile_feeds_profile_models_to_router(
