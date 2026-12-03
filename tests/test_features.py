@@ -41,9 +41,9 @@ class TestFeatureSetDefaults:
 
 @pytest.mark.parametrize(
     ("profile", "can_submit"),
-    [("cpu", False), ("integrated", False), ("low", False), ("balanced", False), ("high", True), ("max", True)],
+    [("cpu", False), ("integrated", False), ("low", False), ("balanced", False), ("high", False), ("max", False)],
 )
-def test_bounded_work_submit_action_respects_hardware_profile(profile, can_submit):
+def test_bounded_work_submit_action_requires_qualified_route(profile, can_submit):
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}})
 
     assert ("submit" in fs.supported_work_actions()) is can_submit
@@ -53,7 +53,7 @@ def test_hardware_capabilities_use_detected_effective_profile():
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": "auto"}, "_hardware": {"profile": "high"}})
 
     assert fs.hardware_profile == "high"
-    assert "submit" in fs.supported_work_actions()
+    assert "submit" not in fs.supported_work_actions()
 
 
 def test_search_summary_capability_requires_exact_route_on_every_profile():
@@ -152,8 +152,8 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
     assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
-    assert high["bounded_local_work"]["available"] is True
-    assert high["bounded_local_work"]["reason"] == "task_quality_and_explicit_permissions_required"
+    assert high["bounded_local_work"]["available"] is False
+    assert high["bounded_local_work"]["reason"] == "current_repo_delegate_qualification_unavailable"
     assert high["bounded_local_work"]["local_exploration"] == {
         "available": False,
         "state": "grey",
@@ -412,7 +412,7 @@ class TestBuildGlobalPolicy:
         cfg = {"ollama": {"enabled": False}, "server": {"auto_start_ollama": False}}
         assert "Semantic delegation is on-demand and optional" not in generate_global_policy(cfg)
 
-    def test_work_submission_guidance_is_high_tier_only(self):
+    def test_work_submission_guidance_requires_current_qualification(self):
         base = {
             "ollama": {"enabled": True},
             "commands": {"enabled": True},
@@ -423,7 +423,8 @@ class TestBuildGlobalPolicy:
         high = generate_global_policy({**base, "features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
 
         assert 'local_ai_work(action="submit"' not in low
-        assert 'local_ai_work(action="submit"' in high
+        assert 'local_ai_work(action="submit"' not in high
+        assert "current qualified `local_ai_repo:delegate` evidence" in high
 
     def test_search_summary_guidance_is_profile_aware(self):
         from local_ai_hub.model_capability_matrix import (

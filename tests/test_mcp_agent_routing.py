@@ -167,8 +167,7 @@ def test_local_work_submit_requires_qualification_flag_at_high_profile(monkeypat
     result = local_ai_mcp.local_ai_work(action="submit", mode="bounded", root=str(ROOT), task="change")
 
     assert result["success"] is False
-    assert result["error_code"] == "capability_feature_disabled"
-    assert result["required_feature"] == "bounded_local_work"
+    assert result["error_code"] == "work_submission_not_qualified"
 
 
 def test_direct_repository_model_action_rejects_disabled_release_flag(monkeypatch) -> None:

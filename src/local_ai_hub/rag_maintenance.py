@@ -374,7 +374,6 @@ class RAGMaintenanceMixin:
                 }
             embedding_route = next(iter(qualified_routes.values()), None)
             lexical_only = embedding_route is None
-            provenance_changed_paths = sorted(item["rel"] for item in file_data if item["provenance_changed"])
             deferred_paths: list[str] = []
             if lexical_only:
                 with closing(self._connect()) as con:

@@ -623,7 +623,7 @@ class ServiceDelegationMixin:
         use_cascade_default = bool(draft_model and draft_model != fast_model)
         use_cascade = bool(args.get("use_cascade", use_cascade_default))
         if "use_cascade" not in args and use_cascade_default:
-            from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
+            from .model_capability_matrix import current_code_generation_route
 
             def qualified_route(candidate_model: str, prompt_contract_id: str) -> dict[str, Any] | None:
                 deadline = time.monotonic() + 5.0

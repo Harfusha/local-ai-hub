@@ -335,7 +335,7 @@ class TestGlobalPolicyGeneration:
         assert 'local_ai_task(action="reason", problem="...")' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
-        assert 'local_ai_work(action="submit"' in high
+        assert 'local_ai_work(action="submit"' not in high
         gated_high = generate_skill_markdown({"hardware": {"profile": "high"}})
         assert 'local_ai_task(action="reason")' not in gated_high
         assert 'local_ai_work(action="submit"' not in gated_high
@@ -484,19 +484,13 @@ class TestMcpSchemasGeneration:
         assert "submit" not in actions
         assert {"status", "wait", "get", "cancel"}.issubset(actions)
 
-    def test_work_schema_exposes_submit_at_high(self):
+    def test_work_schema_hides_submit_without_current_qualification(self):
         schemas = generate_mcp_tool_schemas({"features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
         work_schema = schemas["local_ai_work"]["parameters"]
         actions = work_schema["properties"]["action"]["enum"]
 
-        assert "submit" in actions
-        submit_condition = next(
-            item["then"] for item in work_schema["allOf"]
-            if item["if"]["properties"].get("action", {}).get("const") == "submit"
-            and item["then"].get("properties", {}).get("mode", {}).get("const") == "bounded"
-        )
-        assert "mode" in submit_condition["required"]
-        assert submit_condition["properties"]["mode"]["const"] == "bounded"
+        assert "submit" not in actions
+        assert {"status", "wait", "get", "cancel"}.issubset(actions)
 
     def test_search_summary_option_is_hidden_below_balanced(self):
         schemas = generate_mcp_tool_schemas({"hardware": {"profile": "low"}})

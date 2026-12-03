@@ -16,7 +16,7 @@ Trigger map:
 - reusable project facts: find scoped memory; record only verified findings
 - before repeating a failure: check scoped negative knowledge
 - `local_ai_rag` only after indexed repository evidence is insufficient
-- `local_ai_work`: existing work status, wait, get and cancel actions only; new work submission is unavailable at this profile
+- `local_ai_work`: existing work status, wait, get and cancel actions only; new work submission requires current qualified `local_ai_repo:delegate` evidence
 - `local_ai_repo` generation/mutation: explicit scoped requests only; preserve approval/review gates.
 - `local_ai_repo` preprocessing: register unindexed roots once; maintenance actions only on request, never retries.
 - `local_ai_task`: required after evidence for each independent non-trivial semantic subtask; exposed actions (compress), subject to privacy, authorization, backend, and quality gates.

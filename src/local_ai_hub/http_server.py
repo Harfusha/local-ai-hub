@@ -773,6 +773,16 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if capability == ("local_ai_work", "submit"):
+        from .features import FeatureSet
+
+        if not FeatureSet.from_config(dict(config or {})).bounded_work_qualified:
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "work_submission_not_qualified",
+                "error": "work submission requires current qualified local_ai_repo:delegate evidence",
+                "terminal": True, "retryable": False,
+            }
     if required_feature == "local_semantic_analysis":
         from .model_capability_matrix import load_assist_manifest
 

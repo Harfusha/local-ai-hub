@@ -214,6 +214,77 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
     assert policy == generate_global_policy(effective) + "\n"
 
 
+def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_path):
+    from local_ai_hub.model_capability_matrix import (
+        SEMANTIC_OUTPUT_SCHEMAS,
+        SEMANTIC_PROMPT_CONTRACTS,
+        SEMANTIC_PURPOSES,
+        host_fingerprint,
+    )
+
+    defaults = tomllib.loads((ROOT / "src" / "local_ai_hub" / "defaults.toml").read_text(encoding="utf-8"))
+    base = deep_merge(defaults, {})
+    base["_hardware"] = {"profile": "balanced"}
+    base["features"].update(bounded_local_work=False, work_orchestrator=True)
+    base["work_orchestrator"]["enabled"] = True
+
+    qualified = deep_merge(base, {})
+    qualified["features"].update(bounded_local_work=True, local_semantic_analysis=True)
+    profile_configs = []
+    for profile in ("high", "max"):
+        hardware = {
+            "profile": profile,
+            "cpu": {"name": "fixture cpu"},
+            "ram": {"total_gb": 32},
+            "platform": "windows",
+            "os": "windows",
+            "arch": "AMD64",
+        }
+        route = {
+            "action": "repo_delegate",
+            "host_fingerprint": host_fingerprint(hardware),
+            "model": "fixture-model",
+            "model_digest": "a" * 64,
+            "provider": "ollama",
+            "quantization": "Q4_K_M",
+            "purpose": SEMANTIC_PURPOSES["repo_delegate"],
+            "receipt_id": "fixture-receipt",
+            "output_schema_id": SEMANTIC_OUTPUT_SCHEMAS["repo_delegate"],
+            "prompt_contract_id": SEMANTIC_PROMPT_CONTRACTS["repo_delegate"],
+            "language": "*",
+            "limits": {"max_input_tokens": 2048, "max_output_tokens": 512, "max_context_tokens": 4096},
+        }
+        config = deep_merge(qualified, {})
+        config["_hardware"] = hardware
+        config["_assist_manifest"] = {
+            "generation_id": f"fixture-{profile}",
+            "capabilities": {"semantic_analysis": {"state": "green", "routes": [route]}},
+        }
+        profile_configs.append((profile, config))
+
+    generated = {}
+    for label, config in [("base", base), *profile_configs]:
+        install_dir = tmp_path / label
+        install_dir.mkdir()
+        setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, config)
+        schemas = generate_mcp_tool_schemas(config)
+        schema_path = install_dir / "generated" / "schemas" / "local_ai_work.json"
+        generated[label] = (
+            schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"],
+            json.loads(schema_path.read_text(encoding="utf-8"))["parameters"]["properties"]["action"]["enum"],
+            (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8"),
+        )
+
+    assert "submit" not in generated["base"][0]
+    assert generated["base"][0] == generated["base"][1]
+    for profile in ("high", "max"):
+        assert "submit" in generated[profile][0]
+        assert generated[profile][0] == generated[profile][1]
+        assert 'local_ai_work(action="submit")' in generated[profile][2]
+    assert generated["high"][0] == generated["max"][0]
+    assert "new work submission requires current qualified `local_ai_repo:delegate` evidence" in generated["base"][2]
+
+
 def test_install_update_security_prompts_match_current_http_contract() -> None:
     docs = ROOT / "docs"
     prompts = tuple(

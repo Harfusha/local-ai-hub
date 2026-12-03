@@ -11,6 +11,7 @@ from typing import Any
 
 from local_ai_hub.model_capability_matrix import (
     ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, CODE_GENERATION_ACTIONS, SEMANTIC_TOOL_ACTIONS,
+    host_fingerprint,
     REPOSITORY_SEARCH_PURPOSE,
 )
 from local_ai_hub.operation_contracts import (
@@ -141,11 +142,7 @@ class FeatureSet:
             "state": "grey", "reason": "embedding_retrieval_evidence_unavailable", "routes": [],
         }
         self.reranker_qualification: dict[str, Any] | None = None
-        self.bounded_work_qualified: bool = (
-            self.bounded_work_tier
-            and self.work_orchestrator
-            and rollout_feature_enabled(clean_cfg, "bounded_local_work")
-        )
+        self.bounded_work_opt_in: bool = rollout_feature_enabled(clean_cfg, "bounded_local_work")
         self.search_summaries_opt_in: bool = rollout_feature_enabled(clean_cfg, "search_summaries")
         self.search_summaries_tier_enabled: bool = self.tasks and self.search_summaries_opt_in and capability_profile_available(
             self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries")
@@ -225,8 +222,33 @@ class FeatureSet:
             and any(isinstance(route, dict) and route.get("action") == task_kind
                     for route in semantic_routes)
         }))
+        effective_hardware = detected_hardware if detected_hardware else hardware
+        current_host = host_fingerprint(effective_hardware)
+        work_route_qualified = bool(current_host) and any(
+            isinstance(route, dict)
+            and route.get("action") == "repo_delegate"
+            and route.get("host_fingerprint") == current_host
+            and all(isinstance(route.get(key), str) and route[key].strip() for key in (
+                "model", "model_digest", "provider", "quantization", "purpose",
+                "receipt_id", "output_schema_id", "prompt_contract_id",
+            ))
+            and len(route["model_digest"]) == 64
+            and all(char in "0123456789abcdefABCDEF" for char in route["model_digest"])
+            and isinstance(route.get("limits"), dict)
+            and all(type(route["limits"].get(key)) is int and route["limits"][key] > 0 for key in (
+                "max_input_tokens", "max_output_tokens", "max_context_tokens",
+            ))
+            for route in (semantic_routes if isinstance(semantic_routes, list) else [])
+        )
         self.local_semantic_analysis_qualified = bool(
             self.local_semantic_analysis and self.semantic_qualified_actions
+        )
+        self.bounded_work_qualified: bool = (
+            self.bounded_work_tier
+            and self.work_orchestrator
+            and self.bounded_work_opt_in
+            and "local_ai_repo:delegate" in self.semantic_qualified_actions
+            and work_route_qualified
         )
 
         # Model names — used in descriptions and routing
@@ -492,10 +514,13 @@ class FeatureSet:
             "reason": None if self.assist_kinds else "no_qualified_installed_route",
             "authority": "advisory",
         }
-        # High tier permits discovery of bounded work only. The existing work
-        # executor still enforces explicit permissions and task-quality gates.
-        if result["bounded_local_work"]["available"]:
-            result["bounded_local_work"]["reason"] = "task_quality_and_explicit_permissions_required"
+        if self.bounded_work_opt_in and not self.bounded_work_qualified:
+            result["bounded_local_work"].update(
+                available=False, state="grey", operational_state="unqualified",
+                reason="current_repo_delegate_qualification_unavailable",
+            )
+        elif result["bounded_local_work"]["available"]:
+            result["bounded_local_work"]["reason"] = "explicit_scope_and_permission_checks_required"
         result["bounded_local_work"]["local_exploration"] = {
             "available": False,
             "state": "grey",
@@ -588,7 +613,7 @@ class FeatureSet:
         if self.work_orchestrator and "submit" in work_actions:
             lines.append("- `local_ai_work(action=\"submit\")` only for explicit, qualified closed delegation; primary agent reviews handoff")
         elif self.work_orchestrator:
-            lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only; new work submission is unavailable at this profile")
+            lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only; new work submission requires current qualified `local_ai_repo:delegate` evidence")
         for spec_line in self.specialized_trigger_lines():
             if any(spec_line.startswith(prefix) for prefix in (
                 "- `local_ai_status`:",

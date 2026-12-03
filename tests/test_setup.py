@@ -174,6 +174,7 @@ def test_cursor_setup_refreshes_recognized_plugin_bundle_and_backs_up_old_files(
     (source / ".cursor-plugin" / "plugin.json").write_text(
         '{"name":"local-ai-hub","version":"8.1.0"}\n', encoding="utf-8",
     )
+    _write_capability_generation(source, "1")
     (source / "mcp.json").write_text('{"mcpServers":{"local-ai":{"command":"python"}}}\n', encoding="utf-8")
     (source / "rules").mkdir()
     (source / "rules" / "hub.mdc").write_text("current Hub rule\n", encoding="utf-8")
@@ -1103,6 +1104,7 @@ def test_gemini_cli_extension_updates_stale_local_install(tmp_path, monkeypatch)
         (installed / "capability-generation.json").write_bytes(
             (source / "capability-generation.json").read_bytes()
         )
+        (installed / "capability.txt").write_bytes((source / "capability.txt").read_bytes())
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(setup.subprocess, "run", fake_run)
@@ -2419,6 +2421,9 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
         new_manifest.write_text(source_manifest.read_text(encoding="utf-8"), encoding="utf-8")
         (new_install / "capability-generation.json").write_bytes(
             (source_manifest.parent.parent / "capability-generation.json").read_bytes()
+        )
+        (new_install / "capability.txt").write_bytes(
+            (source_manifest.parent.parent / "capability.txt").read_bytes()
         )
         installed_path.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
             "scope": "user", "installPath": str(new_install), "version": "8.2.0",
