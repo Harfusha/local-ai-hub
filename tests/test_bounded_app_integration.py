@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 import threading
+from typing import Literal
+
 import pytest
 
 from local_ai_hub.app import LocalAIApp
@@ -17,6 +19,35 @@ def _contract(goal: str, criterion: str | None = None) -> GoalContract:
         slo_profile={"verified_execution": {"version": 1, "units": {
             criterion: {"evidence_type": "test"},
         }}},
+    )
+
+
+def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
+    """Register both MCP layers from this test's isolated app config."""
+    from local_ai_hub.features import FeatureSet
+
+    isolated_config = dict(app.config)
+    for marker in ("_execution_manifest", "_capability_evidence_path", "_assist_evidence_path", "_assist_manifest"):
+        isolated_config.pop(marker, None)
+    features = FeatureSet.from_config(isolated_config)
+    assert features.execution_manifest is None
+    assert features.bounded_work_qualified is True
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    # The integration app uses isolated config/state; prevent the MCP module's
+    # live-host assist refresh from replacing this test-only feature snapshot.
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+
+    # FastMCP's registered action Literal and parameter schema are created once
+    # from the feature snapshot at import. Rebuild them with the same canonical
+    # contracts as startup after this test enables bounded submit.
+    actions = mcp_server.operation_actions("local_ai_work", mcp_server.FEATURES)
+    assert "submit" in actions
+    monkeypatch.setattr(mcp_server, "WorkAction", Literal.__getitem__(actions))
+    registered_tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_work"]
+    monkeypatch.setattr(
+        registered_tool,
+        "parameters",
+        mcp_server.operation_tool_input_schema("local_ai_work", mcp_server.FEATURES),
     )
 
 
@@ -50,12 +81,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
     client._http_port = server.server_address[1]
     client.base_url = f"http://127.0.0.1:{client._http_port}"
     monkeypatch.setattr(mcp_server, "CLIENT", client)
-    monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    _enable_registered_bounded_work(monkeypatch, mcp_server, app)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
     if scenario in {"handoff_storage_none", "handoff_storage_error", "handoff_keep"}:
@@ -109,6 +135,10 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             apply_payload=lambda model, payload, **kwargs: (payload, execution)))
         monkeypatch.setattr(app.services, "scheduler", SimpleNamespace(submit=lambda model, execute, **kwargs: execute()))
         agent = ToolAwareLocalAgent(app.config, app.services, app.preprocessor, SimpleNamespace(workspace_id=lambda value: "test"))
+        # The runtime is controlled here; installed generation admission is
+        # covered separately while bounded tool qualification remains active.
+        agent.config.pop("_execution_manifest", None)
+        agent.config.pop("_capability_evidence_path", None)
         actual_execute_tool = agent._execute_tool
         def observe_tool(name, args, bound_root, workspace):
             result = actual_execute_tool(name, args, bound_root, workspace)
@@ -163,7 +193,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             assert report["validation"][0]["exit_code"] == 0
             assert "handoff" in handoff["error"]
         if scenario == "qualified_tools":
-            assert handoff["local_exploration_status"] == "completed"
+            assert handoff["local_exploration_status"] == "completed", report["steps"][0]
             assert tool_calls == [("repo_search", str(root))]
             assert len(model_requests) == 2
             assert "inspection FACT-FROM-TOOL" in calls[1]["context"]
@@ -267,12 +297,7 @@ def test_mcp_reports_active_bounded_deadline_without_terminal_handoff(tmp_path, 
     client._http_port = server.server_address[1]
     client.base_url = f"http://127.0.0.1:{client._http_port}"
     monkeypatch.setattr(mcp_server, "CLIENT", client)
-    monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    _enable_registered_bounded_work(monkeypatch, mcp_server, app)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
     entered, release = threading.Event(), threading.Event()
