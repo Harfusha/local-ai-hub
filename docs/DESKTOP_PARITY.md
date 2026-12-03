@@ -334,9 +334,10 @@ cargo test --manifest-path desktop/Cargo.toml measure_live_run_history_in_deskto
 The test needs a configured live Hub and non-empty run history. It starts at
 Projects with idle prefetch enabled, waits for Run history prefetch to start,
 then navigates while that request is in flight. Its output gives the in-flight
-prefetch wait, first display time, cached display time (reopening in the same
-process without another navigation request), background inventory request
-count and number of history rows. Check that the row count is non-zero and
+prefetch-to-first-display time (from request launch), first display time from
+navigation, cached display time (reopening in the same process without another
+navigation request), background inventory request count and number of history
+rows. Check that the row count is non-zero and
 comparable across measurements; different history sizes can change timing. Run
 it several times under comparable host, Hub, repository and history conditions
 before comparing timings. The 8.7-second figure is a historical user-reported
