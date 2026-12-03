@@ -186,6 +186,21 @@ def test_reranker_charges_actual_micro_batches_and_keeps_warm_cache_qualified(tm
         predict=lambda pairs, **_kwargs: calls.append(pairs) or [0.5 for _ in pairs])
     model._model = backend
     model.active_backend, model.active_device = "torch", "cpu"
+    qualification = {
+        "generation_id": "synthetic-test-generation",
+        "model": model.model_name,
+        "model_digest": "b" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": model._runtime_fingerprint("torch", "cpu"),
+        "backend": "torch",
+        "device": "cpu",
+        "max_candidates": 8,
+        "max_length": model.max_length,
+    }
+    model._configured_qualification = lambda: qualification
+    model._snapshot_digest_value = qualification["model_digest"]
+    model._runtime_fingerprint_value = qualification["runtime_fingerprint"]
     payload = model._prediction_payload([("q", "one"), ("q", "two")])
     execution = auxiliary_identity(model_digest="a" * 40, provider="torch", device="cpu",
         runtime_version="test-runtime.1", payload=payload, contract="reranking-v1")
@@ -193,13 +208,13 @@ def test_reranker_charges_actual_micro_batches_and_keeps_warm_cache_qualified(tm
         execution=execution, count="candidates")
     budget = ExecutionBudget.from_request(config)
     with execution_budget_scope(budget):
-        result = model.rerank("q", ["one", "two", "three"])
+        result = model.rerank("q", ["one", "two", "three"], qualification=qualification)
         assert result["success"] is True, result
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
-        assert model.rerank("q", ["one", "two", "three"])["cache_hits"] == 3
+        assert model.rerank("q", ["one", "two", "three"], qualification=qualification)["cache_hits"] == 3
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
         path.write_text("{}", encoding="utf-8")
-        assert model.rerank("q", ["one"])["error_code"] == "model_task_not_qualified"
+        assert model.rerank("q", ["one"], qualification=qualification)["error_code"] == "model_task_not_qualified"
         assert len(calls) == 2
 
 

@@ -1049,7 +1049,11 @@ class Reranker:
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "terminal": True, "retryable": False,
                     "error": "reranker request was cancelled before GPU admission", "results": []}
-        if current_execution_budget() is None or not self.enabled or not documents:
+        if not isinstance(documents, (list, tuple)) or not any(document is not None for document in documents):
+            return {"success": True, "model": self.model_name, "results": []}
+        if not self.enabled:
+            return {"success": False, "results": [], "error": self._load_error or "reranker disabled"}
+        if current_execution_budget() is None:
             return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback,
                                       qualification, cancel_event)
         try:

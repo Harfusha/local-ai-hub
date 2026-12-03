@@ -46,6 +46,28 @@ class _OpenCpuGate:
         return nullcontext()
 
 
+def _qualify_dispatch_fixture(reranker: Reranker) -> dict[str, Any]:
+    """Install explicit synthetic route evidence for model-dispatch tests only."""
+    qualification = {
+        "generation_id": "synthetic-test-generation",
+        "model": reranker.model_name,
+        "model_digest": "a" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": reranker._runtime_fingerprint("torch", "cpu"),
+        "backend": "torch",
+        "device": "cpu",
+        "max_candidates": 8,
+        "max_length": reranker.max_length,
+    }
+    reranker._configured_qualification = lambda: qualification
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
+    reranker.active_backend = qualification["backend"]
+    reranker.active_device = qualification["device"]
+    return qualification
+
+
 class _InterleavingModel:
     def __init__(self, lock: _FairTestLock) -> None:
         self.lock = lock
@@ -74,15 +96,16 @@ def test_concurrent_reranks_interleave_between_two_pair_micro_batches(tmp_path: 
     reranker._predict_lock = lock
     reranker._cpu_gate = _OpenCpuGate()
     reranker._model = model
+    qualification = _qualify_dispatch_fixture(reranker)
     reranker._ensure_model = lambda **kwargs: True
     reranker._candidate_specs = lambda: []
     reranker._execution_identity = lambda: "test-model"
     reranker._cache_identity = lambda **kwargs: None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        request_a = pool.submit(reranker.rerank, "query-a", [f"A{i}" for i in range(4)])
+        request_a = pool.submit(reranker.rerank, "query-a", [f"A{i}" for i in range(4)], qualification=qualification)
         assert model.first_a.wait(timeout=3)
-        request_b = pool.submit(reranker.rerank, "query-b", ["B0"])
+        request_b = pool.submit(reranker.rerank, "query-b", ["B0"], qualification=qualification)
         assert lock.waiter_queued.wait(timeout=3)
         result_b = request_b.result(timeout=5)
         result_a = request_a.result(timeout=5)
@@ -124,14 +147,17 @@ def test_foreground_rerank_enters_between_background_batches_with_real_gate(tmp_
             return [0.5] * len(pairs)
 
     reranker._model = Model()
+    qualification = _qualify_dispatch_fixture(reranker)
     monkeypatch.setattr(reranker, "_ensure_model", lambda **_kwargs: True)
     monkeypatch.setattr(reranker, "_candidate_specs", lambda: [])
     monkeypatch.setattr(reranker, "_execution_identity", lambda: "same-backend")
     monkeypatch.setattr(reranker, "_cache_identity", lambda **_kwargs: None)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        background = pool.submit(reranker.rerank, "background", ["A0", "A1", "A2", "A3"], priority=0)
+        background = pool.submit(reranker.rerank, "background", ["A0", "A1", "A2", "A3"],
+                                 priority=0, qualification=qualification)
         assert first_batch.wait(timeout=3)
-        foreground = pool.submit(reranker.rerank, "foreground", ["B0"], priority=3)
+        foreground = pool.submit(reranker.rerank, "foreground", ["B0"], priority=3,
+                                 qualification=qualification)
         assert foreground.result(timeout=5)["success"]
         assert background.result(timeout=5)["success"]
     assert calls == [["A0", "A1"], ["B0"], ["A2", "A3"]]
