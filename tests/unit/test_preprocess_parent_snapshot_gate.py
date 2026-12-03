@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import subprocess
 import time
 from contextlib import closing
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.preprocess_registry import PreprocessRegistryMixin
 from local_ai_hub.repo_tools import RepositoryTools
 
 
@@ -97,3 +99,73 @@ def test_linked_worktree_waits_for_current_parent_and_retries_after_delay(tmp_pa
         assert inherited["content_hash"] == digest
     finally:
         pre.close()
+
+
+class _Storage:
+    def _set_project(self, root, *, actor_priority=None, **values):
+        columns = ",".join(f"{key}=?" for key in values)
+        self._write_retry(lambda con: con.execute(
+            f"UPDATE projects SET {columns} WHERE root=?", (*values.values(), root),
+        ))
+
+
+class _WakeRegistry(PreprocessRegistryMixin, _Storage):
+    def __init__(self, db_path, siblings):
+        self.db_path = Path(db_path)
+        self.siblings = siblings
+        self.woken = False
+
+    def _read_connection(self):
+        connection = sqlite3.connect(self.db_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _write_retry(self, operation):
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            result = operation(connection)
+            connection.commit()
+            return result
+
+    def _related_worktrees(self, _root):
+        return self.siblings
+
+    def _dirty_paths_pending(self, _root):
+        return False
+
+    def _wake_all(self):
+        self.woken = True
+
+
+def test_parent_completion_wakes_only_unpaused_discovered_worktrees(tmp_path: Path) -> None:
+    parent = tmp_path / "main"
+    child = tmp_path / "linked"
+    paused_child = tmp_path / "paused"
+    for path in (parent, child, paused_child):
+        path.mkdir()
+    (parent / ".git").mkdir()
+    db_path = tmp_path / "preprocess.sqlite3"
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.execute(
+            "CREATE TABLE projects(root TEXT PRIMARY KEY, status TEXT, phase TEXT, force_refresh INTEGER, "
+            "paused INTEGER, last_complete_at REAL, inventory_hash TEXT, structural_hash TEXT, "
+            "next_check_at REAL, updated_at REAL, registration_source TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO projects(root,status,phase,force_refresh,paused,last_complete_at,"
+            "inventory_hash,structural_hash,registration_source) VALUES(?,?,?,?,?,?,?,?,?)",
+            [
+                (str(parent), "running", "diagnostics", 0, 0, 1, "inv", "struct", "agent"),
+                (str(child), "waiting", "inventory", 0, 0, 0, None, None, "worktree-discovery"),
+                (str(paused_child), "waiting", "inventory", 0, 1, 0, None, None, "worktree-discovery"),
+            ],
+        )
+        connection.commit()
+    registry = _WakeRegistry(db_path, [str(child), str(paused_child)])
+
+    registry._set_project(str(parent), status="complete", phase="complete", last_complete_at=1)
+
+    with closing(sqlite3.connect(db_path)) as connection:
+        states = dict(connection.execute("SELECT root,status FROM projects"))
+    assert states[str(child)] == "queued"
+    assert states[str(paused_child)] == "waiting"
+    assert registry.woken is True

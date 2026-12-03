@@ -5,6 +5,11 @@ from pathlib import Path
 from typing import Any
 
 class PreprocessRegistryMixin:
+    def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
+        super()._set_project(root, actor_priority=actor_priority, **values)
+        if values.get("status") == "complete" and values.get("phase") == "complete":
+            self._wake_discovered_worktrees(root)
+
     @staticmethod
     def _root(root: str) -> str:
         from . import preprocess as services_module
@@ -795,6 +800,29 @@ class PreprocessRegistryMixin:
             )
         except Exception:
             return False
+
+    def _wake_discovered_worktrees(self, parent_root: str) -> None:
+        from . import preprocess as services_module
+        parent = self._root(parent_root)
+        # A linked worktree must not release its siblings; only the main checkout owns them.
+        if (services_module.Path(parent) / ".git").is_file() or not self._parent_snapshot_is_current(parent):
+            return
+        siblings = self._related_worktrees(parent)
+        if not siblings:
+            return
+        now = services_module.time.time()
+        placeholders = ",".join("?" for _ in siblings)
+        try:
+            cur = self._write_retry(lambda con: con.execute(
+                f"UPDATE projects SET status='queued',next_check_at=0,updated_at=? "
+                f"WHERE root IN ({placeholders}) AND status='waiting' AND paused=0 "
+                "AND registration_source='worktree-discovery'",
+                (now, *siblings),
+            ))
+        except Exception:
+            return
+        if getattr(cur, "rowcount", 0):
+            self._wake_all()
 
     def register(self, root: str, *, force: bool = False, source: str = "agent", is_worktree: bool = False, parent_root: str | None = None) -> dict[str, Any]:
         from . import preprocess as services_module
