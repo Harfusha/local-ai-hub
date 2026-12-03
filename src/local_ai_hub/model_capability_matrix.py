@@ -1060,7 +1060,22 @@ def resolve_assist_manifest(
                          "transcription": transcription,
                          "embedding_retrieval": embedding_retrieval},
     }
-    encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    # Latency updates select routes at request time; they must not churn advertised contracts.
+    def stable_identity(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                key: stable_identity(item)
+                for key, item in value.items()
+                if key != "p95_total_ms"
+            }
+        if isinstance(value, list):
+            items = [stable_identity(item) for item in value]
+            return sorted(items, key=lambda item: json.dumps(
+                item, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            )) if items and all(isinstance(item, Mapping) for item in items) else items
+        return value
+
+    encoded = json.dumps(stable_identity(basis), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {
         **basis,
         "generation_id": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),

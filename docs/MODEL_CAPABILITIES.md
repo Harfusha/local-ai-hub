@@ -53,12 +53,20 @@ for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 | `balanced` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen2.5-coder:7b` | `minicpm-v:8b` |
 | `medium` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen3.5:9b` | `minicpm-v:8b` |
 | `high` | `qwen2.5-coder:3b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `minicpm-v:8b` |
-| `max` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `qwen3.5:9b-q4_K_M` | `minicpm-v:8b` |
+| `max` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `minicpm-v:8b` |
 
 These model maps come from `hardware.PROFILE_OVERRIDES`. The `max` heavy-code
 route upgrades to `qwen2.5-coder:32b-instruct-q4_K_M` only when one detected GPU
 reports at least 32 GiB VRAM. The baseline stays 14B without that evidence.
 Explicit model overrides and the FP4 catalog may alter effective tags.
+
+The role map is a routing target, not a task qualification. Effective context
+is intersected with the selected model and current free VRAM: `qwen2.5-coder`
+is capped at 32K and the general smart route at 64K, with conservative lower
+limits when device memory is unknown or occupied. High and max therefore share
+the same reasoning model target; qualification still requires matching evidence.
+Max adds background preprocessing and conditional heavy-code capacity without
+claiming that larger configured context is usable.
 
 The preprocessing route keys are `cpu=qwen2.5-coder-prep-v3:1.5b`,
 `integrated=qwen2.5-coder-prep-v3:1.5b`, `low=qwen2.5-coder-prep-v4:3b`,

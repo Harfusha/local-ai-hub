@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias
 
+from .budget import estimate_tokens
 from .operation_contracts import operation_actions
 
 TaskAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_task", None))
@@ -333,12 +334,17 @@ def local_ai_task(
     budgeted_actions = {"continue", "delegate", "explore", "reason", "review", "second_opinion", "compress"}
     if task_id.strip() and action in budgeted_actions and services_module.ROOT_FAMILY_BUDGET.default_limit:
         family_key = services_module.hashlib.sha1(services_module._client_root(root).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:16]
-        budget_tokens = max_tokens or 4096
+        output_tokens = max_tokens or 4096
+        input_tokens = sum(estimate_tokens(str(value or "")) for value in (
+            task, prompt, context, candidate, code, problem, question, text,
+            changed_paths, repository_revision, format, json_schema,
+        ))
         budget_scope = f"{task_id}:{action}"
         reservation_owner = f"{task_id}:{services_module.uuid.uuid4().hex}"
         admission = services_module.ROOT_FAMILY_BUDGET.reserve(
             family_key,
-            input_tokens=budget_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             limit=services_module.ROOT_FAMILY_BUDGET.default_limit,
             task_id=task_id,
             scope=budget_scope,
@@ -351,6 +357,18 @@ def local_ai_task(
                 "retryable": bool(admission.get("retryable", False)),
                 "error": str(admission.get("reason", "root family budget denied")),
                 "budget": admission,
+            }
+        if admission.get("status") == "coalesced":
+            return {
+                "success": False,
+                "conflict": True,
+                "in_progress": True,
+                "operation_not_started": True,
+                "request_not_sent": True,
+                "terminal": False,
+                "retryable": True,
+                "error": "matching task action is already in progress",
+                "budget": {key: admission[key] for key in ("status", "family", "scope") if key in admission},
             }
         if admission.get("status") == "accepted":
             services_module._CURRENT_ROOT_FAMILY_RESERVATION.set({

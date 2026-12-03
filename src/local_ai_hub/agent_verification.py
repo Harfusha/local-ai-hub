@@ -1164,12 +1164,37 @@ def _receipt_evidence_matches(
             and result.get("exit_code") == 0
         )
     criteria = proof.get("criteria")
-    return bool(
+    scopes = proof.get("criterion_input_sha256")
+    inputs = scopes.get(receipt.criterion) if isinstance(scopes, Mapping) else None
+    source_review_matches = (
         proof.get("kind") == "work_source_review"
         and "verification" not in proof
         and isinstance(criteria, list)
         and all(isinstance(item, str) for item in criteria)
         and receipt.criterion in criteria
+    )
+    if not source_review_matches:
+        return False
+    if "criterion_scoped" not in proof:
+        return True
+    model_review = proof.get("model_review")
+    return bool(
+        type(proof["criterion_scoped"]) is bool
+        and proof["criterion_scoped"]
+        and isinstance(model_review, Mapping)
+        and model_review.get("criterion") == receipt.criterion
+        and model_review.get("passed") is True
+        and isinstance(scopes, Mapping)
+        and set(scopes) == {receipt.criterion}
+        and isinstance(inputs, Mapping)
+        and 0 < len(inputs) <= 512
+        and all(
+            type(path) is str and bool(path) and len(path) <= 360
+            and "\\" not in path and not path.startswith("/")
+            and all(part not in {"", ".", ".."} for part in path.split("/"))
+            and type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+            for path, digest in inputs.items()
+        )
     )
 
 

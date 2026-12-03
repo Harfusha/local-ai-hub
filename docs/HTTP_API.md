@@ -88,6 +88,8 @@ registered root when available.
 
 `POST /api/route` uses the canonical string fields `query` and `text`; `task` and `context` are rejected rather than treated as aliases. The MCP `local_ai_task(action="route")` adapter translates its canonical `task` and `context` fields to `query` and `text` at the HTTP boundary. `POST /api/reason` uses `problem` and optional `context`; `task` is rejected as an alias. `POST /api/review` uses `code` and optional `instructions`; `context` is rejected as an alias. The corresponding `local_ai_task` adapters translate `task` and `context` at the HTTP boundary.
 
+Semantic endpoints also enforce the current exact action qualification on every request. Setting `features.local_semantic_analysis=true` is only an opt-in; it does not qualify a model. Missing or stale action evidence returns HTTP 403 with `error_code="semantic_action_not_qualified"`, `terminal=true` and `retryable=false` before model dispatch.
+
 ## Debugging and operational status
 
 Local debug endpoints expose bounded execution history to trusted loopback HTTP clients and the native desktop:

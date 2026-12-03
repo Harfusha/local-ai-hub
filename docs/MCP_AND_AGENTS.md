@@ -216,7 +216,7 @@ the final response. Use bounded artifact slices for details; a smaller requested
 budget must not silently grow. Claim cloud-token savings only with the explicit
 measured baseline; see [token economy](TOKEN_ECONOMY.md).
 
-- Reuse `cache_hit` and `coalesced` results; do not submit duplicate work.
+- Reuse `cache_hit` results and actual shared-inference coalesced results; do not submit duplicate work. A root-family budget response with `budget.status="coalesced"` is only an in-progress admission conflict (`request_not_sent=true`), not a result shared from the existing request.
 - `in_progress`, a timed-out wait or acknowledged cancellation is not a terminal
   result. Retain job/work IDs and use only their supported lifecycle controls.
 - Honor retry hints for replay-safe requests. `outcome_unknown` does not grant

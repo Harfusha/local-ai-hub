@@ -136,6 +136,30 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
             metadata.output_schema = previous_output_schema
 
 
+def test_capability_route_metrics_refresh_without_schema_generation_change(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import config as config_module, mcp_server
+
+    old = SimpleNamespace(assist_manifest={
+        "generation_id": "stable", "tasks": {"classify": {"routes": [{"p95_total_ms": 1800}]}},
+    })
+    fresh = SimpleNamespace(
+        assist_manifest={
+            "generation_id": "stable", "tasks": {"classify": {"routes": [{"p95_total_ms": 1700}]}},
+        },
+        local_code_generation_opt_in=False,
+    )
+    monkeypatch.setattr(mcp_server, "FEATURES", old)
+    monkeypatch.setattr(config_module, "refresh_mcp_host_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg: fresh),
+    )
+
+    assert mcp_server._refresh_assist_capability_projection() is False
+    assert mcp_server.FEATURES is fresh
+
+
 def test_running_tools_call_refreshes_capabilities_before_action_validation(monkeypatch) -> None:
     refreshes = []
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: refreshes.append(True))

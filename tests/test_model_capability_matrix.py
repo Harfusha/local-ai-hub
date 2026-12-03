@@ -821,6 +821,21 @@ def test_profile_does_not_forge_task_capability_and_manifest_is_stable():
         installed=[model()], qualifications=[receipt()], host_results=[perf()])["generation_id"]
 
 
+def test_within_budget_latency_changes_routes_without_changing_capability_generation(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "_SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
+    baseline = resolve_assist_manifest(config(), installed=[model()], qualifications=[receipt()], host_results=[perf()])
+    updated = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt()],
+        host_results=[{**perf(), "p95_total_ms": 1700}],
+    )
+
+    assert baseline["generation_id"] == updated["generation_id"]
+    assert baseline["tasks"]["classify"]["routes"][0]["p95_total_ms"] == 1800
+    assert updated["tasks"]["classify"]["routes"][0]["p95_total_ms"] == 1700
+
+
 def test_disabled_local_models_remain_red():
     m = resolve_assist_manifest(config(features={"tasks": False}), installed=[model()],
                                 qualifications=[receipt()], host_results=[perf()])

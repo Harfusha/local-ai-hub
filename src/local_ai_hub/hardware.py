@@ -730,7 +730,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "draft_code": "qwen2.5-coder:0.5b",
             "fast_code": "qwen2.5-coder:7b-instruct-q4_K_M",
             "heavy_code": "qwen2.5-coder:14b-instruct-q4_K_M",
-            "reasoning": "qwen2.5-coder:14b-instruct-q4_K_M",
+            "reasoning": "qwen3.5:9b-q4_K_M",
             "general": "qwen3.5:9b-q4_K_M",
             "vision": "minicpm-v:8b",
         },

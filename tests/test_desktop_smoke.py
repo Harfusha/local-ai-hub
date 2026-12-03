@@ -127,7 +127,7 @@ def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeyp
     projects = Mock()
     projects.wait.return_value = False
 
-    with pytest.raises(RuntimeError, match="startup Projects"):
+    with pytest.raises(RuntimeError, match="initial Projects read"):
         desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
     verify.assert_not_called()
 

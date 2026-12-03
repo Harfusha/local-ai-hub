@@ -399,6 +399,8 @@ def _refresh_assist_capability_projection() -> bool:
     if not isinstance(new_manifest, dict):
         return False
     if old_manifest.get("generation_id") == new_manifest.get("generation_id"):
+        # Refresh request-time route rankings without republishing unchanged schemas.
+        FEATURES = fresh
         return False
 
     FEATURES = fresh

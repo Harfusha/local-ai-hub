@@ -773,6 +773,20 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if required_feature == "local_semantic_analysis":
+        from .model_capability_matrix import load_assist_manifest
+
+        semantic = FeatureSet({
+            **dict(config or {}),
+            "_assist_manifest": load_assist_manifest(config or {}),
+        })
+        if f"{capability[0]}:{capability[1]}" not in semantic.semantic_qualified_actions:
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "semantic_action_not_qualified",
+                "error": f"{capability[1]} has no current exact semantic qualification",
+                "terminal": True, "retryable": False,
+            }
     if required_feature == "local_code_generation":
         code_generation = FeatureSet.from_config(dict(config or {}))
         if capability[1] not in code_generation.code_generation_qualified_actions:

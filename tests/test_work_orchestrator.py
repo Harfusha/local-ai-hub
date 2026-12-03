@@ -214,9 +214,12 @@ class FakeServices:
     def deterministic_query(self, root, query, limit=24): return {"success": True, "facts": []}
     def code_query(self, root, query, limit=20): return {"success": True, "symbols": []}
     def fast_context(self, request): return {"success": True, "evidence": []}
-    def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000):
-        cp = subprocess.run(["git", "-C", root, "diff"], capture_output=True, text=True, check=False)
-        return {"success": True, "diff": cp.stdout}
+    def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+        command = ["git", "-C", root, "diff"]
+        if path:
+            command.extend(["--", path])
+        cp = subprocess.run(command, capture_output=True, text=True, check=False)
+        return {"success": cp.returncode == 0, "diff": cp.stdout, "truncated": False, "paths_complete": True}
     def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         self.delegate_requests.append(dict(args))
@@ -237,8 +240,13 @@ class FakeServices:
         return {"success": True, "text": self.patch}
     def second_opinion(self, args, *, cancel_event=None):
         self.verify_calls += 1
+        if "Review exactly one acceptance obligation" in str(args.get("question", "")):
+            return {"success": True, "text": json.dumps({
+                "criterion": getattr(self, "review_criterion", "a.txt contains new"),
+                "passed": True, "summary": "criterion-scoped review", "risks": [],
+            })}
         return {"success": True, "text": json.dumps({
-            "passed": True, "summary": "verified", "criteria": [{"criterion":"a.txt contains new","passed":True}], "risks": []
+            "passed": True, "summary": "verified", "criteria": [{"criterion":getattr(self, "review_criterion", "a.txt contains new"),"passed":True}], "risks": []
         })}
     def command(self, args, *, request_cancel_event=None):
         if args.get("action") == "discover":
@@ -308,6 +316,14 @@ def owned_verification_context(
     return VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
 
 
+def a_txt_review_scope(root: Path):
+    from local_ai_hub.execution_inventory import repository_resources
+
+    return {"inventory": {
+        "scope": "repository", "resources": repository_resources(str(root)), "checks": [{"name": "review"}],
+    }}
+
+
 def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Path):
     from local_ai_hub.execution_inventory import repository_resources
 
@@ -362,6 +378,11 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
         assert len(source_receipts) == 1
         proof = json.loads(artifacts.data[source_receipts[0]["evidence_id"]]["text"])
         assert proof["criteria"] == [criterion]
+        assert proof["model_review"] == {
+            "criterion": criterion, "passed": True, "summary": "scoped review",
+        }
+        assert proof["criterion_scoped"] is True
+        assert "verification" not in proof
         assert proof["criterion_input_sha256"] == {
             criterion: {
                 path: hashlib.sha256((root / path).read_bytes()).hexdigest()
@@ -370,6 +391,66 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
         }
     finally:
         wo.close()
+
+
+@pytest.mark.parametrize("scoped_hashes", [
+    None,
+    {"review: a.txt": {}},
+    {"review: a.txt": {"a.txt": "bad"}},
+    {"review: a.txt": {"../a.txt": "a" * 64}},
+    {"other criterion": {"a.txt": "a" * 64}},
+    {"review: a.txt": {"a.txt": "a" * 64}, "other criterion": {"b.txt": "b" * 64}},
+])
+def test_source_review_receipt_rejects_missing_or_malformed_scoped_hashes(scoped_hashes):
+    from local_ai_hub.agent_verification import VerificationReceipt, _receipt_evidence_matches
+
+    criterion = "review: a.txt"
+    proof = {
+        "kind": "work_source_review", "passed": True, "task_id": "task-1",
+        "owner": "owner-1", "repository_revision": "revision-1",
+        "mutation_generation": 3, "criteria": [criterion],
+        "criterion_scoped": True,
+        "model_review": {"criterion": criterion, "passed": True},
+    }
+    if scoped_hashes is not None:
+        proof["criterion_input_sha256"] = scoped_hashes
+    artifacts = FakeArtifacts()
+    evidence_id = artifacts.put(json.dumps(proof), kind="source_review")
+    receipt = VerificationReceipt.create(
+        task_id="task-1", criterion=criterion, owner="owner-1", evidence_id=evidence_id,
+        repository_revision="revision-1", mutation_generation=3, evidence_type="source_review",
+    )
+
+    assert not _receipt_evidence_matches(
+        receipt, artifacts, expected_owner="owner-1", require_repository_revision=True,
+    )
+
+
+@pytest.mark.parametrize("model_review", [
+    {"criterion": "review: other.txt", "passed": True},
+    {"criterion": "review: a.txt", "passed": False},
+])
+def test_source_review_receipt_requires_matching_model_review(model_review):
+    from local_ai_hub.agent_verification import VerificationReceipt, _receipt_evidence_matches
+
+    criterion = "review: a.txt"
+    proof = {
+        "kind": "work_source_review", "passed": True, "task_id": "task-1",
+        "owner": "owner-1", "repository_revision": "revision-1",
+        "mutation_generation": 3, "criteria": [criterion], "criterion_scoped": True,
+        "model_review": model_review,
+        "criterion_input_sha256": {criterion: {"a.txt": "a" * 64}},
+    }
+    artifacts = FakeArtifacts()
+    evidence_id = artifacts.put(json.dumps(proof), kind="source_review")
+    receipt = VerificationReceipt.create(
+        task_id="task-1", criterion=criterion, owner="owner-1", evidence_id=evidence_id,
+        repository_revision="revision-1", mutation_generation=3, evidence_type="source_review",
+    )
+
+    assert not _receipt_evidence_matches(
+        receipt, artifacts, expected_owner="owner-1", require_repository_revision=True,
+    )
 
 
 def wait_terminal(wo: WorkOrchestrator, wid: str, timeout=60):
@@ -758,12 +839,14 @@ def test_work_order_executes_patch_validates_and_handoffs(tmp_path):
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     artifacts = FakeArtifacts(); services = FakeServices(patch)
     task_id = "work-order-success"
+    services.review_criterion = "review: a.txt"
     verification_store = owned_verification_context(
-        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("review: a.txt",),
+        verified_execution=a_txt_review_scope(root),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
-        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "compact"})
+        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["review: a.txt"], "response_profile": "compact"})
         res = wait_terminal(wo, sub["work_id"], timeout=30)
         assert res["status"] == "complete", res
         assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
@@ -1678,17 +1761,23 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
 
         def second_opinion(self, args, *, cancel_event=None):
             self.verify_calls += 1
+            if "Review exactly one acceptance obligation" in str(args.get("question", "")):
+                return {"success": True, "text": json.dumps({
+                    "criterion": "review: a.txt", "passed": True,
+                    "summary": "criterion-scoped review", "risks": [],
+                })}
             return {"success": True, "text": json.dumps({
                 "passed": True, "summary": "verified",
-                "criteria": [{"criterion": "a.txt contains new", "passed": True}], "risks": [],
+                "criteria": [{"criterion": "review: a.txt", "passed": True}], "risks": [],
             })}
 
     services = BlockingVerificationServices()
+    services.review_criterion = "review: a.txt"
     artifacts = FakeArtifacts()
     task_id = "work-order-cancelled"
     verification_store = owned_verification_context(
         tmp_path, root, artifacts, task_id,
-        acceptance_criteria=("a.txt contains new",),
+        acceptance_criteria=("review: a.txt",), verified_execution=a_txt_review_scope(root),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     persist_receipts = wo._persist_handoff_receipts
@@ -1705,7 +1794,7 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
             "root": str(root.resolve()),
             "task": "change old to new",
             "task_id": task_id,
-            "acceptance_criteria": ["a.txt contains new"],
+            "acceptance_criteria": ["review: a.txt"],
             "response_profile": "debug",
         })
         assert services.verification_started.wait(timeout=30), {
@@ -1827,10 +1916,12 @@ def test_idle_worker_retires_cleanly_and_can_restart(tmp_path):
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     root = init_repo(tmp_path)
     services = FakeServices(patch)
+    services.review_criterion = "review: a.txt"
     artifacts = FakeArtifacts()
     task_id = "work-order-restarted-worker"
     verification_store = owned_verification_context(
-        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("review: a.txt",),
+        verified_execution=a_txt_review_scope(root),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
@@ -1842,7 +1933,7 @@ def test_idle_worker_retires_cleanly_and_can_restart(tmp_path):
         assert wo.stats()["active_workers"] == 0
         with wo._lock:
             assert not wo._workers
-        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"]})
+        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["review: a.txt"]})
         final = wait_terminal(wo, sub["work_id"])
         assert final["status"] == "complete"
     finally:
@@ -1886,14 +1977,16 @@ def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     services = BlockingReviewServices(patch)
+    services.review_criterion = "review: a.txt"
     artifacts = FakeArtifacts()
     task_id = "work-order-continued"
     verification_store = owned_verification_context(
-        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("review: a.txt",),
+        verified_execution=a_txt_review_scope(root),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
-        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug"})
+        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["review: a.txt"], "response_profile": "debug"})
         blocked = wait_terminal(wo, sub["work_id"])
         assert blocked["status"] == "needs_agent"
         assert blocked["rolled_back"] is True
@@ -1971,23 +2064,30 @@ class RepairServices(FakeServices):
         return {"success": True, "exit_code": 0, "error": ""}
 
     def second_opinion(self, args, *, cancel_event=None):
+        if "Review exactly one acceptance obligation" in str(args.get("question", "")):
+            return {"success": True, "text": json.dumps({
+                "criterion": "review: a.txt", "passed": True,
+                "summary": "criterion-scoped review", "risks": [],
+            })}
         return {"success": True, "text": json.dumps({
             "passed": True, "summary": "verified after bounded repair",
-            "criteria": [{"criterion":"a.txt contains fixed","passed":True}], "risks": []
+            "criteria": [{"criterion":"review: a.txt","passed":True}], "risks": []
         })}
 
 
 def test_validation_failure_uses_bounded_repair_then_revalidates(tmp_path):
     root = init_repo(tmp_path)
     services = RepairServices()
+    services.review_criterion = "review: a.txt"
     artifacts = FakeArtifacts()
     task_id = "work-order-repair"
     verification_store = owned_verification_context(
-        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains fixed",),
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("review: a.txt",),
+        verified_execution=a_txt_review_scope(root),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
-        sub = wo.submit({"root": str(root.resolve()), "task": "make a.txt fixed", "task_id": task_id, "acceptance_criteria": ["a.txt contains fixed"], "response_profile": "debug"})
+        sub = wo.submit({"root": str(root.resolve()), "task": "make a.txt fixed", "task_id": task_id, "acceptance_criteria": ["review: a.txt"], "response_profile": "debug"})
         final = wait_terminal(wo, sub["work_id"])
         assert final["status"] == "complete", final
         assert (root / "a.txt").read_text(encoding="utf-8") == "fixed\n"
@@ -2084,8 +2184,17 @@ def test_work_order_http_schema_rejects_oversized_identifier():
         Handler._validate_payload("/api/work-orders", {"action": "status", "work_id": "x" * 129})
 
 
-def test_direct_http_model_routes_share_capability_tier_registry():
+def test_direct_http_model_routes_share_capability_tier_registry(monkeypatch):
     from local_ai_hub.http_server import _http_hardware_capability_error
+    from local_ai_hub.model_capability_matrix import SEMANTIC_TOOL_ACTIONS
+
+    semantic_actions = {action for actions in SEMANTIC_TOOL_ACTIONS.values() for action in actions.values()}
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.load_assist_manifest",
+        lambda _config: {"capabilities": {"semantic_analysis": {
+            "state": "green", "routes": [{"action": action} for action in semantic_actions],
+        }}},
+    )
 
     low = {"hardware": {"profile": "low"}}
     balanced = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}
@@ -2098,7 +2207,9 @@ def test_direct_http_model_routes_share_capability_tier_registry():
     assert _http_hardware_capability_error("/api/solve/repo", {}, balanced)["minimum_profile"] == "medium"
     assert _http_hardware_capability_error("/api/solve/repo", {}, high) is None
     assert _http_hardware_capability_error("/api/reason", {}, {"hardware": {"profile": "high"}})["error_code"] == "capability_feature_disabled"
-    assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, balanced) is None
+    assert _http_hardware_capability_error(
+        "/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, balanced,
+    )["error_code"] == "semantic_action_not_qualified"
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, low)["minimum_profile"] == "balanced"
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "status"}, low) is None
     assert _http_hardware_capability_error("/api/task/automation", {}, high)["error_code"] == "capability_feature_disabled"
@@ -2110,6 +2221,21 @@ def test_direct_http_model_routes_share_capability_tier_registry():
     )
     assert mode_error["error_code"] == "bounded_mode_required"
     assert mode_error["status_code"] == 400
+
+
+def test_direct_http_semantic_route_requires_current_qualification():
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    config = {
+        "features": {"local_semantic_analysis": True},
+        "hardware": {"profile": "balanced"},
+    }
+
+    result = _http_hardware_capability_error("/api/reason", {}, config)
+
+    assert result is not None
+    assert result["error_code"] == "semantic_action_not_qualified"
+
 
 def test_orchestrator_uses_verification_store_from_services(tmp_path):
     services = FakeServices("")

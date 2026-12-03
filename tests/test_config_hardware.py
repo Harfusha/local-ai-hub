@@ -658,6 +658,27 @@ def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile:
     assert retired_models.isdisjoint(overrides["models"].values())
 
 
+def test_high_and_max_share_reasoning_route_while_max_expands_preprocessing_capacity():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    high = profile_overrides("high", {"gpus": [], "ram": {"total_gb": 32}})
+    maximum = profile_overrides(
+        "max", {"gpus": [{"vendor": "nvidia", "vram_mb": 32 * 1024}], "ram": {"total_gb": 64}},
+    )
+
+    assert maximum["models"]["reasoning"] == high["models"]["reasoning"]
+    assert maximum["models"]["heavy_code"] == "qwen2.5-coder:32b-instruct-q4_K_M"
+    assert maximum["background_gpu"]["parallel"] > high["background_gpu"]["parallel"]
+    context = {"input_tokens": 60_000, "output_tokens": 512, "vram_free_mb": 16 * 1024}
+    high_context = ModelExecutionPolicy(high).profile(
+        high["models"]["reasoning"], role="reasoning", **context,
+    )
+    max_context = ModelExecutionPolicy(maximum).profile(
+        maximum["models"]["reasoning"], role="reasoning", **context,
+    )
+    assert high_context.num_ctx == max_context.num_ctx == 65_536
+
+
 @pytest.mark.parametrize("key", ("cache_type_k", "cache_type_v"))
 def test_config_rejects_unknown_llama_cpp_kv_cache_type(key: str):
     with pytest.raises(ConfigError, match=f"llama_cpp\\.{key}"):

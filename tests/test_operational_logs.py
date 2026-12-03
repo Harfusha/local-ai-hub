@@ -167,7 +167,10 @@ def test_agent_source_does_not_create_directories_or_infer_rotations(monkeypatch
 def test_agent_source_rejects_symlink_and_non_regular_configured_file(monkeypatch, tmp_path):
     private = _write(tmp_path, "private.jsonl", "do not disclose\n")
     configured = tmp_path / "agents.jsonl"
-    configured.symlink_to(private)
+    try:
+        configured.symlink_to(private)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlink creation unavailable: {exc}")
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(tmp_path, source="agent_telemetry")
     configured.unlink()
@@ -311,11 +314,14 @@ def test_sources_cannot_follow_symlinks_outside_managed_root(tmp_path, target):
     private = tmp_path / "private"
     private.mkdir()
     _write(private, "hub.log", "do not disclose\n")
-    if target == "directory":
-        (root / "logs").symlink_to(private, target_is_directory=True)
-    else:
-        (root / "logs").mkdir()
-        (root / "logs" / "hub.log").symlink_to(private / "hub.log")
+    try:
+        if target == "directory":
+            (root / "logs").symlink_to(private, target_is_directory=True)
+        else:
+            (root / "logs").mkdir()
+            (root / "logs" / "hub.log").symlink_to(private / "hub.log")
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlink creation unavailable: {exc}")
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(root)
     catalog = logs.list_log_sources(root)
