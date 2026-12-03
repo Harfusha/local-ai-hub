@@ -4410,7 +4410,8 @@ def _write_current_generated(
     """Publish with capability identity derived from the current host evidence."""
     from local_ai_hub.model_capability_matrix import capability_evidence_path, load_execution_manifest
 
-    if capability_evidence_path(cfg) is not None:
+    evidence_path = capability_evidence_path(cfg)
+    if evidence_path is not None and evidence_path.is_file():
         cfg = {**cfg, "_execution_manifest": load_execution_manifest(cfg)}
     return write_all_generated(cfg, install_dir, hub_python, serena, **kwargs)
 

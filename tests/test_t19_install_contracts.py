@@ -188,6 +188,7 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
             assert f"`{models[key]}`" in model_docs, f"{profile}.{key} missing from model docs"
 
     effective = deep_merge(defaults, config)
+    effective["server"]["state_dir"] = str(tmp_path / "state")
     setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, effective)
     expected_schemas = generate_mcp_tool_schemas(effective)
     schema_dir = install_dir / "generated" / "schemas"
