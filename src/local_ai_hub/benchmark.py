@@ -1216,7 +1216,7 @@ class HardwareBenchmarkRunner:
                 and all(char in "0123456789abcdefABCDEF" for char in candidate_digest)
             ):
                 model_digest = candidate_digest.lower()
-                model_digest_status = "verified_installed"
+                model_digest_status = "backend_reported_installed"
 
         # The request may resize or replace the Ollama runner. Observe after inference
         # so context qualification describes the runner that handled the measurement,

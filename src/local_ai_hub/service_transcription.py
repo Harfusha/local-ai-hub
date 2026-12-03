@@ -32,7 +32,56 @@ def transcribe(
     *,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Transcribe bounded audio with the installed worker or portable CLI adapter."""
+    """Fail closed until an exact, pinned transcription route is qualified."""
+    if not isinstance(args, dict):
+        return _transcribe_after_qualification(services, args, cancel_event=cancel_event)
+
+    reject_retired_tenancy_fields(args)
+    transcription_config = services.config.get("transcription", {})
+    if not isinstance(transcription_config, dict):
+        transcription_config = {}
+    if transcription_config.get("enabled", True) is False:
+        return _transcribe_after_qualification(services, args, cancel_event=cancel_event)
+
+    language_arg = args.get("language")
+    if language_arg is not None and not isinstance(language_arg, str):
+        return {
+            "success": False,
+            "audio_path": str(args.get("audio", args.get("audio_path", ""))),
+            "model": str(args.get("model") or "base"),
+            "reason": "invalid_language",
+            "error": "Language hint must be a string.",
+        }
+
+    # No current receipt binds transcription task, language mode, model digest,
+    # and host, and Whisper CLI cannot pin the verified cache bytes through
+    # inference. In particular, download opt-in is not qualification.
+    return {
+        "success": False,
+        "audio_path": str(args.get("audio", args.get("audio_path", ""))),
+        "model": str(args.get("model") or "base"),
+        "engine": "whisper_cli",
+        "reason": "transcription_not_qualified",
+        "error_code": "transcription_not_qualified",
+        "unavailable_reason": "task_language_model_host_evidence_unavailable",
+        "request_not_sent": True,
+        "terminal": True,
+        "retryable": False,
+        "error": "No qualified, artifact-pinned transcription route is available.",
+    }
+
+
+def _transcribe_after_qualification(
+    services: Any,
+    args: dict[str, Any],
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Existing Whisper flow, reserved for a future real admission-and-pin gate.
+
+    Public service dispatch must not call this until qualification evidence and
+    same-artifact inference pinning are implemented and verified.
+    """
     if not isinstance(args, dict):
         return {
             "success": False,

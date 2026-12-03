@@ -84,7 +84,13 @@ class TestSkillGeneration:
         assert "Whisper transcription uses CPU by default" in skill
 
     def test_enabled_backend_skill_contains_all_core_components(self):
-        skill = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "high"}, "features": {"local_semantic_analysis": True}})
+        skill = generate_skill_markdown({
+            "ollama": {"enabled": True}, "hardware": {"profile": "high"},
+            "features": {"local_semantic_analysis": True},
+            "_assist_manifest": {"capabilities": {"semantic_analysis": {
+                "state": "green", "routes": [{"action": "delegate_general"}],
+            }}},
+        })
         assert "local_ai_repo" in skill
         assert "local_ai_command" not in skill
         assert "native command tool" in skill
@@ -310,11 +316,16 @@ class TestGlobalPolicyGeneration:
         balanced = generate_skill_markdown({
             "features": {"search_summaries": True, "local_semantic_analysis": True},
             "hardware": {"profile": "balanced"},
-            "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
-                "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
-                "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
-                "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
-            }]}}},
+            "_assist_manifest": {
+                "capabilities": {"semantic_analysis": {
+                    "state": "green", "routes": [{"action": "reason"}, {"action": "review"}],
+                }},
+                "tasks": {"summarize": {"state": "green", "routes": [{
+                    "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
+                    "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+                    "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+                }]}},
+            },
         })
         high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
@@ -442,6 +453,22 @@ class TestMcpSchemasGeneration:
         assert "local_ai_task" not in schemas
         assert "local_ai_repo" in schemas
 
+    def test_generated_rag_schema_describes_search_only_language(self, tmp_path):
+        from local_ai_hub.operation_contracts import operation_input_schema
+
+        write_all_generated({"ollama": {"enabled": True}}, tmp_path)
+        schema_path = tmp_path / "generated" / "schemas" / "local_ai_rag.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        properties = schema["parameters"]["properties"]
+
+        assert properties["language"] == {
+            "type": "string",
+            "description": "Optional explicit language identifier for search only; never inferred.",
+        }
+        assert "language" not in schema["parameters"].get("required", [])
+        assert "language" in operation_input_schema("local_ai_rag", "search")["properties"]
+        assert "language" not in operation_input_schema("local_ai_rag", "index")["properties"]
+
     def test_repo_schema_actions_dynamically_filtered(self):
         schemas_full = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "hardware": {"profile": "high"}})
         repo_actions_full = schemas_full["local_ai_repo"]["parameters"]["properties"]["action"]["enum"]
@@ -509,12 +536,24 @@ class TestMcpSchemasGeneration:
 
     def test_task_schema_tiers_semantic_and_generation_actions(self):
         low = generate_mcp_tool_schemas({"hardware": {"profile": "low"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
-        balanced = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        balanced = generate_mcp_tool_schemas({
+            "features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"},
+            "_assist_manifest": {"capabilities": {"semantic_analysis": {
+                "state": "green", "routes": [{"action": "reason"}, {"action": "review"}],
+            }}},
+        })["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
         high = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "local_automation": True}, "hardware": {"profile": "high"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
 
         assert "compress" in low and "reason" not in low and "review" not in low
         assert "reason" in balanced and "review" in balanced and "vision" not in balanced
-        assert {"vision", "scaffold", "complete_code", "automation"}.issubset(high)
+        assert "vision" not in high and "automation" in high
+        assert {"scaffold", "complete_code", "speculative_draft"}.isdisjoint(high)
+
+        repo_high = generate_mcp_tool_schemas({
+            "hardware": {"profile": "high"},
+            "features": {"local_code_generation": True},
+        })["local_ai_repo"]["parameters"]["properties"]["action"]["enum"]
+        assert "generate_tests" not in repo_high
 
         schemas_trimmed = generate_mcp_tool_schemas({
             "hardware": {"profile": "high"},
@@ -526,7 +565,26 @@ class TestMcpSchemasGeneration:
         assert "preprocess" not in repo_actions_trimmed
         assert "verify_receipt" not in repo_actions_trimmed
         assert "verify_receipt" not in schemas_trimmed["local_ai_coord"]["parameters"]["properties"]["action"]["enum"]
-        assert "solve" in repo_actions_trimmed
+        assert "deterministic" in repo_actions_trimmed
+        assert "solve" not in repo_actions_trimmed
+
+        repo_qualified = generate_mcp_tool_schemas({
+            "hardware": {"profile": "high"},
+            "features": {"local_semantic_analysis": True},
+            "_assist_manifest": {"capabilities": {"semantic_analysis": {
+                "state": "green", "routes": [{"action": "repo_solve"}],
+            }}},
+        })["local_ai_repo"]["parameters"]["properties"]["action"]["enum"]
+        assert "solve" in repo_qualified
+
+    def test_high_profile_does_not_publish_vision_from_modality_and_opt_in_alone(self):
+        high = generate_mcp_tool_schemas({
+            "features": {"local_vision": True},
+            "models": {"vision": "vl:latest"},
+            "hardware": {"profile": "high"},
+        })["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        assert "vision" not in high
+
 
     def test_repo_schema_exposes_batch_replace_edits_and_dry_run(self):
         properties = generate_mcp_tool_schemas({"features": {"batch_replacement": True}})["local_ai_repo"]["parameters"]["properties"]

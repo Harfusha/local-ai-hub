@@ -10,8 +10,9 @@ from local_ai_hub.model_capability_matrix import (
     ASSIST_OUTPUT_SCHEMAS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
     EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
     load_assist_manifest, load_execution_manifest, resolve_assist_manifest,
-    resolve_bounded_assist_manifest, resolve_execution_manifest, select_assist_route, select_task_route,
-    RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint, select_assist_route,
+    resolve_bounded_assist_manifest, resolve_execution_manifest, select_assist_route,
+    select_task_route, RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint,
+    select_vision_route, select_transcription_route,
 )
 
 
@@ -48,6 +49,44 @@ def _bounded_perf(**changes):
             "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
             "qualification_receipt_id": "reviewed-case-set", "valid_until": "2099-01-01T00:00:00Z",
             "host_fingerprint": host_fingerprint(hardware), **changes}
+
+
+def codegen_receipt(action="complete_code", **changes):
+    from local_ai_hub.model_capability_matrix import (
+        CODE_GENERATION_OUTPUT_SCHEMAS, CODE_GENERATION_PROMPT_CONTRACTS, CODE_GENERATION_PURPOSES,
+    )
+
+    contract_key = action + ("_tier1" if changes.pop("stage", "") == "tier1" else "")
+    return {
+        "model": "small:1.5b", "model_digest": "a" * 64, "provider": "ollama", "quantization": "Q4_K_M",
+        "receipt_id": f"{action}-receipt", "suite_version": "1", "dataset_hash": "dataset-1",
+        "run_id": "codegen-run-1", "evaluator_id": "reviewed-codegen-evaluator",
+        "task_kind": action, "purpose": CODE_GENERATION_PURPOSES[action], "language": "*",
+        "passed": True, "critical_failures": 0, "case_count": 40,
+        "max_input_tokens": 512, "max_output_tokens": 256, "max_context_tokens": 1024,
+        "output_schema_id": CODE_GENERATION_OUTPUT_SCHEMAS[action],
+        "prompt_contract_id": CODE_GENERATION_PROMPT_CONTRACTS[contract_key],
+        "valid_until": "2099-01-01T00:00:00Z", **changes,
+    }
+
+
+def codegen_perf(receipt=None, **changes):
+    from local_ai_hub.model_capability_matrix import host_fingerprint
+
+    receipt = receipt or codegen_receipt()
+    return {
+        "model": receipt["model"], "model_digest": receipt["model_digest"],
+        "provider": receipt["provider"], "quantization": receipt["quantization"],
+        "measured": True, "backend_ready": True, "device": "cpu",
+        "max_input_tokens": receipt["max_input_tokens"], "max_output_tokens": receipt["max_output_tokens"],
+        "max_context_tokens": receipt["max_context_tokens"], "p95_total_ms": 1800,
+        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "task_kind": receipt["task_kind"], "purpose": receipt["purpose"], "language": receipt["language"],
+        "qualification_receipt_id": receipt["receipt_id"],
+        "output_schema_id": receipt["output_schema_id"],
+        "prompt_contract_id": receipt["prompt_contract_id"],
+        "host_fingerprint": host_fingerprint(HOST), "valid_until": "2099-01-01T00:00:00Z", **changes,
+    }
 
 
 def reranker_config():
@@ -537,6 +576,250 @@ def test_routes_expose_only_matching_material_reproduction_settings_and_measured
     assert "execution_parameters" not in changed
 
 
+def test_semantic_profile_and_task_actions_remain_grey_without_evidence():
+    manifest = resolve_assist_manifest(
+        {"_hardware": {**HOST, "profile": "high"},
+         "features": {"local_semantic_analysis": True}},
+        installed=[], qualifications=[], host_results=[],
+        semantic_qualifications=[], semantic_host_results=[],
+    )
+    cell = manifest["capabilities"]["semantic_analysis"]
+    assert cell["state"] == "grey"
+    assert cell["routes"] == []
+    assert cell["reason"] == "no_semantic_task_evidence"
+
+
+def test_vision_profile_and_modality_do_not_qualify_image_tasks():
+    manifest = resolve_assist_manifest(
+        {"_hardware": {**HOST, "profile": "high"},
+         "features": {"local_vision": True}, "models": {"vision": "vl:latest"}},
+        installed=[], qualifications=[], host_results=[],
+        vision_qualifications=[], vision_host_results=[],
+    )
+    cell = manifest["capabilities"]["vision"]
+    assert cell["state"] == "grey"
+    assert cell["routes"] == []
+    assert cell["reason"] == "installed_vision_model_evidence_unavailable"
+    assert select_vision_route(manifest, purpose="vision.describe.v1", model="vl:latest") is None
+
+
+def test_vision_evidence_is_purpose_specific_and_stays_grey_without_backend_digest_pin(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    selected_model = {**model(), "model": "vl:latest"}
+    receipt_row = {
+        **receipt(), "model": "vl:latest", "task_kind": "vision",
+        "purpose": "vision.review.v1", "language": "*",
+        "output_schema_id": "vision.review.output.v1",
+        "prompt_contract_id": "vision.review.v1.prompt.v1",
+        "runtime_fingerprint": "f" * 64, "dataset_hash": "d" * 64,
+        "case_count": 24, "max_input_tokens": 256, "max_output_tokens": 64,
+        "max_context_tokens": 1024, "valid_until": "2099-01-01T00:00:00Z",
+    }
+    host_row = {
+        **perf(), "model": "vl:latest", "task_kind": "vision",
+        "purpose": receipt_row["purpose"], "language": "*",
+        "output_schema_id": receipt_row["output_schema_id"],
+        "prompt_contract_id": receipt_row["prompt_contract_id"],
+        "qualification_receipt_id": receipt_row["receipt_id"],
+        "runtime_fingerprint": receipt_row["runtime_fingerprint"],
+        "dataset_hash": receipt_row["dataset_hash"],
+        "backend_ready": True, "host_fingerprint": host_fingerprint({**HOST, "profile": "high"}),
+        "valid_until": "2099-01-01T00:00:00Z",
+    }
+    manifest = resolve_assist_manifest(
+        {"_hardware": {**HOST, "profile": "high"},
+         "features": {"local_vision": True}, "models": {"vision": "vl:latest"}},
+        installed=[selected_model], qualifications=[], host_results=[],
+        vision_qualifications=[receipt_row], vision_host_results=[host_row],
+    )
+    cell = manifest["capabilities"]["vision"]
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "backend_digest_pin_unavailable"
+    assert cell["routes"] == []
+    assert select_vision_route(manifest, purpose="vision.review.v1", model="vl:latest") is None
+
+
+def test_vision_selector_rejects_cross_purpose_and_model_reuse():
+    route = {
+        "model": "vl:latest", "model_digest": "a" * 64,
+        "purpose": "vision.review.v1", "receipt_id": "review-receipt",
+        "output_schema_id": "vision.review.output.v1",
+        "prompt_contract_id": "vision.review.v1.prompt.v1",
+    }
+    manifest = {"capabilities": {"vision": {"state": "green", "routes": [route]}}}
+    assert select_vision_route(manifest, purpose="vision.review.v1", model="vl:latest") == route
+    assert select_vision_route(manifest, purpose="vision.compare.v1", model="vl:latest") is None
+    assert select_vision_route(manifest, purpose="vision.review.v1", model="other:latest") is None
+    assert select_vision_route(manifest, purpose="vision.review.v1", model="vl:latest", model_digest="b" * 64) is None
+
+
+def _transcription_receipt(**changes):
+    from local_ai_hub.model_capability_matrix import (
+        TRANSCRIPTION_OUTPUT_SCHEMA, TRANSCRIPTION_PROMPT_CONTRACT, TRANSCRIPTION_PURPOSE,
+    )
+    return {
+        **model(), "model": "base.en", "receipt_id": "asr-reviewed-1",
+        "suite_version": "asr-v1", "dataset_hash": "d" * 64, "run_id": "asr-run-1",
+        "evaluator_id": "asr-reviewer", "task_kind": "transcribe",
+        "purpose": TRANSCRIPTION_PURPOSE, "language": "en",
+        "output_schema_id": TRANSCRIPTION_OUTPUT_SCHEMA,
+        "prompt_contract_id": TRANSCRIPTION_PROMPT_CONTRACT,
+        "runtime_fingerprint": "f" * 64, "passed": True,
+        "case_count": 24, "critical_failures": 0, "operator_reviewed": True,
+        "reviewer_id": "human-reviewer", "max_input_tokens": 1,
+        "max_output_tokens": 1, "max_context_tokens": 2,
+        "transcription_metrics": {"status": "measured", "reference_words": 1000,
+                                  "word_error_rate": 0.08, "max_word_error_rate": 0.1},
+        "valid_until": "2099-01-01T00:00:00Z", **changes,
+    }
+
+
+def _transcription_host(receipt_row, **changes):
+    from local_ai_hub.model_capability_matrix import TRANSCRIPTION_PURPOSE
+    return {
+        **model(), "model": "base.en", "task_kind": "transcribe",
+        "purpose": TRANSCRIPTION_PURPOSE, "language": receipt_row["language"],
+        "qualification_receipt_id": receipt_row["receipt_id"],
+        "dataset_hash": receipt_row["dataset_hash"],
+        "runtime_fingerprint": receipt_row["runtime_fingerprint"],
+        "output_schema_id": receipt_row["output_schema_id"],
+        "prompt_contract_id": receipt_row["prompt_contract_id"],
+        "measured": True, "backend_ready": True, "host_fingerprint": host_fingerprint(HOST),
+        "device": "cpu", "p95_total_ms": 1200, "peak_memory_bytes": 100,
+        "memory_budget_bytes": 1000, "valid_until": "2099-01-01T00:00:00Z", **changes,
+    }
+
+
+def test_transcription_evidence_binds_language_model_and_host_but_remains_grey_without_artifact_pin(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    receipt_row = _transcription_receipt()
+    host_row = _transcription_host(receipt_row)
+    config_row = {"_hardware": {**HOST, "profile": "high"}, "transcription": {"enabled": True}}
+    manifest = resolve_assist_manifest(
+        config_row, installed=[model() | {"model": "base.en"}], qualifications=[], host_results=[],
+        transcription_qualifications=[receipt_row], transcription_host_results=[host_row],
+    )
+    cell = manifest["capabilities"]["transcription"]
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "whisper_artifact_pin_unavailable"
+    assert cell["routes"] == []
+    assert select_transcription_route(
+        {"capabilities": {"transcription": {"state": "green", "routes": [{
+            "action": "transcribe", "model": "base.en", "model_digest": "a" * 64,
+            "purpose": "transcription.transcribe.v1", "language": "en",
+            "output_schema_id": "transcription.transcript.v1", "prompt_contract_id": "transcription.asr.v1",
+            "receipt_id": "asr-reviewed-1",
+        }]}}}, model="base.en", language="en",
+    ) is not None
+    selected_manifest = {"capabilities": {"transcription": {"state": "green", "routes": [{
+        "action": "transcribe", "model": "base.en", "model_digest": "a" * 64,
+        "purpose": "transcription.transcribe.v1", "language": "en",
+        "output_schema_id": "transcription.transcript.v1", "prompt_contract_id": "transcription.asr.v1",
+        "receipt_id": "asr-reviewed-1",
+    }]}}}
+    assert select_transcription_route(selected_manifest, model="base.en", language="cs") is None
+    assert select_transcription_route(selected_manifest, model="base", language="en") is None
+
+
+def test_transcription_expired_or_mismatched_host_measurements_stay_grey(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    receipt_row = _transcription_receipt()
+    config_row = {"_hardware": {**HOST, "profile": "high"}, "transcription": {"enabled": True}}
+    installed = [model() | {"model": "base.en"}]
+    for host_row in (
+        _transcription_host(receipt_row, valid_until="2000-01-01T00:00:00Z"),
+        _transcription_host(receipt_row, output_schema_id="wrong"),
+        _transcription_host(receipt_row, prompt_contract_id="wrong"),
+    ):
+        manifest = resolve_assist_manifest(
+            config_row, installed=installed, qualifications=[], host_results=[],
+            transcription_qualifications=[receipt_row], transcription_host_results=[host_row],
+        )
+        cell = manifest["capabilities"]["transcription"]
+        assert cell["state"] == "grey"
+        assert cell["reason"] == "insufficient_or_stale_transcription_evidence"
+        assert cell["routes"] == []
+
+
+def test_transcription_rejects_wer_above_limit_and_invalid_metric_bounds(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    config_row = {"_hardware": {**HOST, "profile": "high"}, "transcription": {"enabled": True}}
+    installed = [model() | {"model": "base.en"}]
+    metrics_cases = (
+        {"status": "measured", "reference_words": 1000, "word_error_rate": 0.11, "max_word_error_rate": 0.1},
+        {"status": "measured", "reference_words": 0, "word_error_rate": 0.08, "max_word_error_rate": 0.1},
+        {"status": "measured", "reference_words": 1000, "word_error_rate": 1.01, "max_word_error_rate": 1.0},
+        {"status": "measured", "reference_words": 1000, "word_error_rate": 0.08, "max_word_error_rate": -0.1},
+    )
+    for metrics in metrics_cases:
+        receipt_row = _transcription_receipt(transcription_metrics=metrics)
+        cell = matrix.resolve_assist_manifest(
+            config_row, installed=installed, qualifications=[], host_results=[],
+            transcription_qualifications=[receipt_row],
+            transcription_host_results=[_transcription_host(receipt_row)],
+        )["capabilities"]["transcription"]
+        assert cell["state"] == "red"
+        assert cell["reason"] == "transcription_evaluation_failed"
+        assert cell["routes"] == []
+
+
+def test_transcription_auto_language_is_distinct_from_concrete_language(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    receipt_row = _transcription_receipt(language="auto")
+    config_row = {"_hardware": {**HOST, "profile": "high"}, "transcription": {"enabled": True}}
+    manifest = matrix.resolve_assist_manifest(
+        config_row, installed=[model() | {"model": "base.en"}], qualifications=[], host_results=[],
+        transcription_qualifications=[receipt_row],
+        transcription_host_results=[_transcription_host(receipt_row)],
+    )
+    assert manifest["capabilities"]["transcription"]["reason"] == "whisper_artifact_pin_unavailable"
+
+    mismatched_host = _transcription_host(receipt_row, language="en")
+    mismatched = matrix.resolve_assist_manifest(
+        config_row, installed=[model() | {"model": "base.en"}], qualifications=[], host_results=[],
+        transcription_qualifications=[receipt_row], transcription_host_results=[mismatched_host],
+    )
+    cell = mismatched["capabilities"]["transcription"]
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "insufficient_or_stale_transcription_evidence"
+
+    route_manifest = {"capabilities": {"transcription": {"state": "green", "routes": [{
+        "action": "transcribe", "model": "base.en", "model_digest": "a" * 64,
+        "purpose": "transcription.transcribe.v1", "language": "auto",
+        "output_schema_id": "transcription.transcript.v1", "prompt_contract_id": "transcription.asr.v1",
+        "receipt_id": "asr-reviewed-1",
+    }]}}}
+    assert matrix.select_transcription_route(route_manifest, model="base.en", language="auto") is not None
+    assert matrix.select_transcription_route(route_manifest, model="base.en", language="en") is None
+
+
+def test_transcription_respects_disabled_local_models_even_with_valid_evidence(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "h" * 64)
+    receipt_row = _transcription_receipt()
+    host_row = _transcription_host(receipt_row)
+    installed = [model() | {"model": "base.en"}]
+    for local_models in (0, False, None):
+        config_row = {
+            "_hardware": {**HOST, "profile": "high"},
+            "features": {"tasks": True, "local_models": local_models},
+            "transcription": {"enabled": True},
+        }
+        cell = matrix.resolve_assist_manifest(
+            config_row, installed=installed, qualifications=[], host_results=[],
+            transcription_qualifications=[receipt_row], transcription_host_results=[host_row],
+        )["capabilities"]["transcription"]
+        assert cell == {"state": "red", "reason": "local_models_disabled", "routes": []}
+
+
 def test_one_task_evaluation_does_not_promote_other_tasks():
     m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
     assert m["available_kinds"] == ["classify"]
@@ -550,6 +833,19 @@ def test_one_task_evaluation_does_not_promote_other_tasks():
                                input_tokens=2049, output_tokens=32, label_count=5) is None
     assert select_assist_route(m, "classify", purpose="log_level", language="en",
                                input_tokens=100, output_tokens=32, label_count=9) is None
+
+def test_one_task_evaluation_stays_grey_without_pinned_backend_digest():
+    manifest = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[_bounded_perf()]
+    )
+    assert manifest["tasks"]["classify"]["state"] == "grey"
+    assert manifest["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
+    assert select_assist_route(
+        manifest, "classify", purpose="log_level", language="en",
+        input_tokens=100, output_tokens=32, label_count=5,
+    ) is None
+
+
 
 def test_repository_search_route_requires_its_exact_assist_prompt_and_wildcard_language():
     repository_receipt = {
@@ -587,6 +883,30 @@ def test_repository_search_route_requires_its_exact_assist_prompt_and_wildcard_l
         host_results=[repository_measurement],
     )
     assert missing_prompt["tasks"]["summarize"]["state"] == "grey"
+
+def test_repository_search_route_stays_grey_without_pinned_backend_digest():
+    repository_receipt = {
+        **_bounded_receipt(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
+        "language": "*", "output_schema_id": "bounded_assist.summarize.v1",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+    }
+    repository_measurement = {
+        **_bounded_perf(), "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
+        "language": "*", "output_schema_id": "bounded_assist.summarize.v1",
+        "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+    }
+    manifest = resolve_assist_manifest(
+        config(), installed=[model()], qualifications=[repository_receipt],
+        host_results=[repository_measurement],
+    )
+    cell = manifest["tasks"]["summarize"]
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "backend_digest_pin_unavailable"
+    assert select_assist_route(
+        manifest, "summarize", purpose=REPOSITORY_SEARCH_PURPOSE, language="*",
+        input_tokens=100, output_tokens=32, prompt_contract_id=ASSIST_PROMPT_CONTRACT_ID,
+    ) is None
+
 
 def test_nonmatching_model_digest_cannot_grant_green():
     bad = {**_bounded_receipt(), "model_digest": "b" * 64}
@@ -649,6 +969,30 @@ def test_disabled_local_models_remain_red():
                                 qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
     assert m["tasks"]["classify"]["state"] == "red"
 
+
+def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
+    import json
+    from local_ai_hub.model_capability_matrix import load_assist_manifest
+
+    cfg = {**config("cpu"), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text(json.dumps({
+        "schema_version": 2, "installed": [model()],
+        "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()],
+        "tasks": {"reason": {"state": "green"}},
+    }))
+    good = load_assist_manifest(cfg)
+    assert good["available_kinds"] == []
+    assert good["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
+    assert "reason" not in good["tasks"]
+    path.write_text(json.dumps({"schema_version": 1, "installed": [],
+                                "qualifications": [], "host_results": [],
+                                "tasks": {"classify": {"state": "green"}}}))
+    invalidated = load_assist_manifest(cfg)
+    assert invalidated["available_kinds"] == []
+    assert invalidated["tasks"]["classify"]["state"] == "grey"
+
+
 def test_generated_actions_refresh_after_evidence_changes_without_reloading_config(tmp_path):
     import json
     from local_ai_hub.generator import generate_mcp_tool_schemas
@@ -672,12 +1016,9 @@ def test_generated_actions_refresh_after_evidence_changes_without_reloading_conf
         "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()],
     }))
     qualified = task_schema()
-    assert "assist" in qualified["properties"]["action"]["enum"]
-    assert any(
-        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
-        for rule in qualified["allOf"]
-    )
+    assert "assist" not in qualified["properties"]["action"]["enum"]
+    assert not any(rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+                   for rule in qualified["allOf"])
 
     path.write_text(json.dumps({
         "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
@@ -704,6 +1045,114 @@ def test_host_and_output_schema_are_part_of_green_capability_identity():
     m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[old_contract], host_results=[_bounded_perf()])
     assert m["tasks"]["classify"]["state"] == "grey"
 
+
+def test_code_generation_requires_action_bound_model_and_host_receipt(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    cfg = {"_hardware": {**HOST, "profile": "high"}, "features": {"local_code_generation": True},
+           "models": {"fast_code": "small:1.5b"}}
+    receipt = codegen_receipt()
+
+    missing = matrix.resolve_assist_manifest(cfg, installed=[model()], qualifications=[], host_results=[])
+    assert missing["capabilities"]["code_generation"]["state"] == "grey"
+    assert missing["capabilities"]["code_generation"]["routes"] == []
+
+    qualified = matrix.resolve_assist_manifest(
+        cfg, installed=[model()], qualifications=[], host_results=[],
+        code_generation_qualifications=[receipt], code_generation_host_results=[codegen_perf(receipt)],
+    )
+    cell = qualified["capabilities"]["code_generation"]
+    # Current Ollama requests address mutable tags, not an immutable digest.
+    # Evaluation evidence cannot qualify a request whose actual model is unpinned.
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "backend_digest_pin_unavailable"
+    assert cell["routes"] == []
+
+
+def test_code_generation_requires_strict_local_models_boolean_and_digest_pin(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    receipt = codegen_receipt()
+    evidence = dict(
+        code_generation_qualifications=[receipt],
+        code_generation_host_results=[codegen_perf(receipt)],
+    )
+    for local_models in (0, False, None):
+        cfg = {"_hardware": {**HOST, "profile": "high"},
+               "features": {"local_code_generation": True, "local_models": local_models},
+               "models": {"fast_code": "small:1.5b"}}
+        cell = matrix.resolve_assist_manifest(
+            cfg, installed=[model()], qualifications=[], host_results=[], **evidence,
+        )["capabilities"]["code_generation"]
+        assert cell["state"] == "red"
+        assert cell["routes"] == []
+
+
+def test_generate_tests_has_its_own_receipt_and_remains_grey_without_digest_pin(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    cfg = {"_hardware": {**HOST, "profile": "high"}, "features": {"local_code_generation": True},
+           "models": {"fast_code": "small:1.5b"}}
+    receipt = codegen_receipt("generate_tests")
+    assert receipt["purpose"] == "code_generation.generate_tests.v1"
+    assert receipt["prompt_contract_id"] == "code_generation.generate_tests.unit_tests.v1"
+    assert receipt["output_schema_id"] == "code_generation.unit_test_source.v1"
+    manifest = matrix.resolve_assist_manifest(
+        cfg, installed=[model()], qualifications=[], host_results=[],
+        code_generation_qualifications=[receipt], code_generation_host_results=[codegen_perf(receipt)],
+    )
+    cell = manifest["capabilities"]["code_generation"]
+    assert cell["state"] == "grey"
+    assert cell["reason"] == "backend_digest_pin_unavailable"
+    assert cell["routes"] == []
+
+
+def test_runtime_code_generation_route_fails_without_digest_pinned_backend(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    class TagOnlyRuntime:
+        def model_digest(self, model, *, force_refresh=False):
+            return "a" * 64
+
+    monkeypatch.setattr(matrix, "load_assist_manifest", lambda _config: {
+        "capabilities": {"code_generation": {"state": "green", "routes": [{
+            "action": "complete_code", "model": "small:1.5b", "model_digest": "a" * 64,
+            "prompt_contract_id": matrix.CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+            "limits": {"max_input_tokens": 4096, "max_output_tokens": 256,
+                       "max_context_tokens": 8192},
+            "receipt_id": "receipt", "host_fingerprint": "b" * 64,
+        }]}}
+    })
+    assert matrix.current_code_generation_route(
+        {}, TagOnlyRuntime(), "complete_code", model="small:1.5b", input_tokens=128,
+        output_tokens=80, prompt_contract_id=matrix.CODE_GENERATION_PROMPT_CONTRACTS["complete_code"],
+    ) is None
+
+
+def test_code_generation_fails_closed_for_wrong_host_expiry_and_prompt_contract(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "b" * 64)
+    cfg = {"_hardware": {**HOST, "profile": "high"}, "features": {"local_code_generation": True},
+           "models": {"fast_code": "small:1.5b"}}
+    receipt = codegen_receipt()
+    for bad_receipt, bad_host in (
+        ({"valid_until": "2020-01-01T00:00:00Z"}, {}),
+        ({}, {"host_fingerprint": "f" * 64}),
+        ({"prompt_contract_id": "old-prompt"}, {}),
+    ):
+        candidate = {**receipt, **bad_receipt}
+        manifest = matrix.resolve_assist_manifest(
+            cfg, installed=[model()], qualifications=[], host_results=[],
+            code_generation_qualifications=[candidate],
+            code_generation_host_results=[codegen_perf(receipt, **bad_host)],
+        )
+        assert manifest["capabilities"]["code_generation"]["state"] == "grey"
+
+
 def test_expired_or_undated_evidence_cannot_grant_green():
     for invalid in (None, "2020-01-01T00:00:00Z", "2099-01-01"):
         qualification = {**_bounded_receipt(), "valid_until": invalid}
@@ -712,3 +1161,34 @@ def test_expired_or_undated_evidence_cannot_grant_green():
         host = {**_bounded_perf(), "valid_until": invalid}
         m = resolve_bounded_assist_manifest(config(), installed=[model()], qualifications=[_bounded_receipt()], host_results=[host])
         assert m["available_kinds"] == []
+
+
+def test_capabilities_endpoint_projects_live_task_states(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from local_ai_hub.app import AppRuntimeMixin
+
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    path = tmp_path / "model-capability-evidence.json"
+    path.write_text(json.dumps({"schema_version": 2, "installed": [model()],
+                                "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()]}))
+    app = SimpleNamespace(config=cfg, external_tools=SimpleNamespace(status=lambda: {}))
+    capability = AppRuntimeMixin.capabilities(app)["model_capabilities"]
+    assert capability["tasks"]["classify"]["state"] == "grey"
+    assert capability["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
+    assert capability["tasks"]["classify"]["routes"] == []
+    assert capability["tasks"]["summarize"]["state"] == "grey"
+    path.unlink()
+    assert AppRuntimeMixin.capabilities(app)["model_capabilities"]["tasks"]["classify"]["state"] == "grey"
+
+
+def test_bounded_assist_label_limit_is_enforced():
+    receipt_row = _bounded_receipt(max_labels=4)
+    host_row = _bounded_perf(max_labels=4)
+    manifest = resolve_bounded_assist_manifest(
+        config(), installed=[model()], qualifications=[receipt_row], host_results=[host_row]
+    )
+    assert select_assist_route(
+        manifest, "classify", purpose="log_level", language="en",
+        input_tokens=100, output_tokens=32, label_count=5,
+    ) is None

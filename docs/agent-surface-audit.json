@@ -6868,6 +6868,7 @@
           "app.services.proxy_request",
           "local:completion",
           "local:response",
+          "local:unavailable",
           "run_proxy"
         ],
         "action_literals": []
@@ -8402,6 +8403,7 @@
           "error",
           "laya_retrieval_fallback",
           "reason",
+          "semantic_fallback",
           "semantic_fallback_error",
           "semantic_fallback_reason",
           "semantic_fallback_used",

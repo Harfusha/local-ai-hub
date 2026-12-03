@@ -246,7 +246,9 @@ class Reranker:
                       and isinstance(route.get("model_digest"), str)), None) if isinstance(routes, list) else None
         if route is None:
             return None
-        return {**route, "generation_id": manifest.get("generation_id")}
+        return {**route, "generation_id": manifest.get(
+            "capability_generation_id", manifest.get("generation_id")
+        )}
 
     @staticmethod
     def _qualification_key(qualification: dict[str, Any]) -> str:

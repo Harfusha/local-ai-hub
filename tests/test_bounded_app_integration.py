@@ -163,19 +163,24 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             assert report["validation"][0]["exit_code"] == 0
             assert "handoff" in handoff["error"]
         if scenario == "qualified_tools":
-            assert handoff["local_exploration_status"] == "completed"
-            assert tool_calls == [("repo_search", str(root))]
-            assert len(model_requests) == 2
-            assert "inspection FACT-FROM-TOOL" in calls[1]["context"]
-        if scenario == "unadvertised_tool":
-            assert handoff["local_exploration_status"] == "unavailable"
+            assert handoff["local_exploration_status"] == "skipped"
+            assert tool_calls == []
+            assert model_requests == []
             inspection = next(step for step in report["steps"] if step["kind"] == "inspect")
-            assert inspection["local_exploration"]["status"] == "unavailable"
+            assert inspection["local_exploration"] == {
+                "status": "skipped", "reason": "backend_digest_pin_unavailable",
+            }
+        if scenario == "unadvertised_tool":
+            assert handoff["local_exploration_status"] == "skipped"
+            inspection = next(step for step in report["steps"] if step["kind"] == "inspect")
+            assert inspection["local_exploration"] == {
+                "status": "skipped", "reason": "backend_digest_pin_unavailable",
+            }
             assert tool_calls == []
             minimal = call({"action": "get", "root": str(root), "work_id": submitted["work_id"],
                             "response_profile": "minimal", "return_fields": ["summary"],
                             "max_output_tokens": 128, "max_response_tokens": 512})
-            assert minimal["local_exploration_status"] == "unavailable", minimal
+            assert minimal["local_exploration_status"] == "skipped", minimal
         assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("old" if scenario in {"denied", "handoff_storage_none", "handoff_storage_error"} else "new")
     finally:
         client.close()

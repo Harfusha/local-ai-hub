@@ -4,6 +4,7 @@ import threading
 from unittest.mock import MagicMock
 
 from local_ai_hub.resilience import CircuitBreakerAdmission
+from local_ai_hub.semantic_cache import SemanticGenerationCache
 from local_ai_hub.services import LocalAIServices
 
 
@@ -122,7 +123,7 @@ def test_code_bound_task_without_revision_disables_semantic_reuse(tmp_path):
     assert services.semantic_cache.get.call_count == 0
 
 
-def test_code_bound_task_with_revision_allows_semantic_reuse(tmp_path):
+def test_code_bound_task_with_revision_still_requires_pinned_model_route(tmp_path):
     services = _make_services(tmp_path)
     
     services.semantic_cache.get.return_value = ({"text": "cached review"}, 0.95)
@@ -140,9 +141,10 @@ def test_code_bound_task_with_revision_allows_semantic_reuse(tmp_path):
         repository_revision="commit-xyz",
     )
 
-    assert result.get("cache_layer") == "semantic"
-    assert result.get("cache_hit") is True
-    assert services.semantic_cache.get.call_count > 0
+    assert result.get("error_code") == "backend_digest_pin_unavailable"
+    assert result.get("request_sent") is False
+    assert services.semantic_cache.get.call_count == 0
+    assert services.semantic_cache.set.call_count == 0
 
 
 def test_compress_task_does_not_use_semantic_cache(tmp_path):
@@ -163,3 +165,28 @@ def test_compress_task_does_not_use_semantic_cache(tmp_path):
     assert result.get("_lah_cache_origin") != "semantic"
     assert services.semantic_cache.get.call_count == 0
     assert services.semantic_cache.set.call_count == 0
+
+
+def test_llm_generation_continues_when_semantic_cache_has_no_embedding_route(tmp_path):
+    class ForbiddenEmbeddings:
+        model_name = "semantic-test-model"
+
+        def encode(self, *_args, **_kwargs):
+            raise AssertionError("semantic-cache lookup must not dispatch an unqualified embed")
+
+    services = _make_services(tmp_path)
+    services.semantic_cache = SemanticGenerationCache(services.config, ForbiddenEmbeddings())
+    services.scheduler.submit.side_effect = lambda _model, *, execute, **_kwargs: execute()
+    services.runtime.request_stream = None
+    services.runtime.request_interruptible = None
+    services.runtime.request.return_value = {"response": "ordinary generated answer", "done": True}
+
+    result = services._generate(
+        model="test-fast", prompt="Explain this request", system="System prompt",
+        max_tokens=100, temperature=0.0, source="general:query", priority=1,
+        semantic_query="Explain this request",
+    )
+
+    assert result["success"] is True, result
+    assert result["text"] == "ordinary generated answer"
+    services.runtime.request.assert_called_once()

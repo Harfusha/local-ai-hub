@@ -16,13 +16,23 @@ from local_ai_hub import rag as rag_module
 from local_ai_hub.rag import RAGStore, _fragment_hash
 
 
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_algorithm_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, **_kwargs: {"operation": operation},
+    )
+
+
 class _Services:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
+        self.languages: list[str | None] = []
 
     def embed(self, texts, **_kwargs):
         batch = list(texts)
         self.calls.append(batch)
+        self.languages.append(_kwargs.get("language"))
         return {
             "success": True,
             "embedding_space_id": getattr(
@@ -72,6 +82,28 @@ def test_hybrid_rag_search_combines_fts_and_vector(tmp_path):
     top = search_res["results"][0]
     assert "auth.py" in top["path"]
     assert search_res.get("hybrid") is True
+
+
+def test_explicit_query_language_reaches_embedding_request(tmp_path):
+    store = _store(tmp_path)
+    store._embedding_retrieval_route = lambda operation, *, language=None: (
+        {"operation": operation, "language": language}
+        if language == "cs" else None
+    )
+    root = tmp_path / "language-project"
+    root.mkdir()
+    (root / "auth.py").write_text("def authenticate():\n    return True\n", encoding="utf-8")
+    assert store.index_step(str(root), max_files=10)["success"] is True
+    store.services.calls.clear()
+    store.services.languages.clear()
+
+    result = store.search(
+        "authenticate", workspace=store.workspace_id(str(root)),
+        use_reranker=False, language="cs",
+    )
+
+    assert result["success"] is True
+    assert store.services.languages == ["cs"]
 
 
 def test_public_lexical_only_search_skips_embedding_backend(tmp_path):

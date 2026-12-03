@@ -13,6 +13,7 @@ def local_ai_rag(
     root: str = ".",
     workspace: str = "",
     query: str = "",
+    language: str | None = None,
     top_k: int = 6,
     extra_fields: list[str] | None = None,
     max_response_tokens: int | None = None,
@@ -71,10 +72,13 @@ def local_ai_rag(
         # Send operator opt-in only. The Hub API revalidates the live exact
         # model/host/retrieval receipt and supplies its digest to the runtime.
         use_reranker = getattr(services_module.FEATURES, "local_reranking_opt_in", False) is True
-        return services_module._compact(services_module.CLIENT.post("/api/rag/search", {
+        payload = {
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,
-        }))
+        }
+        if language is not None:
+            payload["language"] = language
+        return services_module._compact(services_module.CLIENT.post("/api/rag/search", payload))
     if action == "docset_index":
         return services_module._compact(services_module.CLIENT.post("/api/rag/docset/index", {
             "name": workspace, "root": root,

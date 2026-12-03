@@ -368,7 +368,7 @@ def _refresh_assist_capability_projection() -> bool:
     try:
         from .config import refresh_mcp_host_snapshot
 
-        refresh_mcp_host_snapshot(CFG)
+        refresh_mcp_host_snapshot(CFG, background=True)
     except Exception:
         # Host identity is optional for the MCP process; unavailable evidence
         # remains grey and deterministic tools retain their existing contract.
@@ -384,31 +384,40 @@ def _refresh_assist_capability_projection() -> bool:
         return False
 
     FEATURES = fresh
-    registered = _ALL_REGISTERED_TOOLS.get("local_ai_task")
-    actions = operation_actions("local_ai_task", FEATURES)
-    if registered is not None and actions and hasattr(registered, "parameters"):
+    for tool_name in ("local_ai_task", "local_ai_repo"):
+        registered = _ALL_REGISTERED_TOOLS.get(tool_name)
+        if registered is None or not hasattr(registered, "parameters"):
+            continue
         schema = operation_tool_input_schema(
-            "local_ai_task", FEATURES,
+            tool_name, FEATURES,
             compact=_client_adapter.capabilities.compact_mcp_schemas,
         )
-        schema.setdefault("properties", {})["request_id"] = {
-            "type": "string", "default": "",
-            "description": "Stable async-job idempotency key and request correlation ID.",
-        }
-        non_async_actions = sorted(set(actions) - {"submit", "status", "wait", "result", "cancel"})
-        if non_async_actions:
-            schema.setdefault("if", {})
-            schema.setdefault("then", {}).setdefault("allOf", []).append({
-                "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
-                "then": {"not": {"required": ["request_id"]}},
-            })
+        if tool_name == "local_ai_task":
+            actions = operation_actions(tool_name, FEATURES)
+            schema.setdefault("properties", {})["request_id"] = {
+                "type": "string", "default": "",
+                "description": "Stable async-job idempotency key and request correlation ID.",
+            }
+            non_async_actions = sorted(set(actions) - {"submit", "status", "wait", "result", "cancel"})
+            if non_async_actions:
+                schema.setdefault("if", {})
+                schema.setdefault("then", {}).setdefault("allOf", []).append({
+                    "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
+                    "then": {"not": {"required": ["request_id"]}},
+                })
         registered.parameters = schema
-        output_schema = operation_tool_output_schema("local_ai_task", FEATURES)
+        output_schema = operation_tool_output_schema(tool_name, FEATURES)
         metadata = getattr(registered, "fn_metadata", None)
         if hasattr(metadata, "output_schema"):
             metadata.output_schema = output_schema
             getattr(registered, "__dict__", {}).pop("output_schema", None)
-        registered.description = _client_adapter.mutate_tool_description("local_ai_task", _desc_task())
+        description = _desc_task() if tool_name == "local_ai_task" else _desc_repo()
+        registered.description = _client_adapter.mutate_tool_description(tool_name, description)
+    # FastMCP captures the repository selector annotation at decoration time;
+    # refresh that alongside its parameter schema after semantic evidence moves.
+    repo_registered = _ALL_REGISTERED_TOOLS.get("local_ai_repo")
+    if repo_registered is not None:
+        _project_repo_batch_schema(mcp, local_ai_repo)
     return True
 
 def _tier_repo_description(description: str) -> str:

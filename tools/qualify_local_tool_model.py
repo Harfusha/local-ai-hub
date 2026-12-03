@@ -8,7 +8,7 @@ from typing import Any
 
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.ollama import OllamaRuntime
-from local_ai_hub.work_orchestrator import _bounded_tool_qualification
+from local_ai_hub.work_contracts import _validate_bounded_tool_qualification_evidence
 from tools.local_model_eval_tool_harness import _loopback_url
 
 
@@ -38,8 +38,10 @@ def persist_qualification(store: Any, runtime: Any, cases: Any, *, reviewed: boo
 
     config = {"_hardware": {"profile": "high"}, "work_orchestrator": {"tool_exploration": {
         "enabled": True, "model": model, "qualification_artifact_id": "qualification"}}}
-    if not _bounded_tool_qualification(config, Staged(), runtime).get("qualified"):
-        raise ValueError("case evidence or installed model digest does not qualify")
+    # A reviewed receipt records historical quality evidence; it does not grant
+    # runtime admission, which separately requires backend digest pinning.
+    if not _validate_bounded_tool_qualification_evidence(config, Staged(), runtime).get("evidence_valid"):
+        raise ValueError("case evidence or installed model digest does not validate")
     with store.batch() as batch:
         ids = {case: batch.put_json(cases[case], kind="local-model-tool-case") for case in ("C1", "C2", "C3")}
         qualification["cases"] = {case: {"status": "PASS", "artifact_id": ids[case]} for case in ids}

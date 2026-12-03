@@ -1,5 +1,24 @@
+import pytest
+
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.embeddings import EmbeddingModel
+
+
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_auto_backend_tests(monkeypatch):
+    def qualified_route(config, *, operation):
+        backend = config.get("models", {}).get("embedding_backend")
+        if backend == "auto":
+            return {
+                "operation": operation, "model": None,
+                "backend": "sentence-transformers", "device": "cuda:0", "model_digest": None,
+            }
+        return {"operation": operation, "model": None, "backend": None, "device": None, "model_digest": None}
+
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        qualified_route,
+    )
 
 
 class _EmbeddingModel:
@@ -53,7 +72,7 @@ def _service(backend: str) -> tuple[LocalAIServices, _EmbeddingModel, _Runtime, 
 def test_auto_embedding_backend_uses_accelerator_embedding_model() -> None:
     service, embeddings, runtime, scheduler = _service("auto")
 
-    result = service.embed(["indexed source"], priority=1)
+    result = service.embed(["indexed source"], priority=1, _embedding_operation="document")
 
     assert result["success"] is True
     assert result["device"] == "cuda:0"
@@ -65,7 +84,7 @@ def test_auto_embedding_backend_uses_accelerator_embedding_model() -> None:
 def test_explicit_ollama_embedding_backend_keeps_ollama_path() -> None:
     service, embeddings, runtime, scheduler = _service("ollama")
 
-    result = service.embed(["indexed source"], priority=1)
+    result = service.embed(["indexed source"], priority=1, _embedding_operation="document")
 
     assert result["success"] is False
     assert embeddings.calls == []

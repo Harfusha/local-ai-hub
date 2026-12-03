@@ -261,8 +261,19 @@ def _run_git_patch(command: list[str], patch: str) -> subprocess.CompletedProces
 
 
 def _bounded_tool_qualification(config: Any, artifacts: Any, runtime: Any) -> dict[str, Any]:
-    """Check an operator-reviewed inspection evaluation without inventing evidence."""
-    denied = {"qualified": False}
+    """Deny model-backed exploration until inference can pin the evaluated digest.
+
+    Artifact and installed-tag checks cannot bind a mutable model name through
+    the scheduler queue to the model actually consumed by `/api/chat`.
+    """
+    return {"qualified": False, "reason": "backend_digest_pin_unavailable"}
+
+
+def _validate_bounded_tool_qualification_evidence(
+    config: Any, artifacts: Any, runtime: Any,
+) -> dict[str, Any]:
+    """Validate historical quality evidence; this is not inference admission."""
+    denied = {"evidence_valid": False}
     if not isinstance(config, dict):
         return denied
     work = config.get("work_orchestrator")
@@ -363,7 +374,7 @@ def _bounded_tool_qualification(config: Any, artifacts: Any, runtime: Any) -> di
         return denied
     if installed_digest != expected_digest:
         return denied
-    return {"qualified": True, "model": model, "qualification_artifact_id": qualification_id}
+    return {"evidence_valid": True, "model": model, "qualification_artifact_id": qualification_id}
 
 
 def is_terminal_work_status(status: Any) -> bool:

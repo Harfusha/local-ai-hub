@@ -46,6 +46,14 @@ def _store(
     )
 
 
+@pytest.fixture
+def _qualified_embedding_route(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
+
+
 def _indexed_counts(store: RAGStore, workspace: str, path: str):
     with closing(store._connect()) as con:
         return tuple(
@@ -59,7 +67,7 @@ def _indexed_counts(store: RAGStore, workspace: str, path: str):
 
 @pytest.mark.parametrize("entrypoint", ["index", "index_paths_step"])
 def test_file_growth_preserves_snapshot_and_suppresses_results_until_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str, _qualified_embedding_route
 ):
     store = _store(tmp_path, max_file_bytes=32)
     root = tmp_path / "project"
@@ -109,7 +117,7 @@ def test_file_growth_preserves_snapshot_and_suppresses_results_until_retry(
 
 @pytest.mark.parametrize("entrypoint", ["index", "index_paths_step"])
 def test_read_uncertainty_published_before_mixed_embed_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str, _qualified_embedding_route
 ):
     store = _store(tmp_path, max_file_bytes=256)
     root = tmp_path / "project"

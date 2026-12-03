@@ -273,6 +273,42 @@ class AdaptivePlanner:
             return {"confidence": round(confidence, 4), "confidence_components": components,
                     "explorer": False, "worker": False, "critic": False,
                     "reason": "exact-requested-output-satisfied", "coverage_complete": True}
+
+        # Preserve the candidate's semantic-first behavior while retaining the
+        # profile PR's explicit quality and disabled-planner contracts.
+        if semantic_required and mode_str != "quality":
+            advanced = heavy or risk_int >= self.critic_risk_score
+            return {
+                "confidence": round(confidence, 4),
+                "confidence_components": components,
+                "explorer": not advanced,
+                "worker": advanced,
+                "critic": bool(task_type == "review" and advanced),
+                "reason": "direct-qualified-heavy" if advanced else "bounded-semantic-pass",
+            }
+
+        if not self.enabled:
+            return {
+                "confidence": round(confidence, 4),
+                "confidence_components": components,
+                "explorer": True,
+                "worker": heavy,
+                "critic": risk_int >= self.critic_risk_score or task_type == "review",
+                "reason": "planner-disabled-default",
+            }
+
+        if mode_str == "quality":
+            needs_worker = heavy or risk_int >= self.critic_risk_score
+            needs_critic = task_type == "review" and needs_worker
+            return {
+                "confidence": round(confidence, 4),
+                "confidence_components": components,
+                "explorer": not needs_worker,
+                "worker": needs_worker,
+                "critic": needs_critic,
+                "reason": "quality-qualified-heavy" if needs_worker else "quality-bounded",
+            }
+
         # Evidence quantity is diagnostic only. It never certifies that a
         # semantic output is complete, and fast mode cannot lower task demands.
         needs_worker = heavy or risk_int >= self.critic_risk_score

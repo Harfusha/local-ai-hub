@@ -228,6 +228,10 @@ def test_cold_embedder_uses_persisted_reindex_target_instead_of_configured_finge
 def test_embedding_space_rebuild_read_error_preserves_previous_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
     root = tmp_path / "repo"
     root.mkdir()
     source = root / "stable.py"

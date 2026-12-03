@@ -76,3 +76,12 @@ def test_quality_mode_does_not_infer_completion_from_confidence():
     )
     assert any(plan[step] for step in ("explorer", "worker", "critic"))
     assert plan["reason"] != "exact-requested-output-satisfied"
+
+
+def test_quality_mode_handles_missing_route_without_claiming_exact_completion():
+    from local_ai_hub.planner import AdaptivePlanner
+
+    plan = AdaptivePlanner({}).plan(None, risk=0, graph=None, evidence_count=0, mode="quality")
+
+    assert plan["explorer"] is True
+    assert plan["reason"] == "quality-bounded"

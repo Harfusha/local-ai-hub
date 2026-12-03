@@ -4,6 +4,7 @@ import sys
 import pytest
 
 from local_ai_hub.artifacts import ArtifactStore
+from local_ai_hub.work_contracts import _validate_bounded_tool_qualification_evidence
 from local_ai_hub.work_orchestrator import _bounded_tool_qualification
 from tools.qualify_local_tool_model import persist_qualification
 from tools import qualify_local_tool_model
@@ -32,7 +33,10 @@ def test_operator_attestation_persists_reviewable_artifacts(tmp_path):
     artifact = persist_qualification(store, _Runtime(), _cases(), reviewed=True)
     config = {"_hardware": {"profile": "high"}, "work_orchestrator": {"tool_exploration": {
         "enabled": True, "model": "candidate", "qualification_artifact_id": artifact}}}
-    assert _bounded_tool_qualification(config, store, _Runtime())["qualified"] is True
+    assert _validate_bounded_tool_qualification_evidence(config, store, _Runtime())["evidence_valid"] is True
+    assert _bounded_tool_qualification(config, store, _Runtime()) == {
+        "qualified": False, "reason": "backend_digest_pin_unavailable",
+    }
 
 
 @pytest.mark.parametrize("reviewed,mutation", [(False, None), (True, "digest"), (True, "case"), (True, "fixture")])
@@ -65,4 +69,10 @@ def test_cli_uses_existing_state_and_requires_explicit_review(tmp_path, monkeypa
                                      "--c1", str(paths["C1"]), "--c2", str(paths["C2"]),
                                      "--c3", str(paths["C3"]), "--reviewed-all-pass"])
     qualify_local_tool_model.main()
-    assert json.loads(capsys.readouterr().out)["activated"] is False
+    output = json.loads(capsys.readouterr().out)
+    assert output["activated"] is False
+    store = ArtifactStore(tmp_path)
+    config = {"_hardware": {"profile": "high"}, "work_orchestrator": {"tool_exploration": {
+        "enabled": True, "model": "candidate", "qualification_artifact_id": output["qualification_artifact_id"]}}}
+    assert _validate_bounded_tool_qualification_evidence(config, store, _Runtime())["evidence_valid"] is True
+    assert _bounded_tool_qualification(config, store, _Runtime())["qualified"] is False

@@ -231,6 +231,48 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         app.close()
 
 
+def test_direct_http_vision_ignores_client_purpose_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import local_ai_hub.model_capability_matrix as matrix
+
+    state_dir = tmp_path / "state"
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\n"
+        f'bind = "127.0.0.1"\nport = 11500\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[browser_bridge]\nenabled = true\nallowed_origins = [\"chrome-extension://fixture\"]\n",
+        encoding="utf-8",
+    )
+    app = LocalAIApp(str(config_path))
+    app.config["features"]["local_vision"] = True
+    app.config["features"]["vision"] = True
+    app.config["hardware"]["profile"] = "high"
+    app.config["_hardware"]["profile"] = "high"
+    app.config["models"]["vision"] = "vl:latest"
+    purposes = []
+    def select(_manifest, *, purpose, model, model_digest=""):
+        purposes.append((purpose, model))
+        return None
+    monkeypatch.setattr(matrix, "select_vision_route", select)
+    previous_app = http_server.APP
+    http_server.APP = app
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = _post(
+            f"http://127.0.0.1:{server.server_address[1]}/api/task/vision",
+            {"image": "data:image/png;base64,ZmFrZQ==", "operation": "review",
+             "_vision_purpose": "vision.compare.v1"},
+        )
+        assert result.get("error_code") == "vision_unqualified", result
+        assert purposes == [("vision.review.v1", "vl:latest")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        http_server.APP = previous_app
+        app.close()
+
+
 def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeypatch) -> None:
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"

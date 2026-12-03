@@ -295,12 +295,10 @@ class RAGWorkspaceMixin:
                 "embedding_space": "",
             })
 
-        try:
-            self._publish_ingest_workspace_binding(_root_path, clean_ws)
-        except Exception as exc:
-            return {"success": False, "workspace": clean_ws, "error": str(exc)}
+        embedding_route = self._embedding_retrieval_route("document")
+        lexical_only = embedding_route is None
 
-        if self.services is not None:
+        if self.services is not None and not lexical_only:
             for offset in range(0, len(records), _INDEX_EMBED_BATCH_SIZE):
                 batch_records = records[offset:offset + _INDEX_EMBED_BATCH_SIZE]
                 try:
@@ -308,6 +306,7 @@ class RAGWorkspaceMixin:
                         [record["text"] for record in batch_records],
                         priority=2,
                         query=False,
+                        _embedding_operation="document",
                     )
                     if not isinstance(vec_res, dict) or not vec_res.get("success"):
                         break
@@ -329,32 +328,58 @@ class RAGWorkspaceMixin:
             if r["embedding"] is None:
                 r["embedding"] = ""
 
-        def publish_document() -> None:
-            with self._get_workspace_lock(clean_ws), closing(self._connect()) as con, write_transaction(
-                con, max_duration_seconds=5.0, rollback_label="RAG document publish"
-            ):
-                con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (clean_ws, doc_path))
-                con.execute("DELETE FROM files WHERE workspace=? AND path=?", (clean_ws, doc_path))
-                fts_exists = con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
-                ).fetchone()
-                if fts_exists:
-                    con.execute("DELETE FROM chunk_fts WHERE workspace=? AND path=?", (clean_ws, doc_path))
+        preserved_existing_vectors = False
 
-                now_ns = time.time_ns()
-                con.execute(
-                    "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-                    (clean_ws, doc_path, now_ns, len(indexed_text.encode("utf-8")), _fragment_hash(indexed_text)),
-                )
-                con.executemany(
-                    "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
-                    [(clean_ws, doc_path, r["chunk_no"], r["hash"], r["text"], r["embedding"], r["embedding_space"]) for r in records],
-                )
-                if fts_exists:
-                    con.executemany(
-                        "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-                        [(clean_ws, doc_path, r["chunk_no"], r["text"]) for r in records],
+        def publish_document() -> None:
+            nonlocal preserved_existing_vectors
+            with self._get_workspace_lock(clean_ws):
+                self._publish_ingest_workspace_binding(_root_path, clean_ws)
+                if lexical_only:
+                    with closing(self._connect()) as check_con:
+                        existing_vectors = check_con.execute(
+                            """SELECT 1 FROM chunks WHERE workspace=? AND path=?
+                               AND embedding IS NOT NULL AND length(trim(CAST(embedding AS TEXT)))>0
+                               AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                            (clean_ws, doc_path),
+                        ).fetchone()
+                    if existing_vectors is not None:
+                        preserved_existing_vectors = True
+                        return
+                with closing(self._connect()) as con, write_transaction(
+                    con, max_duration_seconds=5.0, rollback_label="RAG document publish"
+                ):
+                    if lexical_only:
+                        existing_vectors = con.execute(
+                            """SELECT 1 FROM chunks WHERE workspace=? AND path=?
+                               AND embedding IS NOT NULL AND length(trim(CAST(embedding AS TEXT)))>0
+                               AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                            (clean_ws, doc_path),
+                        ).fetchone()
+                        if existing_vectors is not None:
+                            preserved_existing_vectors = True
+                            return
+                    con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (clean_ws, doc_path))
+                    con.execute("DELETE FROM files WHERE workspace=? AND path=?", (clean_ws, doc_path))
+                    fts_exists = con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
+                    ).fetchone()
+                    if fts_exists:
+                        con.execute("DELETE FROM chunk_fts WHERE workspace=? AND path=?", (clean_ws, doc_path))
+
+                    now_ns = time.time_ns()
+                    con.execute(
+                        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
+                        (clean_ws, doc_path, now_ns, len(indexed_text.encode("utf-8")), _fragment_hash(indexed_text)),
                     )
+                    con.executemany(
+                        "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
+                        [(clean_ws, doc_path, r["chunk_no"], r["hash"], r["text"], r["embedding"], r["embedding_space"]) for r in records],
+                    )
+                    if fts_exists:
+                        con.executemany(
+                            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+                            [(clean_ws, doc_path, r["chunk_no"], r["text"]) for r in records],
+                        )
 
         try:
             retry_busy(
@@ -372,6 +397,16 @@ class RAGWorkspaceMixin:
                 "retryable": is_busy_error(exc),
             }
 
+        if preserved_existing_vectors:
+            return {
+                "success": False, "workspace": clean_ws, "document_title": doc_title,
+                "error_code": "embedding_retrieval_unavailable_index_preserved",
+                "error": "semantic embedding evidence is unavailable; existing document vectors were preserved",
+                "index_preserved": True, "request_not_sent": True,
+                "retryable": False, "degraded": True,
+                "fallback": "embedding_qualification_unavailable",
+            }
+
         embedded_chunks = sum(bool(r["embedding_space"]) for r in records)
         embedded = embedded_chunks == len(records)
         return {
@@ -383,6 +418,8 @@ class RAGWorkspaceMixin:
             "embedded_chunks": embedded_chunks,
             "embedding_status": "embedded" if embedded else "degraded",
             "degraded": not embedded,
+            "retrieval_mode": "lexical_only" if lexical_only else "semantic",
+            "fallback": "embedding_qualification_unavailable" if lexical_only else None,
         }
 
     def ingest_diagram(

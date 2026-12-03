@@ -452,6 +452,36 @@ def test_generate_tests_template_scaffold_is_explicitly_incomplete(
     assert incomplete_marker in result["test_code"]
 
 
+def test_generate_tests_model_path_uses_qualified_codegen_contract(tmp_path: Path):
+    services = make_services({
+        "server": {"state_dir": str(tmp_path / "state")},
+        "models": {"fast_code": "qwen2.5-coder:7b"},
+    })
+    calls = []
+    original_generate = services._generate
+
+    def capture_generate(model, prompt, system, max_tokens, temperature, **kwargs):
+        calls.append((model, prompt, system, max_tokens, temperature, kwargs))
+        return original_generate(model, prompt, system, max_tokens, temperature, **kwargs)
+
+    services._generate = capture_generate
+    result = services.generate_tests({
+        "symbol": "calculate_total", "code": "def calculate_total(items): return sum(items)",
+        "path": "totals.py", "framework": "pytest",
+    })
+
+    assert result["error_code"] == "code_generation_not_qualified"
+    assert len(calls) == 1
+    model, prompt, _system, max_tokens, _temperature, kwargs = calls[0]
+    assert model == "qwen2.5-coder:7b"
+    assert "Generate idiomatic, self-contained unit tests using pytest" in prompt
+    assert "Cover happy path, edge cases, and error conditions" in prompt
+    assert max_tokens == 1500
+    assert kwargs["source"] == "generate_tests"
+    assert kwargs["code_generation_prompt_contract_id"] == "code_generation.generate_tests.unit_tests.v1"
+    services.scheduler.submit.assert_not_called()
+
+
 def test_generate_tests_template_jest_scaffold_escapes_symbol(tmp_path: Path):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
     symbol = "name'); process.exit(1); //"

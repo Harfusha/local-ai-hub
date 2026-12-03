@@ -645,6 +645,10 @@ def test_search_rechecks_generation_after_cache_lookup(tmp_path, monkeypatch):
 
 
 def test_search_rechecks_generation_after_uncertain_source_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
     root = tmp_path / "project"
     root.mkdir()
     source = root / "one.py"

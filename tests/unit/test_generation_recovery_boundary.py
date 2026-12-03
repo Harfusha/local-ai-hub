@@ -17,6 +17,24 @@ from local_ai_hub.http_server import _api_result_http_response
 from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT, reserve_work_model_attempt
 
 
+@pytest.fixture(autouse=True)
+def _qualified_test_generation_routes(monkeypatch):
+    # These tests cover recovery and response-boundary mechanics after model admission.
+    # The separate generation-cache tests retain the default-deny digest-pin coverage.
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED",
+        True,
+    )
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_code_generation_route",
+        lambda *_args, **_kwargs: {
+            "generation_id": "test-generation",
+            "receipt_id": "test-receipt",
+            "host_fingerprint": "test-host",
+        },
+    )
+
+
 def _service(tmp_path, response):
     config = {
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},

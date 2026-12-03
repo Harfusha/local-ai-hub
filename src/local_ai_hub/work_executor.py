@@ -188,6 +188,17 @@ class WorkExecutorMixin:
                 self.fencing_store.release_attempt(attempt)
             except Exception:
                 pass
+            with self._lock:
+                recover_terminal = work_id in self._pending_terminal_recoveries
+                self._pending_terminal_recoveries.discard(work_id)
+            if recover_terminal:
+                try:
+                    # One bounded reconciliation after releasing this attempt; no work is replayed.
+                    retry_needed = self._report_terminal_task_barriers(work_ids={work_id})
+                    if retry_needed:
+                        self._schedule_terminal_task_recovery_retry_once(work_id)
+                except Exception:
+                    pass
 
     def _execute_fenced(
         self, row: sqlite3.Row, attempt: WorkAttemptFence, attempt_ttl: int
@@ -622,7 +633,11 @@ class WorkExecutorMixin:
                             if not callable(getattr(agent, "run", None)) or agent_steps < 2:
                                 outcome["local_exploration"] = {"status": "skipped", "reason": "agent_or_budget_unavailable"}
                             elif not qualification.get("qualified"):
-                                outcome["local_exploration"] = {"status": "skipped", "reason": "not_qualified"}
+                                reason = qualification.get("reason")
+                                outcome["local_exploration"] = {
+                                    "status": "skipped",
+                                    "reason": reason if isinstance(reason, str) else "not_qualified",
+                                }
                             else:
                                 capability = getattr(agent, "_tool_capability", None)
                                 try:
@@ -1118,29 +1133,71 @@ class WorkExecutorMixin:
                     root_s, f"handoff:{work_id}:{uuid.uuid4().hex}", final_paths, ttl_seconds=attempt_ttl,
                     attempt=attempt, coordination_id=self._coordination_id(root),
                 )
+            timeout_handoff = {
+                **handoff,
+                "summary": "Work timed out before final handoff was committed",
+                "error": "work time budget exhausted during final handoff synthesis",
+                "timed_out": True,
+                "validation": {**handoff["validation"], "passed": False},
+            }
+            if task_guard is not None and journal:
                 try:
                     def publish_handoff() -> None:
                         nonlocal handoff_committed
                         self._verify_handoff_postimages(root, handoff["_task_handoff_manifest"], allowed_paths)
-                        if not self._set_terminal_if_not_cancelled(work_id, "needs_agent", handoff):
+                        if not self._set_terminal_if_not_cancelled(
+                            work_id, "needs_agent", handoff, deadline_at=deadline_at,
+                            timeout_result=timeout_handoff, defer_notification=True,
+                        ):
                             raise InterruptedError("work order cancelled before completion")
                         handoff_committed = True
-                        self._clear_journal(work_id)
                     guard_store, guard_task_id, guard_owner = task_guard
-                    guard_store._finish_fenced_work_mutation(
-                        guard_task_id, root=root_s, owner=guard_owner, fencing_store=self.fencing_store,
-                        lease=final_fence, attempt=attempt, paths=list(final_paths), rollback=False, finalize=publish_handoff,
-                    )
+                    try:
+                        guard_store._finish_fenced_work_mutation(
+                            guard_task_id, root=root_s, owner=guard_owner, fencing_store=self.fencing_store,
+                            lease=final_fence, attempt=attempt, paths=list(final_paths), rollback=False, finalize=publish_handoff,
+                        )
+                    except Exception:
+                        if handoff_committed:
+                            # The work state is durable; wake waiters with the explicit pending-barrier result.
+                            self._notify_terminal(work_id)
+                        raise
                 finally:
                     self.fencing_store.release(final_fence)
                 handoff["task_barrier_status"] = "released"
+                timeout_handoff["task_barrier_status"] = "released"
                 with self._state_attempt_guard(work_id, attempt):
                     with closing(self._connect()) as con:
-                        con.execute("UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state='needs_agent'",
-                                    (json_dumps(handoff, ensure_ascii=False, separators=(",", ":")), time.time(), work_id))
+                        current = con.execute(
+                            "SELECT state FROM work_orders WHERE work_id=?", (work_id,),
+                        ).fetchone()
+                        if current is not None and str(current["state"]) == "needs_agent":
+                            final_result = handoff
+                        elif current is not None and str(current["state"]) == "failed" and timeout_handoff.get("timed_out"):
+                            final_result = timeout_handoff
+                        else:
+                            final_result = None
+                        if final_result is not None:
+                            con.execute("UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state=?",
+                                        (json_dumps(final_result, ensure_ascii=False, separators=(",", ":")),
+                                         time.time(), work_id, str(current["state"])))
+                try:
+                    self._clear_journal(work_id, attempt=attempt)
+                except OSError:
+                    with self._lock:
+                        self._pending_terminal_recoveries.add(work_id)
+                self._notify_terminal(work_id)
             else:
-                completed = (self._set_terminal_if_not_cancelled(work_id, "needs_agent", handoff, attempt=attempt)
-                             if mode == "bounded" or receipt_handoff_required else self._complete_if_not_cancelled(work_id, handoff, attempt=attempt))
+                completed = (
+                    self._set_terminal_if_not_cancelled(
+                        work_id, "needs_agent", handoff, attempt=attempt,
+                        deadline_at=deadline_at, timeout_result=timeout_handoff,
+                    ) if mode == "bounded" or receipt_handoff_required else
+                    self._complete_if_not_cancelled(
+                        work_id, handoff, attempt=attempt,
+                        deadline_at=deadline_at, timeout_result=timeout_handoff,
+                    )
+                )
                 if not completed:
                     raise InterruptedError("work order cancelled before completion")
                 try:
@@ -1150,6 +1207,8 @@ class WorkExecutorMixin:
                     pass
         except InterruptedError:
             if handoff_committed:
+                with self._lock:
+                    self._pending_terminal_recoveries.add(work_id)
                 return
             rollback_error = None
             try:
@@ -1219,6 +1278,8 @@ class WorkExecutorMixin:
             self._set_terminal_if_active(work_id,"cancelled",cancellation,attempt=attempt)
         except Exception as exc:
             if handoff_committed:
+                with self._lock:
+                    self._pending_terminal_recoveries.add(work_id)
                 return
             rolled=False
             rollback_error = None

@@ -128,8 +128,8 @@ def test_http_get_agent_state_blackboard_forwards_scoped_board_and_section(
     assert url == f"{base_url}/api/agent-state/blackboard?board_id=task-31&task_id=task-31&section=plan&root={quote(str(tmp_path))}"
     assert status == 200
     from local_ai_hub.agent_blackboard import scoped_board_id
-    expected_board_id = scoped_board_id("task", tmp_path, "task-31")
-    assert calls == [(expected_board_id, "plan")]
+
+    assert calls == [(scoped_board_id("task", tmp_path, "task-31"), "plan")]
     assert result["success"] is True
     assert result["board_id"] == "task-31"
     assert result["content"] == "value"
@@ -499,6 +499,47 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
     assert result["semantic_fallback_reason"] == "GPU admission is unavailable"
     assert result["retrieval_mode"] == "lexical_fallback"
     assert result["results"][0]["path"] == "src/auth.py"
+
+
+def test_http_rag_search_unqualified_default_uses_real_fts_but_semantic_only_does_not(
+    running_http_hub, monkeypatch, tmp_path
+):
+    base_url, app = running_http_hub
+    source = tmp_path / "fts-only.md"
+    source.write_text("Distinctive retrievalneedle phrase survives without embeddings.", encoding="utf-8")
+    workspace = app.rag.workspace_id(str(tmp_path))
+    indexed = app.rag.index(str(tmp_path), workspace=workspace)
+    assert indexed["success"] is True
+    assert indexed["retrieval_mode"] == "lexical_only"
+    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: None)
+
+    def request(*, semantic_only=False):
+        payload = {
+            "root": str(tmp_path.resolve()), "workspace": workspace,
+            "query": "retrievalneedle", "top_k": 3,
+        }
+        if semantic_only:
+            payload["semantic_only"] = True
+        http_request = urllib_request.Request(
+            f"{base_url}/api/rag/search",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with _urlopen_with_error_body(http_request) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    default = request()
+    explicit_semantic = request(semantic_only=True)
+
+    assert default["success"] is True
+    assert default["degraded"] is True
+    assert default["semantic_fallback_used"] is True
+    assert default["semantic_fallback"] == "embedding_qualification_unavailable"
+    assert default["retrieval_mode"] == "lexical_fallback"
+    assert any("retrievalneedle" in item["text"] for item in default["results"])
+    assert explicit_semantic["success"] is True
+    assert explicit_semantic["results"] == []
+    assert explicit_semantic["fallback"] == "embedding_qualification_unavailable"
 
 
 def test_http_rag_search_applies_laya_lexical_strategy_and_semantic_fallback(
@@ -1840,14 +1881,14 @@ def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(runnin
 
 def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):
     base_url, app = running_http_hub
-    # Positive generation requires BOTH hardware authorization and the
-    # explicit local_code_generation feature flag, disabled by default.
+    # Opt-in and hardware tier do not replace current task/host/backend evidence.
     monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
+    dispatched = []
     monkeypatch.setattr(
         app.services,
         "complete_code",
-        lambda payload: {"success": True, "completed": True, "text": "result_code"},
+        lambda payload: dispatched.append(payload) or {"success": True, "completed": True, "text": "result_code"},
     )
     req = urllib_request.Request(
         f"{base_url}/api/complete",
@@ -1855,22 +1896,22 @@ def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):
         headers={"Content-Type": "application/json", "Connection": "close"},
         method="POST",
     )
-    # On rejection expose the JSON response reason instead of only HTTP 403.
-    with _urlopen_with_error_body(req) as resp:
-        assert resp.status == 200
-        res = json.loads(resp.read().decode("utf-8"))
-        assert res["success"] is True
-        assert res["text"] == "result_code"
+    with pytest.raises(HTTPError) as exc:
+        urllib_request.urlopen(req)
+    body = json.loads(exc.value.read().decode("utf-8"))
+    assert exc.value.code == 403
+    assert body["error_code"] == "code_generation_not_qualified"
+    assert dispatched == []
 
 
-def test_http_code_completion_keeps_model_output_and_response_separate(running_http_hub, monkeypatch, tmp_path):
+def test_http_code_completion_fails_closed_without_digest_pin(running_http_hub, monkeypatch, tmp_path):
     base_url, app = running_http_hub
     monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
 
+    calls = []
     def fake_generation(endpoint, payload, *, timeout):
-        assert endpoint == "/api/generate"
-        assert payload["raw"] is True
+        calls.append((endpoint, payload))
         return {"response": "return 42"}
 
     runtime = SimpleNamespace(
@@ -1879,41 +1920,56 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
     )
     monkeypatch.setattr(app.services, "runtime", runtime)
 
-    def complete(request_id):
-        request = urllib_request.Request(
-            f"{base_url}/api/complete",
-            data=json.dumps({"prefix": f"# {request_id}\ndef answer():", "root": str(tmp_path)}).encode(),
-            headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
-        )
-        with urllib_request.urlopen(request, timeout=15) as response:
-            result = json.load(response)
-        assert result["success"] is True
-        assert result["completion"] == "return 42"
-        return result
-
     with closing(AffinityScheduler(runtime, {"scheduler": {"max_caller_wait_timeout_seconds": 5}})) as scheduler:
         monkeypatch.setattr(app.services, "scheduler", scheduler)
-        assert app.debug_traces.enabled is False
-        complete("trace-default-disabled")
-
-        toggle = urllib_request.Request(
-            f"{base_url}/api/config/update", data=b'{"settings":{"telemetry.mode":"full"}}',
+        request = urllib_request.Request(
+            f"{base_url}/api/complete",
+            data=json.dumps({"prefix": "def answer():", "root": str(tmp_path)}).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib_request.urlopen(toggle, timeout=15) as response:
-            assert json.load(response)["success"] is True
-        completed = complete("trace-explicitly-enabled")
+        with pytest.raises(HTTPError) as exc:
+            urllib_request.urlopen(request, timeout=15)
+    body = json.loads(exc.value.read().decode("utf-8"))
+    assert exc.value.code == 403
+    assert body["error_code"] == "code_generation_not_qualified"
+    assert calls == []
 
-    with urllib_request.urlopen(f"{base_url}/api/debug-traces?limit=50", timeout=15) as response:
-        summaries = {item["request_id"]: item for item in json.load(response)["items"]}
-    assert "trace-default-disabled" not in summaries
-    trace_id = summaries["trace-explicitly-enabled"]["trace_id"]
-    with urllib_request.urlopen(f"{base_url}/api/debug-traces/{trace_id}?full=1", timeout=15) as response:
-        detail = json.load(response)
-    assert detail["terminal"] is True
-    assert detail["session"]["output"] == "return 42"
-    assert detail["session"]["response"] == {**completed, "http_status_code": 200}
-    assert [event["payload"]["text"] for event in detail["events"] if event["event_type"] == "output_delta"] == ["return 42"]
+
+def test_http_generate_tests_requires_codegen_evidence_but_allows_template_fallback(
+    running_http_hub, monkeypatch, tmp_path,
+):
+    base_url, app = running_http_hub
+    monkeypatch.setitem(app.config, "_hardware", {"profile": "high"})
+    monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
+    calls = []
+    real_generate_tests = app.services.generate_tests
+    monkeypatch.setattr(app.services, "generate_tests", lambda payload: calls.append(payload) or {
+        "success": True, "method": "model", "test_code": "assert True",
+    })
+
+    req = urllib_request.Request(
+        f"{base_url}/api/generate_tests",
+        data=json.dumps({"root": str(tmp_path), "symbol": "calculate_total"}).encode(),
+        headers={"Content-Type": "application/json", "Connection": "close"}, method="POST",
+    )
+    with pytest.raises(HTTPError) as exc:
+        urllib_request.urlopen(req)
+    body = json.loads(exc.value.read().decode("utf-8"))
+    assert exc.value.code == 403
+    assert body["error_code"] == "code_generation_not_qualified"
+    assert calls == []
+
+    monkeypatch.setattr(app.services, "generate_tests", real_generate_tests)
+    template = urllib_request.Request(
+        f"{base_url}/api/generate_tests",
+        data=json.dumps({"root": str(tmp_path), "symbol": "calculate_total", "template_only": True}).encode(),
+        headers={"Content-Type": "application/json", "Connection": "close"}, method="POST",
+    )
+    with urllib_request.urlopen(template, timeout=15) as response:
+        result = json.load(response)
+    assert result["method"] == "template-scaffold"
+    assert result["complete"] is False
+    assert result["requires_review"] is True
 
 
 def test_http_post_worktree_routes_acceptance(running_http_hub, monkeypatch, tmp_path):

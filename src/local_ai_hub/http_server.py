@@ -65,6 +65,8 @@ def _api_result_http_response(result: Any) -> tuple[int, Any]:
         status = 502
     elif body.get("error_code") == "gpu_reserved":
         status = 503
+    elif body.get("error_code") == "backend_digest_pin_unavailable":
+        status = 503
     elif body.get("error_code") == "gpu_outcome_unknown":
         status = 409
     elif body.get("error_code") in {
@@ -686,12 +688,24 @@ def _http_hardware_capability_error(
         "/api/conversations/continue": ("local_ai_task", "continue"),
         "/api/delegate/batch": ("local_ai_task", "batch"),
         "/api/task/vision": ("local_ai_task", "vision"),
+        "/api/task/transcribe": ("local_ai_task", "transcribe"),
         "/api/complete": ("local_ai_task", "complete_code"),
+        "/api/generate_tests": ("local_ai_repo", "generate_tests"),
         "/api/task/scaffold": ("local_ai_task", "scaffold"),
         "/api/task/speculative_draft": ("local_ai_task", "speculative_draft"),
         "/api/task/automation": ("local_ai_task", "automation"),
     }
     capability = action_by_path.get(path)
+    transcription_config = (config or {}).get("transcription", {})
+    transcription_config = transcription_config if isinstance(transcription_config, Mapping) else {}
+    transcription_disabled = transcription_config.get("enabled", True) is False
+    if path == "/api/task/transcribe" and transcription_disabled:
+        # Preserve service's explicit configured-disabled response.
+        capability = None
+    if path == "/api/generate_tests" and isinstance(payload, Mapping) and (
+        payload.get("template_only") is True or payload.get("deterministic") is True
+    ):
+        capability = None
     if path == "/api/async-jobs" and isinstance(payload, Mapping):
         action = payload.get("action", "submit")
         if action == "submit":
@@ -731,6 +745,21 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if path == "/api/task/transcribe" and not transcription_disabled:
+        from .model_capability_matrix import current_transcription_route
+        model = payload.get("model") if isinstance(payload, Mapping) else None
+        model = model if isinstance(model, str) and model else "base"
+        language = payload.get("language") if isinstance(payload, Mapping) else None
+        if language is not None and not isinstance(language, str):
+            return None  # Let service return canonical invalid-language response.
+        route = current_transcription_route(config or {}, model=model, language=language)
+        if route is None:
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "transcription_not_qualified",
+                "error": "Transcription lacks current task, language, model, host and artifact-pin evidence.",
+                "request_not_sent": True, "terminal": True, "retryable": False,
+            }
     required_feature = capability_feature_gate(*capability)
     features = (config or {}).get("features", {})
     if required_feature and (not isinstance(features, Mapping) or features.get(required_feature) is not True):
@@ -744,6 +773,15 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if required_feature == "local_code_generation":
+        code_generation = FeatureSet.from_config(dict(config or {}))
+        if capability[1] not in code_generation.code_generation_qualified_actions:
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "code_generation_not_qualified",
+                "error": f"{capability[1]} has no current model, task, and host qualification",
+                "terminal": True, "retryable": False,
+            }
     return None
 
 

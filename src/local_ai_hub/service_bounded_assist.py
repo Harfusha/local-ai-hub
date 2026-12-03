@@ -232,8 +232,38 @@ class ServiceBoundedAssistMixin:
                           "No installed and measured route is qualified for this purpose and input envelope", 403)
         if cancel_event is not None and cancel_event.is_set():
             return _error("cancelled", "assist was cancelled", 409)
-        # Re-check the actual final model-execution policy before inference.
-        # This is not a licence to exceed the measured qualified envelope.
+        if not all(
+            isinstance(route.get(key), str) and route.get(key)
+            for key in ("model_digest", "provider", "quantization", "receipt_id")
+        ):
+            return _error("assist_invalid_qualification", "Qualified execution identity is missing", 422)
+        pin_contract = self._digest_pinned_assist_contract()
+        if pin_contract is None:
+            return _error("backend_digest_pin_unavailable",
+                          "The active generation path cannot pin and attest the qualified model digest", 403)
+        return self._execute_digest_pinned_assist(
+            route=route, kind=kind, purpose=purpose, language=language,
+            text=text, labels=labels, fields=fields, max_tokens=max_tokens,
+            input_tokens=input_tokens, prompt=prompt, system=system,
+            pin_contract=pin_contract, cancel_event=cancel_event,
+        )
+
+    def _digest_pinned_assist_contract(self) -> Any | None:
+        """No current generation adapter enforces a digest-pinned request."""
+        # Implement only with the backend handoff and response attestation;
+        # config, mutable-tag reads, and qualification receipts cannot open it.
+        return None
+
+    def _execute_digest_pinned_assist(
+        self, *, route: Mapping[str, Any], kind: str, purpose: str, language: str,
+        text: str, labels: list[str], fields: dict[str, str], max_tokens: int,
+        input_tokens: int, prompt: str, system: str, pin_contract: Any,
+        cancel_event: Any = None,
+    ) -> dict[str, Any]:
+        """Preserved qualified execution flow; gated until pin contract exists."""
+        if pin_contract is None:
+            return _error("backend_digest_pin_unavailable",
+                          "The active generation path cannot pin and attest the qualified model digest", 403)
         policy = getattr(self, "model_policy", None)
         if policy is not None:
             try:
@@ -245,11 +275,6 @@ class ServiceBoundedAssistMixin:
                     return _error("assist_context_unavailable", "Input does not fit the active execution context", 422)
             except (TypeError, ValueError):
                 return _error("assist_context_unavailable", "The active execution policy cannot admit this input", 422)
-        if not all(
-            isinstance(route.get(key), str) and route.get(key)
-            for key in ("model_digest", "provider", "quantization", "receipt_id")
-        ):
-            return _error("assist_invalid_qualification", "Qualified execution identity is missing", 422)
         digest_reader = getattr(getattr(self, "runtime", None), "model_digest", None)
         try:
             installed_digest = digest_reader(route["model"], force_refresh=True) if callable(digest_reader) else None
@@ -260,9 +285,6 @@ class ServiceBoundedAssistMixin:
                     "terminal": False, "retryable": True}
         if installed_digest.removeprefix("sha256:").casefold() != route["model_digest"].removeprefix("sha256:").casefold():
             return _error("assist_model_identity_unavailable", "Installed model identity does not match the qualification", 403)
-        # Semantic similarity is not safe for source-backed classification,
-        # extraction or summarization. Exact generation reuse is allowed, but
-        # only under the current evaluated model and receipt identity.
         qualification_scope = hashlib.sha256(json.dumps(
             [route["model_digest"], route["provider"], route["quantization"],
              route["receipt_id"], route.get("host_fingerprint"), route.get("output_schema_id"),
@@ -280,6 +302,7 @@ class ServiceBoundedAssistMixin:
                    "prompt_contract": BOUNDED_ASSIST_PROMPT_CONTRACT,
                    "label_count": len(labels), "field_count": len(fields),
                    "qualification": route},
+            digest_pin_contract=pin_contract, expected_model_digest=route["model_digest"],
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if not isinstance(generation, dict) or generation.get("success", "error" not in generation) is not True:
@@ -289,6 +312,12 @@ class ServiceBoundedAssistMixin:
             return result
         if generation.get("model", route["model"]) != route["model"]:
             return _error("assist_unqualified_fallback", "An unqualified model answered this task", 422, started=True)
+        inference_digest = generation.get("model_digest")
+        if (not isinstance(inference_digest, str)
+                or inference_digest.removeprefix("sha256:").casefold()
+                != route["model_digest"].removeprefix("sha256:").casefold()):
+            return _error("assist_inference_identity_unavailable",
+                          "Backend did not attest the digest used for inference", 422, started=True)
         packed = generation.get("prompt_budget")
         if isinstance(packed, Mapping) and packed.get("truncated") is True:
             return _error("assist_input_truncated", "Model input was truncated; no complete result is claimed", 422, started=True)
@@ -322,10 +351,8 @@ class ServiceBoundedAssistMixin:
         return {
             "success": True, "complete": not bool(validated.get("abstained") or unresolved_fields),
             "task_kind": kind, "purpose": purpose, "language": language,
-            "result": validated,
-            "model": route["model"], "model_digest": route["model_digest"],
-            "receipt_id": route["receipt_id"],
-            "qualification_scope": route["limits"],
+            "result": validated, "model": route["model"], "model_digest": inference_digest,
+            "receipt_id": route["receipt_id"], "qualification_scope": route["limits"],
             "advisory_only": True, "executed_tools": False,
             **({"coverage": {"complete": False, "unresolved": unresolved_fields}} if unresolved_fields else {}),
             **({"repair": {"kind": "json_fence_normalization", "additional_model_calls": 0}} if normalized else {}),

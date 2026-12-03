@@ -44,10 +44,21 @@ def isolated_profile_catalog(monkeypatch):
     monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_tier", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis_qualified", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "semantic_qualified_actions", (
+        "local_ai_task:delegate", "local_ai_task:explore", "local_ai_task:reason",
+        "local_ai_task:review", "local_ai_task:second_opinion",
+        "local_ai_repo:delegate", "local_ai_repo:solve", "local_ai_repo:review_diff",
+    ))
     monkeypatch.setattr(local_ai_mcp.FEATURES, "local_vision_qualified", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "local_code_generation_qualified", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "code_generation_qualified_actions", (
+        "complete_code", "scaffold", "speculative_draft", "generate_tests",
+    ))
     monkeypatch.setattr(local_ai_mcp.FEATURES, "local_automation_qualified", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_qualified", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "async_jobs", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "transcription_action_exposed", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
     # Keep async accounting off: CLIENT.post spies in this module capture routing endpoints.
     monkeypatch.setattr(local_ai_mcp._ACCOUNTING_REPORTER, "record", lambda _event: None)
@@ -63,6 +74,19 @@ def test_vision_feature_toggle_removes_vision_action_and_hint() -> None:
     assert features.vision is False
     assert "vision" not in features.supported_task_actions()
     assert not any("vision" in line.lower() for line in features.specialized_trigger_lines())
+
+
+def test_unqualified_schema_hides_semantic_actions_but_keeps_deterministic_and_job_controls() -> None:
+    features = FeatureSet({
+        "features": {"tasks": True, "local_models": True, "local_semantic_analysis": True},
+        "ollama": {"enabled": True},
+        "hardware": {"profile": "high"},
+        "async_jobs": {"enabled": True},
+    })
+    actions = set(features.supported_task_actions())
+
+    assert {"compress", "route", "status", "wait", "result", "cancel"} <= actions
+    assert {"submit", "delegate", "explore", "reason", "review", "second_opinion"}.isdisjoint(actions)
 
 
 @pytest.mark.parametrize("tool_name", ["local_ai_repo", "local_ai_coord"])
@@ -96,6 +120,21 @@ def test_repository_search_defaults_by_query_and_allows_explicit_hybrid(monkeypa
     assert exact_result["success"] is True
     assert hybrid_result["success"] is True
     assert [request["search_mode"] for request in requests] == ["hybrid", "lexical", "hybrid"]
+
+
+def test_repo_generate_tests_is_not_callable_without_codegen_receipt(monkeypatch) -> None:
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "code_generation_qualified_actions", ())
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_code_generation_qualified", False)
+    calls = []
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    result = local_ai_mcp.local_ai_repo(
+        action="generate_tests", root=str(ROOT), query="calculate_total", path="totals.py",
+    )
+
+    assert result["success"] is False
+    assert "Unknown local_ai_repo action 'generate_tests'" in result["error"]
+    assert calls == []
 
 
 def test_low_profile_rejects_direct_local_work_submit(monkeypatch) -> None:
@@ -138,6 +177,7 @@ def test_local_work_submit_requires_qualification_flag_at_high_profile(monkeypat
 
 def test_direct_repository_model_action_rejects_disabled_release_flag(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", False)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis_qualified", False)
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: pytest.fail("must not dispatch"))
 
     result = local_ai_mcp.local_ai_repo(action="solve", task="analyze project", root=str(ROOT))
@@ -1716,7 +1756,8 @@ def test_async_job_actions_are_rejected_when_async_jobs_are_disabled(monkeypatch
     monkeypatch.setattr(
         local_ai_mcp,
         "FEATURES",
-        SimpleNamespace(tasks=True, async_jobs=False, hardware_profile="high", local_semantic_analysis=True, has_any_model=lambda: True),
+        SimpleNamespace(tasks=True, async_jobs=False, hardware_profile="high", local_semantic_analysis=True,
+                         local_semantic_analysis_qualified=True, has_any_model=lambda: True),
     )
 
     result = local_ai_mcp.local_ai_task(
@@ -1824,7 +1865,9 @@ def test_async_job_submit_forwards_body_request_id(monkeypatch):
         type(
             "Features",
             (),
-                {"tasks": True, "status": True, "async_jobs": True, "hardware_profile": "high", "local_semantic_analysis": True, "has_any_model": lambda self: True},
+                {"tasks": True, "status": True, "async_jobs": True, "hardware_profile": "high",
+                 "local_semantic_analysis": True, "local_semantic_analysis_qualified": True,
+                 "has_any_model": lambda self: True},
         )(),
     )
     monkeypatch.setattr(local_ai_mcp, "_load_task_context", lambda **_kwargs: ("", {"success": True}))

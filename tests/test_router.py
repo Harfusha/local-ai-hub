@@ -24,6 +24,20 @@ def test_review_score_three_stays_on_fast_model():
     assert route["model"] == "fast"
 
 
+def test_default_review_threshold_is_reachable_for_multiple_distinct_risks():
+    from local_ai_hub.router import ModelRouter
+
+    router = ModelRouter({
+        "models": {"fast_code": "fast", "heavy_code": "smart"},
+        "routing": {"review_heavy_min_score": 5},
+    })
+    route = router.classify("Review architecture concurrency deadlock security migration", task_type="review")
+
+    assert route["complexity_score"] >= 5
+    assert route["complexity"] == "heavy"
+    assert route["model"] == "smart"
+
+
 def test_explicit_heavy_review_uses_smart_model():
     route = _router().classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8, complexity="heavy")
 

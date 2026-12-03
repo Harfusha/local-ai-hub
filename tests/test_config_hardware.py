@@ -79,12 +79,14 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
 
     features = FeatureSet.from_config(cfg)
     # Profile gates do not substitute for the execution-evidence admission manifest.
-    assert not {"reason", "review", "second_opinion"} & set(features.supported_task_actions())
+    assert {"reason", "review", "second_opinion"}.isdisjoint(features.supported_task_actions())
+    assert features.capability_status()["semantic_analysis"]["available"] is False
     assert features.capability_status()["search_summaries"]["available"] is False
 
 
 def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_appears(tmp_path: Path, monkeypatch):
     import json
+    import threading
     import local_ai_hub.model_capability_matrix as matrix
     from local_ai_hub import mcp_server
     from local_ai_hub.features import FeatureSet
@@ -94,12 +96,15 @@ def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_ap
             "gpus": [], "npus": []}
     monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
     probes = []
+    probe_finished = threading.Event()
 
     def detect(profile):
         probes.append(profile)
+        probe_finished.set()
         return dict(host)
 
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", detect)
+    monkeypatch.setattr("local_ai_hub.hardware.refresh_detect_hardware", detect)
     state_dir = tmp_path / "state"
     config_path = tmp_path / "mcp.toml"
     config_path.write_text(
@@ -151,12 +156,394 @@ def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_ap
         "reranker_host_results": [host_result],
     }), encoding="utf-8")
 
-    assert mcp_server._refresh_assist_capability_projection() is True
+    mcp_server._refresh_assist_capability_projection()
+    assert probe_finished.wait(1.0)
+    cfg["_mcp_host_snapshot_probe_thread"].join(1.0)
+    mcp_server._refresh_assist_capability_projection()
     assert mcp_server.FEATURES.assist_manifest["capabilities"]["reranking"]["state"] == "green"
     assert mcp_server.FEATURES.reranker_qualification is not None
     assert probes == ["high"]
     assert mcp_server._refresh_assist_capability_projection() is False
     assert probes == ["high"]
+
+
+@pytest.mark.parametrize("evidence_key", ["semantic_qualifications", "code_generation_qualifications"])
+def test_mcp_host_snapshot_is_requested_by_capability_qualifications(tmp_path: Path, monkeypatch, evidence_key):
+    import json
+    from local_ai_hub.config import refresh_mcp_host_snapshot
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2,
+        evidence_key: [{"task_kind": "reason"}],
+    }), encoding="utf-8")
+    config = {
+        "_hardware": {"profile": "high", "inventory_deferred": True},
+        "_assist_evidence_path": str(evidence_path),
+        "features": {"local_semantic_analysis": True},
+    }
+    snapshots = []
+    snapshot = {
+        "profile": "high", "platform": "test", "os": "test", "arch": "test",
+        "cpu": {"name": "test cpu", "logical_cores": 4}, "ram": {"total_gb": 8},
+        "gpus": [], "npus": [],
+    }
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda profile: (
+        snapshots.append(profile) or dict(snapshot)
+    ))
+    monkeypatch.setattr("local_ai_hub.hardware.refresh_detect_hardware", lambda profile: (
+        snapshots.append(profile) or dict(snapshot)
+    ))
+
+    assert refresh_mcp_host_snapshot(config) is True
+    assert snapshots == ["high"]
+    assert config["_hardware"]["cpu"]["name"] == "test cpu"
+    assert config["_mcp_host_snapshot_attempted"] is True
+    assert config["_assist_manifest"]["capabilities"]["semantic_analysis"]["state"] == "grey"
+
+
+def test_mcp_host_snapshot_retries_after_incomplete_snapshot_with_backoff(tmp_path: Path, monkeypatch):
+    import json
+    import local_ai_hub.config as config_module
+    from local_ai_hub.config import refresh_mcp_host_snapshot
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2, "semantic_qualifications": [{"task_kind": "reason"}],
+    }), encoding="utf-8")
+    initial_hardware = {"profile": "high", "inventory_deferred": True}
+    config = {
+        "server": {"state_dir": str(tmp_path)}, "_hardware": initial_hardware,
+        "_assist_evidence_path": str(evidence_path),
+        "features": {"local_semantic_analysis": True},
+    }
+    now = [100.0]
+    monkeypatch.setattr(config_module.time, "monotonic", lambda: now[0])
+    calls = []
+    complete_snapshot = {
+        "profile": "high", "platform": "test", "os": "test", "arch": "test",
+        "cpu": {"name": "test cpu", "logical_cores": 4}, "ram": {"total_gb": 8},
+        "gpus": [], "npus": [],
+    }
+    snapshots = [{"profile": "high"}, complete_snapshot]
+
+    def detect(profile):
+        calls.append(profile)
+        return snapshots.pop(0)
+
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", detect)
+    monkeypatch.setattr("local_ai_hub.hardware.refresh_detect_hardware", detect)
+    assert refresh_mcp_host_snapshot(config) is False
+    assert config["_hardware"] == initial_hardware
+    assert config.get("_mcp_host_snapshot_attempted") is not True
+    assert refresh_mcp_host_snapshot(config) is False
+    assert calls == ["high"]  # no retry loop during the backoff window
+
+    now[0] = 106.0
+    assert refresh_mcp_host_snapshot(config) is True
+    assert calls == ["high", "high"]
+    assert config["_hardware"]["cpu"]["name"] == "test cpu"
+    assert config["_mcp_host_snapshot_attempted"] is True
+
+
+def test_fresh_hardware_probe_invalidates_serialized_inventory_cache(monkeypatch):
+    from local_ai_hub import hardware
+
+    calls = []
+
+    def nvidia():
+        calls.append("nvidia")
+        return []
+
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (8 * 1024**3, 4 * 1024**3))
+    monkeypatch.setattr(hardware, "_nvidia", nvidia)
+    monkeypatch.setattr(hardware, "_amd", lambda: [])
+    monkeypatch.setattr(hardware, "_intel", lambda: [])
+    monkeypatch.setattr(hardware, "_generic_windows", lambda: [])
+    monkeypatch.setattr(hardware, "_apple", lambda _total: [])
+    monkeypatch.setattr(hardware, "_windows_npus", lambda: [])
+
+    hardware.detect_hardware.cache_clear()
+    hardware.detect_hardware("cpu", include_openvino=False)
+    hardware.detect_hardware("cpu", include_openvino=False)
+    assert calls == ["nvidia"]
+    hardware.refresh_detect_hardware("cpu", include_openvino=False)
+    assert calls == ["nvidia", "nvidia"]
+
+
+@pytest.mark.parametrize("change", ["age", "identity"])
+def test_expired_host_snapshot_is_invalidated_then_reprobed_nonblocking(tmp_path: Path, monkeypatch, change):
+    import json
+    import time as time_module
+    import threading
+    import local_ai_hub.config as config_module
+    import local_ai_hub.model_capability_matrix as matrix
+    from local_ai_hub.config import _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS, refresh_mcp_host_snapshot
+
+    now = [1000.0]
+    current_machine_id = ["a" * 64]
+    monkeypatch.setattr(config_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: current_machine_id[0])
+    profile = "high"
+    old_snapshot = {
+        "profile": profile, "platform": "test", "os": "test", "arch": "test",
+        "cpu": {"name": "test cpu", "logical_cores": 4}, "ram": {"total_gb": 8},
+        "gpus": [{"vendor": "test", "name": "old gpu", "vram_mb": 4096}], "npus": [],
+    }
+    fresh_snapshot = {**old_snapshot, "gpus": [{"vendor": "test", "name": "new gpu", "vram_mb": 8192}]}
+    old_fingerprint = matrix.host_fingerprint(old_snapshot)
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2, "semantic_qualifications": [{"task_kind": "reason"}],
+    }), encoding="utf-8")
+    snapshot_at = now[0] - 1 if change == "identity" else now[0] - _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS - 1
+    if change == "identity":
+        current_machine_id[0] = "b" * 64
+    else:
+        old_fingerprint = matrix.host_fingerprint(old_snapshot)
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "_hardware": old_snapshot,
+        "_mcp_host_snapshot_at": snapshot_at,
+        "_mcp_host_snapshot_fingerprint": old_fingerprint,
+        "_mcp_host_snapshot_attempted": True,
+        "_assist_evidence_path": str(evidence_path),
+        "features": {"local_semantic_analysis": True},
+    }
+    probe_started = threading.Event()
+    release_probe = threading.Event()
+    probe_finished = threading.Event()
+    calls = []
+
+    def blocked_probe(selected_profile):
+        calls.append(selected_profile)
+        probe_started.set()
+        release_probe.wait(1.0)
+        probe_finished.set()
+        return fresh_snapshot
+
+    monkeypatch.setattr("local_ai_hub.hardware.refresh_detect_hardware", blocked_probe)
+    started = time_module.perf_counter()
+    assert refresh_mcp_host_snapshot(config, background=True) is False
+    probe_thread = config["_mcp_host_snapshot_probe_thread"]
+    elapsed = time_module.perf_counter() - started
+    assert elapsed < 0.5
+    assert probe_started.wait(1.0)
+    assert config["_hardware"] == {"profile": profile, "inventory_deferred": True}
+    assert config["_mcp_host_snapshot_expired"] is True
+    assert refresh_mcp_host_snapshot(config, background=True) is False
+    assert calls == [profile]
+
+    evidence_path.write_text(json.dumps({"schema_version": 2}), encoding="utf-8")
+    release_probe.set()
+    assert probe_finished.wait(1.0)
+    probe_thread.join(1.0)
+    assert config["_hardware"]["gpus"][0]["name"] == "new gpu"
+    assert config["_mcp_host_snapshot_attempted"] is True
+    assert config["_mcp_host_snapshot_fingerprint"] == matrix.host_fingerprint(fresh_snapshot)
+    assert config["_assist_manifest"]["capabilities"]["semantic_analysis"]["reason"] == "no_semantic_task_evidence"
+
+
+def test_concurrent_expiry_requests_coalesce_without_bumping_generation_twice(tmp_path: Path, monkeypatch):
+    import json
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import local_ai_hub.config as config_module
+    import local_ai_hub.model_capability_matrix as matrix
+    from local_ai_hub.config import _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS, refresh_mcp_host_snapshot
+
+    now = [1000.0]
+    monkeypatch.setattr(config_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    snapshot = {
+        "profile": "high", "platform": "test", "os": "test", "arch": "test",
+        "cpu": {"name": "test cpu", "logical_cores": 4}, "ram": {"total_gb": 8},
+        "gpus": [], "npus": [],
+    }
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2, "semantic_qualifications": [{"task_kind": "reason"}],
+    }), encoding="utf-8")
+    config = {
+        "server": {"state_dir": str(tmp_path)}, "_hardware": snapshot,
+        "_mcp_host_snapshot_at": now[0] - _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS - 1,
+        "_mcp_host_snapshot_fingerprint": matrix.host_fingerprint(snapshot),
+        "_assist_evidence_path": str(evidence_path),
+    }
+    evidence_barrier = threading.Barrier(2)
+    original_evidence_state = config_module._host_evidence_state
+
+    def synchronized_evidence_state(value):
+        state = original_evidence_state(value)
+        evidence_barrier.wait(timeout=1.0)
+        return state
+
+    monkeypatch.setattr(config_module, "_host_evidence_state", synchronized_evidence_state)
+    probe_started, release_probe, probe_finished = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def probe(profile):
+        calls.append(profile)
+        probe_started.set()
+        release_probe.wait(1.0)
+        probe_finished.set()
+        return snapshot
+
+    monkeypatch.setattr("local_ai_hub.hardware.refresh_detect_hardware", probe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(refresh_mcp_host_snapshot, config, background=True) for _ in range(2)]
+        assert [future.result(timeout=1.0) for future in futures] == [False, False]
+    assert probe_started.wait(1.0)
+    probe_thread = config["_mcp_host_snapshot_probe_thread"]
+    assert config["_mcp_host_snapshot_generation"] == 1
+    assert config["_hardware"].get("inventory_deferred") is True
+    assert calls == ["high"]
+    release_probe.set()
+    assert probe_finished.wait(1.0)
+    probe_thread.join(1.0)
+    assert config["_hardware"].get("inventory_deferred") is not True
+    assert config["_mcp_host_snapshot_generation"] == 1
+
+
+def test_stale_host_probe_generation_cannot_install_snapshot(tmp_path: Path, monkeypatch):
+    import json
+    import threading
+    import local_ai_hub.config as config_module
+    import local_ai_hub.model_capability_matrix as matrix
+    from local_ai_hub.config import _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS, refresh_mcp_host_snapshot
+
+    now = [1000.0]
+    monkeypatch.setattr(config_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    snapshot = {
+        "profile": "high", "platform": "test", "os": "test", "arch": "test",
+        "cpu": {"name": "test cpu", "logical_cores": 4}, "ram": {"total_gb": 8},
+        "gpus": [], "npus": [],
+    }
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2, "semantic_qualifications": [{"task_kind": "reason"}],
+    }), encoding="utf-8")
+    config = {
+        "server": {"state_dir": str(tmp_path)}, "_hardware": snapshot,
+        "_mcp_host_snapshot_at": now[0] - _MCP_HOST_SNAPSHOT_MAX_AGE_SECONDS - 1,
+        "_mcp_host_snapshot_fingerprint": matrix.host_fingerprint(snapshot),
+        "_assist_evidence_path": str(evidence_path),
+    }
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def probe(_profile):
+        started.set()
+        release.wait(1.0)
+        finished.set()
+        return snapshot
+
+    monkeypatch.setattr("local_ai_hub.hardware.refresh_detect_hardware", probe)
+    assert refresh_mcp_host_snapshot(config, background=True) is False
+    assert started.wait(1.0)
+    probe_thread = config["_mcp_host_snapshot_probe_thread"]
+    config["_mcp_host_snapshot_generation"] += 1
+    release.set()
+    assert finished.wait(1.0)
+    probe_thread.join(1.0)
+    assert config["_hardware"].get("inventory_deferred") is True
+    assert config.get("_mcp_host_snapshot_attempted") is False
+
+
+def test_mcp_refresh_updates_repo_schema_signature_for_mocked_semantic_projection(tmp_path: Path, monkeypatch):
+    import json
+    import inspect
+    from typing import get_args
+    from types import SimpleNamespace
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import operation_tool_input_schema
+
+    evidence_path = tmp_path / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps({"schema_version": 2}), encoding="utf-8")
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "_hardware": {"profile": "high", "platform": "test", "os": "test", "arch": "test",
+                      "cpu": {"name": "test cpu"}, "ram": {"total_gb": 8}, "gpus": [], "npus": []},
+        "_assist_evidence_path": str(evidence_path),
+        "features": {"local_semantic_analysis": True},
+    }
+    initial_features = FeatureSet(config)
+
+    def projected(generation_id, state, routes):
+        return FeatureSet({
+            **config,
+            "_assist_manifest": {
+                "generation_id": generation_id,
+                "capabilities": {"semantic_analysis": {
+                    "state": state, "reason": "mocked_projection", "routes": routes,
+                }},
+            },
+        })
+
+    # These are explicit projection fixtures for refresh/signature wiring only;
+    # they do not represent a real qualification receipt or serving green state.
+    qualified_projection = projected("projection-with-semantic-evidence", "green", [
+        {"action": "repo_solve"},
+    ])
+    revoked_projection = projected("projection-after-revocation", "grey", [])
+    fresh_projections = [qualified_projection, revoked_projection]
+
+    def registered(tool_name):
+        return SimpleNamespace(
+            parameters=operation_tool_input_schema(tool_name, initial_features),
+            description="", fn_metadata=SimpleNamespace(output_schema=None),
+        )
+
+    tools = {name: registered(name) for name in ("local_ai_task", "local_ai_repo")}
+
+    def repo_callable(action: str, root: str = "", query: str = ""):
+        return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "CFG", config)
+    monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
+    monkeypatch.setattr(mcp_server, "_ALL_REGISTERED_TOOLS", tools)
+    monkeypatch.setattr(mcp_server, "mcp", SimpleNamespace(
+        _tool_manager=SimpleNamespace(_tools=tools),
+    ))
+    monkeypatch.setattr(mcp_server, "local_ai_repo", repo_callable)
+    monkeypatch.setattr(mcp_server, "_desc_task", lambda: "task description")
+    monkeypatch.setattr(mcp_server, "_desc_repo", lambda: "repo description")
+    monkeypatch.setattr(mcp_server, "_client_adapter", SimpleNamespace(
+        capabilities=SimpleNamespace(compact_mcp_schemas=False),
+        mutate_tool_description=lambda _name, description: description,
+    ))
+    monkeypatch.setattr("local_ai_hub.config.refresh_mcp_host_snapshot", lambda _config, **_kwargs: False)
+    monkeypatch.setattr(FeatureSet, "from_config", classmethod(lambda cls, _config: fresh_projections.pop(0)))
+
+    before_schema = tools["local_ai_repo"].parameters
+    before_actions = before_schema["properties"]["action"]["enum"]
+    assert "search" in before_actions and "context" in before_actions and "solve" not in before_actions
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2,
+        "semantic_qualifications": [{"evidence_revision": "mock-added"}],
+    }), encoding="utf-8")
+    assert mcp_server._refresh_assist_capability_projection() is True
+    after_add_schema = tools["local_ai_repo"].parameters
+    assert after_add_schema is not before_schema
+    after_add_actions = after_add_schema["properties"]["action"]["enum"]
+    assert {"search", "context", "solve"}.issubset(after_add_actions)
+    assert "review_diff" not in after_add_actions
+    assert "solve" in get_args(inspect.signature(repo_callable).parameters["action"].annotation)
+
+    evidence_path.write_text(json.dumps({"schema_version": 2}), encoding="utf-8")
+    assert mcp_server._refresh_assist_capability_projection() is True
+    after_revoke_schema = tools["local_ai_repo"].parameters
+    assert after_revoke_schema is not after_add_schema
+    after_revoke_actions = after_revoke_schema["properties"]["action"]["enum"]
+    assert "search" in after_revoke_actions and "context" in after_revoke_actions
+    assert "solve" not in after_revoke_actions
+    assert "solve" not in get_args(inspect.signature(repo_callable).parameters["action"].annotation)
 
 
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):
