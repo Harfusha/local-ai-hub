@@ -2456,7 +2456,7 @@ def test_vision_inspection_is_local_and_binds_exact_uploaded_bytes(tmp_path):
         image.write_bytes(raw)
         desktop.dispatch(control, {"op": "vision_review", "args": {
             **args, "image_sha256": receipt["image_sha256"], "confirmed": True}})
-        post.assert_called_once_with(control, "/api/vision/review", {
+        post.assert_called_once_with(control, "/api/task/vision", {
             "prompt": "Describe", "source": "upload",
             "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii")}, timeout=360.0)
 

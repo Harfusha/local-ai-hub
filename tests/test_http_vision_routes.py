@@ -231,6 +231,80 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         app.close()
 
 
+def test_native_vision_upload_dispatch_reaches_live_task_vision_route(tmp_path: Path) -> None:
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    from tools import desktop
+
+    state_dir = tmp_path / "state"
+    config_path = tmp_path / "config.toml"
+
+    def config(port: int) -> str:
+        return (
+            "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+            "[server]\nbind = \"127.0.0.1\"\n"
+            f"port = {port}\nstate_dir = \"{state_dir.as_posix()}\"\n"
+            "[security]\n"
+        )
+
+    config_path.write_text(config(11498), encoding="utf-8")
+    app = LocalAIApp(str(config_path))
+    app.config["features"]["local_vision"] = True
+    app.config["hardware"]["profile"] = "balanced"
+    app.config["_hardware"]["profile"] = "balanced"
+    received = []
+    original_vision = app.services.vision
+
+    def capture_request(payload: dict) -> dict:
+        received.append(payload)
+        return {
+            "success": True,
+            "source": payload.get("source"),
+            "prompt": payload.get("prompt"),
+        }
+
+    app.services.vision = capture_request
+    previous_app = http_server.APP
+    http_server.APP = app
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        config_path.write_text(config(server.server_address[1]), encoding="utf-8")
+        image_bytes = io.BytesIO()
+        Image.new("RGB", (2, 2), (255, 0, 0)).save(image_bytes, format="PNG")
+        raw = image_bytes.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        image = tmp_path / "vision.png"
+        image.write_bytes(raw)
+
+        result = desktop.dispatch(
+            desktop.HubControl(str(config_path)),
+            {"op": "vision_review", "args": {
+                "file": str(image), "prompt": "Describe", "image_sha256": digest,
+                "confirmed": True,
+            }},
+        )
+
+        assert result["success"] is True
+        assert result["source"] == "upload"
+        assert "prompt" not in result
+        assert received == [{
+            "prompt": "Describe",
+            "source": "upload",
+            "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii"),
+        }]
+    finally:
+        app.services.vision = original_vision
+        server.shutdown()
+        server.server_close()
+        http_server.APP = previous_app
+        app.close()
+
+
 def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeypatch) -> None:
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"

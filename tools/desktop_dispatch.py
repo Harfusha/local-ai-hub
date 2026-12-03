@@ -132,7 +132,7 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         if args.get("image_sha256") != digest:
             raise ValueError("Image changed or was not inspected; inspect the file again")
         image = "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
-        return bridge.checked_post(control, "/api/vision/review", {"prompt": prompt, "source": "upload",
+        return bridge.checked_post(control, "/api/task/vision", {"prompt": prompt, "source": "upload",
                             "image": image}, timeout=360.0)
     if op in {"async_job", "work_order"}:
         action = bridge.text_field(args, "action", 20)
