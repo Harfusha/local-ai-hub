@@ -757,8 +757,7 @@ def test_async_task_submit_contract_uses_task_context_without_async_alias() -> N
 @pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "enabled"])
 def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, enabled: bool) -> None:
     # Registration projects schemas and callable signatures at import time.
-    # Reloading this shared module under a monkeypatched fixture mixes catalogs
-    # and mutates functions still referenced by unrelated wire tests.
+    # Keep each feature configuration in its own child process.
     state_dir = tmp_path / "state"
     config = tmp_path / "catalog.toml"
     config.write_text(
@@ -775,7 +774,7 @@ def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, ena
         path for path in (str(ROOT / "src"), env.get("PYTHONPATH", "")) if path
     )
     probe = subprocess.run(
-        [sys.executable, "-c", """
+        [sys.executable, "-B", "-c", """
 import inspect
 import json
 from typing import Literal, get_args, get_origin, get_type_hints
@@ -783,10 +782,16 @@ from local_ai_hub import mcp_server
 
 tools = mcp_server.mcp._tool_manager._tools
 action = get_type_hints(mcp_server.local_ai_repo)["action"]
+repo = tools["local_ai_repo"]
+properties = repo.parameters["properties"]
+review_capability = mcp_server.FEATURES.capability_status()["repository_review"]
+review_available = "review_diff" in properties["action"].get("enum", [])
+assert review_available is review_capability["available"]
 print(json.dumps({
     "state_dir": mcp_server.CFG["server"]["state_dir"],
     "profile": mcp_server.FEATURES.hardware_profile,
-    "repo": tools["local_ai_repo"].parameters["properties"],
+    "repository_review": review_capability,
+    "repo": properties,
     "coord": tools["local_ai_coord"].parameters["properties"],
     "task": tools["local_ai_task"].parameters["properties"],
     "parameters": list(inspect.signature(mcp_server.local_ai_repo).parameters),
@@ -799,20 +804,27 @@ print(json.dumps({
     assert probe.returncode == 0, probe.stderr
     catalog = json.loads(probe.stdout)
     assert Path(catalog["state_dir"]) == state_dir
+    assert catalog["profile"] == ("balanced" if enabled else "low")
     schema = catalog["repo"]
     assert ("batch_replace" in schema["action"].get("enum", [])) is enabled
+    assert ("batch_replace" in catalog["actions"]) is enabled
+    review = catalog["repository_review"]
+    assert ("review_diff" in schema["action"].get("enum", [])) is review["available"]
+    if enabled:
+        assert review["state"] == "unqualified"
+        assert review["reason"] == "no_qualified_installed_route"
+        assert review["provider_readiness"] == "not_checked"
+    else:
+        assert review["available"] is False
+        assert review["reason"] == "requires_balanced_profile"
     for field in ("edits", "dry_run", "owner", "lease_id"):
         assert (field in schema) is enabled
     for field in ("edits", "dry_run"):
         assert (field in catalog["parameters"]) is enabled
     assert catalog["literal_action"] is True
-    assert ("batch_replace" in catalog["actions"]) is enabled
-    if not enabled:
-        assert "review_diff" not in schema["action"].get("enum", [])
     assert "request_id" in catalog["task"]
-    assert not {"memory_reap", "relation_record", "relation_find", "relation_traverse"}.intersection(
-        catalog["coord"]["action"].get("enum", [])
-    )
+    coord_actions = catalog["coord"]["action"].get("enum", [])
+    assert not {"memory_reap", "relation_record", "relation_find", "relation_traverse"}.intersection(coord_actions)
 
 
 def test_mcp_descriptions_explain_agent_tier_boundaries() -> None:

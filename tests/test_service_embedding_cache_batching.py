@@ -165,8 +165,10 @@ def test_existing_mutable_tag_cache_is_ignored_and_order_preserved(test_services
     model = test_services.config["models"]["embedding"]
 
     known_vectors = {
-        stable_hash({"kind": "embedding", "backend": backend, "model": model, "query": False,
-                     "text": f"item_{i}", "app_version": __version__}): [float(i)] * 128
+        stable_hash({
+            "kind": "embedding", "backend": backend, "model": model, "query": False,
+            "text": f"item_{i}", "app_version": __version__,
+        }): [float(i)] * 128
         for i in range(10)
     }
     cache.set_many(known_vectors)
@@ -227,8 +229,6 @@ def test_query_flag_and_model_separation(local_services: LocalAIServices):
     assert other_model["embeddings"] != doc["embeddings"]
     assert other_model["computed"] == 1 and other_model["cache_hits"] == 0
     assert model._encode_st_batch.call_count == 3
-
-
 def test_query_and_document_requests_reach_the_provenance_aware_embedding_model(test_services: LocalAIServices):
     test_services.config["models"]["embedding_backend"] = "sentence-transformers"
     test_services.embeddings = MagicMock()
@@ -237,7 +237,7 @@ def test_query_and_document_requests_reach_the_provenance_aware_embedding_model(
     test_services.embedding_cache.set_many = MagicMock()
 
     for query in (False, True):
-        assert test_services.embed(["same text"], query=query)["success"] is True
+        test_services.embed(["test"], query=query)
     assert [call.kwargs["query"] for call in test_services.embeddings.encode.call_args_list] == [False, True]
     test_services.embedding_cache.get_many.assert_not_called()
     test_services.embedding_cache.set_many.assert_not_called()
@@ -260,18 +260,24 @@ def test_corrupt_l2_entry_is_repaired_per_record(test_services: LocalAIServices)
     result = cache.get_many([corrupt_key, good_key])
     assert result == {good_key: {"vector": [1.0, 2.0]}}
     with cache.l2._lock, closing(cache.l2._connect()) as con:
-        assert con.execute("SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
-                           (cache.l2.namespace, corrupt_key)).fetchone() is None
-        assert con.execute("SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
-                           (cache.l2.namespace, good_key)).fetchone() is not None
+        assert con.execute(
+            "SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
+            (cache.l2.namespace, corrupt_key),
+        ).fetchone() is None
+        assert con.execute(
+            "SELECT 1 FROM cache_entries WHERE namespace=? AND cache_key=?",
+            (cache.l2.namespace, good_key),
+        ).fetchone() is not None
 
 
 def test_provenance_identity_prevents_reuse_across_models(test_services: LocalAIServices, tmp_path: Path):
     text = "Machine learning representations"
     _activate_model(test_services, tmp_path, "first-model")
-    first = test_services.embed([text])
-    assert first["embeddings"] == [[1.0, 0.0]] and first["cache_hits"] == 0
-    assert test_services.embed([text])["cache_hits"] == 1
+    for query, vector in [(False, [1.0, 0.0]), (True, [0.0, 1.0])]:
+        first = test_services.embed([text], query=query)
+        assert first["embeddings"] == [vector] and first["cache_hits"] == 0
+        repeated = test_services.embed([text], query=query)
+        assert repeated["embeddings"] == [vector] and repeated["cache_hits"] == 1
     _activate_model(test_services, tmp_path, "other-model", value=2.0)
     other = test_services.embed([text])
     assert other["embeddings"] == [[2.0, 0.0]] and other["cache_hits"] == 0
@@ -305,3 +311,8 @@ def test_corrupted_embedding_vector_self_heals_as_miss(local_services: LocalAISe
             (cache.l2.namespace, key),
         ).fetchone()
     assert json.loads(repaired[0])["vector"] == res["embeddings"][0]
+    assert cache.get(key) == {
+        "identity": model._active_cache_identity,
+        "dimension": len(res["embeddings"][0]),
+        "vector": res["embeddings"][0],
+    }

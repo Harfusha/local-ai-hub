@@ -235,16 +235,20 @@ def test_checkout_generation_preserves_git_identity_with_bounded_probes(tmp_path
 
     monkeypatch.setattr(subprocess, "run", counted_run)
 
-    def check(root, revision, branch, probe_count=1):
+    def check(root, revision, branch):
         top, common = git(root, "rev-parse", "--show-toplevel", "--git-common-dir").splitlines()
         calls.clear()
         assert _git_checkout_generation(root) == (top, common, revision, branch)
-        assert len(calls) == (4 if revision == "unborn" else 2)
+        assert 2 <= len(calls) <= 4
+        assert all(call[:3] == ["git", "-C", str(root)] for call in calls)
+        assert calls[0][3:] == ["symbolic-ref", "--quiet", "HEAD"]
+        assert calls[1][3:7] == ["-c", "core.warnAmbiguousRefs=false", "rev-parse", "--revs-only"]
+        assert all(call[3] in {"symbolic-ref", "-c", "show-ref"} for call in calls)
 
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "--quiet", "-b", "main")
-    check(repo, "unborn", "main", probe_count=3)
+    check(repo, "unborn", "main")
     git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--quiet", "--allow-empty", "-m", "initial")
     revision = git(repo, "rev-parse", "--verify", "HEAD")

@@ -241,8 +241,6 @@ def test_active_refresh_cannot_reuse_startup_request(monkeypatch):
 
 
 def test_isolated_hub_observes_projects_refresh(tmp_path):
-    from tools.desktop import HubControl
-
     with desktop_smoke.isolated_hub(tmp_path) as (config, _ready, _url, observed):
         assert not observed.is_set()
         result = HubControl(str(config)).read("Projects")
@@ -267,6 +265,7 @@ def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="Initial native Projects read did not return a successful inventory"):
         desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
     verify.assert_not_called()
+
 
 def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
     with desktop_smoke.isolated_hub(tmp_path) as (config, _, _, observed):

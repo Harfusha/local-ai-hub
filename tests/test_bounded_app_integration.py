@@ -396,6 +396,43 @@ def test_documented_i1_fixture_runs_approved_pytest_through_broker(tmp_path, mon
         app.close()
 
 
+def _run_browser_command(args, *, timeout):
+    from local_ai_hub.process_utils import hidden_run_kwargs, run_hidden
+
+    return run_hidden(
+        [sys.executable, "-c", (
+            "import os, signal, subprocess, sys; "
+            "code = subprocess.call(sys.argv[1:]); "
+            "os.kill(os.getpid(), -code) if os.name == 'posix' and code < 0 else sys.exit(code)"
+        ), *args],
+        capture_output=True, text=True, timeout=timeout, **hidden_run_kwargs(),
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal exit status")
+def test_browser_command_preserves_signal_exit_status():
+    result = _run_browser_command(
+        [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"],
+        timeout=10,
+    )
+    assert result.returncode == -15
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="POSIX exec changes the browser launcher identity")
+def test_browser_timeout_reaps_exec_replaced_launcher(tmp_path):
+    import shlex
+
+    launcher = tmp_path / "browser"
+    launcher.write_text(
+        "#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' -c "import time; time.sleep(60)"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        _run_browser_command([str(launcher)], timeout=0.5)
+    assert caught.value.cleanup_confirmed is True
+
+
 def test_bounded_i2_patch_runs_in_real_browser(tmp_path, monkeypatch):
     import difflib
     import shutil
@@ -466,14 +503,13 @@ def test_bounded_i2_patch_runs_in_real_browser(tmp_path, monkeypatch):
 
     def browser_result(profile):
         try:
-            result = run_hidden([browser, "--headless=new", "--disable-gpu", "--no-first-run",
+            result = _run_browser_command([browser, "--headless=new", "--disable-gpu", "--no-first-run",
                 "--no-default-browser-check", "--disable-background-networking", "--no-proxy-server",
                 "--user-data-dir=" + str(tmp_path / profile), "--virtual-time-budget=3000", "--dump-dom",
-                f"http://127.0.0.1:{server.server_address[1]}/probe"], capture_output=True,
-                text=True, timeout=30, **hidden_run_kwargs())
+                f"http://127.0.0.1:{server.server_address[1]}/probe"], timeout=30)
         except subprocess.TimeoutExpired as exc:
-            if profile == "baseline-browser":
-                if b"No usable sandbox!" in (exc.stderr or b""):
+            if profile == "baseline-browser" and getattr(exc, "cleanup_confirmed", False):
+                if "No usable sandbox!" in str(exc.stderr or ""):
                     pytest.skip("Chromium sandbox/zygote is unavailable on this CI runner; browser E2E acceptance remains unverified")
                 pytest.skip("Installed headless browser did not complete its baseline render on this host; browser E2E remains unverified")
             raise

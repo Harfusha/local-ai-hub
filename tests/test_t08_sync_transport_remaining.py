@@ -159,12 +159,7 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
         assert "scope_id is retired" in json.load(retired.value)["error"]
 
         with pytest.raises(urllib.error.HTTPError) as denied:
-            post({
-                "action": "delete",
-                "record_id": scoped_record.record_id,
-                "scope": "worktree",
-                "worktree_id": "worktree-one",
-            })
+            post(scoped_delete)
         assert denied.value.code == 403
         assert "requires verified worktree scope" in json.load(denied.value)["error"]
         assert app.agent_memory.get(

@@ -127,6 +127,7 @@ def test_page_joins_registered_root_and_keeps_stable_workspace_ids(workspace_han
     assert "root" not in unregistered
     assert all("workspace" not in item for item in response["workspaces"])
     assert unregistered["workspace_id"] in {"a", "b", "c"}
+    assert unregistered["workspace_id"] in {"a", "b", "c"}
 
 
 def test_page_marks_registry_failure_unknown(

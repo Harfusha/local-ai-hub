@@ -73,7 +73,7 @@ def test_compaction_requires_offline_confirmation(tmp_path):
     assert result["error"] == "offline_confirmation_required"
 
 
-def test_incremental_vacuum_reclaims_up_to_the_bounded_page_batch(tmp_path):
+def test_incremental_vacuum_consumes_the_bounded_page_batch(tmp_path):
     path = tmp_path / "derived-index.sqlite3"
     _make_fragmented_database(path)
 
@@ -85,6 +85,7 @@ def test_incremental_vacuum_reclaims_up_to_the_bounded_page_batch(tmp_path):
         remaining = con.execute("PRAGMA freelist_count").fetchone()[0]
         assert result["freelist_count"] - remaining == result["pages_freed"]
         assert con.execute("SELECT count(*) FROM records").fetchone() == (100,)
+    assert result["pages_freed"] == 8
 
 
 def test_optimize_db_reclaims_up_to_the_bounded_page_batch(tmp_path):
@@ -99,3 +100,4 @@ def test_optimize_db_reclaims_up_to_the_bounded_page_batch(tmp_path):
         assert con.execute("SELECT COUNT(*) FROM records").fetchone() == (100,)
     pages_freed = result["freelist_pages"] - after
     assert 0 < pages_freed <= 8
+    assert pages_freed == 8
