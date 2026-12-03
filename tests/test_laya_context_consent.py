@@ -77,7 +77,7 @@ def test_evaluate_decision_keeps_memory_ids_out_of_model_input(tmp_path, monkeyp
 
     result = app.evaluate_laya_context_source(
         {
-            "action": "evaluate_decision",
+            "action": "evaluate_context_source",
             "task_id": "task-1",
             "session_id": "session-1",
             "evidence": {
