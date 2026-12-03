@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Install the managed CUDA Torch wheel for eligible Windows Blackwell Laya setups and report GPU verification separately from CPU fallback readiness.
 - Keep ambiguous HTTP mutation errors non-retryable, and isolate coalesced client responses before callers can modify their nested data.
 - Discard malformed timestamp records individually from persistent caches; identify unavailable or stale statistics and report current contention counters.
 - Retain asynchronous cancellation and uncertain-outcome receipts, including bounded recovery identifiers, without repeating large result serialization on successful completion.

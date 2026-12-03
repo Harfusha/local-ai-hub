@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import tomllib
 import urllib.error
@@ -356,6 +357,101 @@ def install_requirements(python: Path, requirement: Path, *, optional: bool = Fa
             log(f"WARNING: optional dependency install failed: {requirement.name}")
             return False
         raise
+
+
+def _laya_cuda_wheel_supported(cfg: dict[str, Any]) -> bool:
+    if (sysconfig.get_platform() != "win-amd64" or sys.implementation.name != "cpython"
+            or not (3, 11) <= sys.version_info[:2] <= (3, 14)):
+        return False
+    # Limit automatic installation to desktop Blackwell and the full CUDA 13.4 driver branch.
+    for gpu in cfg.get("_hardware", {}).get("gpus", []):
+        if not isinstance(gpu, dict) or (
+            gpu.get("vendor"), gpu.get("backend"), gpu.get("compute_cap")
+        ) != ("nvidia", "cuda", 12.0):
+            continue
+        driver = re.fullmatch(r"([0-9]{3,4})(?:\.[0-9]+)+", str(gpu.get("driver", "")))
+        if driver and int(driver[1]) >= 615:
+            return True
+    return False
+
+
+def _laya_device_classes(python: Path, install_dir: Path) -> set[str]:
+    result = run(
+        [str(python), "-I", str(install_dir / "tools" / "laya_runtime_worker.py"), "--devices"],
+        timeout=45, capture=True,
+    )
+    if result is None or not isinstance(result.stdout, str):
+        raise ValueError("Laya worker did not report its devices")
+    devices = json.loads(result.stdout)
+    if not isinstance(devices, list):
+        raise ValueError("invalid Laya worker device list")
+    return {
+        device["device_class"] for device in devices
+        if isinstance(device, dict) and device.get("device_class") in ("dgpu", "igpu", "cpu")
+        and device.get("available") is True and device.get("supports_laya") is True
+    }
+
+
+def install_laya_requirements(
+    python: Path, install_dir: Path, cfg: dict[str, Any], *, allow_cpu: bool,
+) -> tuple[bool, bool | None]:
+    """Install the isolated runtime, reporting GPU device verification separately."""
+    requirements = install_dir / "requirements-laya-runtime.txt"
+    if sys.platform != "win32":
+        return install_requirements(python, requirements, optional=True), None
+    if cfg.get("hardware", {}).get("profile") == "cpu":
+        if not allow_cpu:
+            log("WARNING: Laya requires a GPU but the selected hardware profile is CPU-only.")
+            return False, False
+        return install_requirements(python, requirements, optional=True), None
+    use_cuda_wheel = _laya_cuda_wheel_supported(cfg)
+    if not use_cuda_wheel and allow_cpu:
+        return install_requirements(python, requirements, optional=True), None
+
+    installed_cuda = False
+    gpu_classes = {"dgpu", "igpu"}
+    if use_cuda_wheel:
+        torch_version = "2.15.0+cu134"
+        try:
+            metadata = run(
+                [str(python), "-I", "-c", "from importlib.metadata import distributions; "
+                 "print(next((d.version for d in distributions(name='torch')), ''))"],
+                timeout=15, capture=True,
+            )
+            if metadata is None or not isinstance(metadata.stdout, str):
+                raise ValueError("could not inspect installed Laya Torch metadata")
+            installed = metadata.stdout.strip()
+            if installed != torch_version and (
+                not installed or installed.endswith("+cpu")
+                or gpu_classes.isdisjoint(_laya_device_classes(python, install_dir))
+            ):
+                # Exclude inherited package indexes and resolve Laya's dependencies separately.
+                env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PIP_")}
+                env["PIP_CONFIG_FILE"] = os.devnull
+                run(
+                    [str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-deps",
+                     "--index-url", "https://download.pytorch.org/whl/cu134", f"torch=={torch_version}"],
+                    timeout=1800, env=env,
+                )
+                installed_cuda = True
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            log(f"WARNING: Laya CUDA Torch pre-check or installation failed: {exc}")
+            if not allow_cpu:
+                return False, False
+
+    if not install_requirements(python, requirements, optional=True):
+        return False, None
+    try:
+        if installed_cuda:
+            run([str(python), "-I", "-m", "pip", "check"], timeout=60)
+        device_classes = _laya_device_classes(python, install_dir)
+        if not gpu_classes.isdisjoint(device_classes):
+            return True, True
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log(f"WARNING: Laya Torch GPU verification failed: {exc}")
+        return False, False
+    log("WARNING: the isolated Laya runtime did not report a usable Torch GPU device.")
+    return allow_cpu and "cpu" in device_classes, False
 
 
 def _add_runtime_site_packages(python: Path) -> None:
@@ -6009,10 +6105,11 @@ def install_managed_runtime(
     laya_checkpoint_exists = bool(laya_local_dir_present or laya_hf_cached)
     laya_runtime_ok: bool | None = None
     laya_cpu_verified: bool | None = None
+    laya_gpu_device_verified: bool | None = None
     if laya_runtime_selected:
         laya_python = ensure_venv(install_dir / "tool-envs" / "laya")
-        laya_runtime_ok = install_requirements(
-            laya_python, install_dir / "requirements-laya-runtime.txt", optional=True
+        laya_runtime_ok, laya_gpu_device_verified = install_laya_requirements(
+            laya_python, install_dir, cfg, allow_cpu=laya_runtime_cfg.get("allow_cpu", True) is True,
         )
         if laya_runtime_ok:
             cleanup = run(
@@ -6193,6 +6290,8 @@ def install_managed_runtime(
         manual_actions.append("OpenVINO model preload was skipped; see the recovery guide to download selected models later.")
     if laya_runtime_selected and laya_runtime_ok is False:
         manual_actions.append("Laya runtime dependencies failed to install; see the Laya recovery steps in the installer guide.")
+    if laya_gpu_device_verified is False:
+        manual_actions.append("Laya did not pass its Torch GPU device check. Review the installer log and repair the Laya runtime or graphics driver.")
     if laya_cpu_verified is False:
         manual_actions.append("Laya did not pass its CPU readiness check. Review the installer log and repair the Laya runtime.")
     if laya_runtime_selected and laya_checkpoint_configured and not laya_integrity_verified:
@@ -6424,6 +6523,7 @@ def install_managed_runtime(
             "openvino_models": openvino_model_report,
             "laya_runtime_dependencies": laya_runtime_ok,
             "laya_cpu_verified": laya_cpu_verified,
+            "laya_gpu_device_verified": laya_gpu_device_verified,
             "laya_checkpoint": {
                 "configured": laya_checkpoint_configured,
                 "status": "present" if laya_checkpoint_exists else ("missing" if laya_checkpoint_configured else "not_configured"),

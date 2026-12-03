@@ -215,7 +215,7 @@ def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tm
     app.config = {
         "laya": {
             "runtime": {
-                "checkpoint_path": str(tmp_path / "checkpoint"),
+                "checkpoint_path": str(tmp_path / "revision-1"),
                 "revision": "revision-1",
                 "expected_sha256": {"model.safetensors": "a" * 64},
             }
@@ -257,7 +257,7 @@ def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tm
 def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, monkeypatch):
     from local_ai_hub.laya_decisions import DecisionCategory
 
-    checkpoint = tmp_path / "checkpoint"
+    checkpoint = tmp_path / "revision-1"
     checkpoint.mkdir()
     evidence_id = "E" + "a" * 20
     app = LocalAIApp.__new__(LocalAIApp)
@@ -499,7 +499,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp
         "server": {"state_dir": str(tmp_path)},
         "laya": {
             "runtime": {
-                "checkpoint_path": str(tmp_path),
+                "checkpoint_path": str(tmp_path / "revision-1"),
                 "revision": "revision-1",
                 "expected_sha256": {"model.safetensors": "a" * 64},
             }

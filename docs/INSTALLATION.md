@@ -95,11 +95,11 @@ The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS 
 | Ollama disabled, `llama_cpp.mode = "on"` | Opt into a managed pinned llama.cpp runtime and model under the state directory. |
 | `llama_cpp.mode = "off"` | Disable llama.cpp. |
 | Embedding/reranker `auto` | Choose among installed compatible providers/devices; optional dependencies and cached/downloadable weights still matter. |
-| Laya selected | Install isolated runtime packages, obtain a missing pinned checkpoint when its download policy permits, and verify the CPU route when CPU use is enabled. |
+| Laya selected | Install isolated runtime packages, obtain a missing pinned checkpoint when its download policy permits, and verify an available supported device route. On eligible Windows NVIDIA systems, setup selects the CUDA Torch wheel and reports GPU-device verification separately; CPU use remains subject to `allow_cpu`. |
 
 The ordinary provider choices above are separate. An explicitly configured experimental managed CUDA/Ollama mixed route is described in [the advanced runtime guide](LLAMA_CPP_SYCL.md); it has additional model, residency and admission requirements. Setup does not silently switch providers to hide a failure. The default retrieval models, revisions and hashes are declared in [`defaults.toml`](../src/local_ai_hub/defaults.toml). Preprocessing uses its own configured model. Foreground roles depend on [hardware profiles](MODEL_CAPABILITIES.md), so a fixed model list in an installation guide would be misleading.
 
-OpenVINO installation is conditional on configuration/hardware and install flags. CUDA, ROCm, DirectML and vendor drivers need compatible external runtimes; automatic device routing does not install them. See [Configuration](CONFIGURATION.md) and [Intel llama.cpp SYCL](LLAMA_CPP_SYCL.md).
+OpenVINO installation is conditional on configuration/hardware and install flags. Laya's managed Windows CUDA Torch path applies only to x64 CPython 3.11–3.14 with detected NVIDIA desktop Blackwell (compute capability 12.0) and driver version 615 or newer; setup attempts to install `torch==2.15.0+cu134` from the PyTorch CUDA 13.4 wheel index in the isolated Laya environment. This does not install or update the NVIDIA driver, and the installer code path is not evidence that a clean installation or GPU inference succeeded. Other systems use the normal Laya requirements and device checks. If `allow_cpu` is enabled and CPU readiness succeeds, setup can accept that fallback while marking GPU verification false. Check `setup-report.json` and the full setup log for `laya_runtime_dependencies`, `laya_gpu_device_verified`, CPU readiness and manual actions. CUDA, ROCm, DirectML and vendor drivers need compatible external runtimes; automatic device routing does not install them. See [Configuration](CONFIGURATION.md) and [Intel llama.cpp SYCL](LLAMA_CPP_SYCL.md).
 
 ## Useful setup options
 
@@ -225,8 +225,14 @@ default installations. Downloads start when you confirm the review. The
 optional components follow their prerequisites, hardware profile and detected
 coding agents. For example, OpenVINO follows the configured Intel route and
 Laya is selected on every hardware profile when enabled and configured.
-Setup can download its pinned weights separately from the search models and
-verifies a CPU route. The recommended page has a separate Laya checkbox, so
+Setup can download its pinned weights separately from the search models. On
+eligible Windows Blackwell systems it attempts the managed CUDA Torch install
+and checks that Torch reports a usable Laya GPU device; on other systems, or
+when GPU setup fails and CPU use is allowed, CPU readiness can provide a
+fallback. If GPU verification fails, review the saved setup log and manual
+actions, correct the external driver or runtime issue, then rerun setup. A
+successful package install does not by itself prove GPU inference.
+The recommended page has a separate Laya checkbox, so
 foreground inference, search models and Laya can be selected independently.
 Profiling and the optional style policy
 remain user choices. Custom setup adds paths, ports, service, hardware and

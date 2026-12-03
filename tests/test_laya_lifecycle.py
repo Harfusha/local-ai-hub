@@ -1,5 +1,7 @@
 import threading
 import time
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -24,20 +26,33 @@ class FakeSession:
         self.closed = False
 
 
+_LOCAL_CHECKPOINT = str(Path.home() / "private" / "revision-1")
+_PINNED_RUNTIME = tomllib.loads(
+    (Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8")
+)["laya"]["runtime"]
+
+
 @pytest.mark.parametrize(
     ("runtime_configuration", "expected_state", "expected_missing"),
     [
         (None, "unconfigured", ["checkpoint_path", "revision", "expected_sha256"]),
-        ({"checkpoint_path": "C:/private/model"}, "partial", ["revision", "expected_sha256"]),
+        ({"checkpoint_path": _LOCAL_CHECKPOINT}, "partial", ["revision", "expected_sha256"]),
         (
             {
-                "checkpoint_path": "C:/private/model",
+                "checkpoint_path": _LOCAL_CHECKPOINT,
                 "revision": "revision-1",
                 "expected_sha256": {"weights.safetensors": "a" * 64},
             },
             "configured_unverified",
             [],
         ),
+        (_PINNED_RUNTIME, "configured_unverified", []),
+        ({**_PINNED_RUNTIME, "hf_revision": "main"}, "partial", ["hf_revision"]),
+        ({**_PINNED_RUNTIME, "hf_repo_id": "unregistered/checkpoint"}, "partial", ["hf_repo_id"]),
+        ({**_PINNED_RUNTIME, "hf_sha256": {"../weights": "a" * 64}}, "partial", ["hf_sha256"]),
+        ({**_PINNED_RUNTIME, "hf_sha256": {"weights": "not-a-digest"}}, "partial", ["hf_sha256"]),
+        ({**_PINNED_RUNTIME, "hf_sha256": {}}, "partial", ["hf_sha256"]),
+        ({**_PINNED_RUNTIME, "checkpoint_path": _LOCAL_CHECKPOINT}, "partial", ["revision", "expected_sha256"]),
     ],
 )
 def test_runtime_status_reports_configuration_readiness_without_model_details(
@@ -49,10 +64,24 @@ def test_runtime_status_reports_configuration_readiness_without_model_details(
 
     assert status["model_configuration"] == expected_state
     assert status["missing_configuration_fields"] == expected_missing
+    assert status["available"] is False
     assert status["runtime_verification"] == "NOT_VERIFIED"
-    assert "C:/private/model" not in str(status)
+    assert _LOCAL_CHECKPOINT not in str(status)
+    assert _PINNED_RUNTIME["hf_repo_id"] not in str(status)
+    assert _PINNED_RUNTIME["hf_revision"] not in str(status)
     assert "weights.safetensors" not in str(status)
     assert "a" * 64 not in str(status)
+
+
+def test_malformed_laya_pin_fails_before_download(monkeypatch):
+    from local_ai_hub import trained_models
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("malformed Laya pin reached the checkpoint resolver")
+
+    monkeypatch.setattr(trained_models, "download_trained_model", unexpected_download)
+    with pytest.raises(RuntimeError, match="hf_revision"):
+        trained_models.resolve_laya_checkpoint({**_PINNED_RUNTIME, "hf_revision": "main"}, {})
 
 
 def test_idle_timeout_uses_inference_completion_then_reloads_after_unload():

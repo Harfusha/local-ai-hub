@@ -116,6 +116,68 @@ def _task_memory_context(record: MemoryRecord, root: str) -> dict[str, object]:
     }
 
 
+def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "source" / "shared"
+    target = tmp_path / "target" / "shared"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    source_file = "portable_topic.py"
+    (source / source_file).write_text("def portable_topic():\n    return 'source project'\n", encoding="utf-8")
+    (target / "old_topic.py").write_text("def old_topic():\n    return 'target project'\n", encoding="utf-8")
+    app, _ = _app(tmp_path / "bundle-app")
+    try:
+        monkeypatch.setattr(app.preprocessor, "enabled", True)
+        monkeypatch.setattr(app.services, "embed", lambda texts, **kwargs: {
+            "success": True, "embeddings": [[0.1] * 384 for _ in texts],
+            "embedding_space_id": "bundle-fixture:v1:384",
+        })
+        for root, relative in ((source, source_file), (target, "old_topic.py")):
+            assert app.preprocessor.register(str(root), source="desktop")["success"] is True
+            update = app.preprocessor.fast_update_file(str(root), relative)
+            assert update["success"] and update["deterministic_updated"]
+        source_workspace = app.rag.workspace_id(str(source))
+        target_workspace = app.rag.workspace_id(str(target))
+        assert source_workspace != target_workspace
+        indexed = app.rag.index_paths_step(str(source), workspace=source_workspace, paths=[source_file])
+        assert indexed["success"] and indexed["processed_paths"] == [source_file]
+
+        bundle = app.export_bundle(str(source))
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            payload = json.loads(archive.read("bundle.json"))
+        portable_source = source.resolve().as_posix()
+        assert payload["root"] == portable_source
+        tables = payload["tables"]
+        assert [row["root"] for row in tables["projects"]] == [portable_source]
+        assert [row["path"] for row in tables["file_refs"]] == [source_file]
+        assert [row["path"] for row in tables["deterministic_files"]] == [source_file]
+        assert any(row["name"] == "portable_topic" for row in tables["deterministic_facts"])
+        assert tables["rag_project_file_owners"] == [
+            {"workspace": source_workspace, "root": portable_source, "path": source_file}
+        ]
+
+        result = app.import_bundle(bundle, target.as_posix())
+        assert result["success"] and result["status"] == "complete" and result["files_imported"] == 1
+        native_target = str(target.resolve())
+        assert result["root"] == target.resolve().as_posix()
+        registered = app.preprocessor.status()["projects"]
+        assert {row["root"] for row in registered} == {str(source.resolve()), native_target}
+        restored = next(row for row in registered if row["root"] == native_target)
+        assert restored["status"] == "complete" and restored["workspace"] == target_workspace
+        with closing(app.deterministic._connect()) as read:
+            saved = read.execute("SELECT path FROM files WHERE root=?", (native_target,)).fetchall()
+            assert [row[0] for row in saved] == [source_file]
+            facts = read.execute("SELECT name FROM facts WHERE root=?", (native_target,)).fetchall()
+            assert "portable_topic" in {row[0] for row in facts}
+        with closing(app.rag._connect()) as read:
+            owners = read.execute(
+                "SELECT root, path FROM project_file_owners WHERE workspace=?", (target_workspace,)
+            ).fetchall()
+            assert [tuple(row) for row in owners] == [(native_target, source_file)]
+        assert app.rag.indexed_paths(workspace=source_workspace, paths=[source_file]) == {source_file}
+    finally:
+        app.close()
+
+
 def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: Path) -> None:
     source_root = tmp_path / "source-repo"
     target_root = tmp_path / "target-repo"
@@ -209,6 +271,7 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
 
     target_app, config_path = _app(tmp_path / "target-app")
     target_root_path = target_root.as_posix()
+    target_storage_root = str(target_root.resolve())
     target_workspace = target_app.rag.workspace_id(target_root_path)
     try:
         with closing(target_app.preprocessor._connect()) as con:
@@ -264,7 +327,7 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
             target_app.import_bundle(bundle, target_root_path)
         with closing(target_app.preprocessor._connect()) as con:
             interrupted_project = con.execute(
-                "SELECT status FROM projects WHERE root=?", (target_root_path,)
+                "SELECT status FROM projects WHERE root=?", (target_storage_root,)
             ).fetchone()
         assert interrupted_project is not None and interrupted_project[0] == "complete"
         journal_files = list((Path(target_app.config["server"]["state_dir"]) / "bundle-imports").glob("*.json"))
@@ -285,11 +348,11 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
     try:
         with closing(recovered_app.preprocessor._connect()) as con:
             project = con.execute(
-                "SELECT status FROM projects WHERE root=?", (target_root_path,)
+                "SELECT status FROM projects WHERE root=?", (target_storage_root,)
             ).fetchone()
         with closing(recovered_app.deterministic._connect()) as con:
             files = con.execute(
-                "SELECT path,content_hash FROM files WHERE root=?", (target_root_path,)
+                "SELECT path,content_hash FROM files WHERE root=?", (target_storage_root,)
             ).fetchall()
         with closing(recovered_app.rag._connect()) as con:
             assert recovered_app.rag._workspace_index_generation(con, target_workspace) > 0
@@ -326,6 +389,7 @@ def test_bundle_import_reports_incomplete_and_keeps_recovery_intent(tmp_path: Pa
 
     target_app, config_path = _app(tmp_path / "target-app")
     target_root_path = target_root.as_posix()
+    target_storage_root = str(target_root.resolve())
     original_connect = target_app.deterministic._connect
     monkeypatch.setattr(
         target_app.deterministic,
@@ -348,7 +412,7 @@ def test_bundle_import_reports_incomplete_and_keeps_recovery_intent(tmp_path: Pa
         assert recovered_app._bundle_import_recovery == {"status": "complete", "recovered": 1}
         with closing(recovered_app.deterministic._connect()) as con:
             files = con.execute(
-                "SELECT path,content_hash FROM files WHERE root=?", (target_root_path,)
+                "SELECT path,content_hash FROM files WHERE root=?", (target_storage_root,)
             ).fetchall()
         assert [(row[0], row[1]) for row in files] == [("new.py", "new-hash")]
     finally:
