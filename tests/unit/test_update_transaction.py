@@ -19,7 +19,10 @@ _spec.loader.exec_module(update_transaction)
 class UpdateTransactionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        # macOS may return /var/folders through the /var -> /private/var alias.
+        # Canonicalize this test-owned root; deliberate aliases below still
+        # exercise the production rejection of linked caller-supplied paths.
+        self.root = Path(self.temp.name).resolve()
         self.source = self.root / "source"
         self.install = self.root / "install"
         self.config = self.root / "input-config.toml"

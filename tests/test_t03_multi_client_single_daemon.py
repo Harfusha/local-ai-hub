@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -168,13 +169,16 @@ print("ready" if online else "failed")
             ]
         from local_ai_hub.process_utils import hidden_run_kwargs
 
-        with subprocess.Popen(
+        # Windows pipe capture starts two reader threads per child under coverage.
+        with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stdout_file, \
+             tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stderr_file, \
+             subprocess.Popen(
             command,
             cwd=tmp_path,
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=stdout_file,
+            stderr=stderr_file,
             text=True,
             **hidden_run_kwargs(),
         ) as process:
@@ -190,19 +194,25 @@ print("ready" if online else "failed")
                     process_handle=process, grace_seconds=1,
                 ), f"identity-bound cleanup failed: {process.pid}"
 
+            timed_out = False
             try:
                 # Preparation, authority acquisition and followers are separate
                 # bounded phases. Do not consume their combined budget in an
                 # unrelated shorter outer process deadline.
-                stdout, stderr = process.communicate(timeout=40)
+                process.communicate(timeout=40)
             except subprocess.TimeoutExpired:
                 stop_owned_process_tree()
-                stdout, stderr = process.communicate(timeout=2)
-                stderr += "\nparent: worker exceeded 40-second fixture budget\n"
+                process.communicate(timeout=2)
+                timed_out = True
             finally:
                 if process.poll() is None:
                     stop_owned_process_tree()
                     process.wait(timeout=2)
+            stdout_file.seek(0)
+            stderr_file.seek(0)
+            stdout, stderr = stdout_file.read(), stderr_file.read()
+            if timed_out:
+                stderr += "\nparent: worker exceeded 40-second fixture budget\n"
             return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     with ThreadPoolExecutor(max_workers=client_count) as pool:

@@ -18,6 +18,7 @@ from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config
 from local_ai_hub.llama_cpp_runtime import llama_cpp_backend_selection
 from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state
+from local_ai_hub.startup_timing import startup_wait_seconds
 
 ROOT_CONFIG = ROOT / "config.toml"
 ACTIVITY_MODES = ("active", "gaming", "maintenance", "preprocessing")
@@ -175,12 +176,11 @@ def _service(action: str) -> bool:
 
 
 def _startup_wait_seconds() -> float:
-    """Match supervisor startup grace and leave time for a cold Hub to become ready."""
     try:
-        grace = float(load_config(_config_arg()).get("headless", {}).get("startup_grace_seconds", 120.0))
+        config = load_config(_config_arg())
     except Exception:
-        grace = 120.0
-    return min(330.0, max(12.0, grace + 30.0))
+        config = {}
+    return startup_wait_seconds(config)
 
 
 def _confirmed_service_stop(completed: subprocess.CompletedProcess[str]) -> bool:

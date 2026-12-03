@@ -1227,6 +1227,8 @@ def test_blackboard_is_checkout_scoped_and_unverified_in_task_memory(tmp_path: P
         for item in compiled.elements
         if item.source_kind == "memory_record"
     }
+    assert "Private foreign board claim" not in blackboard_element.content
+    assert "Global board claim" not in blackboard_element.content
     assert blackboard_element.confidence < 0.5
     assert "unverified shared collaboration note" in blackboard_element.content.lower()
     assert local_claim in blackboard_element.content

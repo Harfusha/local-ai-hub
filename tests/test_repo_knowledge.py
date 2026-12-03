@@ -43,7 +43,7 @@ def _save(store, record, expected="", key="create"):
                       idempotency_key=key, authorize_write=lambda: True)
 
 
-def test_committed_knowledge_checkout_observes_identity_in_one_process(tmp_path, monkeypatch):
+def test_committed_knowledge_checkout_observes_identity_with_bounded_probes(tmp_path, monkeypatch):
     _git(tmp_path, "init", "-b", "main")
     _git(tmp_path, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
          "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Initial")
@@ -60,12 +60,14 @@ def test_committed_knowledge_checkout_observes_identity_in_one_process(tmp_path,
     assert (tmp_path / common).resolve() == (tmp_path / ".git").resolve()
     assert (revision, branch) == (head, "main")
     assert len(calls) == 1
+    assert calls[0][3:8] == ["rev-parse", "--revs-only", "--show-toplevel", "--git-common-dir", "--git-path"]
 
     _git(tmp_path, "checkout", "--detach")
     calls.clear()
     _, _, revision, branch = _git_checkout_generation(tmp_path)
     assert (revision, branch) == (head, "")
     assert len(calls) == 1
+    assert calls[0][3:8] == ["rev-parse", "--revs-only", "--show-toplevel", "--git-common-dir", "--git-path"]
 
 
 def test_clone_read_and_freshness_without_original_database(tmp_path):

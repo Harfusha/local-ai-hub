@@ -83,6 +83,32 @@ def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
         desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
 
 
+def test_active_refresh_cannot_reuse_startup_request(monkeypatch):
+    observed = threading.Event()
+    observed.set()
+    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
+
+    with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
+        desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+
+
+def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeypatch):
+    process = SimpleNamespace(pid=123, poll=lambda: 0)
+    monkeypatch.setattr(desktop_smoke.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    monkeypatch.setattr(desktop_smoke, "wait_for_window", lambda *_args: 456)
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda *_args: None)
+    verify = Mock()
+    monkeypatch.setattr(desktop_smoke, "_verified_refresh", verify)
+    ready = threading.Event()
+    ready.set()
+    projects = Mock()
+    projects.wait.return_value = False
+
+    with pytest.raises(RuntimeError, match="startup Projects"):
+        desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
+    verify.assert_not_called()
+
+
 def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
     with desktop_smoke.isolated_hub(tmp_path) as (config, _, _, observed):
         control = HubControl(str(config))
@@ -92,6 +118,7 @@ def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
 
         assert control.read("Projects")["success"] is True
         assert observed.wait(timeout=2)
+
 
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):

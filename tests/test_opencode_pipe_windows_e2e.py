@@ -1759,7 +1759,6 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         pid = session.launch(
             powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], environment
         )
-
         assert session.wait_child(pid, 10_000) == 0
         source_file.write_text("user-edit", encoding="utf-8")
 

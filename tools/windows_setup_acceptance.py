@@ -97,7 +97,19 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
             result = bridge("install", work, {**request, "review_id": plan["review_id"]}, revision)
             if result.get("ready") is not True or not result.get("report"):
                 raise RuntimeError(f"The installed Hub did not pass readiness: {result!r}")
+            if result.get("needs_repair") is not False:
+                raise RuntimeError(f"The installer reported components requiring repair: {result!r}")
             report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+            if report.get("needs_repair") is not False:
+                raise RuntimeError(f"The persisted setup report requires repair: {report!r}")
+            if (
+                result.get("desktop", {}).get("status") != "not_selected"
+                or report.get("desktop", {}).get("status") != "not_selected"
+            ):
+                raise RuntimeError("The installer did not respect the headless desktop selection.")
+            desktop_disabled = install / ".desktop-disabled"
+            if desktop_disabled.is_symlink() or not desktop_disabled.is_file():
+                raise RuntimeError("The headless preference was not saved as a regular disabled marker.")
             if report.get("installed", {}).get("agent_config") != "configured":
                 raise RuntimeError(f"Agent setup did not complete: {report.get('manual_actions')!r}")
             updated = json.loads(profile.read_text(encoding="utf-8"))["servers"]
