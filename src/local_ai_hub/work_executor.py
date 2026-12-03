@@ -40,7 +40,10 @@ from .work_contracts import (
     _WORK_MODEL_ATTEMPT,
     WorkModelCallBudget,
     effective_work_deadline,
+    finish_work_model_attempt,
     monotonic_deadline_from_epoch,
+    release_unclaimed_work_model_candidate_attempts,
+    release_unclaimed_work_model_first_attempts,
     _bounded_tool_qualification,
     _broker_receipt_from_result,
     _certain_work_model_response,
@@ -188,6 +191,17 @@ class WorkExecutorMixin:
                 self.fencing_store.release_attempt(attempt)
             except Exception:
                 pass
+            with self._lock:
+                recover_terminal = work_id in self._pending_terminal_recoveries
+                self._pending_terminal_recoveries.discard(work_id)
+            if recover_terminal:
+                try:
+                    # One bounded reconciliation after releasing this attempt; no work is replayed.
+                    retry_needed = self._report_terminal_task_barriers(work_ids={work_id})
+                    if retry_needed:
+                        self._schedule_terminal_task_recovery_retry_once(work_id)
+                except Exception:
+                    pass
 
     def _execute_fenced(
         self, row: sqlite3.Row, attempt: WorkAttemptFence, attempt_ttl: int
@@ -217,6 +231,9 @@ class WorkExecutorMixin:
             int(budget["max_llm_calls"]), initial_used=persisted_model_calls,
             reserve_callback=lambda count: self._reserve_work_model_calls(
                 work_id, int(budget["max_llm_calls"]), count, attempt=attempt,
+            ),
+            release_callback=lambda count: self._release_work_model_calls(
+                work_id, count, attempt=attempt,
             ),
         )
         replans=0; commands_run=0; journal: list[_JournalEntry]=[]; lease_ids=[]; changed=[]; step_results=[]; validation=[]
@@ -284,10 +301,17 @@ class WorkExecutorMixin:
             if not model_calls.reserve():
                 raise RuntimeError("work model-call budget exhausted")
             token = _WORK_MODEL_ATTEMPT.set({"budget": model_calls, "base_pending": True, "lock": threading.Lock()})
+            result = None
+            returned = False
             try:
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                returned = True
+                return result
             finally:
-                _WORK_MODEL_ATTEMPT.reset(token)
+                finish_work_model_attempt(
+                    token,
+                    lambda: release_unclaimed_work_model_candidate_attempts(result) if returned else None,
+                )
         def assert_active() -> None:
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
@@ -638,8 +662,10 @@ class WorkExecutorMixin:
                                         raise RuntimeError("work model-call budget exhausted")
                                     agent_budget_token = _WORK_MODEL_ATTEMPT.set({
                                         "budget": model_calls, "base_pending": False,
-                                        "reserved_pending": agent_steps, "lock": threading.Lock(),
+                                        "first_attempt_pending": agent_steps,
+                                        "reserve_floor": future_calls, "lock": threading.Lock(),
                                     })
+                                    agent_returned = False
                                     try:
                                         explored = agent.run(
                                             qualification["model"], "worker", step["task"], root_s,
@@ -649,10 +675,28 @@ class WorkExecutorMixin:
                                             cancel_event=_WORK_CANCEL_EVENT.get(), max_model_steps=agent_steps,
                                             allowed_tool_names=["repo_search", "code_index", "file_slice", "evidence_get"],
                                         )
+                                        agent_returned = True
                                     except Exception:
                                         explored = {"success": False, "error": "local exploration unavailable"}
                                     finally:
-                                        _WORK_MODEL_ATTEMPT.reset(agent_budget_token)
+                                        agent_meta = explored.get("tool_agent") if isinstance(explored, dict) else None
+                                        agent_counts = agent_meta.get("tool_evidence") if isinstance(agent_meta, dict) else None
+                                        certain_agent_completion = (
+                                            agent_returned and _certain_work_model_response(explored)
+                                            and isinstance(agent_counts, dict)
+                                            and type(agent_counts.get("attempted")) is int
+                                            and type(agent_counts.get("completed")) is int
+                                            and agent_counts.get("attempted") == agent_counts.get("completed")
+                                            and type(agent_counts.get("failed")) is int
+                                            and agent_counts.get("failed") == 0
+                                            and type(agent_counts.get("unknown")) is int
+                                            and agent_counts.get("unknown") == 0
+                                        )
+                                        finish_work_model_attempt(
+                                            agent_budget_token,
+                                            release_unclaimed_work_model_first_attempts
+                                            if certain_agent_completion else None,
+                                        )
                                     assert_active()
                                     meta = explored.get("tool_agent") if isinstance(explored, dict) else None
                                     counts = meta.get("tool_evidence") if isinstance(meta, dict) else None
@@ -860,7 +904,6 @@ class WorkExecutorMixin:
                             ) if task_record is not None else {}
                         )
                         scoped_proofs: dict[str, tuple[dict[str, str], str, dict[str, Any]]] = {}
-                        unscoped_criteria: list[str] = []
                         for review_criterion in review_criteria:
                             review_paths = criterion_review_paths(
                                 execution_config, review_criterion, root_s,
@@ -869,7 +912,6 @@ class WorkExecutorMixin:
                                 criterion_input_sha256(root_s, review_paths) if review_paths else None
                             )
                             if not review_paths or before_hashes is None:
-                                unscoped_criteria.append(review_criterion)
                                 continue
                             context_files = []
                             scope_ready = True
@@ -912,11 +954,9 @@ class WorkExecutorMixin:
                                     "diff": source_diff.get("diff", ""),
                                 })
                             if not scope_ready or not context_files:
-                                unscoped_criteria.append(review_criterion)
                                 continue
                             scoped_context = json_dumps(context_files, ensure_ascii=False)
                             if len(scoped_context) > 24_000:
-                                unscoped_criteria.append(review_criterion)
                                 continue
                             if not budget_ok():
                                 verification["passed"] = False
@@ -965,7 +1005,7 @@ class WorkExecutorMixin:
                                 review_proof = {
                                     "kind": "work_source_review", "passed": True, "task_id": task_id,
                                     "owner": task_owner, "criteria": [review_criterion],
-                                    "verification": scoped_result, "repository_revision": handoff_revision,
+                                    "repository_revision": handoff_revision,
                                     "mutation_generation": mutation_generation, "diff": scoped_diff,
                                     "criterion_input_sha256": {review_criterion: input_hashes},
                                 }
@@ -980,31 +1020,6 @@ class WorkExecutorMixin:
                                     repository_revision=handoff_revision,
                                     mutation_generation=mutation_generation, evidence_type="source_review",
                                     details={"summary": str(scoped_result.get("summary", ""))},
-                                )
-                                with self._state_attempt_guard(work_id, attempt):
-                                    if self.verification_store is not None:
-                                        self.verification_store.record(receipt, update_task=False)
-                                    verification_receipts.append(receipt)
-
-                        if verification.get("passed") and unscoped_criteria:
-                            review_proof = {
-                                "kind": "work_source_review", "passed": True, "task_id": task_id,
-                                "owner": task_owner, "criteria": unscoped_criteria,
-                                "verification": verification, "repository_revision": handoff_revision,
-                                "mutation_generation": mutation_generation, "diff": diff,
-                            }
-                            review_evidence = self.artifacts.put(
-                                json_dumps(review_proof, ensure_ascii=False), kind="source_review"
-                            )
-                            if not review_evidence:
-                                raise RuntimeError("verification receipt gate failed: source review evidence was not persisted")
-                            for review_criterion in unscoped_criteria:
-                                receipt = VerificationReceipt.create(
-                                    task_id=task_id, criterion=review_criterion, passed=True,
-                                    owner=task_owner, evidence_id=str(review_evidence),
-                                    repository_revision=handoff_revision,
-                                    mutation_generation=mutation_generation, evidence_type="source_review",
-                                    details={"summary": str(verification.get("summary", ""))},
                                 )
                                 with self._state_attempt_guard(work_id, attempt):
                                     if self.verification_store is not None:
@@ -1118,29 +1133,71 @@ class WorkExecutorMixin:
                     root_s, f"handoff:{work_id}:{uuid.uuid4().hex}", final_paths, ttl_seconds=attempt_ttl,
                     attempt=attempt, coordination_id=self._coordination_id(root),
                 )
+            timeout_handoff = {
+                **handoff,
+                "summary": "Work timed out before final handoff was committed",
+                "error": "work time budget exhausted during final handoff synthesis",
+                "timed_out": True,
+                "validation": {**handoff["validation"], "passed": False},
+            }
+            if task_guard is not None and journal:
                 try:
                     def publish_handoff() -> None:
                         nonlocal handoff_committed
                         self._verify_handoff_postimages(root, handoff["_task_handoff_manifest"], allowed_paths)
-                        if not self._set_terminal_if_not_cancelled(work_id, "needs_agent", handoff):
+                        if not self._set_terminal_if_not_cancelled(
+                            work_id, "needs_agent", handoff, deadline_at=deadline_at,
+                            timeout_result=timeout_handoff, defer_notification=True,
+                        ):
                             raise InterruptedError("work order cancelled before completion")
                         handoff_committed = True
-                        self._clear_journal(work_id)
                     guard_store, guard_task_id, guard_owner = task_guard
-                    guard_store._finish_fenced_work_mutation(
-                        guard_task_id, root=root_s, owner=guard_owner, fencing_store=self.fencing_store,
-                        lease=final_fence, attempt=attempt, paths=list(final_paths), rollback=False, finalize=publish_handoff,
-                    )
+                    try:
+                        guard_store._finish_fenced_work_mutation(
+                            guard_task_id, root=root_s, owner=guard_owner, fencing_store=self.fencing_store,
+                            lease=final_fence, attempt=attempt, paths=list(final_paths), rollback=False, finalize=publish_handoff,
+                        )
+                    except Exception:
+                        if handoff_committed:
+                            # The work state is durable; wake waiters with the explicit pending-barrier result.
+                            self._notify_terminal(work_id)
+                        raise
                 finally:
                     self.fencing_store.release(final_fence)
                 handoff["task_barrier_status"] = "released"
+                timeout_handoff["task_barrier_status"] = "released"
                 with self._state_attempt_guard(work_id, attempt):
                     with closing(self._connect()) as con:
-                        con.execute("UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state='needs_agent'",
-                                    (json_dumps(handoff, ensure_ascii=False, separators=(",", ":")), time.time(), work_id))
+                        current = con.execute(
+                            "SELECT state FROM work_orders WHERE work_id=?", (work_id,),
+                        ).fetchone()
+                        if current is not None and str(current["state"]) == "needs_agent":
+                            final_result = handoff
+                        elif current is not None and str(current["state"]) == "failed" and timeout_handoff.get("timed_out"):
+                            final_result = timeout_handoff
+                        else:
+                            final_result = None
+                        if final_result is not None:
+                            con.execute("UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state=?",
+                                        (json_dumps(final_result, ensure_ascii=False, separators=(",", ":")),
+                                         time.time(), work_id, str(current["state"])))
+                try:
+                    self._clear_journal(work_id, attempt=attempt)
+                except OSError:
+                    with self._lock:
+                        self._pending_terminal_recoveries.add(work_id)
+                self._notify_terminal(work_id)
             else:
-                completed = (self._set_terminal_if_not_cancelled(work_id, "needs_agent", handoff, attempt=attempt)
-                             if mode == "bounded" or receipt_handoff_required else self._complete_if_not_cancelled(work_id, handoff, attempt=attempt))
+                completed = (
+                    self._set_terminal_if_not_cancelled(
+                        work_id, "needs_agent", handoff, attempt=attempt,
+                        deadline_at=deadline_at, timeout_result=timeout_handoff,
+                    ) if mode == "bounded" or receipt_handoff_required else
+                    self._complete_if_not_cancelled(
+                        work_id, handoff, attempt=attempt,
+                        deadline_at=deadline_at, timeout_result=timeout_handoff,
+                    )
+                )
                 if not completed:
                     raise InterruptedError("work order cancelled before completion")
                 try:
@@ -1150,6 +1207,8 @@ class WorkExecutorMixin:
                     pass
         except InterruptedError:
             if handoff_committed:
+                with self._lock:
+                    self._pending_terminal_recoveries.add(work_id)
                 return
             rollback_error = None
             try:
@@ -1219,6 +1278,8 @@ class WorkExecutorMixin:
             self._set_terminal_if_active(work_id,"cancelled",cancellation,attempt=attempt)
         except Exception as exc:
             if handoff_committed:
+                with self._lock:
+                    self._pending_terminal_recoveries.add(work_id)
                 return
             rolled=False
             rollback_error = None

@@ -53,12 +53,12 @@ _HTTP_ERROR_BODY_LIMIT = 65_536
 
 
 def _admit_nested_model_retry(attempt: int, endpoint: str = "/api/generate") -> bool:
-    """Charge additional physical provider attempts to an enclosing work budget."""
-    if attempt <= 1 or endpoint not in {"/api/chat", "/api/generate"}:
+    """Charge physical provider attempts to an enclosing work budget."""
+    if attempt <= 0 or endpoint not in {"/api/chat", "/api/generate"}:
         return True
-    from .work_contracts import reserve_work_model_attempt
+    from .work_contracts import claim_work_model_first_attempt, reserve_work_model_attempt
 
-    admitted = reserve_work_model_attempt()
+    admitted = claim_work_model_first_attempt() if attempt == 1 else reserve_work_model_attempt()
     return admitted is not False
 
 
@@ -778,11 +778,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                         device_kind="cpu" if provider_name == "llama.cpp-cpu" else "")
             if rejection is not None:
                 return rejection
+        llama_dispatch = bool((llama_selected or mixed_ready) and llama_router is not None)
+        llama_attempt_admitted: bool | None = None
+        if llama_dispatch:
+            from .work_contracts import claim_work_model_first_attempt
+
+            llama_attempt_admitted = claim_work_model_first_attempt()
+            if llama_attempt_admitted is False:
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_provider": "llama.cpp"}
         llama_result = llama_router.request_stream(
             endpoint, payload, llama_chunk if callable(on_chunk) else None, timeout=remaining,
             on_thinking=llama_thinking if callable(on_thinking) else None,
             should_stop=should_stop, deadline=request_deadline,
-        ) if (llama_selected or mixed_ready) and llama_router is not None else None
+            work_attempt_admitted=llama_attempt_admitted is True,
+        ) if llama_dispatch else None
         if not (isinstance(llama_result, dict) and (llama_result.get("preempted") or llama_result.get("timed_out"))):
             provider = "llama.cpp" if llama_selected else "ollama"
             if _stop_requested(should_stop):
@@ -843,6 +853,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     or context < self.model_policy.profile(str(payload["model"])).num_ctx):
                 return {"success": False, "error": "Ollama fallback context is not verified; prepare the model again",
                         "error_code": "model_preparation_required", "operation_not_started": True, "_lah_provider": "ollama"}
+        if llama_attempt_admitted is True:
+            from .work_contracts import reserve_work_model_candidate_attempt
+
+            if reserve_work_model_candidate_attempt() is False:
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_provider": "ollama"}
         clean = dict(_normalise_keep_alive(payload) or {})
         clean["stream"] = payload.get("stream") is not False
         body = json_dumps(clean).encode("utf-8")

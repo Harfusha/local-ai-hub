@@ -14,7 +14,11 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub import resilience
 from local_ai_hub import services as services_module
 from local_ai_hub.http_server import _api_result_http_response
-from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT, reserve_work_model_attempt
+from local_ai_hub.work_contracts import (
+    WorkModelCallBudget, _WORK_MODEL_ATTEMPT, claim_work_model_first_attempt,
+    release_unclaimed_work_model_candidate_attempts, reserve_work_model_attempt,
+    reserve_work_model_candidate_attempt,
+)
 
 
 def _service(tmp_path, response):
@@ -141,6 +145,57 @@ def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path, monkey
     service.stale_generation_cache.get.assert_not_called()
 
 
+def test_candidate_grant_is_claimed_once_and_uncertain_result_is_not_refunded():
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()
+    context = {"budget": shared, "base_pending": False, "candidate_first_attempt_pending": 1,
+               "lock": threading.Lock()}
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    try:
+        assert release_unclaimed_work_model_candidate_attempts({"in_progress": True}) == 0
+        assert context["candidate_first_attempt_pending"] == 1
+        assert claim_work_model_first_attempt() is True
+        assert claim_work_model_first_attempt() is False
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert context["candidate_first_attempt_pending"] == 0
+    assert shared.used == 1
+
+
+def test_unclaimed_candidate_is_refunded_only_after_certain_result():
+    released = []
+    shared = WorkModelCallBudget(1, release_callback=lambda count: released.append(count) or True)
+    assert shared.reserve()
+    context = {"budget": shared, "base_pending": False, "candidate_first_attempt_pending": 1,
+               "lock": threading.Lock()}
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    try:
+        assert release_unclaimed_work_model_candidate_attempts({"outcome_unknown": True}) == 0
+        assert context["candidate_first_attempt_pending"] == 1
+        assert release_unclaimed_work_model_candidate_attempts({"success": False, "cancelled": True}) == 1
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert released == [1]
+    assert context["candidate_first_attempt_pending"] == 0
+    assert shared.used == 0
+
+
+def test_candidate_reservation_keeps_protected_final_call_available():
+    shared = WorkModelCallBudget(2)
+    assert shared.reserve()
+    context = {"budget": shared, "base_pending": True, "reserve_floor": 1,
+               "lock": threading.Lock()}
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    try:
+        assert reserve_work_model_candidate_attempt() is True
+        assert claim_work_model_first_attempt() is True
+        assert reserve_work_model_candidate_attempt() is False
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert shared.used == 1
+    assert shared.reserve()
+
+
 @pytest.mark.parametrize("include_lock", [False, True])
 def test_shared_base_model_slot_is_claimed_once_across_threads(include_lock):
     shared = WorkModelCallBudget(1)
@@ -236,6 +291,26 @@ def test_complete_code_preserves_terminal_repetition_loop_failure(tmp_path):
     assert result["retry_count"] == 2
     assert "completion" not in result
     assert runtime.calls == ["requested"]
+
+
+@pytest.mark.parametrize("outcome_unknown", [False, True])
+def test_installed_complete_code_rejects_repeated_output_marked_successful(tmp_path, outcome_unknown):
+    service, _ = _service(tmp_path, {})
+    service.config["_execution_manifest"] = {}
+    service._generate = lambda *_args, **_kwargs: {
+        "success": True, "text": "repeated completion", "_lah_repetition_loop_detected": True,
+        "_lah_retry_count": "untrusted metadata", "outcome_unknown": outcome_unknown, "retryable": True,
+    }
+
+    result = service.complete_code({"prefix": "def ready():\n", "suffix": ""})
+
+    assert result["success"] is False
+    assert result["error_code"] == "model_repetition_loop"
+    assert result["repetition_loop_detected"] is True
+    assert result["outcome_unknown"] is outcome_unknown
+    assert result["retryable"] is False
+    assert result["retry_count"] == 0
+    assert "completion" not in result
 
 
 def test_complete_code_preserves_uncertain_backend_failure(tmp_path):

@@ -469,7 +469,7 @@ class ServiceGenerationMixin:
             cancel_requested = False
             scheduler_state = ""
             work_budget_exhausted = False
-            from .work_contracts import reserve_work_model_attempt
+            from .work_contracts import reserve_work_model_candidate_attempt
 
             def record_attempt_failures(*, recovered: bool) -> None:
                 for failed in attempt_failures:
@@ -492,7 +492,7 @@ class ServiceGenerationMixin:
                     self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate, success=False, degraded=True, error_type="circuit_open")
                     continue
                 probe_generation = breaker_admission.probe_generation
-                work_attempt_admitted = reserve_work_model_attempt()
+                work_attempt_admitted = reserve_work_model_candidate_attempt()
                 if work_attempt_admitted is False:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)

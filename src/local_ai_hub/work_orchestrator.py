@@ -193,6 +193,9 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         self._active_deadlines: dict[str, float] = {}
         self._workers: list[threading.Thread] = []
         self._lock = threading.RLock()
+        self._pending_terminal_recoveries: set[str] = set()
+        self._terminal_recovery_timers: dict[str, threading.Timer] = {}
+        self._terminal_recovery_retry_attempted: set[str] = set()
         self._recovery_timer: threading.Timer | None = None
         self._recovery_retry_requested = False
         self._terminal_recovery_cursor = ""
@@ -545,13 +548,18 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
     def _canonical(self, row: sqlite3.Row) -> dict[str, Any]:
         payload = json.loads(str(row["payload_json"] or "{}"))
         result = json.loads(str(row["result_json"] or "{}"))
-        out = {"success": str(row["state"]) in {"queued", "planning", "executing", "integrating", "verifying", "complete", "needs_agent", "partial"},
-               "status": str(row["state"]), "work_id": str(row["work_id"]), **result}
+        state = self._visible_state(str(row["state"]), result)
+        out = {"success": state in {"queued", "planning", "executing", "integrating", "verifying", "complete", "needs_agent", "partial"},
+               "status": state, "work_id": str(row["work_id"]), **result}
         if payload.get("mode") == "bounded" and str(row["state"]) in {"partial", "needs_agent", "failed", "cancelled"}:
             out["success"] = False
         self._report_active_deadline(out, payload)
         out.setdefault("progress", result.get("progress", {}))
         return self._project(out, payload)
+
+    @staticmethod
+    def _visible_state(state: str, result: dict[str, Any]) -> str:
+        return "finalizing" if state in _TERMINAL and result.get("task_barrier_status") == "pending_finalization" else state
 
     def _report_active_deadline(self, output: dict[str, Any], payload: dict[str, Any]) -> None:
         if payload.get("mode") != "bounded" or output.get("status") in _TERMINAL:
@@ -635,11 +643,12 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         if return_fields is not None: payload["return_fields"] = return_fields
         if max_output_tokens: payload["max_output_tokens"] = max_output_tokens
         result = json.loads(str(row["result_json"] or "{}"))
-        success = str(row["state"]) not in {"failed", "cancelled"}
-        if payload.get("mode") == "bounded" and str(row["state"]) in {"partial", "needs_agent"}:
+        state = self._visible_state(str(row["state"]), result)
+        success = state not in {"failed", "cancelled", "finalizing"}
+        if payload.get("mode") == "bounded" and state in {"partial", "needs_agent"}:
             success = False
-        output = {"success": success, "status": str(row["state"]), "work_id": work_id, **result}
-        if payload.get("mode") == "bounded" and str(row["state"]) in {"partial", "needs_agent", "failed", "cancelled"}:
+        output = {"success": success, "status": state, "work_id": work_id, **result}
+        if payload.get("mode") == "bounded" and state in {"partial", "needs_agent", "failed", "cancelled", "finalizing"}:
             output["success"] = False
         self._report_active_deadline(output, payload)
         return self._project(output, payload)
@@ -653,7 +662,9 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 result = {"success": False, "error": "work order not found", "work_id": work_id}
                 self._record_wait(result, started)
                 return result
-            if str(row["state"]) in _TERMINAL:
+            state = str(row["state"])
+            result = json.loads(str(row["result_json"] or "{}"))
+            if state in _TERMINAL and self._visible_state(state, result) == state:
                 result = self._canonical(row)
                 self._record_wait(result, started)
                 return result
@@ -775,6 +786,34 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 ).rowcount
                 return int(changed or 0) == 1
 
+    def _release_work_model_calls(
+        self, work_id: str, count: int, *, attempt: WorkAttemptFence | None = None,
+    ) -> bool:
+        """Refund only model-call slots durably reserved by this active attempt."""
+        if type(count) is not int or count < 0:
+            return False
+        guard = self._state_attempt_guard(work_id, attempt)
+        with guard, closing(self._connect()) as con:
+            with write_transaction(con, max_duration_seconds=5.0, rollback_label="work model-call refund"):
+                row = con.execute(
+                    "SELECT state,payload_json FROM work_orders WHERE work_id=?", (work_id,)
+                ).fetchone()
+                if row is None or str(row["state"]) in _TERMINAL:
+                    return False
+                raw_payload = str(row["payload_json"] or "{}")
+                payload = json.loads(raw_payload)
+                if not isinstance(payload, dict):
+                    raise RuntimeError("work model-call budget payload is invalid")
+                used = payload.get(_WORK_MODEL_CALLS_KEY, 0)
+                if type(used) is not int or used < count:
+                    raise RuntimeError("work model-call budget counter cannot be refunded")
+                payload[_WORK_MODEL_CALLS_KEY] = used - count
+                changed = con.execute(
+                    "UPDATE work_orders SET payload_json=?,updated_at=? WHERE work_id=? AND payload_json=?",
+                    (json_dumps(payload, separators=(",", ":")), time.time(), work_id, raw_payload),
+                ).rowcount
+                return int(changed or 0) == 1
+
     def _ensure_work_deadline_epoch(
         self, work_id: str, budget_seconds: int, *, attempt: WorkAttemptFence | None = None,
     ) -> float:
@@ -877,14 +916,21 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     def _complete_if_not_cancelled(
         self, work_id: str, result: dict[str, Any], *, expected_state: str = "verifying",
-        attempt: WorkAttemptFence | None = None,
+        attempt: WorkAttemptFence | None = None, deadline_at: float | None = None,
+        timeout_result: dict[str, Any] | None = None,
     ) -> bool:
+        if deadline_at is not None and timeout_result is None:
+            raise ValueError("a deadline-bound completion requires a timeout result")
         guard = self._state_attempt_guard(work_id, attempt)
         with guard:
+            timed_out = deadline_at is not None and time.monotonic() >= deadline_at
             with closing(self._connect()) as con:
                 changed = con.execute(
-                    "UPDATE work_orders SET state='complete',result_json=?,updated_at=? WHERE work_id=? AND state=? AND cancel_requested=0",
-                    (json_dumps(result, ensure_ascii=False, separators=(",", ":")), time.time(), work_id, expected_state),
+                    "UPDATE work_orders SET state=?,result_json=?,updated_at=? WHERE work_id=? AND state=? AND cancel_requested=0",
+                    ("failed" if timed_out else "complete",
+                     json_dumps(timeout_result if timed_out and timeout_result is not None else result,
+                                ensure_ascii=False, separators=(",", ":")),
+                     time.time(), work_id, expected_state),
                 ).rowcount
         if changed:
             with self._lock:
@@ -935,23 +981,32 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     def _set_terminal_if_not_cancelled(
         self, work_id: str, state: str, result: dict[str, Any], *,
-        attempt: WorkAttemptFence | None = None,
+        attempt: WorkAttemptFence | None = None, deadline_at: float | None = None,
+        timeout_result: dict[str, Any] | None = None, defer_notification: bool = False,
     ) -> bool:
         terminal_marks = ",".join("?" for _ in _TERMINAL)
+        if deadline_at is not None and timeout_result is None:
+            raise ValueError("a deadline-bound terminal update requires a timeout result")
         guard = self._state_attempt_guard(work_id, attempt)
         with guard:
+            timed_out = deadline_at is not None and time.monotonic() >= deadline_at
             with closing(self._connect()) as con:
                 changed = con.execute(
                     f"UPDATE work_orders SET state=?,result_json=?,updated_at=? WHERE work_id=? AND state NOT IN ({terminal_marks}) AND cancel_requested=0",
-                    (state, json_dumps(result, ensure_ascii=False, separators=(",", ":")), time.time(), work_id, *sorted(_TERMINAL)),
+                    ("failed" if timed_out else state,
+                     json_dumps(timeout_result if timed_out and timeout_result is not None else result,
+                                ensure_ascii=False, separators=(",", ":")),
+                     time.time(), work_id, *sorted(_TERMINAL)),
                 ).rowcount
-        if changed:
-            with self._lock:
-                event = self._waiters.get(work_id)
-                if event is not None:
-                    event.set()
-                    self._waiters.pop(work_id, None)
+        if changed and not defer_notification:
+            self._notify_terminal(work_id)
         return bool(changed)
+
+    def _notify_terminal(self, work_id: str) -> None:
+        with self._lock:
+            event = self._waiters.pop(work_id, None)
+        if event is not None:
+            event.set()
 
     def _cancelled(self, work_id: str) -> bool:
         row = self._row(work_id)
@@ -1126,8 +1181,12 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         with self._lock:
             recovery_timer = self._recovery_timer
             self._recovery_timer = None
+            terminal_timers = list(self._terminal_recovery_timers.values())
+            self._terminal_recovery_timers.clear()
         if recovery_timer is not None:
             recovery_timer.cancel()
+        for timer in terminal_timers:
+            timer.cancel()
         current = threading.current_thread()
         with self._lock:
             workers = list(self._workers)
