@@ -400,9 +400,22 @@ def _run_browser_command(args, *, timeout):
     from local_ai_hub.process_utils import hidden_run_kwargs, run_hidden
 
     return run_hidden(
-        [sys.executable, "-c", "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))", *args],
+        [sys.executable, "-c", (
+            "import os, signal, subprocess, sys; "
+            "code = subprocess.call(sys.argv[1:]); "
+            "os.kill(os.getpid(), -code) if os.name == 'posix' and code < 0 else sys.exit(code)"
+        ), *args],
         capture_output=True, text=True, timeout=timeout, **hidden_run_kwargs(),
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal exit status")
+def test_browser_command_preserves_signal_exit_status():
+    result = _run_browser_command(
+        [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"],
+        timeout=10,
+    )
+    assert result.returncode == -15
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="POSIX exec changes the browser launcher identity")
