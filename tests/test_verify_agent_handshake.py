@@ -5,6 +5,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+from provider_generation_support import seal_plugin
 from tools import verify_agent_handshake
 
 
@@ -374,11 +375,29 @@ def test_antigravity_plugin_bundle_check_requires_generated_runtime_files(tmp_pa
     }}), encoding="utf-8")
     (plugin / "scripts" / "run_hub.py").write_text("# runner\n", encoding="utf-8")
     (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    seal_plugin(plugin)
 
     status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
 
     assert status == "PLUGIN_MANIFEST_PRESENT"
-    assert "MCP route" in detail
+    assert "bundled orchestrator skill verified" in detail
+    (plugin / "capability-generation.json").unlink()
+    status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
+    assert status == "INVALID_CONFIG"
+    assert "capability payload is unverified" in detail
+
+    (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").unlink()
+    seal_plugin(plugin)
+    status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
+    assert status == "PLUGIN_MANIFEST_PRESENT"
+    assert "optional profile skill absent" in detail
+    external_skill = gemini / "skills" / "local-ai-orchestrator" / "SKILL.md"
+    external_skill.parent.mkdir(parents=True)
+    external_skill.write_text("# profile skill\n", encoding="utf-8")
+    status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
+    assert status == "PLUGIN_MANIFEST_PRESENT"
+    assert "separate profile skill present" in detail
+
     (plugin / "mcp_config.json").write_text('{"mcpServers":{}}', encoding="utf-8")
     status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
     assert status == "INVALID_CONFIG"
@@ -405,6 +424,7 @@ def test_configuration_check_reports_each_multigravity_profile(tmp_path, monkeyp
     }}), encoding="utf-8")
     (plugin / "scripts" / "run_hub.py").write_text("# runner\n", encoding="utf-8")
     (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    seal_plugin(plugin)
     monkeypatch.setenv("MULTIGRAVITY_PROFILES", str(profiles))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "empty-home")
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py"])

@@ -324,6 +324,9 @@ def test_cursor_setup_refreshes_recognized_plugin_bundle_and_backs_up_old_files(
     (source / "mcp.json").write_text('{"mcpServers":{"local-ai":{"command":"python"}}}\n', encoding="utf-8")
     (source / "rules").mkdir()
     (source / "rules" / "hub.mdc").write_text("current Hub rule\n", encoding="utf-8")
+    (source / "skills").mkdir()
+    (source / "skills" / "SKILL.md").write_text("installed separately\n", encoding="utf-8")
+    source_generation = seal_plugin(source)["capability_generation"]
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
     cursor_dir = tmp_path / ".cursor"
@@ -342,6 +345,9 @@ def test_cursor_setup_refreshes_recognized_plugin_bundle_and_backs_up_old_files(
     assert json.loads((target / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["local-ai"]
     assert (target / "rules" / "hub.mdc").read_text(encoding="utf-8") == "current Hub rule\n"
     assert (target / "user-owned.txt").read_text(encoding="utf-8") == "keep\n"
+    assert not (target / "skills").exists()
+    installed_capability = setup._provider_capability_identity(target)
+    assert installed_capability is not None and installed_capability[0] == source_generation
     backups = list(target.rglob("*.local-ai-hub-backup-*"))
     assert len(backups) == 2
     assert any(path.read_text(encoding="utf-8") == '{"name":"local-ai-hub","version":"6.1.0"}\n' for path in backups)
@@ -1247,10 +1253,7 @@ def test_gemini_cli_extension_updates_stale_local_install(tmp_path, monkeypatch)
         calls.append((args, Path(cwd), check))
         if args[1:3] == ["extensions", "list"]:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr=f"Source: {source} (Type: local)")
-        (installed / "gemini-extension.json").write_text(json.dumps(current_manifest), encoding="utf-8")
-        (installed / "capability-generation.json").write_bytes(
-            (source / "capability-generation.json").read_bytes()
-        )
+        setup.shutil.copytree(source, installed, dirs_exist_ok=True)
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(setup.subprocess, "run", fake_run)
@@ -2730,7 +2733,10 @@ def test_cursor_bundle_sync_refreshes_same_version_stale_capability_generation(t
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
     assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=True) is True
-    assert setup._provider_capability_identity(target) == setup._provider_capability_identity(source)
+    source_identity = setup._provider_capability_identity(source)
+    target_identity = setup._provider_capability_identity(target)
+    assert source_identity is not None and target_identity is not None
+    assert target_identity[0] == source_identity[0]
     assert (target / "README.md").read_text(encoding="utf-8") == "current bundle"
 
 
@@ -2772,7 +2778,10 @@ def test_antigravity_bundle_sync_refreshes_same_version_stale_capability_generat
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
     assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=True) is True
-    assert setup._provider_capability_identity(target) == setup._provider_capability_identity(source)
+    source_identity = setup._provider_capability_identity(source)
+    target_identity = setup._provider_capability_identity(target)
+    assert source_identity is not None and target_identity is not None
+    assert target_identity[0] == source_identity[0]
     assert (target / "README.md").read_text(encoding="utf-8") == "current bundle"
 
 

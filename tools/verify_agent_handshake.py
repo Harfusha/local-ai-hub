@@ -383,11 +383,23 @@ def check_antigravity_plugin_bundle(gemini_dir: Path) -> tuple[str, str]:
     ):
         return "INVALID_CONFIG", "Plugin manifest present but required Hub hook events are missing"
     runner = plugin_dir / "scripts" / "run_hub.py"
-    skill = plugin_dir / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    missing = [str(path) for path in (runner, skill) if not path.is_file()]
-    if missing:
-        return "INVALID_CONFIG", "Plugin bundle files missing: " + ", ".join(missing)
-    return "PLUGIN_MANIFEST_PRESENT", "Native plugin bundle present: MCP route, 3 hook events, runner, and orchestrator skill"
+    if not runner.is_file():
+        return "INVALID_CONFIG", f"Plugin bundle runner is missing: {runner}"
+    marker, marker_detail = verified_plugin_generation(plugin_dir)
+    if marker is None:
+        return "INVALID_CONFIG", f"Plugin capability payload is unverified: {marker_detail}"
+    required_files = {"mcp_config.json", "hooks.json", "scripts/run_hub.py"}
+    skill = "skills/local-ai-orchestrator/SKILL.md"
+    if skill in marker["files"]:
+        skill_status = "bundled orchestrator skill verified"
+    elif required_files.issubset(marker["files"]):
+        if any((root / skill).is_file() for root in (gemini_dir, gemini_dir / "config")):
+            skill_status = "separate profile skill present"
+        else:
+            skill_status = "optional profile skill absent"
+    else:
+        return "INVALID_CONFIG", "Plugin capability payload does not cover the installed bundle"
+    return "PLUGIN_MANIFEST_PRESENT", f"Native plugin bundle present: MCP route, 3 hook events, runner, {skill_status}"
 
 
 def discover_multigravity_profile_homes(user_home: Path) -> list[tuple[str, Path]]:

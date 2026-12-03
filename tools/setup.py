@@ -2424,6 +2424,7 @@ def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
         log(f"Cursor plugin {target_version} is newer than source {source_version}; preserving installed bundle")
         return True
 
+    expected_files: dict[str, str] = {}
     for source_file in sorted(source.rglob("*")):
         if not source_file.is_file():
             continue
@@ -2433,26 +2434,19 @@ def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
         if relative.parts[0] == "skills" or relative.as_posix() == "capability-generation.json":
             continue
         target_file = target / relative
+        content = source_file.read_bytes()
+        expected_files[relative.as_posix()] = hashlib.sha256(content).hexdigest()
         if target_file.is_symlink():
             log(f"WARNING: preserving linked Cursor plugin file: {target_file}")
             continue
         target_file.parent.mkdir(parents=True, exist_ok=True)
-        content = source_file.read_bytes()
         if target_file.is_file() and target_file.read_bytes() == content:
             continue
         backup(target_file, backup_enabled)
         shutil.copy2(source_file, target_file)
-    marker_source = source / "capability-generation.json"
-    marker_target = target / "capability-generation.json"
-    if marker_target.is_symlink():
-        log(f"WARNING: preserving linked Cursor capability marker: {marker_target}")
-        return False
-    if not marker_target.is_file() or marker_target.read_bytes() != marker_source.read_bytes():
-        if marker_target.exists():
-            backup(marker_target, backup_enabled)
-        marker_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(marker_source, marker_target)
-    if _provider_capability_identity(target) != source_capability:
+    if not _write_installed_provider_capability_marker(
+        target, source_capability[0], expected_files, backup_enabled,
+    ):
         log(f"WARNING: Cursor plugin cache capability marker did not read back after refresh: {target}")
         return False
     log(f"Cursor plugin bundle refreshed from source: {target}")
@@ -2716,6 +2710,7 @@ def sync_antigravity_plugin_bundle(
                 return False
             log(f"Antigravity plugin {target_version} is newer than source {source_version}; preserving installed bundle")
             return True
+    expected_files: dict[str, str] = {}
     for source_file in sorted(source.rglob("*")):
         if not source_file.is_file():
             continue
@@ -2725,10 +2720,6 @@ def sync_antigravity_plugin_bundle(
         if relative.parts[0] in ("skills", "rules") or relative.as_posix() == "capability-generation.json":
             continue
         target_file = target / relative
-        if target_file.is_symlink():
-            log(f"WARNING: preserving linked Antigravity plugin file: {target_file}")
-            continue
-        target_file.parent.mkdir(parents=True, exist_ok=True)
         content = source_file.read_bytes()
         rewrite_mcp_config = relative.as_posix() == "mcp_config.json"
         if rewrite_mcp_config:
@@ -2742,6 +2733,11 @@ def sync_antigravity_plugin_bundle(
                     if isinstance(env, dict):
                         env["LOCAL_AI_HUB_DIR"] = str((hub_dir or SOURCE_ROOT).resolve())
                 content = (json.dumps(plugin_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        expected_files[relative.as_posix()] = hashlib.sha256(content).hexdigest()
+        if target_file.is_symlink():
+            log(f"WARNING: preserving linked Antigravity plugin file: {target_file}")
+            continue
+        target_file.parent.mkdir(parents=True, exist_ok=True)
         if target_file.is_file() and target_file.read_bytes() == content:
             continue
         backup(target_file, backup_enabled)
@@ -2749,21 +2745,13 @@ def sync_antigravity_plugin_bundle(
             target_file.write_bytes(content)
         else:
             shutil.copy2(source_file, target_file)
-    marker_source = source / "capability-generation.json"
-    marker_target = target / "capability-generation.json"
-    if marker_target.is_symlink():
-        log(f"WARNING: preserving linked Antigravity capability marker: {marker_target}")
-        return False
-    if not marker_target.is_file() or marker_target.read_bytes() != marker_source.read_bytes():
-        if marker_target.exists():
-            backup(marker_target, backup_enabled)
-        marker_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(marker_source, marker_target)
     for prune_name in ("skills", "rules"):
         prune_dir = target / prune_name
         if prune_dir.exists() and not prune_dir.is_symlink():
             shutil.rmtree(prune_dir, ignore_errors=True)
-    if _provider_capability_identity(target) != source_capability:
+    if not _write_installed_provider_capability_marker(
+        target, source_capability[0], expected_files, backup_enabled,
+    ):
         log(f"WARNING: Antigravity plugin cache capability marker did not read back after refresh: {target}")
         return False
     log(f"Antigravity plugin bundle {'installed' if not target_exists else 'refreshed'} from source: {target}")
@@ -2893,6 +2881,37 @@ def _provider_capability_identity(plugin_root: Path) -> tuple[str, str] | None:
     marker, _ = verified_plugin_generation(plugin_root)
     return ((marker["capability_generation"], marker["content_id"])
             if marker is not None else None)
+
+
+def _write_installed_provider_capability_marker(
+    target: Path, generation: str, expected_files: dict[str, str], backup_enabled: bool,
+) -> bool:
+    """Record the expected installed subset while retaining the full source generation."""
+    if not expected_files:
+        return False
+    marker: dict[str, Any] = {
+        "schema_version": 1,
+        "capability_generation": generation,
+        "generator_contract": 2,
+        "files": expected_files,
+    }
+    marker["content_id"] = hashlib.sha256(
+        json.dumps(marker, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    marker_path = target / "capability-generation.json"
+    if marker_path.is_symlink():
+        return False
+    content = (json.dumps(marker, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    if not marker_path.is_file() or marker_path.read_bytes() != content:
+        if marker_path.exists():
+            backup(marker_path, backup_enabled)
+        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        marker_path.write_bytes(content)
+    from tools.verify_agent_handshake import verified_plugin_generation
+
+    actual, _ = verified_plugin_generation(target)
+    return (actual is not None and actual["capability_generation"] == generation
+            and actual["content_id"] == marker["content_id"])
 
 
 def _release_version_relation(installed: str | None, source: str | None) -> int | None:
