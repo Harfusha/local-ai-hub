@@ -843,7 +843,7 @@ class OllamaModelsMixin:
         ).rstrip("/")
 
         def request_ollama(endpoint: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-            remaining = max(0.0, unload_deadline - time.monotonic())
+            remaining = min(timeout, max(0.0, unload_deadline - time.monotonic()))
             return self.request(
                 endpoint, payload, timeout=remaining,
                 should_stop=should_stop, deadline=unload_deadline,

@@ -1023,8 +1023,8 @@
     "GET /api/preprocess/projects": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "The desktop project inventory reads existing preprocessing progress without starting, probing or mutating jobs; the native Projects workspace reads registered projects without selecting a project or starting indexing.",
-      "response_policy": "Preserve project identities, progress, state, failure and incomplete metadata, including exact registered roots, folder availability, worktree identity, indexing observations and explicit failure metadata.",
+      "reason": "The desktop inventory reads existing preprocessing progress without starting, probing or mutating jobs; the native Projects workspace reads registered projects without selecting a project or starting indexing.",
+      "response_policy": "Preserve project identities, registered roots, folder availability, worktree identity, progress, state, indexing observations, failure and incomplete metadata from the unscoped status producer.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
@@ -5596,8 +5596,8 @@
     "MCP local_ai_task.candidate_create": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
-      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration within Hub model routing, evaluation and learning-data workflows; ordinary repository work does not invoke it. Creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
+      "response_policy": "Require dashboard debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate, decision, rollback and original trace details while keeping private accounting off the wire; return actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; disabled responses follow the dashboard trace policy.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -5618,8 +5618,8 @@
     "MCP local_ai_task.candidate_promote": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
-      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
+      "reason": "Operator-only learning candidate administration within Hub model routing, evaluation and learning-data workflows; ordinary repository work does not invoke it. Creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
+      "response_policy": "Require dashboard debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate, decision, rollback and original trace details while keeping private accounting off the wire; return actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; disabled responses follow the dashboard trace policy.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -6390,8 +6390,8 @@
     "POST /api/agent-state/learning": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
-      "reason": "Operator-only learning candidate administration; creation starts at candidate, legal progression records state, and promotion requires a configured independent reviewer signature bound to the exact approved snapshot.",
-      "response_policy": "Require debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate/decision/rollback results and actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; private accounting never goes on wire.",
+      "reason": "Operator troubleshooting and learning candidate administration, including raw history, hardware inspection, routing experiments and model evaluation; gated before reading or execution. Trace list off returns only its disabled empty envelope.",
+      "response_policy": "Require dashboard debug_traces.enabled before work/read and ordinary write authorization for mutations. Preserve candidate, decision, rollback and original trace details while keeping private accounting off the wire; return actionable lifecycle, signature and concurrency errors. A stage or approver label is not approval; disabled responses follow the dashboard trace policy.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_agent_state_learning_1",

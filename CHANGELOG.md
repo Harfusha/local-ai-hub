@@ -24,6 +24,17 @@
 - Present hardware measurements, evaluation cases, prompt expansion and drift evidence as dedicated results, preserving partial failures and unknown outcomes.
 - Keep archive actions visible above indexing details and show exact transfer receipts, including incomplete imports, recovery state and protected diagnostic passwords.
 - Group diagnostic failures, warnings, disabled components and unreported checks into readable cards with direct inspection links.
+- Make source installation and repair restore the previous code, configuration and Python environment when core dependency or migration activation fails. Preserve incomplete transactions and block overlapping retries until recovery is resolved. Allow repair without a registered system service when all managed processes are confirmed stopped.
+- Rebuild the managed Python environment when its Python major/minor changes or its metadata/interpreter is incomplete, retaining the old environment for rollback and preserving Hub state and models.
+- Run state migrations with the newly installed managed dependencies so clean external Python installations do not require Hub packages such as `jsonschema` globally.
+- Migrate project-projection ownership during automatic updates as well as source setup, restoring its verified backup on failure even when the numbered state schema is already current.
+- Include shipped browser capture assets and local recovery guides in the managed install/update transaction.
+- Preview configuration migrations without rewriting the running installation, publish base and runtime settings together, validate installation/data paths before changes, and retain Automatic hardware selection and configured download permissions during repair.
+- Expose configuration, component choices, headless/desktop and selected-model options consistently in both bootstrap scripts, preserve quoted paths, and find a Python interpreter with working environment/bootstrap modules.
+- Give the Windows setup wizard durable full logs with export during setup, clear repair results, version-aware service readiness, an independent Laya choice, and a fresh review before retrying. Distinguish failed selected components from ordinary client activation steps.
+- Allow update activation and recovery enough time for the configured service startup grace.
+- Preserve same-size OpenCode workspace edits when exporting a patch, and verify Git checkout identity without confusing an unborn branch with a tag named `HEAD`.
+- Preserve project identity during Git lookup failures.
 ## 8.2.1 — 2026-11-26
 
 - [Changes in v8.2.1](https://github.com/Harfusha/local-ai-hub/releases/tag/v8.2.1)

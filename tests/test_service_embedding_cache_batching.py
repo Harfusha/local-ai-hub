@@ -215,6 +215,20 @@ def test_mutable_tag_does_not_read_or_repair_embedding_cache(test_services: Loca
     assert get_many.call_count == set_many.call_count == 0
 
 
+def test_query_and_document_requests_reach_the_provenance_aware_embedding_model(test_services: LocalAIServices):
+    test_services.config["models"]["embedding_backend"] = "sentence-transformers"
+    test_services.embeddings = MagicMock()
+    test_services.embeddings.encode.return_value = {"success": True, "embeddings": [[1.0]]}
+    test_services.embedding_cache.get_many = MagicMock()
+    test_services.embedding_cache.set_many = MagicMock()
+
+    for query in (False, True):
+        test_services.embed(["test"], query=query)
+    assert [call.kwargs["query"] for call in test_services.embeddings.encode.call_args_list] == [False, True]
+    test_services.embedding_cache.get_many.assert_not_called()
+    test_services.embedding_cache.set_many.assert_not_called()
+
+
 def test_query_flag_and_model_separation(test_services: LocalAIServices, tmp_path: Path):
     text = "Machine learning representations"
     _activate_model(test_services, tmp_path, "first-model")

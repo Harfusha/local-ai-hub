@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from local_ai_hub import ollama_models
 from local_ai_hub.ollama import OllamaRuntime
 
 
@@ -270,6 +272,24 @@ def test_pause_reports_backend_unavailable_with_a_shared_deadline(
     assert calls[0][1] is not None and calls[0][1] <= 0.2
     assert calls[0][2] is not None and calls[0][2] - started <= 0.25
     assert calls[0][2] == calls[1][2]
+
+
+def test_pause_timeout_never_exceeds_requested_limit_after_clock_rounding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _runtime(tmp_path)
+    timeouts: list[float] = []
+    monkeypatch.setattr(ollama_models, "time", SimpleNamespace(monotonic=lambda: 8192.0))
+
+    def request(endpoint, payload=None, timeout=None, *, should_stop=None, deadline=None):
+        timeouts.append(timeout)
+        return {"error": "backend unavailable"}
+
+    monkeypatch.setattr(runtime, "request", request)
+    runtime.unload_configured_models(timeout_seconds=0.2)
+
+    assert len(timeouts) == 2
+    assert all(0 <= timeout <= 0.2 for timeout in timeouts)
 
 
 def test_pause_reports_unload_timeout_without_loading_models(

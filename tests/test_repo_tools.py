@@ -855,12 +855,20 @@ def test_exact_search_bounds_ripgrep_by_config_and_request_deadline(
     tools._rg = "rg"
     timeouts = []
 
+    class Clock:
+        def monotonic(self):
+            return 100.4289614119247
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
     def candidate_scan(cmd, **kwargs):
         assert cmd[0] == "rg"
         timeouts.append(kwargs["timeout"])
         return subprocess.CompletedProcess(cmd, 0, b"./match.txt\0", b"")
 
     monkeypatch.setattr(repo_tools_module, "run_hidden", candidate_scan)
+    monkeypatch.setattr(repo_tools_module, "time", Clock())
     result = tools.search(str(root), "needle", exact_count=True)
 
     assert len(timeouts) == 1

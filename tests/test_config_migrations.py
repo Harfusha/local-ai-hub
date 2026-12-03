@@ -369,12 +369,14 @@ def test_setup_config_source_migrates_only_for_an_existing_install(tmp_path):
         encoding="utf-8",
     )
 
+    original = path.read_bytes()
     source, config, resolved_install = select_config_source(path)
 
     assert source == path
     assert resolved_install == install
     assert config["telemetry"]["mode"] == "full"
-    assert "debug_traces" not in tomllib.loads(path.read_text(encoding="utf-8"))
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("config.toml.backup-config-v0-*"))
 
 
 def test_setup_does_not_migrate_when_install_target_config_is_invalid(tmp_path, monkeypatch):
@@ -398,7 +400,7 @@ def test_setup_does_not_migrate_when_install_target_config_is_invalid(tmp_path, 
     assert not list(tmp_path.glob("config.toml.backup-config-v0-*"))
 
 
-def test_managed_updater_migrates_before_strict_config_load(tmp_path):
+def test_managed_updater_previews_migration_without_changing_live_config(tmp_path):
     from tools.update_install import configured_state
 
     install = tmp_path / "installed-hub"
@@ -412,10 +414,10 @@ def test_managed_updater_migrates_before_strict_config_load(tmp_path):
         encoding="utf-8",
     )
 
+    original = config.read_bytes()
     assert configured_state(install) == state
-    migrated = tomllib.loads(config.read_text(encoding="utf-8"))
-    assert migrated["telemetry"]["mode"] == "full"
-    assert "debug_traces" not in migrated.get("observability", {})
+    assert config.read_bytes() == original
+    assert not list(install.glob("*.backup-config-*"))
 
 
 def test_runtime_rejects_retired_config_table_in_current_schema(tmp_path):

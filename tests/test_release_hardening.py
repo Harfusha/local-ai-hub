@@ -294,7 +294,7 @@ def test_ci_separates_required_quality_and_release_gates() -> None:
     release_needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", release.group(1))
     assert release_needs is not None
     assert {"package", "native-desktop-release", "windows-setup"} <= {
-        gate.strip() for gate in release_needs.group(1).split(",")
+        item.strip() for item in release_needs.group(1).split(",")
     }
 
     assert "tests/test_gitlink_fixtures.py" in ci

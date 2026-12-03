@@ -140,8 +140,9 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
     agents = cfg.get("agents", {})
     tool_policy = cfg.get("tool_policy", {})
     hardware = cfg.get("hardware", {})
-    detected = cfg.get("_hardware", {})
-    profile = str(detected.get("profile") or hardware.get("profile") or "auto").lower()
+    # Detection is a recommendation, not permission to pin an Automatic install
+    # to the hardware that happened to be present during its last repair.
+    profile = str(hardware.get("profile") or "auto").lower()
     if profile not in PROFILES:
         profile = "auto"
     return {
@@ -192,6 +193,18 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
         },
         **{choice: bool(agents.get(agent, True)) for choice, agent in AGENT_HOOK_CHOICE_KEYS.items()},
     }
+
+
+def remembered_choices(
+    cfg: dict[str, Any], saved: dict[str, Any], *, preserve_config: bool,
+) -> dict[str, Any]:
+    """Keep explicit/current runtime policy ahead of older installer defaults."""
+    installer_only = {
+        "laya_runtime", "ast_index", "performance", "profiling", "token_economy",
+        *AGENT_COMPONENT_CHOICE_KEYS, *AGENT_HOOK_CHOICE_KEYS,
+    }
+    remembered = {key: value for key, value in saved.items() if not preserve_config or key in installer_only}
+    return {**defaults_from_config(cfg), **remembered}
 
 
 def _ask_yes_no(label: str, default: bool) -> bool:
@@ -291,6 +304,8 @@ def collect_choices(cfg: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any
 def apply_choices(args: Any, cfg: dict[str, Any], choices: dict[str, Any]) -> None:
     if args.profile is None:
         args.profile = choices.get("profile")
+    else:
+        choices["profile"] = args.profile
     flag_choices = {
         "skip_model_pull": "pull_ollama_models",
         "skip_tools": "serena",
@@ -357,6 +372,35 @@ def apply_choices(args: Any, cfg: dict[str, Any], choices: dict[str, Any]) -> No
         setup["install_antigravity_style_policy"] = bool(choices["antigravity_style_policy"])
 
 
+def config_fields_for_choices(choices: set[str]) -> set[tuple[str, str]]:
+    """Return the config fields an explicit partial selection may change."""
+    fields_by_choice = {
+        "profile": (("hardware", "profile"),),
+        "pull_ollama_models": (("features", "pull_models_during_setup"),),
+        "download_hf_models": (("models", "allow_hf_downloads"),),
+        "local_nlp": (("features", "install_local_nlp_dependencies"),),
+        "openvino": (("features", "install_openvino_dependencies"),),
+        "serena": (("setup", "install_optional_tools"), ("code_intelligence", "serena_enabled")),
+        "agent_config": (("setup", "install_agent_configs"),),
+        "agent_devin_plugin_route": (("agents", "devin_plugin_route"),),
+        "service": (("setup", "install_service"),),
+        "companion_skills": (("setup", "install_companion_skills"),),
+        "antigravity_style_policy": (("setup", "install_antigravity_style_policy"),),
+    }
+    fields = {field for choice in choices for field in fields_by_choice.get(choice, ())}
+    for choice in choices:
+        if choice in AGENT_CHOICE_KEYS:
+            fields.add(("agents", AGENT_CHOICE_KEYS[choice]))
+        if choice in AGENT_COMPONENT_CHOICE_KEYS:
+            agent, component = AGENT_COMPONENT_CHOICE_KEYS[choice]
+            fields.add(("agents", agent))
+            if component == "instructions":
+                fields.add(("tool_policy", "install_global_instructions"))
+    if choices & {"agent_opencode_plugin", "agent_opencode", "agent_opencode_mcp"}:
+        fields.add(("agents", "opencode_plugin_route"))
+    return fields
+
+
 def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[str]) -> dict[str, Any]:
     """Load remembered choices, optionally prompt, then apply explicit CLI overrides."""
     saved = load_preferences()
@@ -365,6 +409,7 @@ def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[s
         "--skip-service", "--skip-ollama-install", "--skip-token-economy",
         "--skip-companion-skills", "--skip-local-nlp-preload", "--skip-laya-runtime",
         "--skip-ast-index", "--skip-performance", "--skip-profiling",
+        "--skip-desktop", "--with-desktop", "--ollama-model", "--setup-choices",
     }
     explicit = any(item.split("=", 1)[0] in explicit_flags for item in argv)
     interactive = args.interactive is True or (
@@ -372,18 +417,34 @@ def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[s
     )
     if args.non_interactive:
         interactive = False
+    preserve_config = getattr(args, "config", None) is not None or (install_dir / "config.toml").is_file()
     explicit_choices = getattr(args, "setup_choices", None)
+    args.explicit_setup_choice_keys = None
     if explicit_choices is not None:
         if interactive:
             raise ValueError("Explicit setup choices require non-interactive setup")
         requested = parse_explicit_choices(json.loads(explicit_choices.read_text(encoding="utf-8-sig")))
+        args.explicit_setup_choice_keys = set(requested)
         choices = {**defaults_from_config(cfg), **requested}
     elif interactive:
         choices = collect_choices(cfg, saved)
-        save_preferences(choices)
     else:
-        choices = {**defaults_from_config(cfg), **saved}
+        choices = remembered_choices(
+            cfg, saved, preserve_config=preserve_config,
+        )
     if interactive and install_dir.exists() and not args.full_reinstall:
         args.full_reinstall = _ask_yes_no("Provést úplnou reinstalaci a smazat data Hubu", False)
+    if args.profile is not None:
+        choices["profile"] = args.profile
+        if args.explicit_setup_choice_keys is not None:
+            args.explicit_setup_choice_keys.add("profile")
+    # One-run skip flags must not become permanent choices. The managed config
+    # is prepared from this selection before those transient flags are applied.
+    args.persisted_setup_choices = dict(choices)
+    # Inferred per-agent defaults describe what this run can configure; they
+    # must not rewrite an imported or installed operator configuration on repair.
+    args.persist_config_choices = explicit_choices is not None or interactive or not preserve_config
+    if interactive:
+        save_preferences(choices)
     apply_choices(args, cfg, choices)
     return choices

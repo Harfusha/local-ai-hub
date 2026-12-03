@@ -1716,8 +1716,9 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
 
 
 def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: Path, monkeypatch):
-    import json
     import os
+    import sys
+
     import threading
 
     from local_ai_hub import http_server, opencode_pipe_broker as broker
@@ -1727,9 +1728,8 @@ def test_direct_opencode_checkpoint_uses_the_canonical_http_task_api(tmp_path: P
     root = tmp_path / "project"
     root.mkdir()
     _init_git_project(root, "9082e537-ce7e-4858-8efe-c567690476bd")
-    if os.name != "nt":
-        # Exercise the real HTTP task lifecycle with this host's temporary root.
-        # Windows path rejection is covered separately by pipe dispatch tests.
+    if os.name != "nt" and sys.platform != "win32":
+        # Exercise the canonical HTTP contract with a local fixture; the Windows path guard has separate tests.
         monkeypatch.setattr(broker, "_is_local_absolute_windows_path", lambda value: value == str(root))
     with http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler) as server:
         config = tmp_path / "config.toml"
