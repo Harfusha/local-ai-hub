@@ -94,6 +94,13 @@ exclusions through [project configuration](PROJECT_CONFIGURATION.md).
 registered roots when available. Specify `limit` and `offset` to navigate
 pages. The first page defaults to 20 workspaces.
 
+RAG `index` and `docset_index` can receive `document_languages` as a map from
+repository paths to explicit language identifiers or `null` for unknown. Pass
+`language` on `search` and `docset_search` when the query language is known.
+Semantic matches require current qualification for both the query route and
+the document's recorded route. Use lexical results when semantic retrieval is
+unavailable.
+
 Register an unindexed stable root with one exposed `preprocess` call and continue
 independent work; do not poll, force-refresh or restart preprocessing as a retry.
 Local reasoning/review actions are used only when their actual action is exposed

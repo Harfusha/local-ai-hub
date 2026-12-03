@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import re
 
 from .app import (
     AgentScope as AgentScope,
@@ -229,6 +230,10 @@ class AppBundleMixin:
                 con.row_factory = sqlite3.Row
                 tables["rag_files"] = checked("rag_files", con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall())
                 tables["rag_chunks"] = checked("rag_chunks", con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall())
+                tables["rag_documents"] = checked(
+                    "rag_documents",
+                    con.execute("SELECT * FROM rag_documents WHERE workspace=?", (workspace,)).fetchall(),
+                )
                 tables["rag_project_file_owners"] = checked(
                     "rag_project_file_owners",
                     con.execute(
@@ -643,7 +648,7 @@ class AppBundleMixin:
         allowed_tables = {
             "projects", "file_refs", "content_cards", "module_cards", "project_cards", "external_index_state",
             "deterministic_files", "deterministic_facts", "dependencies", "scripts", "rag_files", "rag_chunks",
-            "rag_project_file_owners",
+            "rag_documents", "rag_project_file_owners",
         }
         for name, tbl_rows in tables.items():
             if name not in allowed_tables:
@@ -658,19 +663,86 @@ class AppBundleMixin:
         ):
             return {"success": False, "error": "invalid RAG chunk embedding"}
 
-        rag_file_fields = {"workspace", "path", "mtime_ns", "size", "content_hash"}
+        rag_file_fields = {
+            "workspace", "path", "mtime_ns", "size", "content_hash",
+            "source_hash", "language", "route_id", "chunk_count",
+        }
         rag_chunk_fields = {
             "workspace", "path", "chunk_no", "content_hash", "text", "embedding", "embedding_space",
         }
+        rag_document_fields = {"workspace", "path", "language", "route_id", "content_hash"}
         rag_owner_fields = {"workspace", "root", "path"}
-        if self.rag is not None and not {"rag_files", "rag_chunks", "rag_project_file_owners"} <= set(tables):
+        if self.rag is not None and not {"rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners"} <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
         if any(set(row) != rag_file_fields for row in tables.get("rag_files", [])):
             return {"success": False, "error": "incompatible RAG file schema; bundle import refused"}
         if any(set(row) != rag_chunk_fields for row in tables.get("rag_chunks", [])):
             return {"success": False, "error": "incompatible RAG chunk schema; bundle import refused"}
+        if any(set(row) != rag_document_fields for row in tables.get("rag_documents", [])):
+            return {"success": False, "error": "incompatible RAG document schema; bundle import refused"}
         if any(set(row) != rag_owner_fields for row in tables.get("rag_project_file_owners", [])):
             return {"success": False, "error": "incompatible RAG project ownership schema; bundle import refused"}
+
+        def valid_rag_path(value: Any) -> bool:
+            if type(value) is not str or not value or "\0" in value:
+                return False
+            if value.startswith("doc:"):
+                return bool(value[4:].strip())
+            relative = value.replace("\\", "/")
+            parts = relative.split("/")
+            return not (
+                "\\" in value or relative.startswith("/") or re.match(r"^[A-Za-z]:", relative)
+                or any(part in {"", ".", ".."} for part in parts)
+            )
+
+        if self.rag is not None:
+            files_by_path = {row["path"]: row for row in tables.get("rag_files", [])}
+            if len({str(path).casefold() for path in files_by_path}) != len(files_by_path):
+                return {"success": False, "error": "colliding RAG paths; bundle import refused"}
+            chunk_counts: dict[str, int] = {}
+            for row in tables.get("rag_chunks", []):
+                path_value = row["path"]
+                if not valid_rag_path(path_value) or path_value not in files_by_path:
+                    return {"success": False, "error": "RAG chunk does not match an indexed file; bundle import refused"}
+                if type(row["chunk_no"]) is not int or row["chunk_no"] < 0:
+                    return {"success": False, "error": "invalid RAG chunk number; bundle import refused"}
+                chunk_counts[path_value] = chunk_counts.get(path_value, 0) + 1
+            for row in tables.get("rag_files", []):
+                if not valid_rag_path(row["path"]):
+                    return {"success": False, "error": "unsafe RAG path; bundle import refused"}
+                language, route_id = row["language"], row["route_id"]
+                if language is not None:
+                    try:
+                        self.rag._document_language(language)
+                    except (AttributeError, ValueError):
+                        return {"success": False, "error": "invalid RAG language provenance; bundle import refused"}
+                if route_id is not None and (
+                    language is None or type(route_id) is not str or not re.fullmatch(r"[0-9a-f]{64}", route_id)
+                ):
+                    return {"success": False, "error": "invalid RAG route provenance; bundle import refused"}
+                if type(row["chunk_count"]) is not int or row["chunk_count"] < -1:
+                    return {"success": False, "error": "invalid RAG chunk count; bundle import refused"}
+                if row["chunk_count"] >= 0 and chunk_counts.get(row["path"], 0) != row["chunk_count"]:
+                    return {"success": False, "error": "RAG file chunk count does not match its rows; bundle import refused"}
+            for row in tables.get("rag_documents", []):
+                if not valid_rag_path(row["path"]) or not str(row["path"]).startswith("doc:"):
+                    return {"success": False, "error": "unsafe RAG document path; bundle import refused"}
+                language, route_id = row["language"], row["route_id"]
+                if language is not None:
+                    try:
+                        self.rag._document_language(language)
+                    except (AttributeError, ValueError):
+                        return {"success": False, "error": "invalid RAG document language provenance; bundle import refused"}
+                if route_id is not None and (
+                    language is None or type(route_id) is not str or not re.fullmatch(r"[0-9a-f]{64}", route_id)
+                ):
+                    return {"success": False, "error": "invalid RAG document route provenance; bundle import refused"}
+                file_row = files_by_path.get(row["path"])
+                if file_row is None or any(
+                    file_row[field] != row[field]
+                    for field in ("language", "route_id")
+                ) or file_row["source_hash"] != row["content_hash"]:
+                    return {"success": False, "error": "inconsistent RAG document provenance; bundle import refused"}
 
         orig_root = str(data.get("root", ""))
         source_workspace = str(data.get("workspace", ""))
@@ -681,6 +753,7 @@ class AppBundleMixin:
             for row in (
                 *tables.get("rag_files", []),
                 *tables.get("rag_chunks", []),
+                *tables.get("rag_documents", []),
                 *tables.get("rag_project_file_owners", []),
             )
         ):
@@ -867,13 +940,20 @@ class AppBundleMixin:
                     con.execute("DELETE FROM chunk_fts WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM files WHERE workspace=?", (workspace,))
+                con.execute("DELETE FROM rag_documents WHERE workspace=?", (workspace,))
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND root IN (?, ?)",
                     (workspace, *stored_root_spellings),
                 )
                 for f in rows("rag_files"):
-                    con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-                                (workspace, str(f.get("path", "")), int(f.get("mtime_ns", 0) or 0), int(f.get("size", 0) or 0), str(f.get("content_hash", ""))))
+                    con.execute(
+                        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                        (workspace, str(f.get("path", "")), int(f.get("mtime_ns", 0) or 0),
+                         int(f.get("size", 0) or 0), str(f.get("content_hash", "")),
+                         f.get("source_hash"), f.get("language"), f.get("route_id"),
+                         int(f.get("chunk_count", -1))),
+                    )
                 for c in rows("rag_chunks"):
                     con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
                                 (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("content_hash", "")), str(c.get("text", "")), c.get("embedding", ""), str(c.get("embedding_space", ""))))
@@ -882,6 +962,12 @@ class AppBundleMixin:
                             "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
                             (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("text", ""))),
                         )
+                for document in rows("rag_documents"):
+                    con.execute(
+                        "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                        (workspace, str(document.get("path", "")), document.get("language"),
+                         document.get("route_id"), document.get("content_hash")),
+                    )
                 for owner in rows("rag_project_file_owners"):
                     con.execute(
                         "INSERT INTO project_file_owners(workspace,root,path) VALUES(?,?,?)",

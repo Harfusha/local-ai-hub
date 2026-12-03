@@ -42,6 +42,7 @@ class RAGSearchMixin:
         max_files: int = 2,
         should_yield: Any | None = None,
         dirty_paths: list[str] | None = None,
+        document_languages: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
         """Index only a few changed files so idle preprocessing stays preemptible.
 
@@ -62,6 +63,10 @@ class RAGSearchMixin:
                 "processed_files": 0,
             }
         workspace = workspace or self.workspace_id(str(root_path))
+        try:
+            normalized_languages = self._document_languages(root_path, document_languages)
+        except ValueError as exc:
+            return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
         with self._get_workspace_lock(workspace):
             try:
                 self._sync_workspace_project_policy_identity(
@@ -75,7 +80,9 @@ class RAGSearchMixin:
 
             with closing(self._connect()) as con:
                 old_rows = con.execute(
-                    "SELECT path,mtime_ns,size,content_hash FROM files WHERE workspace=?",
+                    "SELECT f.path,f.mtime_ns,f.size,f.content_hash,f.source_hash,f.language,f.route_id,f.chunk_count "
+                    "FROM files f WHERE f.workspace=? AND NOT EXISTS (SELECT 1 FROM rag_documents d "
+                    "WHERE d.workspace=f.workspace AND d.path=f.path)",
                     (workspace,),
                 ).fetchall()
                 old_chunk_rows = con.execute(
@@ -88,7 +95,15 @@ class RAGSearchMixin:
                     for row in old_chunk_rows
                     if str(row[4] or "") != embedding_space
                 }
-            old_files = {r[0]: {"mtime_ns": int(r[1]), "size": int(r[2]), "content_hash": r[3]} for r in old_rows}
+            old_files = {r[0]: {
+                "mtime_ns": int(r[1]), "size": int(r[2]), "content_hash": r[3],
+                "source_hash": r[4], "language": r[5], "route_id": r[6],
+                "chunk_count": int(r[7]),
+            } for r in old_rows}
+            old_chunk_counts: dict[str, int] = {}
+            for chunk_row in old_chunk_rows:
+                path_key = str(chunk_row[0])
+                old_chunk_counts[path_key] = old_chunk_counts.get(path_key, 0) + 1
 
             current_meta: dict[str, tuple[Path, int, int]] = {}
             for path in self._iter_files(root_path, project_context):
@@ -104,6 +119,20 @@ class RAGSearchMixin:
                 if rel not in old_files or old_files[rel]["mtime_ns"] != mt or old_files[rel]["size"] != sz
                 or rel in stale_embedding_paths
                 or rel in uncertain_retry_paths
+                or old_files[rel]["chunk_count"] < 0
+                or old_files[rel]["chunk_count"] != old_chunk_counts.get(rel, 0)
+                or (
+                    (normalized_languages[rel] if rel in normalized_languages else old_files[rel]["language"])
+                    != old_files[rel]["language"]
+                )
+                or self._document_route_id(
+                    self._embedding_retrieval_route(
+                        "document",
+                        language=(normalized_languages[rel] if rel in normalized_languages else old_files[rel]["language"]),
+                    )
+                    if (normalized_languages[rel] if rel in normalized_languages else old_files[rel]["language"])
+                    else None
+                ) != old_files[rel]["route_id"]
             ]
             if dirty_paths:
                 norm_dirty = set()
@@ -128,6 +157,8 @@ class RAGSearchMixin:
             staged = self.index_paths_step(
                 str(root_path), workspace=workspace, paths=selected_changed,
                 should_yield=should_yield, deleted_paths=selected_deleted,
+                document_languages={path: normalized_languages[path] for path in selected_changed
+                                    if path in normalized_languages},
             )
             if not staged.get("success"):
                 return staged
@@ -236,20 +267,47 @@ class RAGSearchMixin:
             result["deterministic_postprocess"] = {"deduplicated": removed}
         return result
 
-    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
         clean_query = normalize_query(query)
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
+        route_options = {"language": language} if language is not None else {}
+        embedding_route = None if lexical_only else self._embedding_retrieval_route("query", **route_options)
+        embedding_unqualified = not lexical_only and embedding_route is None
+        effective_lexical_only = lexical_only or embedding_unqualified
+        embedding_route_identity = stable_hash(embedding_route) if isinstance(embedding_route, dict) else None
+        if embedding_unqualified and semantic_only:
+            return {
+                "success": True, "workspace": workspace, "results": [], "degraded": True,
+                "fallback": "embedding_qualification_unavailable",
+                "reason": "query embedding lacks task, language, model, backend, and host qualification",
+                "embedding_retrieval_available": False,
+            }
         embedding_query = _semantic_embedding_query(clean_query) if semantic_only else clean_query
         retrieval_options = (
             {"lexical_only": True}
-            if lexical_only else
+            if lexical_only or embedding_unqualified else
             {"semantic_only": True, "embedding_query": embedding_query}
             if semantic_only else {}
         )
+        if language is not None:
+            retrieval_options["embedding_language"] = language
         if isinstance(reranker_qualification, dict):
             retrieval_options["reranker_qualification"] = reranker_qualification
+        document_route_identity = "none"
+        if isinstance(embedding_route, dict):
+            try:
+                _document_routes, document_route_identity, _has_document_routes = (
+                    self._qualified_document_routes_for_query(
+                        workspace, embedding_route, deadline=deadline, cancel_event=cancel_event,
+                    )
+                )
+            except TimeoutError:
+                return {
+                    "success": True, "workspace": workspace, "results": [], "degraded": True,
+                    "fallback": "deadline_exceeded", "reason": "search deadline was exceeded",
+                }
         cache_identity_known = self._embedding_space_cache_identity_known()
         query_space = self._embedding_space_id()
         with closing(self._connect()) as con:
@@ -270,7 +328,10 @@ class RAGSearchMixin:
                                       if isinstance(reranker_qualification, dict) else None),
                 "reranker_digest": ((reranker_qualification or {}).get("model_digest")
                                      if isinstance(reranker_qualification, dict) else None),
-                "semantic_only": semantic_only, "lexical_only": lexical_only,
+                "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
+                "language": language,
+                "embedding_retrieval_route": embedding_route_identity,
+                "document_route_evidence": document_route_identity,
                 "semantic_query": embedding_query,
                 "scope_path": scope_path,
                 "chunker_version": RAG_CHUNKER_VERSION,
@@ -357,6 +418,13 @@ class RAGSearchMixin:
                       "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision}}
             result.pop("_cacheable", None)
             return result
+        if embedding_unqualified and isinstance(raw, dict):
+            raw = {
+                **raw, "degraded": True,
+                "fallback": "embedding_qualification_unavailable",
+                "reason": "query embedding lacks task, language, model, backend, and host qualification",
+                "embedding_retrieval_available": False,
+            }
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             latest_generation = self._workspace_index_generation(con, workspace)
@@ -407,6 +475,39 @@ class RAGSearchMixin:
             result["reindex_required"] = True
             result["index_state"] = "stale"
             result["stale_reason"] = "chunker_version_mismatch"
+        if isinstance(embedding_route, dict):
+            latest_query_route = self._embedding_retrieval_route("query", **route_options)
+            latest_query_identity = (
+                stable_hash(latest_query_route) if isinstance(latest_query_route, dict) else None
+            )
+            try:
+                _latest_document_routes, latest_document_route_identity, _has_document_routes = (
+                    self._qualified_document_routes_for_query(
+                        workspace, embedding_route, deadline=deadline, cancel_event=cancel_event,
+                    )
+                )
+            except TimeoutError:
+                self.search_flight.cache.delete(key)
+                result["results"] = []
+                result["degraded"] = True
+                result["fully_indexed"] = False
+                result["reindex_required"] = True
+                result["fallback"] = "deadline_exceeded"
+                result["reason"] = "search deadline was exceeded during route revalidation"
+                return self._postprocess_search_payload(result, top_k)
+            if (latest_query_identity != embedding_route_identity
+                    or latest_document_route_identity != document_route_identity):
+                self.search_flight.cache.delete(key)
+                result["results"] = []
+                result["degraded"] = True
+                result["fully_indexed"] = False
+                result["reindex_required"] = True
+                result["fallback"] = (
+                    "query_embedding_qualification_changed"
+                    if latest_query_identity != embedding_route_identity
+                    else "document_embedding_qualification_changed"
+                )
+                result["reason"] = "embedding route evidence changed during search"
         return self._postprocess_search_payload(result, top_k) if isinstance(result, dict) else result
 
     @staticmethod
@@ -571,6 +672,8 @@ class RAGSearchMixin:
 
     def _centroid_index_for_search(
         self, workspace: str, embedding_space: str, query_vector: Any,
+        route_pairs: tuple[tuple[str, str], ...],
+        *, deadline: float | None = None, cancel_event: Any | None = None,
     ) -> tuple[int, tuple[tuple[str, int], ...]] | None:
         try:
             np = importlib.import_module("numpy")
@@ -580,22 +683,29 @@ class RAGSearchMixin:
         if dimension <= 0 or dimension > 4096:
             return None
         with closing(self._connect()) as con:
+            route_sql = self._document_route_sql(
+                con, "f", route_pairs, deadline=deadline, cancel_event=cancel_event,
+            )
             generation = self._workspace_index_generation(con, workspace)
             row = con.execute(
-                "SELECT COUNT(*) FROM chunks WHERE workspace=? AND embedding_space=? AND embedding_space<>''",
+                "SELECT COUNT(*) FROM chunks c WHERE c.workspace=? AND c.embedding_space=? "
+                "AND c.embedding_space<>'' AND EXISTS (SELECT 1 FROM files f "
+                "WHERE f.workspace=c.workspace AND f.path=c.path "
+                f"AND ({route_sql}))",
                 (workspace, embedding_space),
             ).fetchone()
             chunk_count = int(row[0]) if row else 0
         if not _centroid_threshold_reached(chunk_count):
             return None
-        key = (str(self.db_path.resolve()), workspace, embedding_space, dimension, generation)
+        key = (str(self.db_path.resolve()), workspace, embedding_space, dimension, generation, route_pairs)
         cached = _centroid_cache_get(key)
         if cached is None:
             with _CENTROID_BUILD_LOCK:
                 cached = _centroid_cache_get(key)
                 if cached is None:
                     cached = self._build_centroid_index(
-                        workspace, embedding_space, dimension, generation, chunk_count
+                        workspace, embedding_space, dimension, generation, chunk_count, route_pairs,
+                        deadline=deadline, cancel_event=cancel_event,
                     )
                     if cached is not None and not _centroid_cache_put(key, cached):
                         return None

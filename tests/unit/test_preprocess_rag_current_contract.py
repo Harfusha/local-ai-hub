@@ -26,6 +26,7 @@ def prep(tmp_path):
     worker.cfg = {"hot_queries": ["architecture"]}
     worker._sqlite_write_retries = 6
     worker.rag = create_autospec(RAGStore, instance=True, spec_set=True)
+    worker.rag.indexed_lexical_paths.return_value = set()
     worker.services = create_autospec(LocalAIServices, instance=True, spec_set=True)
     worker.deterministic = None
     worker.code_index = None
@@ -141,6 +142,99 @@ def test_rag_idle_requeues_semantic_paths_missing_from_workspace(prep, tmp_path)
     prep._set_project.assert_not_called()
     with closing(prep._connect()) as con:
         assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] is None
+
+
+def test_rag_audit_does_not_requeue_current_lexical_only_path(prep, tmp_path):
+    root = str(tmp_path)
+    workspace = "repo-workspace"
+    prep.rag = RAGStore({"server": {"state_dir": str(tmp_path / "rag-state")}})
+    with closing(prep._connect()) as con:
+        con.execute(
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
+            "VALUES(?,?,?,0,?,0,14,0)",
+            (root, "guide.md", "source-ref-hash", "source-ref-hash"),
+        )
+        con.commit()
+    with closing(prep.rag._connect()) as con:
+        con.execute(
+            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+            "VALUES(?,?,?,?,?,?,NULL,NULL,1)",
+            (workspace, "guide.md", 1, 14, "whole-file-route-cache-hash", "raw-source-hash"),
+        )
+        con.execute(
+            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (workspace, "guide.md", 0, "per-chunk-hash", "lexical text", "", ""),
+        )
+        con.commit()
+
+    prep._audit_rag_sync_batch(root, workspace)
+    prep._audit_rag_sync_batch(root, workspace)
+
+    with closing(prep._connect()) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs WHERE path='guide.md'").fetchone()[0] == "source-ref-hash"
+    assert prep.rag.indexed_paths(workspace=workspace, paths=["guide.md"]) == set()
+    assert prep.rag.indexed_lexical_paths(workspace=workspace, paths=["guide.md"]) == {"guide.md"}
+
+
+def test_rag_audit_queues_language_path_with_missing_route_provenance(prep, tmp_path, monkeypatch):
+    root = str(tmp_path)
+    workspace = "repo-workspace"
+    prep.rag = RAGStore({"server": {"state_dir": str(tmp_path / "rag-state")}})
+    route_available = False
+
+    def route(_config, *, operation, language=None, **_kwargs):
+        if route_available and operation == "document" and language == "en":
+            return {
+                "language": language,
+                "model": "embedder-v1",
+                "backend": "sentence-transformers",
+                "device": "cpu",
+                "model_digest": "a" * 64,
+            }
+        return None
+
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        route,
+    )
+    with closing(prep._connect()) as con:
+        con.execute(
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
+            "VALUES(?,?,?,0,?,0,1,0)",
+            (root, "guide.md", "source-ref-hash", "source-ref-hash"),
+        )
+        con.commit()
+    with closing(prep.rag._connect()) as con:
+        con.execute(
+            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+            "VALUES(?,?,?,?,?,?,?,NULL,1)",
+            (workspace, "guide.md", 1, 1, "cache-hash", "source-ref-hash", "en"),
+        )
+        con.execute(
+            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (workspace, "guide.md", 0, "chunk-hash", "lexical text", "", ""),
+        )
+        con.commit()
+
+    with closing(prep._connect()) as con:
+        assert con.execute(
+            "SELECT rag_hash FROM file_refs WHERE root=? AND path='guide.md'", (root,)
+        ).fetchone()[0] == "source-ref-hash"
+
+    prep._audit_rag_sync_batch(root, workspace)
+    with closing(prep._connect()) as con:
+        assert con.execute(
+            "SELECT rag_hash FROM file_refs WHERE root=? AND path='guide.md'", (root,)
+        ).fetchone()[0] == "source-ref-hash"
+    route_available = True
+    prep._audit_rag_sync_batch(root, workspace)
+
+    with closing(prep._connect()) as con:
+        assert con.execute(
+            "SELECT rag_hash FROM file_refs WHERE root=? AND path='guide.md'", (root,)
+        ).fetchone()[0] is None
 
 
 def test_rag_reconciles_missing_synced_paths_while_other_paths_are_pending(prep, tmp_path):

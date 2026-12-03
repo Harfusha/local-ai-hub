@@ -44,6 +44,9 @@ The Laya service stays available for the Hub process lifetime without loading it
 
 `POST /api/laya/decision` accepts exactly `{action:"laya_decision",root,laya_operation}`; `laya_operation.action` is `evaluate_decision`, `evaluate_context_source`, or `runtime_status`. The server forces advisory mode, derives canonical repository identity and optional task/session identity, validates evidence provenance and server baselines, and emits operational telemetry. Request-scoped outcomes do not create task-linked training candidates. Ordinary context retrieval does not trigger background Laya inference. Candidate capture, review, labels, splits and export remain under task-gated `curate_dataset` operations.
 
+When no current qualification covers the requested advisory purpose, the Hub
+returns HTTP 409 with `error_code="model_task_not_qualified"` before loading Laya.
+
 Use `local_ai_coord(action="laya_decision", root=ABSOLUTE_REPOSITORY_ROOT, laya_operation={"action":"runtime_status"})` or `POST /api/laya/decision` with the same required root to inspect status without Agent OS. MCP returns `service_available` and `model_resident`; the HTTP response also includes lifecycle metadata. `runtime_verification` remains `NOT_VERIFIED` until device placement and release are independently confirmed.
 
 For human labeling, submit `laya_operation={"action":"label","candidate_id":"...","target":"..."}`; the Hub binds it to the authorized repository/task/session and candidate. No SSH reviewer keys, per-example consent receipt, or separate approval record is required. A local-model review submits only `candidate_id`; the installed local reasoning route must pass its availability and provenance checks, and the Hub binds the typed result plus actual model/runtime provenance. Model review remains separate from human labels and human-confirmed training export. There is no remote reviewer or cloud fallback. Candidate get stays blind to Laya output and labels; use the bounded `runtime_output_history` operation to inspect runtime outcomes separately. Ordinary diagnostics and ZIP exports remain metadata-only.
@@ -79,6 +82,19 @@ absolute authorized `root`. Each workspace is bound to that real repository
 root; supplying another project's workspace rejects before reading or writing
 its contents. Diagram files must remain inside that root without symlink or
 junction traversal. Owner-global docsets retain their separate namespace.
+
+RAG indexing accepts an optional `document_languages` map from repository paths
+to explicit language identifiers or `null` for unknown. Scheduled indexing
+preserves the map in its durable job. RAG search accepts optional `language` for
+the query. Semantic retrieval requires current qualification for the query and
+the recorded document route. Searches can still return lexical matches when
+that evidence is unavailable.
+
+`POST /api/artifact/list` accepts `kind="frontend-review-bundle"` for the Vision
+Review capture chooser. Pass `limit` from 1 to 100 and return the entire
+`next_cursor` as `cursor` to continue. The catalog exposes bounded metadata
+including title, capture time, privacy mode and reported readiness. Actual
+review uses the selected bundle with `POST /api/task/vision`.
 
 `GET /api/rag/workspaces` returns the first 20 workspaces ordered by ID.
 Pass both `limit` (1–100) and `offset` (0–2147483647) to select a page.

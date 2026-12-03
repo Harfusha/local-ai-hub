@@ -237,7 +237,9 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
                 "SELECT root, path FROM project_file_owners WHERE workspace=?", (target_workspace,)
             ).fetchall()
             assert [tuple(row) for row in owners] == [(native_target, source_file)]
-        assert app.rag.indexed_paths(workspace=source_workspace, paths=[source_file]) == {source_file}
+        # The fixture has no independent active embedding qualification, so
+        # its lexical rows must not claim semantic index eligibility.
+        assert app.rag.indexed_paths(workspace=source_workspace, paths=[source_file]) == set()
 
         stale_target = tmp_path / "stale-target"
         stale_target.mkdir()
@@ -353,6 +355,89 @@ def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: 
             ).fetchone()[0]
         assert imported_memory == []
         assert imported_events == 0
+    finally:
+        target_app.close()
+
+
+def test_bundle_roundtrip_preserves_rag_language_provenance_without_qualifying_stale_route(tmp_path: Path):
+    source_root = tmp_path / "source-provenance"
+    target_root = tmp_path / "target-provenance"
+    source_root.mkdir()
+    target_root.mkdir()
+    source_app, _ = _app(tmp_path / "source-provenance-app")
+    try:
+        root = source_root.as_posix()
+        workspace = source_app.rag.workspace_id(root)
+        with closing(source_app.rag._connect()) as con:
+            con.execute(
+                "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (workspace, "doc:guide", 1, 5, "indexed-hash", "document-hash", "en", "a" * 64, 1),
+            )
+            con.execute(
+                "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (workspace, "doc:guide", 0, "chunk-hash", "indexed text", "[1,0]", "space-a"),
+            )
+            con.execute(
+                "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                (workspace, "doc:guide", "en", "a" * 64, "document-hash"),
+            )
+            con.commit()
+        bundle = source_app.export_bundle(root)
+    finally:
+        source_app.close()
+
+    target_app, _ = _app(tmp_path / "target-provenance-app")
+    try:
+        result = target_app.import_bundle(bundle, target_root.as_posix())
+        assert result["success"] is True
+        workspace = target_app.rag.workspace_id(target_root.as_posix())
+        with closing(target_app.rag._connect()) as con:
+            assert tuple(con.execute(
+                "SELECT source_hash,language,route_id,chunk_count FROM files WHERE workspace=? AND path='doc:guide'",
+                (workspace,),
+            ).fetchone()) == ("document-hash", "en", "a" * 64, 1)
+            assert tuple(con.execute(
+                "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path='doc:guide'",
+                (workspace,),
+            ).fetchone()) == ("en", "a" * 64, "document-hash")
+        # Imported route IDs are data, not current runtime qualification.
+        assert target_app.rag.indexed_paths(workspace=workspace, paths=["doc:guide"]) == set()
+    finally:
+        target_app.close()
+
+
+def test_bundle_import_rejects_unqualified_rag_language_before_mutation(tmp_path: Path):
+    source_root = tmp_path / "source-invalid-language"
+    target_root = tmp_path / "target-invalid-language"
+    source_root.mkdir()
+    target_root.mkdir()
+    bundle = _source_bundle(tmp_path, source_root)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as source_archive:
+        bundle_data = json.loads(source_archive.read("bundle.json"))
+    bundle_data["tables"]["rag_files"][0]["language"] = "*"
+    bundle_data["tables"]["rag_files"][0]["route_id"] = "a" * 64
+    tables_json = app_module.json_dumps(
+        bundle_data["tables"], ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    bundle_data["tables_sha256"] = hashlib.sha256(tables_json).hexdigest()
+    rewritten = io.BytesIO()
+    with zipfile.ZipFile(rewritten, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "bundle.json",
+            app_module.json_dumps(bundle_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        )
+
+    target_app, _ = _app(tmp_path / "target-invalid-language-app")
+    try:
+        result = target_app.import_bundle(rewritten.getvalue(), target_root.as_posix())
+        assert result["success"] is False
+        assert "language provenance" in result["error"]
+        workspace = target_app.rag.workspace_id(target_root.as_posix())
+        with closing(target_app.rag._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM files WHERE workspace=?", (workspace,)).fetchone()[0] == 0
+            assert con.execute("SELECT COUNT(*) FROM chunks WHERE workspace=?", (workspace,)).fetchone()[0] == 0
     finally:
         target_app.close()
 

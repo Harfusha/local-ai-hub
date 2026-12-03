@@ -949,7 +949,10 @@ class HTTPPostRoutesMixin:
                 )); return
             if 'post_rag_index_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                result = services_module.APP.rag.index(root, workspace=payload.get("workspace"))
+                result = services_module.APP.rag.index(
+                    root, workspace=payload.get("workspace"),
+                    document_languages=payload.get("document_languages"),
+                )
                 if isinstance(result, dict) and result.get("success") is True:
                     services_module.APP.services._touch_project(root)
                 status, result = services_module._api_result_http_response(result)
@@ -981,6 +984,8 @@ class HTTPPostRoutesMixin:
                            "use_reranker": use_reranker,
                            "semantic_only": laya_strategy != "lexical_bm25",
                            "deadline": deadline}
+                if "language" in payload:
+                    options["language"] = payload["language"]
                 if use_reranker and isinstance(reranker_qualification, dict):
                     options["reranker_qualification"] = reranker_qualification
                 if laya_strategy == "lexical_bm25":
@@ -1141,12 +1146,16 @@ class HTTPPostRoutesMixin:
             if 'post_rag_docset_index_1' in post_route_ids:
                 name = str(payload.get("name", ""))
                 root = str(payload.get("root", "."))
-                self._send(200, services_module.APP.rag.docset_index(name, root=root)); return
+                self._send(200, services_module.APP.rag.docset_index(
+                    name, root=root, document_languages=payload.get("document_languages"),
+                )); return
             if 'post_rag_docset_search_1' in post_route_ids:
                 name = str(payload.get("name", ""))
                 query = str(payload.get("query", ""))
                 top_k = int(payload.get("top_k", 8))
-                self._send(200, services_module.APP.rag.docset_search(name, query=query, top_k=top_k)); return
+                self._send(200, services_module.APP.rag.docset_search(
+                    name, query=query, top_k=top_k, language=payload.get("language"),
+                )); return
             if 'post_task_transcribe_1' in post_route_ids:
                 from .process_utils import ProcessCleanupUnverifiedError
                 token, cancel_event = services_module._ACTIVE_TRANSCRIPTIONS.begin()

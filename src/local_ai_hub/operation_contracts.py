@@ -498,6 +498,10 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
 }
 _ACTION_SCOPED_FIELDS = {
     "local_ai_status": {},
+    "local_ai_rag": {
+        "document_languages": frozenset({"index", "docset_index"}),
+        "language": frozenset({"search", "docset_search"}),
+    },
     "local_ai_artifact": {
         "path": frozenset({"source"}),
         "root": frozenset({"source"}),
@@ -1069,7 +1073,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         required={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         non_empty={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         allowed={
-            "docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k"),
+            "docset_index": ("workspace", "root", "document_languages"),
+            "docset_search": ("workspace", "query", "top_k", "language"),
             "list": (),
         },
         properties={
@@ -1081,6 +1086,20 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "content": {"type": "string", "default": ""},
             "title": {"type": "string", "default": ""},
             "metadata": {"type": "object"},
+            "document_languages": {
+                "type": "object", "maxProperties": 4096,
+                "propertyNames": {"type": "string", "minLength": 1, "maxLength": 4096},
+                "additionalProperties": {
+                    "type": ["string", "null"], "maxLength": 64,
+                    "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+                    "not": {"enum": ["*", "auto", "default", "unknown", "unspecified", "none"]},
+                },
+            },
+            "language": {
+                "type": "string", "minLength": 1, "maxLength": 64,
+                "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+                "not": {"enum": ["*", "auto", "default", "unknown", "unspecified", "none"]},
+            },
             "image_path": {"type": "string", "default": ""},
             "caption": {"type": "string", "default": ""},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
@@ -3172,6 +3191,25 @@ def validate_operation_arguments(
             if len(scoped_names) == 1:
                 return f"{field} is only valid for action='{scoped_names[0]}'"
             return f"{field} is only valid for actions {scoped_names}"
+    language_pattern = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$")
+    reserved_languages = {"*", "auto", "default", "unknown", "unspecified", "none"}
+    if "language" in arguments:
+        value = arguments["language"]
+        if (not isinstance(value, str) or not language_pattern.fullmatch(value)
+                or value.casefold() in reserved_languages):
+            return "language must be an explicit language identifier"
+    if "document_languages" in arguments:
+        values = arguments["document_languages"]
+        if not isinstance(values, dict) or len(values) > 4096:
+            return "document_languages must be a mapping with at most 4096 paths"
+        for path, value in values.items():
+            if not isinstance(path, str) or not path.strip() or len(path) > 4096:
+                return "document_languages keys must be non-empty paths of at most 4096 characters"
+            if value is not None and (
+                not isinstance(value, str) or not language_pattern.fullmatch(value)
+                or value.casefold() in reserved_languages
+            ):
+                return "document_languages values must be explicit language identifiers or null"
     if tool == "local_ai_repo" and "evidence_gaps" in arguments:
         from .task_products import normalize_named_gaps
         try:

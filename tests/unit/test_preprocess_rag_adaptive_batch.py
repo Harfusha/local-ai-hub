@@ -177,22 +177,34 @@ def test_real_rag_preemption_preserves_snapshot_and_reduces_batch(tmp_path, monk
         def __init__(self):
             self.calls = []
 
-        def embed(self, texts, **_kwargs):
+        def embed(self, texts, *, language=None, **_kwargs):
             batch = list(texts)
             self.calls.append(batch)
             if len(self.calls) == 2:
                 foreground.set()
-            return {'success': True, 'embedding_space_id': 'test-space',
+            return {'success': True, 'embedding_space_id': 'test-space', 'model': 'test',
+                    'backend': 'sentence-transformers', 'device': 'cpu', 'model_digest': 'a' * 64,
                     'embeddings': [[0.25, 0.75] for _ in batch]}
 
     services = Services()
+    monkeypatch.setattr(
+        'local_ai_hub.model_capability_matrix.current_embedding_retrieval_route',
+        lambda _config, *, operation, language=None: {
+            'purpose': 'embedding_document' if operation == 'document' else 'embedding_query',
+            'language': language, 'model': 'test', 'backend': 'sentence-transformers',
+            'device': 'cpu', 'model_digest': 'a' * 64,
+        } if language == 'en' else None,
+    )
     rag = RAGStore({'server': {'state_dir': str(tmp_path / 'state')}, 'models': {},
                     'cpu_retrieval': {}, 'workspace_cache': {},
                     'rag': {'extensions': ['.py'], 'ignore_dirs': []}}, services)
     chunks = ['original chunk']
     monkeypatch.setattr(rag, '_chunks', lambda _text, path='': list(chunks))
     workspace = 'preemption-test'
-    assert rag.index_paths_step(root=str(root), workspace=workspace, paths=['module.py'])['success']
+    assert rag.index_paths_step(
+        root=str(root), workspace=workspace, paths=['module.py'],
+        document_languages={'module.py': 'en'},
+    )['success']
     with closing(rag._connect()) as con:
         before = con.execute('SELECT chunk_no, text FROM chunks WHERE workspace=? ORDER BY chunk_no', (workspace,)).fetchall()
 

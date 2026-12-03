@@ -45,9 +45,16 @@ class PreprocessRAGMixin:
         indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
         if not isinstance(indexed_paths, set):
             raise RuntimeError("RAG indexed-path check returned an invalid result")
+        lexical_paths = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+            workspace=workspace, paths=semantic_paths,
+        )
+        if not isinstance(lexical_paths, set):
+            raise RuntimeError("RAG lexical indexed-path check returned an invalid result")
         missing = [
             str(item["path"]) for item in rows
-            if str(item["path"]) in semantic_paths and str(item["path"]) not in indexed_paths
+            if str(item["path"]) in semantic_paths
+            and str(item["path"]) not in indexed_paths
+            and str(item["path"]) not in lexical_paths
         ]
         if not missing:
             return
@@ -195,7 +202,15 @@ class PreprocessRAGMixin:
                 indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
                 if not isinstance(indexed_paths, set):
                     raise RuntimeError("RAG indexed-path check returned an invalid result")
-                missing_paths = [path for path in semantic_paths if path not in indexed_paths]
+                lexical_paths = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+                    workspace=workspace, paths=semantic_paths,
+                )
+                if not isinstance(lexical_paths, set):
+                    raise RuntimeError("RAG lexical indexed-path check returned an invalid result")
+                missing_paths = [
+                    path for path in semantic_paths
+                    if path not in indexed_paths and path not in lexical_paths
+                ]
                 if missing_paths:
                     hashes = {
                         str(item["path"] if isinstance(item, services_module.sqlite3.Row) else item[0]): str(item["content_hash"] if isinstance(item, services_module.sqlite3.Row) else item[1])

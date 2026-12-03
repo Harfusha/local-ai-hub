@@ -21,6 +21,8 @@ def local_ai_rag(
     content: str = "",
     title: str = "",
     metadata: dict[str, Any] | None = None,
+    document_languages: dict[str, str | None] | None = None,
+    language: str | None = None,
     image_path: str = "",
     caption: str = "",
     limit: int = RAG_WORKSPACE_DEFAULT_LIMIT,
@@ -61,12 +63,17 @@ def local_ai_rag(
     ):
         effective_workspace = services_module.canonical_workspace_id(root)
     if action == "index":
-        return services_module._compact(services_module.CLIENT.post("/api/rag/index", {
+        request = {
             "root": root,
             "workspace": effective_workspace,
             "delivery": "auto",
             "latency_budget_ms": 30_000,
-        }, timeout=services_module._timeout("long")))
+        }
+        if document_languages is not None:
+            request["document_languages"] = document_languages
+        return services_module._compact(services_module.CLIENT.post(
+            "/api/rag/index", request, timeout=services_module._timeout("long"),
+        ))
     if action == "search":
         # Send operator opt-in only. The Hub API revalidates the live exact
         # model/host/retrieval receipt and supplies its digest to the runtime.
@@ -74,14 +81,19 @@ def local_ai_rag(
         return services_module._compact(services_module.CLIENT.post("/api/rag/search", {
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,
+            **({"language": language} if language is not None else {}),
         }))
     if action == "docset_index":
-        return services_module._compact(services_module.CLIENT.post("/api/rag/docset/index", {
-            "name": workspace, "root": root,
-        }, timeout=services_module._timeout("long")))
+        request = {"name": workspace, "root": root}
+        if document_languages is not None:
+            request["document_languages"] = document_languages
+        return services_module._compact(services_module.CLIENT.post(
+            "/api/rag/docset/index", request, timeout=services_module._timeout("long"),
+        ))
     if action == "docset_search":
         return services_module._compact(services_module.CLIENT.post("/api/rag/docset/search", {
             "name": workspace, "query": query, "top_k": max(1, min(top_k, 12)),
+            **({"language": language} if language is not None else {}),
         }))
     if action == "ingest_document":
         if not isinstance(content, str) or not content.strip():

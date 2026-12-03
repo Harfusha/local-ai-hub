@@ -770,7 +770,10 @@ class AppRuntimeMixin:
                     "retryable": False,
                     "operation_not_started": True,
                 }
-            return self.rag.index(str(root), workspace=workspace)
+            return self.rag.index(
+                str(root), workspace=workspace,
+                document_languages=payload.get("document_languages"),
+            )
         if action == "delegate":
             return self.services.delegate(async_payload)
         if action == "reason":
@@ -858,6 +861,8 @@ class AppRuntimeMixin:
         assist_capabilities = fs.assist_manifest.get("capabilities", {})
         reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
         reranker_routes = reranker_cell.get("routes", []) if isinstance(reranker_cell, dict) else []
+        embedding_cell = assist_capabilities.get("embedding_retrieval", {}) if isinstance(assist_capabilities, dict) else {}
+        embedding_routes = embedding_cell.get("routes", []) if isinstance(embedding_cell, dict) else []
         return {
             "success": True,
             "version": __version__,
@@ -872,6 +877,14 @@ class AppRuntimeMixin:
                             "max_candidates", "max_length",
                         )} for route in reranker_routes
                                       if isinstance(route, dict)],
+                    },
+                    "embedding_retrieval": {
+                        "state": embedding_cell.get("state", "grey") if isinstance(embedding_cell, dict) else "grey",
+                        "reason": embedding_cell.get("reason", "embedding_retrieval_evidence_unavailable") if isinstance(embedding_cell, dict) else "embedding_retrieval_evidence_unavailable",
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "receipt_id", "purpose", "language",
+                            "host_fingerprint", "backend", "device", "runtime_fingerprint",
+                        )} for route in embedding_routes if isinstance(route, dict)],
                     },
                 },
                 "tasks": {
