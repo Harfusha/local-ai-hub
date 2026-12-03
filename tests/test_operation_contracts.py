@@ -1959,3 +1959,31 @@ def test_coord_ask_requires_session_for_private_questions_and_omits_it_for_tasks
     assert validate_operation_arguments("local_ai_coord", "ask", {
         "root": "C:/repo", "session_id": "session-1", "question": "Choose?",
     }) is None
+
+
+def test_assist_route_limits_sort_matches_legacy_json_order_for_prefix_values():
+    import json
+    from local_ai_hub.operation_contracts import _installed_assist_routes
+
+    routes = [{
+        "task_kind": "summarize", "domain": "general", "modality": "text",
+        "purpose": "overview", "language": "en", "model": "model",
+        "model_digest": "digest", "provider": "ollama", "receipt_id": "receipt",
+        "limits": {
+            "max_input_tokens": 128, "max_output_tokens": 64, "max_context_tokens": 512,
+            "fixture_prefix": value,
+        },
+    } for value in ("prefix", "prefix-more")]
+    manifest = {
+        "schema_version": 2, "generation_id": "generation",
+        "tasks": {"summarize": {"state": "green", "routes": list(reversed(routes))}},
+    }
+    feature_view = SimpleNamespace(assist_manifest=manifest)
+    legacy_order = sorted(routes, key=lambda route: (
+        *(str(route.get(field, "")) for field in (
+            "task_kind", "purpose", "language", "model", "model_digest", "provider", "receipt_id",
+        )),
+        json.dumps(route["limits"], sort_keys=True),
+    ))
+
+    assert _installed_assist_routes(feature_view) == legacy_order

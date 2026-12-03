@@ -360,9 +360,7 @@ def _load(spec):
     default_prompt = getattr(model, "default_prompt_name", None)
     if (not isinstance(prompts, dict) or len(prompts) > 64
             or any(not isinstance(key, str) or not isinstance(value, str) for key, value in prompts.items())
-            or len(json.dumps(
-                prompts, ensure_ascii=False, separators=(",", ":"),
-            ).encode("utf-8")) > 65536
+            or len(json.dumps(prompts, ensure_ascii=False).encode("utf-8")) > 65536
             or (default_prompt is not None and (not isinstance(default_prompt, str) or default_prompt not in prompts))):
         raise ValueError("model prompt metadata exceeds its bounded contract")
     return model, {"model_name": name, "max_seq_length": getattr(model, "max_seq_length", spec["max_length"]),

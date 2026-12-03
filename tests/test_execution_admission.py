@@ -39,6 +39,23 @@ def admit(qualified, *, check_backend=True):
                             source="assist:classify", route=route, payload=payload, check_backend=check_backend)
 
 
+def test_model_input_token_estimate_preserves_json_spacing_contract():
+    from local_ai_hub.budget import estimate_tokens
+    from local_ai_hub.execution_admission import model_input_tokens
+
+    payload = {
+        "messages": [{"role": "user", "content": "a"}],
+        "format": {"type": "object"},
+        "tools": [{"name": "search"}],
+    }
+    encoded_messages = json.dumps(payload["messages"], ensure_ascii=False)
+    assert encoded_messages == '[{"role": "user", "content": "a"}]'
+    expected = estimate_tokens(encoded_messages) + 32
+    expected += estimate_tokens(json.dumps(payload["format"], ensure_ascii=False))
+    expected += estimate_tokens(json.dumps(payload["tools"], ensure_ascii=False))
+    assert model_input_tokens(payload) == expected
+
+
 def test_qualified_exact_envelope_is_admitted(qualified):
     result = admit(qualified)
     assert result["success"] is True

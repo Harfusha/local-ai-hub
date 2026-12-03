@@ -48,10 +48,17 @@ def test_production_json_dumps_are_compact_or_explicitly_human_readable():
         "token_economy.py",
         "work_orchestrator.py",
     }
+    byte_sensitive_internal_dumps = {
+        ("execution_admission.py", "model_input_tokens"): 2,  # Whitespace is part of the existing token estimate.
+        ("owned_model.py", "_load"): 1,  # Preserve the established 65536-byte prompt metadata limit.
+        ("resilience.py", "allow_execution"): 2,  # Existing circuit identity hashes are byte-stable.
+    }
+    observed_byte_sensitive_dumps = {key: 0 for key in byte_sensitive_internal_dumps}
     violations = []
 
     for path in sorted(source_root.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
@@ -61,7 +68,18 @@ def test_production_json_dumps_are_compact_or_explicitly_human_readable():
                 continue
             keywords = {keyword.arg for keyword in node.keywords if keyword.arg}
             has_pretty_exception = "indent" in keywords and path.name in human_readable_files
-            if path.name != "json_utils.py" and "separators" not in keywords and not has_pretty_exception:
+            if path.name == "json_utils.py" or "separators" in keywords or has_pretty_exception:
+                continue
+            owner = node
+            while owner in parents and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner = parents[owner]
+            callsite = (path.name, owner.name) if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+            if (callsite in byte_sensitive_internal_dumps
+                    and observed_byte_sensitive_dumps[callsite] < byte_sensitive_internal_dumps[callsite]):
+                observed_byte_sensitive_dumps[callsite] += 1
+                continue
+            if path.name != "json_utils.py":
                 violations.append(f"{path.name}:{node.lineno}")
 
+    assert observed_byte_sensitive_dumps == byte_sensitive_internal_dumps
     assert violations == [], "noncompact production JSON: " + ", ".join(violations)
