@@ -11,6 +11,9 @@ eframe = { version = "=0.37.0", default-features = false, features = ["glow", "d
 rfd = "=0.15.3"
 serde_json = "1"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [profile.release]
 lto = "thin"
 strip = true
