@@ -780,6 +780,8 @@ import json
 from typing import Literal, get_args, get_origin, get_type_hints
 from local_ai_hub import mcp_server
 
+assert mcp_server.FEATURES.execution_manifest is not None
+assert not mcp_server.FEATURES.operation_qualified("local_ai_repo", "review_diff")
 tools = mcp_server.mcp._tool_manager._tools
 action = get_type_hints(mcp_server.local_ai_repo)["action"]
 repo = tools["local_ai_repo"]
