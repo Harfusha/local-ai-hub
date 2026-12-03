@@ -376,6 +376,8 @@ class PreprocessCardsMixin:
                 if det.get("success"):
                     card_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic"})
                     det_card = det.get("card", {})
+                    if isinstance(det_card, dict):
+                        det_card = {**det_card, "epistemic_class": "deterministic_fact"}
                     if not self._store_file_card(root, item, card_key, det_card, "deterministic", content_hash):
                         deferred_enrichment = True
                         continue
@@ -412,6 +414,7 @@ class PreprocessCardsMixin:
             )
             if is_trivial_file:
                 data = services_module.derive_barrel_card_data(rel_name, file_text, str(item["path"]))
+                data["epistemic_class"] = "deterministic_fact"
                 barrel_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic-barrel"})
                 self._store_file_card(root, item, barrel_key, data, "deterministic-barrel", content_hash)
                 progressed = True

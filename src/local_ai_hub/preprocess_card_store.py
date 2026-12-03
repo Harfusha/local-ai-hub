@@ -404,36 +404,18 @@ class PreprocessCardStoreMixin:
                 evidence_by_field.setdefault(valid_item["field"], []).append(valid_item)
 
         baseline = deterministic if isinstance(deterministic, dict) else {}
+        if baseline.get("epistemic_class") not in {"deterministic_fact", "source_verified_fact"}:
+            baseline = {}
         known_symbols = {
             str(v).casefold() for v in baseline.get("symbols", []) if isinstance(v, str) and v.strip()
         }
 
-        # Purpose validation and grounding
+        # Keep model purpose as a draft claim. Quotes and lexical overlap only
+        # establish provenance or shared words, not semantic support.
         purpose = str(data.get("purpose", "")).strip()
-        purpose_grounded = False
-        if purpose:
-            if "purpose" in evidence_by_field:
-                purpose_grounded = True
-            elif any(sym in purpose.casefold() for sym in known_symbols):
-                purpose_grounded = True
-            elif len(source_folded) < 200 or services_module.Path(path).name.casefold() in purpose.casefold():
-                purpose_grounded = True
-            elif any(term in source_folded for term in purpose.casefold().split() if len(term) >= 4):
-                purpose_grounded = True
-
-        if not purpose_grounded or not purpose:
+        if not purpose:
             baseline_purpose = str(baseline.get("purpose", "")).strip()
             purpose = baseline_purpose if baseline_purpose else f"Source file ({services_module.Path(path).name})"
-            if "purpose" not in evidence_by_field:
-                first_line = source_text.strip().splitlines()[0][:120] if source_text.strip() else services_module.Path(path).name
-                fallback_ev = {"field": "purpose", "value": purpose[:500], "quote": first_line[:500]}
-                valid_evidence.insert(0, fallback_ev)
-                evidence_by_field.setdefault("purpose", []).append(fallback_ev)
-        elif "purpose" not in evidence_by_field:
-            first_line = source_text.strip().splitlines()[0][:120] if source_text.strip() else services_module.Path(path).name
-            fallback_ev = {"field": "purpose", "value": purpose[:500], "quote": first_line[:500]}
-            valid_evidence.insert(0, fallback_ev)
-            evidence_by_field.setdefault("purpose", []).append(fallback_ev)
 
         data["purpose"] = purpose[:500]
 
@@ -451,7 +433,7 @@ class PreprocessCardStoreMixin:
             seen_items: set[str] = set()
 
             # Always preserve deterministic baseline facts first (only if true deterministic fact)
-            is_deterministic = baseline.get("epistemic_class") != "llm_draft"
+            is_deterministic = baseline.get("epistemic_class") in {"deterministic_fact", "source_verified_fact"}
             if is_deterministic and isinstance(baseline_values, list):
                 for val in baseline_values:
                     if isinstance(val, str) and val.strip() and val.casefold() not in seen_items:
@@ -508,8 +490,11 @@ class PreprocessCardStoreMixin:
                 data.pop("process_flow", None)
             if not evidence_by_field.get("process_flow"):
                 data.pop("process_flow", None)
-        data["epistemic_class"] = "llm_enriched"
-        data["confidence"] = 0.95
+        # A quotation is provenance for reviewed model output, not proof of its
+        # meaning or calibration. Keep all generated claims provisional and
+        # omit confidence because no independent calibration is available.
+        data["epistemic_class"] = "llm_draft"
+        data.pop("confidence", None)
         try:
             from .preprocess_ast import extract_ast_symbol_chunks, enrich_card_with_ast_symbols
             chunks = extract_ast_symbol_chunks(path, source_text)
