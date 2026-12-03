@@ -205,14 +205,42 @@ def test_update_commit_journal_migration_and_rollback(tmp_path, monkeypatch, fai
 
     assert result["success"] is not fail_activation
     assert read_state_version(state) == (15 if fail_activation else CURRENT_STATE_VERSION)
+    from local_ai_hub.change_commit_journal import verify_commit_journal_for_update
+
     if fail_activation:
         with closing(sqlite3.connect(journal)) as db:
+            assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
             assert "attempt" not in {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
             assert db.execute("SELECT id, root, digest FROM git_tree_checks_v1").fetchall() == [("old", "/repo", "digest")]
+        assert not verify_commit_journal_for_update(journal)
     else:
         with closing(sqlite3.connect(journal)) as db:
+            assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
             assert "attempt" in {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
             assert db.execute("SELECT count(*) FROM git_tree_checks_v1").fetchone() == (0,)
+        assert verify_commit_journal_for_update(journal)
+
+
+def test_runtime_rejects_legacy_commit_journal_until_update(tmp_path):
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    state = tmp_path / "state"
+    state.mkdir()
+    journal = state / "git-commit-journal.sqlite"
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL, checks TEXT NOT NULL,
+            digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        db.execute("INSERT INTO git_tree_checks_v1 VALUES ('old','/repo','tree','cmd','env','[]','digest',1,2)")
+
+    with pytest.raises(RuntimeError, match="run the Local AI Hub updater"):
+        CommitJournal(state)
+
+    with closing(sqlite3.connect(journal)) as db:
+        assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert db.execute("SELECT id, root, digest FROM git_tree_checks_v1").fetchall() == [("old", "/repo", "digest")]
 
 
 @pytest.mark.parametrize("failure", [None, "activation", "migration", "rollback_stop", "missing_step", "backup"])
