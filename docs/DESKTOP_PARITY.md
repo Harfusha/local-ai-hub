@@ -285,6 +285,30 @@ release artifacts are clean; use the explicit closure evidence above.
   not a current master timing. Re-measure before attributing improvement or
   claiming cache invalidation/freshness is correct.
 
+To measure locally, from the repository root set both roots, then run the
+ignored desktop test. `LOCAL_AI_HUB_ROOT` must point to the trusted Hub install
+or source checkout that provides `tools/desktop.py` and its configured Python
+environment. `LOCAL_AI_DESKTOP_MEASURE_ROOT` points to the repository whose
+run history is measured; it may be a different checkout.
+
+```powershell
+$env:LOCAL_AI_HUB_ROOT = 'C:\path\to\local-ai-hub-install-or-source-checkout'
+$env:LOCAL_AI_DESKTOP_MEASURE_ROOT = 'C:\path\to\repository-with-run-history'
+cargo test --manifest-path desktop/Cargo.toml measure_live_run_history_in_desktop_frames -- --ignored --nocapture
+```
+
+The test needs a configured live Hub and non-empty run history. Its output gives
+the first display time (opening history and waiting for its read), the cached
+display time (reopening it in the same process, without a second request), and
+the number of history rows. Check that the row count is non-zero and comparable
+across measurements; different history sizes can change the first-read timing.
+Run it several times under comparable host, Hub, repository and history
+conditions before comparing timings. The reported 8.7 seconds remains a
+historical user-reported baseline. A measurement attempt on 2026-12-03 reached
+the live adapter but received `internal server error` from
+`/api/agent-state/tasks`; it emitted no timing. The cause and current host
+timing are **NOT VERIFIED**.
+
 ### Recommended order
 
 1. Reconcile stale plan bullets against current code; finish the five-state
