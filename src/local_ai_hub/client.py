@@ -410,25 +410,32 @@ class HubClient:
             return self._pooled_open(method, path, body, headers, timeout, cancel_event=cancel_event)
         return self._pooled_open(method, path, body, headers, timeout)
     @staticmethod
-    def _error_response(exc: HTTPError, request_id: str) -> dict[str, Any]:
+    def _error_response(exc: HTTPError, request_id: str, *, replay_safe: bool) -> dict[str, Any]:
+        verified_failure = False
         try:
             parsed = json.loads(exc.read().decode("utf-8"))
             if isinstance(parsed, dict):
-                parsed.setdefault("request_id", request_id)
-                return normalize_transport_error(exc.code, parsed)
-            return normalize_transport_error(
-                exc.code, {"error": str(parsed), "request_id": request_id}
-            )
+                # Check the original receipt before normalization replaces success.
+                # A pre-dispatch rejection may omit success, but may not claim it.
+                verified_failure = parsed.get("success") is False or (
+                    "success" not in parsed and parsed.get("operation_not_started") is True
+                )
+            else:
+                parsed = {"error": str(parsed)}
         except Exception:
-            return normalize_transport_error(
-                exc.code,
-                {"error": f"HTTP {exc.code}: {exc.reason}", "request_id": request_id},
-            )
+            parsed = {"error": f"HTTP {exc.code}: {exc.reason}"}
         finally:
             try:
                 exc.close()
             except Exception:
                 pass
+        parsed.setdefault("request_id", request_id)
+        result = normalize_transport_error(exc.code, parsed)
+        if not replay_safe and (not verified_failure or parsed.get("outcome_unknown") is True):
+            # An HTTP error alone cannot prove that a submitted mutation failed.
+            result.update(outcome_unknown=True, retryable=False, terminal=True)
+            result.setdefault("error", "request outcome is unknown after an invalid HTTP error response")
+        return result
 
     @staticmethod
     def _invalid_json_response(request_id: str, *, outcome_unknown: bool = False) -> dict[str, Any]:
@@ -512,10 +519,14 @@ class HubClient:
         with self._flight_lock:
             flight = self._flights.get(key)
             if flight is None:
-                flight = {"event": threading.Event(), "result": None, "error": None, "request_id": request_id}
+                flight = {
+                    "event": threading.Event(), "result": None, "error": None,
+                    "request_id": request_id, "shared": False,
+                }
                 self._flights[key] = flight
                 owner = True
             else:
+                flight["shared"] = True
                 owner = False
         if owner:
             try:
@@ -528,7 +539,9 @@ class HubClient:
                 flight["event"].set()
             if flight["error"] is not None:
                 raise flight["error"]
-            return flight["result"]
+            # Keep a shared receipt private before any caller can annotate it.
+            # With no waiters, the owner can still receive it without a copy.
+            return copy.deepcopy(flight["result"]) if flight["shared"] else flight["result"]
         deadline = time.monotonic() + timeout
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -1012,7 +1025,7 @@ class HubClient:
                     try:
                         return once(min(timeout, remaining))
                     except HTTPError as exc:
-                        result = self._error_response(exc, request_id)
+                        result = self._error_response(exc, request_id, replay_safe=replay_safe)
                         if not (
                             replay_safe
                             and result.get("in_progress")
@@ -1035,7 +1048,7 @@ class HubClient:
             try:
                 return request_until_terminal()
             except HTTPError as exc:
-                return self._error_response(exc, request_id)
+                return self._error_response(exc, request_id, replay_safe=replay_safe)
             except (URLError, OSError, http.client.HTTPException, AttributeError) as exc:
                 self._drop_connection()
                 pre_send_refusal = bool(getattr(exc, "request_not_sent", False))
@@ -1067,7 +1080,7 @@ class HubClient:
                                 retried_result["retried"] = True
                             return retried_result
                         except HTTPError as retry_http:
-                            return self._error_response(retry_http, request_id)
+                            return self._error_response(retry_http, request_id, replay_safe=replay_safe)
                         except (URLError, OSError, http.client.HTTPException) as retry_exc:
                             self._drop_connection()
                             all_attempts_unsent = all_attempts_unsent and bool(getattr(retry_exc, "request_not_sent", False))
@@ -1201,7 +1214,7 @@ class HubClient:
             try:
                 return once_ready(timeout, deadline)
             except HTTPError as exc:
-                return self._error_response(exc, request_id)
+                return self._error_response(exc, request_id, replay_safe=True)
             except (URLError, OSError, http.client.HTTPException, AttributeError) as exc:
                 self._drop_connection()
                 all_attempts_unsent = all_attempts_unsent and bool(getattr(exc, "request_not_sent", False))
@@ -1232,7 +1245,7 @@ class HubClient:
                         try:
                             return once_ready(remaining, deadline)
                         except HTTPError as retry_http:
-                            return self._error_response(retry_http, request_id)
+                            return self._error_response(retry_http, request_id, replay_safe=True)
                         except (URLError, OSError, http.client.HTTPException) as transient_exc:
                             self._drop_connection()
                             all_attempts_unsent = all_attempts_unsent and bool(getattr(transient_exc, "request_not_sent", False))

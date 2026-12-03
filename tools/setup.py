@@ -117,6 +117,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 # Keep the lexical path for safety checks; ``resolve()`` would erase evidence of
 # a junction or symlink in one of the source checkout's ancestors.
 UPDATE_SOURCE_ROOT = Path(__file__).absolute().parents[1]
+VERIFIED_SOURCE_REVISION: str | None = None
 SRC = SOURCE_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
@@ -267,6 +268,14 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
     if (status.stdout or "").strip():
         raise RuntimeError(f"source checkout is dirty; refusing install from {source_root}")
     return actual_revision
+
+
+def _verified_portable_source_root() -> Path | None:
+    revision = VERIFIED_SOURCE_REVISION
+    if revision is None:
+        return None
+    verify_source_revision(revision, source_root=UPDATE_SOURCE_ROOT)
+    return UPDATE_SOURCE_ROOT
 
 
 def install_config_revision(config: bytes | None, runtime: bytes | None) -> str:
@@ -461,6 +470,20 @@ def _add_runtime_site_packages(python: Path) -> None:
         sys.path.insert(0, resolved)
 
 
+def _has_existing_project_migration_state(state_dir: Path) -> bool:
+    return any((state_dir / name).is_file() for name in (
+        "agent_state.sqlite", "agent_state.sqlite3", "agent_project_projection.sqlite",
+    ))
+
+
+def prepare_state_migration_runtime(install_dir: Path) -> Path:
+    """Make core dependencies available to setup-time state migrations."""
+    python = ensure_venv(install_dir / ".venv")
+    install_requirements(python, install_dir / "requirements-core.txt")
+    _add_runtime_site_packages(python)
+    return python
+
+
 def copy_install_tree(
     install_dir: Path, config_source: Path, *,
     before_commit: Callable[[], tuple[bool, str]] | None = None,
@@ -468,11 +491,49 @@ def copy_install_tree(
     before_rollback: Callable[[], tuple[bool, str]] | None = None,
     after_rollback: Callable[[], None] | None = None,
 ) -> bool:
+    from local_ai_hub.generated_assets import validate_payload_replacement
+
+    payload_roots = tuple(
+        name for name in _update_transaction_module.PAYLOAD_DIRECTORIES
+        if name in _update_transaction_module.REQUIRED_PAYLOAD_DIRECTORIES
+        or (UPDATE_SOURCE_ROOT / name).exists()
+        or (UPDATE_SOURCE_ROOT / name).is_symlink()
+    )
+    verified_source_root: Path | None = None
+
+    def verify_generated_assets() -> tuple[bool, str]:
+        nonlocal verified_source_root
+        try:
+            verified_source = _verified_portable_source_root()
+            verified_source_root = verified_source
+            validate_payload_replacement(
+                install_dir, UPDATE_SOURCE_ROOT, payload_roots,
+                incoming_verified=verified_source is not None,
+            )
+        except (OSError, ValueError) as exc:
+            return False, str(exc)
+        return True, "managed generated assets verified"
+
+    verified, verify_detail = verify_generated_assets()
+    if not verified:
+        log(f"ERROR: {verify_detail}")
+        return False
+
+    guarded_before_commit = before_commit
+    if before_commit is not None:
+        def verify_before_commit() -> tuple[bool, str]:
+            valid, detail = verify_generated_assets()
+            if not valid:
+                return False, detail
+            return before_commit()
+        guarded_before_commit = verify_before_commit
+
     retired, retired_digests = _update_transaction_module.legacy_dashboard_manifests(install_dir)
     success, detail = replace_install_payload(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
         retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
-        before_commit=before_commit, after_swap=after_swap,
+        incoming_verified=verified_source_root is not None,
+        before_commit=guarded_before_commit, after_swap=after_swap,
         before_rollback=before_rollback, after_rollback=after_rollback,
         ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "local_ai_hub.egg-info"),
         runtime_config_source=(
@@ -484,12 +545,17 @@ def copy_install_tree(
     return success
 
 
-def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_backup: bool = True) -> dict[str, Any]:
+def migrate_release_state(
+    state_dir: Path, *, config: dict[str, Any], create_backup: bool = True,
+    migrate_project_state: bool = True,
+) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
-    has_project = project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
+    has_project = migrate_project_state and (
+        project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
+    )
 
     def migrate_project(staged_state: Path) -> None:
         nonlocal project_migration
@@ -504,7 +570,7 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any], create_bac
     if project_migration is not None:
         result["project_state_migration"] = project_migration
     try:
-        if state_dir.is_dir():
+        if migrate_project_state and state_dir.is_dir():
             from tools.agent_state_migration import migrate_project_projection_ownership_on_update
 
             result["project_projection_ownership_migration"] = (
@@ -1850,7 +1916,8 @@ def claude_hub_plugin_enabled(settings_path: Path) -> bool:
 
 
 def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> tuple[bool, str]:
-    """Update an enabled Claude Hub plugin only from this install's local marketplace."""
+    """Refresh selected plugin content and verify the actual generated cache bytes."""
+    from tools.verify_agent_handshake import check_plugin_generation, verified_plugin_generation
     if not claude_hub_plugin_enabled(settings_path):
         return True, "Claude Hub plugin is not enabled; cache refresh is not applicable"
     claude_home = settings_path.parent.resolve()
@@ -1882,11 +1949,11 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
 
     installed_path = claude_home / "plugins" / "installed_plugins.json"
 
-    def installed_user_version() -> tuple[str | None, str | None]:
+    def installed_user_version() -> tuple[str | None, str | None, Path | None]:
         try:
             installed = json.loads(installed_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
-            return None, "Claude installed plugin registry is unavailable or invalid"
+            return None, "Claude installed plugin registry is unavailable or invalid", None
         plugins = installed.get("plugins") if isinstance(installed, dict) else None
         records = plugins.get("local-ai-hub@local-ai-hub") if isinstance(plugins, dict) else None
         user_records = [
@@ -1894,34 +1961,41 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
             if isinstance(item, dict) and str(item.get("scope") or "").casefold() == "user"
         ] if isinstance(records, list) else []
         if len(user_records) != 1:
-            return None, "Claude user-scope Hub plugin install is missing or ambiguous"
+            return None, "Claude user-scope Hub plugin install is missing or ambiguous", None
         record = user_records[0]
         version = record.get("version")
         install_path = record.get("installPath")
         if not isinstance(version, str) or not version.strip() or not isinstance(install_path, str) or not install_path.strip():
-            return None, "Claude Hub plugin install record lacks its version or path"
+            return None, "Claude Hub plugin install record lacks its version or path", None
         try:
             cached_manifest = json.loads(
                 (Path(install_path).expanduser() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
             )
         except (OSError, UnicodeError, json.JSONDecodeError):
-            return None, "Claude Hub plugin cache manifest is unavailable or invalid"
+            return None, "Claude Hub plugin cache manifest is unavailable or invalid", None
         cached_version = cached_manifest.get("version") if isinstance(cached_manifest, dict) else None
         cached_name = cached_manifest.get("name") if isinstance(cached_manifest, dict) else None
         if cached_name != "local-ai-hub" or cached_version != version:
-            return None, "Claude plugin registry and cached manifest disagree"
-        return version.strip(), None
+            return None, "Claude plugin registry and cached manifest disagree", None
+        return version.strip(), None, Path(install_path).expanduser()
 
-    installed_version, installed_error = installed_user_version()
+    installed_version, installed_error, cache_dir = installed_user_version()
     if installed_error:
         return False, f"{installed_error}; cache was not changed"
     relation = _release_version_relation(installed_version, source_version)
     if relation is None:
         return False, "Claude plugin versions cannot be compared safely; cache was not changed"
-    if relation == 0:
-        return True, f"Claude plugin cache already current ({installed_version})"
     if relation > 0:
-        return True, f"Claude plugin cache already has newer version {installed_version}; preserving cache"
+        return True, f"Claude plugin cache already has newer version {installed_version}; preserving cache, capability generation unverified"
+
+    source_plugin = source_manifest.parent.parent
+    marker, marker_error = verified_plugin_generation(source_plugin)
+    if marker is None:
+        return False, f"Claude source {marker_error}; regenerate installed provider instructions"
+    if relation == 0 and cache_dir is not None:
+        cache_status, detail = check_plugin_generation(cache_dir, source_plugin)
+        if cache_status == "PLUGIN_CACHE_CURRENT":
+            return True, f"Claude plugin cache already current ({installed_version}); {detail}"
 
     claude = shutil.which("claude.cmd") or shutil.which("claude")
     if not claude:
@@ -1935,14 +2009,20 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
         return False, f"Claude Hub plugin refresh failed: {type(exc).__name__}"
     if result.returncode != 0:
         return False, "Claude Hub plugin refresh failed; inspect Claude CLI output"
-    refreshed_version, refreshed_error = installed_user_version()
+    refreshed_version, refreshed_error, refreshed_dir = installed_user_version()
     if refreshed_error:
         return False, f"Claude plugin refresh could not be verified: {refreshed_error}"
     refreshed_relation = _release_version_relation(refreshed_version, source_version)
     if refreshed_relation is None or refreshed_relation < 0:
         return False, f"Claude plugin refresh left installed version {refreshed_version!r} below source {source_version}"
-    return True, f"Claude plugin cache updated from the selected local marketplace ({refreshed_version}); restart Claude Code to activate"
-
+    if refreshed_relation > 0:
+        return True, f"Claude plugin cache has newer release {refreshed_version}; preserved, capability generation unverified"
+    if refreshed_dir is None:
+        return False, "Claude plugin cache path is unverified after refresh"
+    cache_status, detail = check_plugin_generation(refreshed_dir, source_plugin)
+    if cache_status != "PLUGIN_CACHE_CURRENT":
+        return False, f"Claude refresh completed but capability activation remains pending: {detail}"
+    return True, f"Claude plugin cache updated ({refreshed_version}); {detail}"
 
 def global_hub_mcp_configured(mcp_path: Path) -> bool:
     """Detect a standalone Hub MCP entry in a provider JSON configuration."""
@@ -3826,7 +3906,8 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
 
 
 def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tuple[bool, str]:
-    """Refresh Codex's cached Hub plugin only from its already-selected local source."""
+    """Refresh selected plugin content and verify the actual generated cache bytes."""
+    from tools.verify_agent_handshake import check_codex_plugin_cache, verified_plugin_generation
     if not codex_hub_plugin_enabled(codex_config):
         return True, "Codex Hub plugin is not enabled; cache refresh is not applicable"
     active_codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser().resolve()
@@ -3877,8 +3958,6 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
         cached_version = cached_manifest.get("version")
         if isinstance(cached_version, str) and cached_version.strip():
             cached_versions.add(cached_version.strip())
-    if expected_version in cached_versions:
-        return True, f"Codex plugin cache already current ({expected_version})"
     cache_relations = {
         cached_version: _release_version_relation(cached_version, expected_version)
         for cached_version in cached_versions
@@ -3889,7 +3968,16 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
         version for version, relation in cache_relations.items() if relation is not None and relation > 0
     )
     if newer_versions:
-        return True, f"Codex plugin cache already has newer version(s) {', '.join(newer_versions)}; preserving cache"
+        return True, f"Codex plugin cache already has newer version(s) {', '.join(newer_versions)}; preserving cache, capability generation unverified"
+
+    source_plugin = manifest_path.parent
+    marker, marker_error = verified_plugin_generation(source_plugin)
+    if marker is None:
+        return False, f"Codex source {marker_error}; regenerate installed provider instructions"
+    if expected_version in cached_versions:
+        cache_status, detail = check_codex_plugin_cache(active_codex_home, expected_version, source_plugin=source_plugin)
+        if cache_status == "PLUGIN_CACHE_CURRENT":
+            return True, f"Codex plugin cache already current ({expected_version}); {detail}"
 
     try:
         install_result = run(
@@ -3907,7 +3995,10 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
     installed_version = installed.get("version") if isinstance(installed, dict) else None
     if installed_version != expected_version:
         return False, f"Codex plugin refresh returned version {installed_version!r}; expected {expected_version}"
-    return True, f"Codex plugin cache refreshed from the selected local marketplace ({expected_version})"
+    cache_status, detail = check_codex_plugin_cache(active_codex_home, expected_version, source_plugin=source_plugin)
+    if cache_status != "PLUGIN_CACHE_CURRENT":
+        return False, f"Codex refresh completed but capability activation remains pending: {detail}"
+    return True, f"Codex plugin cache refreshed ({expected_version}); {detail}"
 
 
 def merge_global_policy(path: Path, backup_enabled: bool, cfg: dict[str, Any] | None = None) -> None:
@@ -4345,7 +4436,7 @@ def needs_openvino_for_setup(cfg: dict[str, Any]) -> bool:
     )
 
 
-def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
+def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     models: list[str] = []
     model_cfg = cfg.get("models", {})
     for key in ["background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode"]:
@@ -4375,12 +4466,47 @@ def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
     return models
 
 
+def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
+    """Resolve minimal qualified defaults; role labels alone are only candidates."""
+    candidates = _configured_ollama_model_candidates(cfg)
+    manifest = cfg.get("_execution_manifest")
+    if "_execution_manifest" not in cfg:
+        return candidates
+    if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 2:
+        explicit = cfg.get("_setup_ollama_models", ())
+        return [name for name in candidates if isinstance(explicit, (set, list, tuple)) and name in explicit]
+    from local_ai_hub.model_capability_matrix import load_capability_evidence
+    from local_ai_hub.model_portfolio import plan_model_portfolio
+
+    evidence = load_capability_evidence(cfg)
+    inventory = evidence.get("installed", [])
+    try:
+        portfolio = plan_model_portfolio(manifest, inventory)
+    except (ValueError, TypeError):
+        portfolio = {"selected": []}
+    selected: list[str] = []
+    for entry in portfolio["selected"]:
+        # One exact weight identity may fulfil several configured roles. Pull
+        # at most one known Ollama tag for those weights.
+        routes = [route for route in entry.get("routes", []) if route.get("provider") == "ollama"]
+        names = {route.get("model") for route in routes}
+        model = next((name for name in candidates if name in names), None)
+        if model and model not in selected:
+            selected.append(model)
+    explicit = cfg.get("_setup_ollama_models", ())
+    if isinstance(explicit, (set, list, tuple)):
+        selected.extend(name for name in candidates if name in explicit and name not in selected)
+    return selected
+
+
 def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
     models = configured_ollama_models(cfg)
     if "_setup_ollama_models" in cfg:
         models = [model for model in models if model in cfg["_setup_ollama_models"]]
     if not ollama_setup_required(cfg):
         return {"status": "not_selected", "requested": [], "ready": [], "skipped": [], "unavailable": []}
+    if not models:
+        return {"status": "not_selected", "reason": "no_qualified_or_explicit_evaluation_models", "requested": [], "ready": [], "skipped": [], "unavailable": []}
     if not cfg.get("features", {}).get("pull_models_during_setup", True):
         return {"status": "skipped", "requested": [], "ready": [], "skipped": models, "unavailable": []}
     ollama = find_ollama_executable()
@@ -4423,7 +4549,10 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
-    write_all_generated(cfg, install_dir, hub_python, serena)
+    write_all_generated(
+        cfg, install_dir, hub_python, serena,
+        portable_root=_verified_portable_source_root(),
+    )
     if source_install:
         sync_generated_prompt_policies(SOURCE_ROOT)
         generate_provider_plugin_skills()
@@ -4821,7 +4950,10 @@ def _configure_agents_impl(
     ):
         raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
-    write_all_generated(cfg, install_dir, hub_python, serena)
+    write_all_generated(
+        cfg, install_dir, hub_python, serena,
+        portable_root=_verified_portable_source_root(),
+    )
     # Cursor and Windsurf discover the shared ~/.agents/skills directory too.
     # Keep that shared tree only when every supported consumer is selected;
     # otherwise install for selected clients in their native skill directory.
@@ -5375,7 +5507,9 @@ def prepared_setup_config(
                 raise ValueError("--ollama-model cannot be combined with --skip-model-pull or disabled model downloads")
             if not ollama_setup_required(effective):
                 raise ValueError("--ollama-model requires an enabled Ollama setup route")
-            unknown = set(args.ollama_model) - set(configured_ollama_models(effective))
+            if not effective.get("features", {}).get("pull_models_during_setup", True):
+                raise ValueError("--ollama-model requires explicit model download opt-in")
+            unknown = set(args.ollama_model) - set(_configured_ollama_model_candidates(effective))
             if unknown:
                 raise ValueError(f"Ollama selection differs from the configured models: {', '.join(sorted(unknown))}")
         yield prepared, effective
@@ -5383,6 +5517,7 @@ def prepared_setup_config(
 
 def main() -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS, _REPLACE_EDITED_HUB_BLOCKS, _REFRESH_HUB_SKILLS
+    global VERIFIED_SOURCE_REVISION
     if sys.version_info < (3, 11):
         raise SystemExit("Python 3.11+ is required. Use install.ps1/install.sh to bootstrap a supported Python automatically.")
     parser = argparse.ArgumentParser(description="Install Local AI Hub")
@@ -5485,6 +5620,7 @@ def main() -> int:
     if not args.generate_only and args.expected_revision:
         try:
             verified_revision = verify_source_revision(args.expected_revision)
+            VERIFIED_SOURCE_REVISION = verified_revision
         except (ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         log(f"Verified clean source commit: {verified_revision}")
@@ -5530,7 +5666,9 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if not hub_python.exists():
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
-        write_all_generated(cfg, SOURCE_ROOT, hub_python)
+        write_all_generated(
+            cfg, SOURCE_ROOT, hub_python, portable_root=_verified_portable_source_root(),
+        )
         try:
             generate_provider_plugin_skills()
             sync_generated_prompt_policies()
@@ -5540,7 +5678,9 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
-            write_all_generated(cfg, install_dir, hub_python)
+            write_all_generated(
+                cfg, install_dir, hub_python, portable_root=_verified_portable_source_root(),
+            )
             # Generate-only does not copy/install a source checkout. Only sync
             # an actual existing installation; never require a fresh target to
             # contain a repository defaults file.
@@ -5558,6 +5698,10 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
 
     with prepared_setup_config(args, config_source, original_config, install_dir) as (prepared, effective):
         apply_setup_choices(args, effective, setup_choices)
+        if getattr(args, "ollama_model", None):
+            # This marker scopes candidate access to the reviewed provisioning
+            # run. It is intentionally absent from the persisted runtime config.
+            effective["_setup_ollama_models"] = set(args.ollama_model)
         return install_managed_runtime(args, prepared, effective, install_dir, setup_choices)
 
 
@@ -5631,22 +5775,30 @@ def install_managed_runtime(
         install_phase(args, "Installing the Hub runtime")
         try:
             runtime_transaction.prepare()
-            hub_python = ensure_venv(install_dir / ".venv")
-            install_requirements(hub_python, install_dir / "requirements-core.txt")
+            hub_python = prepare_state_migration_runtime(install_dir)
             run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
             run([str(hub_python), "-m", "pip", "check"], timeout=90)
-            _add_runtime_site_packages(hub_python)
         except (Exception, KeyboardInterrupt) as exc:
             core_runtime_error = exc
             return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"
         install_phase(args, "Migrating existing Hub data")
+        original_sys_path = sys.path.copy()
         try:
-            migration_result = migrate_release_state(state_dir, config=cfg)
+            migrate_project_state = _has_existing_project_migration_state(state_dir)
+            if migrate_project_state:
+                # prepare() moved the prior venv into recovery before building
+                # the candidate; project migration dependencies come from it.
+                _add_runtime_site_packages(venv_python(runtime_transaction.backup))
+            migration_result = migrate_release_state(
+                state_dir, config=cfg, migrate_project_state=migrate_project_state,
+            )
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))
         except (Exception, KeyboardInterrupt) as exc:
             migration_error = exc
             return False, str(exc) or type(exc).__name__
+        finally:
+            sys.path[:] = original_sys_path
 
     def restore_runtime_before_rollback() -> tuple[bool, str]:
         if (
@@ -5714,7 +5866,7 @@ def install_managed_runtime(
     cfg = load_hub_config(str(installed_config))
     apply_setup_choices(args, cfg, setup_choices)
     if getattr(args, "ollama_model", None):
-        unknown = set(args.ollama_model) - set(configured_ollama_models(cfg))
+        unknown = set(args.ollama_model) - set(_configured_ollama_model_candidates(cfg))
         if unknown:
             raise ValueError(f"Ollama selection differs from the configured models: {', '.join(sorted(unknown))}")
         cfg["_setup_ollama_models"] = set(args.ollama_model)

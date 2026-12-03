@@ -357,16 +357,22 @@ def _stored_receipt(row: Any) -> VerificationReceipt:
     if len(row) != 11 or type(row[9]) is not int or row[9] not in (0, 1):
         raise ValueError("invalid stored verification receipt passed flag")
     if not isinstance(row[10], str) or not row[10]:
-        raise ValueError("stored verification receipt requires canonical metadata; offline conversion required")
+        raise ValueError(
+            "stored verification receipt requires canonical metadata; runtime does not convert receipts"
+        )
     details = json.loads(row[10])
     if not isinstance(details, dict):
         raise ValueError("stored verification receipt details must be an object")
     metadata = details.pop("_verification_receipt", None)
     required = {"schema", "owner", "mutation_generation", "evidence_type"}
     if not isinstance(metadata, dict) or set(metadata) != required:
-        raise ValueError("stored verification receipt requires canonical metadata; offline conversion required")
+        raise ValueError(
+            "stored verification receipt requires canonical metadata; runtime does not convert receipts"
+        )
     if metadata["schema"] != VERIFICATION_RECEIPT_METADATA_SCHEMA:
-        raise ValueError("unsupported stored verification receipt metadata; offline conversion required")
+        raise ValueError(
+            "unsupported stored verification receipt metadata; runtime does not convert receipts"
+        )
     return VerificationReceipt(
         receipt_id=row[0], task_id=row[1], criterion=row[2],
         owner=metadata["owner"], change_intent_id=row[3], evidence_id=row[4],

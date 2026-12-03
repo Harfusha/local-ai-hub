@@ -635,23 +635,25 @@ def test_embedding_model_residency_uses_embed_api(tmp_path: Path, monkeypatch: p
     cfg["models"] = {"embedding": "qwen3-embedding:0.6b"}
     runtime = OllamaRuntime(cfg)
     monkeypatch.setattr(runtime, "ensure_running", lambda: True)
-    details = iter(([], [{"name": "qwen3-embedding:0.6b", "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0}]))
-    monkeypatch.setattr(runtime, "loaded_model_details", lambda **_kwargs: next(details))
     requests: list[tuple[str, dict]] = []
+    unloaded: list[str] = []
     monkeypatch.setattr(runtime, "loaded_model_details", lambda **_kwargs: (
         [{"name": "qwen3-embedding:0.6b", "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0}]
         if requests else []
     ))
+    monkeypatch.setattr(runtime, "unload_model", lambda model, **_kwargs: (unloaded.append(model) or True))
 
     def request(endpoint: str, payload: dict, timeout=None, **_kwargs):
         requests.append((endpoint, payload))
-        return {"embeddings": [[0.0]]} if endpoint == "/api/embed" else {"done": True}
+        return {"embeddings": []} if endpoint == "/api/embed" else {"done": True}
 
     monkeypatch.setattr(runtime, "request", request)
-    runtime.prepare_model("qwen3-embedding:0.6b")
+    evicted = runtime.prepare_model("qwen3-embedding:0.6b")
 
+    assert evicted == []
+    assert unloaded == []
     assert requests == [
-        ("/api/embed", {"model": "qwen3-embedding:0.6b", "input": [""], "keep_alive": "24h"}),
+        ("/api/embed", {"model": "qwen3-embedding:0.6b", "input": [], "keep_alive": "24h"}),
     ]
     assert runtime.loaded_model_details()[0]["name"] == "qwen3-embedding:0.6b"
 
@@ -776,7 +778,8 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action",
+        "Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence.",
+        "Skip when exact evidence already satisfies the requested output",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",
@@ -831,7 +834,7 @@ def test_agent_policy_has_default_delegation_triggers():
     }
     expected = (
         "Direct ownership is the default.",
-        "Required semantic second pass: after deterministic/indexed evidence",
+        "Qualified semantic assistance is optional",
         "Use native subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )
@@ -841,6 +844,7 @@ def test_agent_policy_has_default_delegation_triggers():
     assert "Single-owner and repository scope contract" in policy
     for phrase in expected:
         assert phrase in skill
+    assert "Required semantic second pass" not in skill
     assert "The host controls native subagent permissions per task." in skill
     assert "write work stays in the assigned workspace/worktree" in skill
     assert "Apply the workspace/worktree, timeout, cancellation and sandbox controls" in skill

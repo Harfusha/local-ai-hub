@@ -141,7 +141,11 @@ def test_tiered_runtime_forwards_release_deadline_and_cancellation():
     runtime = object.__new__(TieredOllamaRuntime)
     calls = []
     target = SimpleNamespace(unload_model=lambda model, **kwargs: calls.append((model, kwargs)) or True)
+    # Keep production constructor invariants used by unload_model while isolating dispatch.
+    runtime._lock = threading.RLock()
+    runtime._cpu_dispatch = {("smart", "owned"): (target, {})}
     runtime._runtime_for_model = lambda model: ("smart", target, model)
     stopped = lambda: False
     assert runtime.unload_model("owned", should_stop=stopped, deadline=123)
     assert calls == [("owned", {"should_stop": stopped, "deadline": 123})]
+    assert ("smart", "owned") not in runtime._cpu_dispatch

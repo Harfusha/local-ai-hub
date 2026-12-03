@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import socket
@@ -15,6 +16,25 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def service_source_evidence(revision: str, checkout_service: Path, installed_service: Path) -> dict[str, Any]:
+    """Return bounded content identity for source-versus-installed acceptance evidence."""
+    def digest(path: Path) -> str | None:
+        try:
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError:
+            return None
+
+    checkout_digest = digest(checkout_service)
+    installed_digest = digest(installed_service)
+    return {
+        "revision": revision,
+        "checkout_service_sha256": checkout_digest,
+        "installed_service_sha256": installed_digest,
+        "same_content": checkout_digest is not None and checkout_digest == installed_digest,
+    }
 
 
 async def probe_agent(profile: Path) -> None:
@@ -55,6 +75,29 @@ def bridge(action: str, work: Path, request: dict[str, Any], revision: str) -> d
     if result.returncode or response.get("error"):
         raise RuntimeError(f"Setup {action} failed ({result.returncode}): {response!r}")
     return response
+
+
+def teardown_service(installed_python: Path, service: Path, config: Path, install: Path) -> None:
+    command = [str(installed_python), str(service)]
+    env = {**os.environ, "LOCAL_AI_CONFIG": str(config)}
+    try:
+        stopped = subprocess.run(
+            [*command, "stop"], check=False, timeout=60, cwd=install, env=env,
+            capture_output=True, text=True,
+        )
+    finally:
+        uninstalled = subprocess.run(
+            [*command, "uninstall"], check=False, timeout=45, cwd=install, env=env,
+        )
+    if stopped.returncode:
+        try:
+            stop_state = json.loads(stopped.stdout or "")
+        except (TypeError, ValueError):
+            stop_state = {}
+        if not isinstance(stop_state, dict) or stop_state.get("stopped") is not True:
+            raise RuntimeError(f"Installed Hub service stop failed ({stopped.returncode}).")
+    if uninstalled.returncode:
+        raise RuntimeError(f"Installed Hub service uninstall failed ({uninstalled.returncode}).")
 
 
 def exercise(revision: str, work: Path) -> dict[str, Any]:
@@ -127,10 +170,12 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
     finally:
         service = install / "tools" / "service.py"
         if installed_python.is_file() and service.is_file():
-            subprocess.run(
-                [str(installed_python), str(service), "uninstall"], check=True, timeout=45,
-                cwd=install, env={**os.environ, "LOCAL_AI_CONFIG": str(config)},
+            print(
+                "LOCAL_AI_SERVICE_SOURCE_EVIDENCE "
+                + json.dumps(service_source_evidence(revision, ROOT / "tools" / "service.py", service), sort_keys=True),
+                flush=True,
             )
+            teardown_service(installed_python, service, config, install)
     return {"format": 1, "revision": revision, "first_install": "passed", "repair": "passed", "agent_mcp": "passed"}
 
 

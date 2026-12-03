@@ -391,7 +391,7 @@ def _canonical_project_memory_records(
     from .repo_project_memory import scan_project_memory_candidates
 
     try:
-        store = RepoKnowledgeStore(request.root)
+        store = RepoKnowledgeStore(request.root, read_only=True)
         manifest, manifest_revision = store.manifest()
     except (OSError, ValueError):
         return []

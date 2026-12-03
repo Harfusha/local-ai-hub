@@ -131,6 +131,9 @@ def test_queue_full_http_response_preserves_admission_reason_and_retryability(
 @pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
 def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypatch):
     app, client = live_client
+    from tests.code_completion_test_support import qualify_http_completion
+
+    qualified_identity = qualify_http_completion(app, prefix="def ready():\n    return ")
     backend_failure = {
         "error": "backend timed out after partial output",
         "error_code": "backend_timeout",
@@ -141,36 +144,112 @@ def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypa
         "terminal": True,
         "retryable": False,
     }
-    monkeypatch.setattr(app.services.scheduler, "submit", lambda *args, **kwargs: backend_failure)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(app.services, "runtime", SimpleNamespace(
+        is_online=lambda: True,
+        model_digest=lambda _model: qualified_identity["model_digest"],
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        request_interruptible=lambda _endpoint, _payload, **_kwargs: backend_failure,
+    ))
+    monkeypatch.setattr(app.services.scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
     assert result["success"] is False
-    assert result["error_code"] == "backend_timeout"
+    assert result.get("error_code") == "backend_timeout", result
     for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "partial", "terminal"):
-        assert result[key] is True
+        assert result.get(key) is True, result
     assert result["retryable"] is False
     assert "completion" not in result
 
 
 @pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
-def test_complete_http_reports_repetition_with_unknown_gpu_outcome(live_client, monkeypatch):
+@pytest.mark.parametrize(
+    ("repetition_failure", "expected_error_code"),
+    [
+        ({
+            "success": False, "error": "model output repetition loop detected",
+            "_lah_repetition_loop_detected": True, "outcome_unknown": True,
+            "terminal": True, "retryable": False,
+        }, "model_repetition_loop"),
+        ({
+            "error": "backend timed out after partial output", "error_code": "backend_timeout",
+            "timed_out": True, "_lah_repetition_loop_detected": True,
+            "outcome_unknown": True, "cleanup_unconfirmed": True,
+            "terminal": True, "retryable": True,
+        }, "backend_timeout"),
+    ],
+)
+def test_complete_http_reports_repetition_with_unknown_gpu_outcome(
+    live_client, monkeypatch, repetition_failure, expected_error_code
+):
     app, client = live_client
-    monkeypatch.setattr(app.services.scheduler, "submit", lambda *args, **kwargs: {
-        "success": False,
-        "error": "model output repetition loop detected",
-        "_lah_repetition_loop_detected": True,
-        "outcome_unknown": True,
-        "terminal": True,
-        "retryable": False,
-    })
+    from tests.code_completion_test_support import qualify_http_completion
+
+    qualified_identity = qualify_http_completion(app, prefix="def ready():\n    return ")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(app.services, "runtime", SimpleNamespace(
+        is_online=lambda: True,
+        model_digest=lambda _model: qualified_identity["model_digest"],
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        request_interruptible=lambda _endpoint, _payload, **_kwargs: repetition_failure,
+    ))
+    monkeypatch.setattr(app.services.scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
     assert result["success"] is False
-    assert result["error_code"] == "model_repetition_loop"
+    assert result.get("error_code") == expected_error_code, result
     assert result["repetition_loop_detected"] is True
     assert result["outcome_unknown"] is True
+    assert result["terminal"] is True and result["retryable"] is False
+    assert "completion" not in result
+
+
+@pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
+def test_complete_http_preemption_preserves_uncertain_backend_cause(live_client, monkeypatch):
+    app, client = live_client
+    from tests.code_completion_test_support import qualify_http_completion
+
+    qualified_identity = qualify_http_completion(app, prefix="def ready():\n    return ")
+    backend_failure = {
+        "error": "backend timed out while cancellation raced",
+        "error_code": "backend_timeout",
+        "preempted": True,
+        "timed_out": True,
+        "outcome_unknown": True,
+        "cleanup_unconfirmed": True,
+        "terminal": False,
+        "retryable": True,
+    }
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(app.services, "runtime", SimpleNamespace(
+        is_online=lambda: True,
+        model_digest=lambda _model: qualified_identity["model_digest"],
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        request_interruptible=lambda _endpoint, _payload, **_kwargs: backend_failure,
+    ))
+    monkeypatch.setattr(app.services.scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
+
+    original_generate = app.services._generate
+    observed = []
+
+    def observe(*args, **kwargs):
+        value = original_generate(*args, **kwargs)
+        observed.append(value)
+        return value
+
+    monkeypatch.setattr(app.services, "_generate", observe)
+    result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
+
+    assert result["success"] is False
+    assert result["error_code"] == "backend_timeout"
+    assert result["preempted"] is True and result["timed_out"] is True
+    assert result["outcome_unknown"] is True and result["cleanup_unconfirmed"] is True
+    assert observed[0]["terminal"] is False and observed[0]["retryable"] is False
     assert result["terminal"] is True and result["retryable"] is False
     assert "completion" not in result
 

@@ -1075,7 +1075,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self._reject_retired_schema()
         if self.path.exists() and not self._schema_is_current():
             raise RuntimeError(
-                "telemetry schema is unsupported; explicit offline conversion required; database preserved"
+                "telemetry schema is unsupported by this runtime; state updates migrate only registered prior schemas; database preserved"
             )
         try:
             self._init_db()
@@ -1115,7 +1115,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     columns = {str(row[1]) for row in con.execute(f"PRAGMA table_info({quoted_table})")}
                     if _RETIRED_TENANT_FIELDS.intersection(columns):
                         raise RuntimeError(
-                            "telemetry contains retired tenant schema; explicit offline conversion required; database preserved"
+                            "telemetry contains retired tenant schema; database preserved"
                         )
                     # Snapshot metrics are the supported structured telemetry envelope.
                     # Opaque event/model/debug payloads are not interpreted as scope.
@@ -1126,13 +1126,13 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                         for row_number, (raw,) in enumerate(rows, 1):
                             if row_number > 500000:
                                 raise RuntimeError(
-                                    "telemetry structured-record preflight exceeded its bound; explicit offline conversion required; database preserved"
+                                    "telemetry structured-record preflight exceeded its row bound; database preserved"
                                 )
                             if not isinstance(raw, str):
                                 continue
                             if len(raw) > 1048576:
                                 raise RuntimeError(
-                                    "telemetry structured-record preflight exceeded its bound; explicit offline conversion required; database preserved"
+                                    "telemetry structured-record preflight exceeded its record-size bound; database preserved"
                                 )
                             try:
                                 value = json.loads(raw)
@@ -1140,7 +1140,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                                 continue
                             if _retired_tenant_field(value):
                                 raise RuntimeError(
-                                    "telemetry contains retired tenant records; explicit offline conversion required; database preserved"
+                                    "telemetry contains retired tenant records; database preserved"
                                 )
         except RuntimeError:
             raise

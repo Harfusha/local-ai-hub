@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_backend_selection, llama_cpp_managed_selected
+from local_ai_hub.llama_cpp import LlamaCppRouter
+from local_ai_hub.inference_route import scoped_required_inference_device
+from local_ai_hub.ollama import OllamaRuntime
 
 
 class LlamaCppRuntimeTests(unittest.TestCase):
@@ -731,6 +734,103 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             self.assertIn("load-on-startup = true", preset)
             self.assertNotIn("[default-alias]", preset)
 
+    def test_cpu_route_is_guaranteed_only_when_managed_start_has_no_gpu_attempt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {"cpu-model": {"url": "http://127.0.0.1:12438"}},
+                },
+            })
+            runtime._intel_windows_gpu_available = lambda: False
+            self.assertEqual(runtime.guaranteed_cpu_device(), "none")
+            self.assertEqual([device for device, _ in runtime.device_attempts()], ["none"])
+
+            runtime._intel_windows_gpu_available = lambda: True
+            self.assertIsNone(runtime.guaranteed_cpu_device())
+            self.assertEqual([device for device, _ in runtime.device_attempts()], ["SYCL0", "none"])
+
+    def test_cpu_route_reconnect_rejects_changed_device_policy_before_provision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {"cpu-model": {"url": "http://127.0.0.1:12438"}},
+                },
+            })
+            runtime._intel_windows_gpu_available = lambda: False
+            self.assertEqual(runtime.guaranteed_cpu_device(), "none")
+            runtime._intel_windows_gpu_available = lambda: True
+            with scoped_required_inference_device("none"), patch.object(runtime, "provision") as provision:
+                self.assertFalse(runtime.ensure_running())
+            provision.assert_not_called()
+
+    def test_ollama_runtime_exposes_cpu_route_only_for_mapped_managed_model(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = OllamaRuntime({
+                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {"cpu-model": {"url": "http://127.0.0.1:12438"}},
+                },
+            })
+            runtime.llama_cpp_managed._intel_windows_gpu_available = lambda: False
+            self.assertEqual(runtime.cpu_route_device_for_model("cpu-model"), "none")
+            self.assertIsNone(runtime.cpu_route_device_for_model("unmapped"))
+            runtime.llama_cpp_managed._intel_windows_gpu_available = lambda: True
+            self.assertIsNone(runtime.cpu_route_device_for_model("cpu-model"))
+
+    def test_cpu_route_is_rejected_if_actual_managed_process_device_differs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = {
+                "server": {"state_dir": temp},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {"cpu-model": {"url": "http://127.0.0.1:12438"}},
+                },
+            }
+            managed = LlamaCppManagedRuntime(config)
+            managed._intel_windows_gpu_available = lambda: False
+            managed.current_device = lambda: "SYCL0"
+            router = LlamaCppRouter(config, managed_runtime=managed)
+            router.ensure_model = lambda *_args, **_kwargs: True
+            self.assertEqual(router.cpu_route_device_for_model("cpu-model"), "none")
+            with scoped_required_inference_device("none"), patch(
+                "local_ai_hub.llama_cpp.urlopen",
+            ) as urlopen:
+                result = router.request_stream(
+                    "/api/chat", {"model": "cpu-model", "messages": []}, None, timeout=1.0,
+                )
+            self.assertEqual(result["_lah_backend_unavailable"], "required CPU backend/device changed")
+            self.assertTrue(result["request_not_sent"])
+            urlopen.assert_not_called()
+
+    def test_admitted_cpu_route_cannot_fallback_to_ollama(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = OllamaRuntime({
+                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {"cpu-model": {"url": "http://127.0.0.1:12438"}},
+                },
+            })
+            runtime.llama_cpp_managed._intel_windows_gpu_available = lambda: False
+            with scoped_required_inference_device("none"), patch("local_ai_hub.ollama.urlopen") as urlopen:
+                result = runtime._request_stream_impl(
+                    "/api/chat", {"model": "cpu-model", "messages": []}, None,
+                    timeout=1.0, force_ollama=True,
+                )
+            self.assertEqual(result["error_code"], "inference_route_changed")
+            self.assertTrue(result["request_not_sent"])
+            urlopen.assert_not_called()
+
     def test_mixed_managed_server_starts_without_loading_gpu_model(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({
@@ -1144,6 +1244,8 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 patch.object(runtime, "_write_preset") as write_preset,
                 patch.object(runtime, "_ready", side_effect=[False, True]),
                 patch("local_ai_hub.llama_cpp_runtime.popen_managed", side_effect=fake_popen) as popen,
+                patch("local_ai_hub.llama_cpp_runtime.read_process_identity", return_value={"creation_identity": 7}),
+                patch("local_ai_hub.llama_cpp_runtime.find_listening_pid", side_effect=lambda _port: 43),
                 patch("local_ai_hub.llama_cpp_runtime.terminate_tree", return_value=True),
             ):
                 self.assertTrue(runtime.ensure_running())
@@ -1251,6 +1353,313 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         unload.assert_not_called()
         self.assertIs(router._active_recoveries["candidate"], recovery)
         self.assertIs(router._models["__loaded_details__"], details)
+
+    def test_cpu_route_rejects_earlier_model_entry_on_different_port(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {
+                        "first": {"url": "http://127.0.0.1:12438"},
+                        "second": {"url": "http://127.0.0.1:12439"},
+                    },
+                },
+            })
+            process = SimpleNamespace(pid=8123, poll=lambda: None)
+            expected_process_identity = {"creation_identity": 991}
+            runtime._managed_process = process
+            runtime._managed_process_identity = expected_process_identity
+            runtime._managed_device = "none"
+            runtime.pid_path.parent.mkdir(parents=True, exist_ok=True)
+            runtime.pid_path.write_text(str(process.pid), encoding="utf-8")
+            runtime.mode_path.write_text("none", encoding="utf-8")
+            runtime._intel_windows_gpu_available = lambda: False
+            identity = (process.pid, expected_process_identity["creation_identity"])
+            with patch("local_ai_hub.llama_cpp_runtime.read_process_identity", return_value=expected_process_identity), patch(
+                "local_ai_hub.llama_cpp_runtime.find_listening_pid",
+                side_effect=lambda port: process.pid if port == 12439 else 7777,
+            ):
+                self.assertFalse(runtime.verify_inference_endpoint(
+                    identity, "none", "http://127.0.0.1:12438/v1/chat/completions", ("127.0.0.1", 12439),
+                ))
+                self.assertFalse(runtime.verify_inference_endpoint(
+                    identity, "none", "http://127.0.0.1:12439/v1/chat/completions", ("127.0.0.1", 12438),
+                ))
+                self.assertFalse(runtime.verify_inference_endpoint(
+                    identity, "none", "http://127.0.0.1:12439/v1/chat/completions", ("::1", 12439),
+                ))
+                self.assertTrue(runtime.verify_inference_endpoint(
+                    identity, "none", "http://127.0.0.1:12439/v1/chat/completions", ("127.0.0.1", 12439),
+                ))
+
+    def test_prepare_rejects_model_on_foreign_port_before_any_request(self):
+        from local_ai_hub.ollama import ModelPreparationAdmissionRejected
+
+        with tempfile.TemporaryDirectory() as temp:
+            foreign_listener = socket.socket()
+            foreign_listener.bind(("127.0.0.1", 0))
+            foreign_listener.listen(1)
+            foreign_listener.settimeout(0.2)
+            foreign_port = foreign_listener.getsockname()[1]
+            with socket.socket() as managed_probe:
+                managed_probe.bind(("127.0.0.1", 0))
+                managed_port = managed_probe.getsockname()[1]
+            runtime = OllamaRuntime({
+                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto",
+                    "models": {
+                        "first": {"url": f"http://127.0.0.1:{foreign_port}"},
+                        "second": {"url": f"http://127.0.0.1:{managed_port}"},
+                    },
+                },
+            })
+            runtime.llama_cpp_managed._intel_windows_gpu_available = lambda: False
+            try:
+                with scoped_required_inference_device("none"), self.assertRaises(ModelPreparationAdmissionRejected):
+                    runtime.prepare_model("first", unload_others=False, deadline=time.monotonic() + 1.0)
+                with self.assertRaises(socket.timeout):
+                    foreign_listener.accept()
+            finally:
+                foreign_listener.close()
+
+    def test_cpu_prepare_does_not_fall_back_to_ollama_when_managed_load_fails(self):
+        from local_ai_hub.ollama import ModelPreparationAdmissionRejected
+
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = OllamaRuntime({
+                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "auto", "fallback_to_ollama": True,
+                    "models": {"candidate": {"url": "http://127.0.0.1:12438"}},
+                },
+            })
+            runtime.llama_cpp_managed._intel_windows_gpu_available = lambda: False
+            with scoped_required_inference_device("none"), patch.object(
+                runtime.llama_cpp, "ensure_model", return_value=False,
+            ) as load, patch.object(runtime, "ensure_running") as ensure_ollama:
+                with self.assertRaises(ModelPreparationAdmissionRejected) as exc:
+                    runtime.prepare_model("candidate", deadline=time.monotonic() + 1.0)
+            self.assertEqual(exc.exception.admission["reason"], "inference_route_unavailable")
+            load.assert_called_once()
+            ensure_ollama.assert_not_called()
+
+    def test_normal_managed_gpu_start_does_not_require_cpu_route_identity_probe(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {
+                    "mode": "on", "backend": "cuda", "managed_with_ollama": True,
+                    "models": {"candidate": {"url": "http://127.0.0.1:12438"}},
+                },
+            })
+            process = SimpleNamespace(pid=43, poll=lambda: None)
+            with (
+                patch.object(runtime, "is_online", return_value=False),
+                patch.object(runtime, "provision", return_value=runtime.runtime_dir),
+                patch.object(runtime, "_find_server", return_value=runtime.runtime_dir / "llama-server.exe"),
+                patch.object(runtime, "_ready", return_value=True),
+                patch("local_ai_hub.llama_cpp_runtime.popen_managed", return_value=process),
+                patch("local_ai_hub.llama_cpp_runtime.read_process_identity", return_value=None),
+                patch("local_ai_hub.llama_cpp_runtime.find_listening_pid", return_value=None),
+            ):
+                self.assertTrue(runtime.ensure_running())
+            self.assertEqual(runtime.mode_path.read_text(encoding="utf-8"), "CUDA0")
+            self.assertIs(runtime._managed_process, process)
+
+    def test_cpu_route_rejects_changed_listener_before_sending(self):
+        from contextlib import contextmanager
+        from urllib.request import Request
+        from local_ai_hub.llama_cpp import _ManagedInferenceRouteViolation, _open_managed_route_response
+
+        class FakeRuntime:
+            @contextmanager
+            def inference_route_guard(self, _device, *, deadline, should_stop=None):
+                yield {"identity": (1, 2), "stable": True}
+
+            def verify_inference_endpoint(self, _identity, _device, _url, peer):
+                return False
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        received: list[bytes] = []
+
+        def accept_and_read():
+            conn, _address = listener.accept()
+            with conn:
+                received.append(conn.recv(4096))
+
+        worker = threading.Thread(target=accept_and_read, daemon=True)
+        worker.start()
+        try:
+            request = Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=b"payload")
+            with scoped_required_inference_device("none"), pytest.raises(_ManagedInferenceRouteViolation) as exc:
+                with _open_managed_route_response(FakeRuntime(), request, time.monotonic() + 2, None):
+                    self.fail("route verification must reject the socket before sending")
+            self.assertFalse(exc.value.request_sent)
+        finally:
+            listener.close()
+            worker.join(timeout=1)
+        self.assertEqual(received, [b""])
+
+    def test_cpu_route_rejects_http_proxy_peer_before_sending(self):
+        from urllib.request import Request
+        from local_ai_hub.llama_cpp import _ManagedInferenceRouteViolation, _open_managed_route_response
+
+        with tempfile.TemporaryDirectory() as temp:
+            proxy_listener = socket.socket()
+            proxy_listener.bind(("127.0.0.1", 0))
+            proxy_listener.listen(1)
+            proxy_listener.settimeout(1)
+            proxy_port = proxy_listener.getsockname()[1]
+            with socket.socket() as managed_probe:
+                managed_probe.bind(("127.0.0.1", 0))
+                managed_port = managed_probe.getsockname()[1]
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {
+                    "mode": "on", "models": {
+                        "candidate": {"url": f"http://127.0.0.1:{managed_port}"},
+                    },
+                },
+            })
+            process = SimpleNamespace(pid=9123, poll=lambda: None)
+            process_identity = {"creation_identity": 991}
+            runtime._managed_process = process
+            runtime._managed_process_identity = process_identity
+            runtime._managed_device = "none"
+            runtime.pid_path.write_text(str(process.pid), encoding="utf-8")
+            runtime.mode_path.write_text("none", encoding="utf-8")
+            received: list[bytes] = []
+
+            def accept_and_read():
+                try:
+                    conn, _address = proxy_listener.accept()
+                except socket.timeout:
+                    received.append(b"no connection")
+                    return
+                with conn:
+                    received.append(conn.recv(4096))
+
+            worker = threading.Thread(target=accept_and_read, daemon=True)
+            worker.start()
+            try:
+                req = Request(f"http://127.0.0.1:{managed_port}/models/load", data=b"payload")
+                with patch("local_ai_hub.llama_cpp._http_proxy_for_url", return_value=("127.0.0.1", proxy_port, None)), patch(
+                    "local_ai_hub.llama_cpp_runtime.read_process_identity", return_value=process_identity,
+                ), patch(
+                    "local_ai_hub.llama_cpp_runtime.find_listening_pid", return_value=process.pid,
+                ), scoped_required_inference_device("none"), pytest.raises(_ManagedInferenceRouteViolation) as exc:
+                    with _open_managed_route_response(runtime, req, time.monotonic() + 2, None):
+                        self.fail("proxy must be rejected before request bytes are sent")
+                self.assertFalse(exc.value.request_sent)
+            finally:
+                worker.join(timeout=1.5)
+                proxy_listener.close()
+            self.assertEqual(received, [b"no connection"])
+
+    def test_cpu_route_redirect_violation_retains_first_send_state(self):
+        from contextlib import contextmanager
+        from urllib.parse import urlsplit
+        from urllib.request import Request
+        from local_ai_hub.llama_cpp import (
+            _ManagedInferenceRouteViolation,
+            _open_managed_route_response,
+        )
+
+        @contextmanager
+        def fake_guard(_device, *, deadline, should_stop=None):
+            yield {"identity": (1, 2), "stable": True}
+
+        class FakeRuntime:
+            inference_route_guard = staticmethod(fake_guard)
+
+            @staticmethod
+            def verify_inference_endpoint(_identity, _device, url, peer):
+                return urlsplit(url).port == 12345 and peer[1] == 12345
+
+        @contextmanager
+        def redirecting_transport(request, deadline, should_stop, *, before_send=None):
+            assert before_send is not None
+            before_send("http://127.0.0.1:12345/v1/chat/completions", ("127.0.0.1", 12345))
+            before_send("http://127.0.0.1:12346/v1/chat/completions", ("127.0.0.1", 12346))
+            yield None
+
+        req = Request("http://127.0.0.1:12345/v1/chat/completions", data=b"payload")
+        with patch("local_ai_hub.llama_cpp._open_interruptible_response", redirecting_transport), scoped_required_inference_device("none"), pytest.raises(
+            _ManagedInferenceRouteViolation,
+        ) as exc:
+            with _open_managed_route_response(FakeRuntime(), req, time.monotonic() + 1, None):
+                self.fail("redirect to an unverified endpoint must be rejected")
+        self.assertTrue(exc.value.request_sent)
+
+    def test_cpu_route_recovery_attempt_inherits_prior_send_state(self):
+        from contextlib import contextmanager
+        from urllib.request import Request
+        from local_ai_hub.llama_cpp import (
+            _MANAGED_ROUTE_SEND_STATE,
+            _ManagedInferenceRouteViolation,
+            LlamaCppRouter,
+            _open_managed_route_response,
+        )
+
+        class FakeRuntime:
+            @staticmethod
+            @contextmanager
+            def inference_route_guard(_device, *, deadline, should_stop=None):
+                yield None
+
+            @staticmethod
+            def recovery_entry(_model):
+                return {"served_model": "reduced", "context_length": 2048,
+                        "recovery_original_context": 4096}
+
+        router = LlamaCppRouter({
+            "llama_cpp": {"mode": "on", "models": {
+                "candidate": {"url": "http://127.0.0.1:12438", "context_length": 4096},
+            }},
+        }, managed_runtime=FakeRuntime())
+        calls = 0
+
+        def attempt(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            state = _MANAGED_ROUTE_SEND_STATE.get()
+            assert isinstance(state, dict)
+            if calls == 1:
+                state["request_sent"] = True
+                return {"error": "out of memory"}
+            assert state["request_sent"] is True
+            try:
+                with _open_managed_route_response(
+                    router.managed_runtime,
+                    Request("http://127.0.0.1:12438/v1/chat/completions", data=b"retry"),
+                    time.monotonic() + 1, None,
+                ):
+                    pass
+            except _ManagedInferenceRouteViolation as exc:
+                return {"request_not_sent": not exc.request_sent,
+                        "outcome_unknown": exc.request_sent}
+            raise AssertionError("recovery should fail closed before sending")
+
+        with scoped_required_inference_device("none"), patch.object(
+            router, "_request_stream_once", side_effect=attempt,
+        ), patch.object(router, "_quiesce_for_recovery", return_value=True), patch(
+            "local_ai_hub.llama_cpp.fit_recovered_context",
+            return_value=({"model": "candidate", "messages": []}, {"recovered": True}),
+        ):
+            result = router.request_stream(
+                "/api/chat", {"model": "candidate", "messages": []}, None, timeout=1,
+            )
+        self.assertEqual(calls, 2)
+        self.assertFalse(result["request_not_sent"])
+        self.assertTrue(result["outcome_unknown"])
 
 
 if __name__ == "__main__":

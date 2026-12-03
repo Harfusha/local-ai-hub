@@ -1,7 +1,7 @@
 """State version checks for Local AI Hub.
 
-Runtime startup never deletes or migrates existing state. A version mismatch
-requires an explicit offline conversion with backup and preservation checks.
+Runtime startup never deletes, migrates, or downgrades existing state. Verified
+state migrations run through the supported setup/update workflow.
 """
 from __future__ import annotations
 
@@ -130,8 +130,8 @@ def ensure_state_version(
 ) -> dict[str, Any]:
     """Verify or initialize the marker without deleting or migrating state.
 
-    Existing data under another or unknown version stops startup. Callers must
-    complete a separately backed-up, verified offline conversion first.
+    Existing data under another or unknown version stops startup unchanged.
+    Supported setup/update migrations run outside runtime startup.
     """
     root = Path(state_dir)
     if type(target_version) is not int or target_version < 1:
@@ -146,7 +146,8 @@ def ensure_state_version(
         if current_ver is not None and current_ver > target_version:
             raise RuntimeError(
                 f"State version {current_ver} is newer than supported version {target_version}; "
-                "refusing startup to preserve state. Use an offline state conversion before retrying."
+                "refusing startup to preserve state; downgrade is not supported. "
+                "Use a Hub version that supports this state version."
             )
 
         unexpected = sorted(item.name for item in root.iterdir() if item.name not in BOOTSTRAP_STATE_ENTRIES)
@@ -154,8 +155,9 @@ def ensure_state_version(
             raise RuntimeError(
                 f"State version mismatch (found={current_ver}, target={target_version}, "
                 f"unexpected_count={len(unexpected)}, unexpected_sample={unexpected[:8]}); "
-                "refusing to delete or migrate state. Complete an offline state conversion "
-                "with backup and verified record preservation before startup."
+                "refusing startup without changing state. Runtime startup does not migrate state; "
+                "use the supported setup/update workflow if it provides a verified migration, "
+                "otherwise see docs/INSTALLER_RECOVERY.md."
             )
 
         # Publish the marker only after its required durable schema exists.

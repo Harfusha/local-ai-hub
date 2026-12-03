@@ -13,6 +13,7 @@ from contextlib import closing
 import pytest
 from pathlib import Path
 from local_ai_hub.config import load_config
+from provider_generation_support import seal_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("local_ai_hub_setup", ROOT / "tools" / "setup.py")
@@ -1955,7 +1956,12 @@ def test_codex_plugin_packages_skills_and_all_configured_hook_surfaces():
     }
 
 
-def test_setup_skip_service_does_not_restart_global_hub_without_registering_service(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_state", [
+    None, "agent_state.sqlite", "agent_state.sqlite3", "agent_project_projection.sqlite", "created_during_stop",
+])
+def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependency_import(
+    tmp_path, monkeypatch, existing_state,
+):
     config_source = tmp_path / "config.toml"
     config_source.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
     install_dir = tmp_path / "install"
@@ -1983,19 +1989,99 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     }
     commands = []
     restart_timeouts = []
+    project_migrations = []
+    migration_dependency_versions = []
+    migration_runtime_bootstrap = []
+    candidate_site_packages = []
+
+    if existing_state:
+        state_dir = install_dir / "state"
+        venv = install_dir / ".venv"
+        venv_python = setup.venv_python(venv)
+        venv_python.parent.mkdir(parents=True)
+        venv_python.touch()
+        if os.name == "nt":
+            site_packages = venv / "Lib" / "site-packages"
+        else:
+            site_packages = (
+                venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+            )
+        jsonschema = site_packages / "jsonschema"
+        jsonschema.mkdir(parents=True)
+        (jsonschema / "__init__.py").write_text('__version__ = "installed-venv"\n', encoding="utf-8")
+        for name in tuple(sys.modules):
+            if name == "jsonschema" or name.startswith("jsonschema."):
+                monkeypatch.delitem(sys.modules, name)
+        if existing_state != "created_during_stop":
+            state_dir.mkdir(parents=True)
+            (state_dir / existing_state).touch()
+
+    def stop_runtime(*_args, **_kwargs):
+        if existing_state == "created_during_stop":
+            state_dir = install_dir / "state"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / "agent_project_projection.sqlite").touch()
+        return True, "stopped"
+
+    monkeypatch.setattr(setup, "stop_existing_runtime", stop_runtime)
 
     monkeypatch.setattr(setup, "select_config_source", lambda _path: (config_source, config, install_dir))
 
-    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None, before_rollback=None, after_rollback=None):
+    def migrate_release_state(_state, **kwargs):
+        migrate_project = kwargs["migrate_project_state"]
+        project_migrations.append(migrate_project)
+        from importlib import import_module
+
+        try:
+            migration_runtime_bootstrap.append(import_module("_migration_runtime_bootstrap_probe").VALUE)
+        finally:
+            sys.modules.pop("_migration_runtime_bootstrap_probe", None)
+        if migrate_project:
+            from importlib import import_module
+
+            try:
+                migration_dependency_versions.append(import_module("jsonschema").__version__)
+            finally:
+                for name in tuple(sys.modules):
+                    if name == "jsonschema" or name.startswith("jsonschema."):
+                        sys.modules.pop(name, None)
+        return {"status": "completed"}
+
+    monkeypatch.setattr(setup, "migrate_release_state", migrate_release_state)
+    monkeypatch.setattr(
+        setup, "inspect_state_migration_path",
+        lambda _state: {"status": "current", "version": 23},
+    )
+
+    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None,
+                          before_rollback=None, after_rollback=None):
         destination.mkdir(parents=True, exist_ok=True)
         (destination / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
+        if before_commit is not None:
+            assert before_commit()[0] is True
         if after_swap is not None:
             assert after_swap()[0] is True
         return True
 
     monkeypatch.setattr(setup, "copy_install_tree", copy_install_tree)
     monkeypatch.setattr(setup, "load_hub_config", lambda _path: config)
-    monkeypatch.setattr(setup, "ensure_venv", lambda _path: tmp_path / "python.exe")
+
+    def ensure_candidate_runtime(venv):
+        python = setup.venv_python(venv)
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.touch(exist_ok=True)
+        if os.name == "nt":
+            site_packages = venv / "Lib" / "site-packages"
+        else:
+            site_packages = venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        site_packages.mkdir(parents=True, exist_ok=True)
+        (site_packages / "_migration_runtime_bootstrap_probe.py").write_text(
+            'VALUE = "candidate-runtime"\n', encoding="utf-8",
+        )
+        candidate_site_packages.append(str(site_packages))
+        return python
+
+    monkeypatch.setattr(setup, "ensure_venv", ensure_candidate_runtime)
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
@@ -2014,6 +2100,9 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
     ])
 
     assert setup.main() == 0
+    assert project_migrations == [bool(existing_state)]
+    assert migration_runtime_bootstrap == ["candidate-runtime"]
+    assert migration_dependency_versions == (["installed-venv"] if existing_state else [])
     assert restart_timeouts == []
     assert sum(
         command[-1:] == ["restart"] and any(part.endswith("tools/hubctl.py") or part.endswith("tools\\hubctl.py") for part in command)
@@ -2258,6 +2347,7 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
     manifest = tmp_path / "plugins" / "codex" / "local-ai-hub" / "plugin.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    seal_plugin(manifest.parent)
     calls = []
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
 
@@ -2270,6 +2360,7 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
         if command[1:3] == ["plugin", "list"]:
             raise AssertionError("refresh must not enumerate every installed Codex plugin")
         if command[1:3] == ["plugin", "add"]:
+            shutil.copytree(manifest.parent, codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.1.0")
             return subprocess.CompletedProcess(command, 0, json.dumps({"version": "8.1.0"}), "")
         raise AssertionError(command)
 
@@ -2334,6 +2425,8 @@ def test_codex_hub_plugin_refresh_does_not_reinstall_an_already_current_version(
     cached_manifest = codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.1.0" / "plugin.json"
     cached_manifest.parent.mkdir(parents=True)
     cached_manifest.write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    seal_plugin(manifest.parent)
+    seal_plugin(cached_manifest.parent)
     calls = []
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr(setup.shutil, "which", lambda name: "codex.exe" if name == "codex" else None)
@@ -2409,6 +2502,7 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
     installed_path.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
         "scope": "user", "installPath": str(old_install), "version": "8.1.0",
     }]}}), encoding="utf-8")
+    seal_plugin(source_manifest.parent.parent)
     calls = []
 
     def fake_run(command, **_kwargs):
@@ -2417,6 +2511,7 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
         new_manifest = new_install / ".claude-plugin" / "plugin.json"
         new_manifest.parent.mkdir(parents=True)
         new_manifest.write_text(source_manifest.read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copytree(source_manifest.parent.parent, new_install, dirs_exist_ok=True)
         installed_path.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
             "scope": "user", "installPath": str(new_install), "version": "8.2.0",
         }]}}), encoding="utf-8")
@@ -2847,6 +2942,30 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
     assert verify_embedding_reset(state)
 
 
+def test_fresh_setup_skips_project_migration_without_existing_state_db(tmp_path: Path, monkeypatch):
+    from tools import setup
+
+    source = tmp_path / "source"
+    state = tmp_path / "state"
+    source.mkdir()
+    (source / ".git").mkdir()
+    (source / "pyproject.toml").write_text('[project]\nversion = "7.9.0"\n', encoding="utf-8")
+    state.mkdir()
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+
+    def run_migrations(_state, *, before_migrate=None, **_kwargs):
+        assert before_migrate is None
+        return {"status": "initialized"}
+
+    monkeypatch.setattr(setup, "run_state_migrations", run_migrations)
+    monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
+    monkeypatch.setitem(sys.modules, "tools.agent_state_migration", None)
+
+    result = setup.migrate_release_state(state, config={}, migrate_project_state=False)
+
+    assert result == {"status": "initialized"}
+
+
 def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Path, monkeypatch):
     from tools import agent_state_migration
     from tools import setup
@@ -2867,7 +2986,10 @@ def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Pa
     monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", lambda _root: {})
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
 
-    result = setup.migrate_release_state(state, config={})
+    assert setup._has_existing_project_migration_state(state)
+    result = setup.migrate_release_state(
+        state, config={}, migrate_project_state=setup._has_existing_project_migration_state(state),
+    )
 
     assert result["database_filename_migration"] == "legacy_filename_copied_to_canonical"
     assert result["project_state_migration"]["status"] == "canonical_exists"
@@ -2876,16 +2998,62 @@ def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Pa
         assert con.execute("SELECT relation_id FROM agent_entity_relations").fetchall() == [("relation-1",)]
 
 
+def test_setup_state_bootstrap_does_not_require_system_site_packages(tmp_path: Path):
+    source = tmp_path / "clean-source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text('[project]\nversion = "8.2.1"\n', encoding="utf-8")
+    (source / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(source)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(source), "remote", "add", "origin", "https://example.invalid/org/hub.git"],
+        check=True, capture_output=True,
+    )
+    state = tmp_path / "fresh-state"
+    script = """
+import json
+import sys
+from pathlib import Path
+
+sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]) / "src")]
+from tools import setup
+from local_ai_hub.repo_plan.schema_validation import validate_plan_dict
+
+try:
+    validate_plan_dict({})
+except ModuleNotFoundError as exc:
+    assert exc.name == "jsonschema", exc
+else:
+    raise AssertionError("schema validation must require its real dependency")
+
+setup.SOURCE_ROOT = Path(sys.argv[2])
+result = setup.migrate_release_state(Path(sys.argv[3]), config={})
+assert result["project_state_migration"]["status"] == "no_legacy_state", result
+assert result["project_projection_ownership_migration"]["status"] == "no_legacy_state", result
+assert "jsonschema" not in sys.modules
+print(json.dumps(result))
+"""
+    # -I -S models the clean interpreter used by the Windows bootstrap, even
+    # when pytest itself has the full development dependencies installed.
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(ROOT), str(source), str(state)],
+        check=False, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "state_version.json").is_file()
+    assert (source / ".local-ai-hub" / "project.json").is_file()
+
+
 
 def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_path: Path, monkeypatch):
     source = tmp_path / "source"
     install = tmp_path / "installed"
+    state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=false\ninstall_optional_tools=false\n"
-        "[server]\nauto_start_ollama=false\n"
+        f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
     )
@@ -2931,6 +3099,7 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
 def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatch, service_ok: bool, restart_ok: bool):
     source = tmp_path / "source"
     install = tmp_path / "installed"
+    state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
@@ -2938,7 +3107,7 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
         "install_agent_configs=true\ninstall_service=true\ninstall_optional_tools=false\n"
         "[agents]\ncodex=true\n"
         "[headless]\nenabled=true\n"
-        "[server]\nauto_start_ollama=false\n"
+        f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
         '[laya.runtime]\nhf_repo_id=""\n'
@@ -3017,6 +3186,191 @@ def test_copy_install_tree_copies_only_current_package_roots(tmp_path: Path, mon
     assert (target / "tools" / "marker.txt").read_text(encoding="utf-8") == "tools"
     assert (target / "plugins" / "marker.txt").read_text(encoding="utf-8") == "plugins"
     assert not (target / "mcp").exists()
+
+
+def test_dynamic_generation_does_not_infer_a_trusted_baseline_from_module_path(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    observed = []
+    publish = generated_assets.publish_generation
+
+    def capture(root, assets, **kwargs):
+        observed.append(kwargs.get("portable_root"))
+        return publish(root, assets, **kwargs)
+
+    monkeypatch.setattr(generated_assets, "publish_generation", capture)
+    target = tmp_path / "install"
+    setup.write_all_generated({}, target)
+
+    assert observed == [None]
+
+
+def test_dynamic_generation_uses_only_an_explicitly_verified_source_baseline(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    observed = []
+    publish = generated_assets.publish_generation
+
+    def capture(root, assets, **kwargs):
+        observed.append(kwargs.get("portable_root"))
+        return publish(root, assets, **kwargs)
+
+    source = tmp_path / "verified-source"
+    target = tmp_path / "install"
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    monkeypatch.setattr(generated_assets, "publish_generation", capture)
+
+    setup.write_generated_agent_manifests(target, Path(sys.executable), None, {})
+
+    assert observed == [source]
+
+
+def _generation_payload_root(path: Path, portable_tools: bytes) -> Path:
+    for name in ("src", "skills", "tools", "plugins"):
+        (path / name).mkdir(parents=True, exist_ok=True)
+    asset = path / "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_bytes(portable_tools)
+    return asset
+
+
+@pytest.mark.parametrize(
+    "operation,next_portable",
+    [("repair", b"portable snapshot v1"), ("upgrade", b"portable snapshot v2")],
+)
+def test_install_repair_and_upgrade_preserve_generation_ownership(tmp_path, monkeypatch, operation, next_portable):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    portable_asset = _generation_payload_root(source, b"portable snapshot v1")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+
+    # Fresh installation starts without a generation manifest.
+    assert setup.copy_install_tree(install, config)
+    relative = portable_asset.relative_to(source).as_posix()
+    installed_asset = install / relative
+    previous = generated_assets.publish_generation(
+        install, {relative: b"generated capability snapshot v1"}, capability_generation="one",
+    )
+    assert generated_assets.generation_matches(install, previous["generation_id"])
+
+    # Repair can ship the same snapshot; upgrade can ship a new snapshot. In
+    # both cases the old manifest remains outside the swapped package roots.
+    portable_asset.write_bytes(next_portable)
+    service_stops = []
+
+    def stop_before_swap():
+        service_stops.append("stop")
+        return True, "stopped"
+
+    assert setup.copy_install_tree(install, config, before_commit=stop_before_swap)
+    assert service_stops == ["stop"]
+    assert installed_asset.read_bytes() == next_portable
+
+    current = generated_assets.publish_generation(
+        install, {relative: f"generated {operation} capability".encode()},
+        capability_generation=operation, portable_root=source,
+    )
+    assert generated_assets.generation_matches(install, current["generation_id"])
+    assert installed_asset.read_bytes() == f"generated {operation} capability".encode()
+
+
+def test_payload_swap_refuses_unowned_same_path_collision_before_stopping(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    _generation_payload_root(source, b"portable snapshot")
+    packaged = source / "plugins" / "custom" / "operator.txt"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_bytes(b"shipped v1")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+
+    assert setup.copy_install_tree(install, config)
+    installed = install / "plugins" / "custom" / "operator.txt"
+    installed.write_bytes(b"operator data")
+    packaged.write_bytes(b"shipped v2")
+    service_stops = []
+
+    result = setup.copy_install_tree(
+        install, config,
+        before_commit=lambda: (service_stops.append(True) is None, "stopped"),
+    )
+    assert result is False
+    assert service_stops == []
+    assert installed.read_bytes() == b"operator data"
+
+
+def test_payload_swap_rollback_restores_generation_manifest_and_assets(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    portable_asset = _generation_payload_root(source, b"portable snapshot v1")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    assert setup.copy_install_tree(install, config, before_commit=lambda: (True, "stopped"))
+    relative = portable_asset.relative_to(source).as_posix()
+    installed_asset = install / relative
+    previous = generated_assets.publish_generation(
+        install, {relative: b"generated capability snapshot v1"}, capability_generation="one",
+    )
+    portable_asset.write_bytes(b"portable snapshot v2")
+
+    result = setup.copy_install_tree(
+        install, config,
+        before_commit=lambda: (True, "stopped"),
+        after_swap=lambda: (False, "injected interrupted activation"),
+    )
+
+    assert result is False
+    assert installed_asset.read_bytes() == b"generated capability snapshot v1"
+    assert generated_assets.generation_matches(install, previous["generation_id"])
+
+
+def test_payload_swap_refuses_user_edit_before_stopping_service(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    portable_asset = _generation_payload_root(source, b"portable snapshot")
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    assert setup.copy_install_tree(install, config, before_commit=lambda: (True, "stopped"))
+    relative = portable_asset.relative_to(source).as_posix()
+    installed_asset = install / relative
+    previous = generated_assets.publish_generation(
+        install, {relative: b"generated capability snapshot"}, capability_generation="one",
+    )
+    installed_asset.write_bytes(b"operator edit")
+    manifest_before = (install / generated_assets.GENERATION_MANIFEST).read_bytes()
+    service_stops = []
+
+    result = setup.copy_install_tree(
+        install, config, before_commit=lambda: (service_stops.append("stop") is None, "stopped"),
+    )
+
+    assert result is False
+    assert service_stops == []
+    assert installed_asset.read_bytes() == b"operator edit"
+    assert (install / generated_assets.GENERATION_MANIFEST).read_bytes() == manifest_before
+    assert generated_assets.read_generation(install)["generation_id"] == previous["generation_id"]
 
 
 def test_install_agent_skills_includes_companion_by_default(tmp_path: Path):
@@ -3160,13 +3514,14 @@ def test_setup_skip_service_does_not_restart_hub_without_service_registration_on
 def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: Path, monkeypatch):
     source = tmp_path / "source"
     install = tmp_path / "installed"
+    state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=false\ninstall_optional_tools=false\n"
-        "[server]\nauto_start_ollama=false\n"
+        f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
     )

@@ -79,7 +79,7 @@ class _Services:
         diff = subprocess.run(["git", "-C", root, "diff"], capture_output=True, text=True, check=True).stdout
         return {"success": True, "diff": diff, "changed_files": ["a.txt"] if diff else []}
 
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         if self.delegate_calls == 1:
             plan = {
@@ -94,7 +94,7 @@ class _Services:
             return {"success": True, "text": json.dumps(plan)}
         return {"success": True, "text": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"}
 
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         return {"success": True, "text": json.dumps({
             "passed": True,
             "summary": "model says tests pass",
@@ -102,7 +102,7 @@ class _Services:
             "risks": [],
         })}
 
-    def command(self, args):
+    def command(self, args, *, request_cancel_event=None):
         if args.get("action") == "discover":
             return {"success": True, "validation_commands": [self.validation_command]}
         self.commands_run.append(args.get("command"))
@@ -135,13 +135,10 @@ def _repository_scope(repo: Path, state_dir: Path) -> ScopeContext:
 
 
 def _wait(orch: WorkOrchestrator, work_id: str):
-    deadline = time.time() + 8
-    while time.time() < deadline:
-        result = orch.get(work_id, profile="debug")
-        if result.get("status") in {"complete", "failed", "cancelled", "needs_agent", "partial"}:
-            return result
-        time.sleep(0.05)
-    raise AssertionError(orch.get(work_id, profile="debug"))
+    result = orch.wait(work_id, timeout_seconds=8)
+    if result.get("in_progress"):
+        raise AssertionError(result)
+    return result
 
 
 def _run_handoff(tmp_path, validation_command="git diff --check", command_id=""):

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import re
 from typing import Any
 
 
@@ -49,8 +48,10 @@ def review_diff_complexity(
     diff_dict = diff if isinstance(diff, dict) else {}
 
     complexity = str(args_dict.get("complexity", "auto"))
-    if complexity != "auto":
-        return complexity
+    if complexity == "heavy":
+        return "heavy"
+    # An explicit fast preference is not a quality or risk downgrade.
+    # Inspect the actual change before deciding that a short review is easy.
 
     risk = det_dict.get("risk", {})
     risk = risk if isinstance(risk, dict) else {}
@@ -66,7 +67,7 @@ def review_diff_complexity(
         or estimated_tokens >= 3000
     ):
         return "heavy"
-    return "auto"
+    return "fast" if complexity == "fast" else "auto"
 
 
 class ModelRouter:
@@ -105,27 +106,17 @@ class ModelRouter:
         task_str = str(task or "").replace("\x00", "")
         ctx_str = str(context or "").replace("\x00", "")
         text = f"{task_str}\n{ctx_str}".lower()
-        score = 0
-        total_chars = len(task_str) + len(ctx_str)
-        if total_chars > 6000:
-            score += 1
-        max_fast = _safe_int(self.routing.get("max_fast_context_chars"), 90000)
-        if total_chars > max_fast:
-            score += 2
-        score += min(sum(1 for term in self.complex_terms if term in text), 3)
-        if text.count("\n") > 160:
-            score += 1
-        if len(re.findall(r"```|\bclass\b|\bfunction\b|\bdef\b|\bpublic\b|\bprivate\b", text)) >= 8:
-            score += 1
-        return score
+        return sum(1 for term in self.complex_terms if term in text)
 
     def classify(self, task: str, context: str = "", task_type: str = "auto", complexity: str = "auto") -> dict[str, Any]:
         task_str = str(task or "").replace("\x00", "")
         ctx_str = str(context or "").replace("\x00", "")
         text = f"{task_str}\n{ctx_str}".lower()
         task_text = task_str.lower()
-        score = self.complexity_score(task_str, ctx_str)
         t_type = str(task_type or "auto").strip().lower()
+        # Source text is data for bounded classification/extraction, not an
+        # instruction to escalate when it happens to contain risk terms.
+        score = self.complexity_score(task_str, "" if t_type in {"classify", "extract"} else ctx_str)
         c_type = str(complexity or "auto").strip().lower()
         semantic_request = (
             t_type in {"general", "reasoning", "review"}
@@ -146,9 +137,9 @@ class ModelRouter:
         heavy_threshold = _safe_int(self.routing.get(heavy_key, self.routing.get("heavy_min_score", 5)), 5)
         if c_type == "heavy":
             score = max(score, heavy_threshold)
-        elif c_type == "fast":
-            score = 0
-
+        # fast is a latency preference, never an exemption from detected
+        # reasoning depth, connected evidence or risk. The score remains
+        # authoritative for the choice of a qualified model role.
         heavy = score >= heavy_threshold
         if t_type in {"code", "review"}:
             model = self.models.get("heavy_code") if heavy else self.models.get("fast_code")
@@ -161,9 +152,14 @@ class ModelRouter:
         return {
             "task_type": t_type,
             "complexity_score": score,
+            "input_chars": len(task_str) + len(ctx_str),
+            "exceeds_fast_context_limit": len(task_str) + len(ctx_str) > _safe_int(
+                self.routing.get("max_fast_context_chars"), 90000
+            ),
             "complexity": "heavy" if heavy else "fast",
             "model": model,
             "semantic_required": semantic_request,
+            "requested_complexity": c_type,
         }
 
     def apply_model_override(self, route: dict[str, Any] | None, requested_model: str = "") -> dict[str, Any]:

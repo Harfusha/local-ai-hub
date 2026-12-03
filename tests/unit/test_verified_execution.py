@@ -1024,20 +1024,75 @@ def test_inventory_check_metadata_amendment_preserves_scope_and_retires_generate
         revise_graph(contract, {"inventory": {"resources": ["changed.py"]}}, problems={})
 
 
-def test_ci_provider_assets_cleanup_rejects_changed_or_added_assets(tmp_path):
-    from tools.ci_provider_assets import cleanup, snapshot
+def test_ci_provider_assets_restores_instructions_and_cleans_generated(tmp_path):
+    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup, prepare
+
+    for relative in INSTRUCTION_PATHS:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"local working-copy edit")
 
     generated = tmp_path / "generated"
     generated.mkdir()
     (generated / ".gitkeep").touch()
+    preexisting = generated / "operator.json"
+    preexisting.write_bytes(b"preexisting generated-tree data")
+    prepared = prepare(tmp_path)
     asset = generated / "instructions.md"
-    asset.write_text("expected", encoding="utf-8")
-    baseline = snapshot(tmp_path)
+    asset.write_bytes(b"expected")
+    for relative in INSTRUCTION_PATHS:
+        (tmp_path / relative).write_bytes(b"generated")
+    baseline = capture(tmp_path, prepared)
+    cleanup(tmp_path, baseline)
+    assert not asset.exists()
+    assert (generated / ".gitkeep").exists()
+    assert preexisting.read_bytes() == b"preexisting generated-tree data"
+    assert all((tmp_path / relative).read_bytes() == b"local working-copy edit" for relative in INSTRUCTION_PATHS)
+
+
+def test_ci_provider_assets_rejects_instruction_mutation_without_cleanup(tmp_path):
+    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup, prepare
+
+    for relative in INSTRUCTION_PATHS:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"original")
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    prepared = prepare(tmp_path)
+    asset = generated / "instructions.md"
+    asset.write_bytes(b"expected")
+    for relative in INSTRUCTION_PATHS:
+        (tmp_path / relative).write_bytes(b"generated")
+    baseline = capture(tmp_path, prepared)
+    (tmp_path / INSTRUCTION_PATHS[0]).write_bytes(b"test mutation")
+    with pytest.raises(ValueError, match="provider instruction changed during tests"):
+        cleanup(tmp_path, baseline)
+    assert asset.exists()
+    assert (tmp_path / INSTRUCTION_PATHS[0]).read_bytes() == b"test mutation"
+
+
+def test_ci_provider_assets_cleanup_rejects_changed_or_added_assets(tmp_path):
+    from tools.ci_provider_assets import INSTRUCTION_PATHS, capture, cleanup, prepare
+
+    for relative in INSTRUCTION_PATHS:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"original")
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    (generated / ".gitkeep").touch()
+    prepared = prepare(tmp_path)
+    asset = generated / "instructions.md"
+    asset.write_bytes(b"expected")
+    for relative in INSTRUCTION_PATHS:
+        (tmp_path / relative).write_bytes(b"generated")
+    baseline = capture(tmp_path, prepared)
     asset.write_text("changed", encoding="utf-8")
     with pytest.raises(ValueError, match="changed during tests"):
         cleanup(tmp_path, baseline)
     assert asset.exists()
-    asset.write_text("expected", encoding="utf-8")
+    asset.write_bytes(b"expected")
     extra = generated / "unexpected.json"
     extra.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="changed during tests"):

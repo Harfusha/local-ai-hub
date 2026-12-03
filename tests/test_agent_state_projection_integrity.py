@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import inspect
 import os
 import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Lock, current_thread
 from contextlib import closing
 from pathlib import Path
 
@@ -21,6 +24,28 @@ from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_incidents import build_project_incident_record
 from local_ai_hub.repo_project_memory import build_project_memory_record
 from local_ai_hub.repo_project_tasks import build_project_task_record
+
+
+def _init_git_checkout(root: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True,
+            text=True, timeout=15,
+        )
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("add", "-A")
+    git("commit", "-q", "-m", "initial")
+
+
+def _advance_knowledge_epoch(root: Path) -> None:
+    fence = root / ".local-ai-hub" / "local" / "intents" / "knowledge-batch-fence.json"
+    fence.parent.mkdir(parents=True, exist_ok=True)
+    fence.write_text(json.dumps({
+        "state": "idle", "epoch": "a" * 32, "operation_digest": "b" * 64,
+    }), encoding="utf-8")
 
 
 @pytest.fixture
@@ -65,6 +90,146 @@ def _projection_rows(state: Path) -> dict[str, list]:
             table: con.execute(f"SELECT * FROM {table}").fetchall()
             for table in ("agent_tasks_projection", "agent_memory_records", "agent_incidents")
         }
+
+
+def test_ensure_projection_reuses_fresh_checkout_preflight_on_rebuild(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state, repo_knowledge
+
+    root, state, _ = canonical_project
+    _init_git_checkout(root)
+    original_probe = repo_knowledge._git_checkout_generation
+    probes = []
+
+    def count_probe(path):
+        probes.append(Path(path))
+        return original_probe(path)
+
+    monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", count_probe)
+    monkeypatch.setattr(repo_agent_state, "_git_checkout_generation", count_probe)
+
+    result = ensure_agent_state_projection_current(root, state)
+
+    assert result["success"] is True, result
+    assert result["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
+    # One store pin, one current projection generation, one task source
+    # snapshot, and the final pre-commit generation fence.
+    assert len(probes) == 4
+    assert all(path == root.resolve() for path in probes)
+    assert inspect.signature(rebuild_agent_state_projection).parameters.keys() == {"repo_root", "state_dir"}
+    assert inspect.signature(ensure_agent_state_projection_current).parameters.keys() == {"repo_root", "state_dir"}
+
+
+def test_projection_rebuild_rejects_malformed_preflight_before_creating_database(canonical_project):
+    from local_ai_hub import repo_agent_state
+
+    root, state, _ = canonical_project
+    _init_git_checkout(root)
+    store = RepoKnowledgeStore(root)
+    generation = repo_agent_state._projection_generation(root)
+    malformed = (*generation[:4], "other-branch", *generation[5:])
+
+    result = repo_agent_state._rebuild_agent_state_projection(
+        root, state, preflight=(malformed, store, store.read_epoch()),
+    )
+
+    assert result == {"success": False, "error": "Projection rebuild preflight identity is invalid"}
+    assert not (state / "agent_state.sqlite").exists()
+
+
+@pytest.mark.parametrize("phase", ["between_ensure_and_rebuild", "during_commit"])
+@pytest.mark.parametrize("changed", ["checkout", "epoch"])
+def test_projection_rebuild_rejects_checkout_or_epoch_change_at_each_boundary(
+    canonical_project, monkeypatch, phase, changed,
+):
+    from local_ai_hub import repo_agent_state
+
+    root, state, _ = canonical_project
+    _init_git_checkout(root)
+
+    def mutate():
+        if changed == "epoch":
+            _advance_knowledge_epoch(root)
+        else:
+            subprocess.run(
+                ["git", "-C", str(root), "symbolic-ref", "HEAD", "refs/heads/other"],
+                check=True, capture_output=True, timeout=15,
+            )
+
+    if changed == "checkout":
+        subprocess.run(
+            ["git", "-C", str(root), "branch", "other"],
+            check=True, capture_output=True, timeout=15,
+        )
+
+    if phase == "between_ensure_and_rebuild":
+        original_rebuild = repo_agent_state._rebuild_agent_state_projection
+
+        def mutate_before_rebuild(repo_root, state_dir, *, preflight):
+            mutate()
+            return original_rebuild(repo_root, state_dir, preflight=preflight)
+
+        monkeypatch.setattr(repo_agent_state, "_rebuild_agent_state_projection", mutate_before_rebuild)
+    else:
+        from local_ai_hub.agent_tasks import TaskStore
+
+        original_backfill = TaskStore._backfill_task_search_index
+
+        def mutate_during_backfill(cls, con):
+            result = original_backfill(con)
+            mutate()
+            return result
+
+        monkeypatch.setattr(TaskStore, "_backfill_task_search_index", classmethod(mutate_during_backfill))
+
+    result = ensure_agent_state_projection_current(root, state)
+
+    assert result["success"] is False, result
+    if changed == "checkout":
+        assert "Git checkout changed during projection rebuild" in result["error"]
+    else:
+        assert "Knowledge publication changed during read" in result["error"]
+    db = state / "agent_state.sqlite"
+    if db.is_file():
+        with closing(sqlite3.connect(db)) as con:
+            row = con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='agent_project_projection_snapshots'"
+            ).fetchone()
+            if row:
+                assert con.execute(
+                    "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?",
+                    (str(root.resolve()),),
+                ).fetchone() is None
+
+
+def test_concurrent_projection_cache_checks_keep_preflight_call_local(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state, repo_knowledge
+
+    root, state, _ = canonical_project
+    _init_git_checkout(root)
+    assert rebuild_agent_state_projection(root, state)["success"]
+    original_probe = repo_knowledge._git_checkout_generation
+    pinned_identity = original_probe(root)
+    barrier = Barrier(2)
+    lock = Lock()
+    calls_by_thread = {}
+
+    def concurrent_probe(path):
+        name = current_thread().name
+        with lock:
+            call_number = calls_by_thread.get(name, 0) + 1
+            calls_by_thread[name] = call_number
+        if call_number == 1:
+            barrier.wait(timeout=5)
+        return pinned_identity
+
+    monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", concurrent_probe)
+    monkeypatch.setattr(repo_agent_state, "_git_checkout_generation", concurrent_probe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(ensure_agent_state_projection_current, root, state) for _ in range(2)]
+        results = [future.result(timeout=15) for future in futures]
+
+    assert all(result["success"] is True and result["rebuilt"] is False for result in results)
+    assert sorted(calls_by_thread.values()) == [2, 2]
 
 
 @pytest.mark.parametrize("kind", ["tasks", "memory", "incidents"])
@@ -161,11 +326,20 @@ def test_projection_relocation_refreshes_canonical_task_context(canonical_projec
 
 
 @pytest.mark.parametrize("refresh", [rebuild_agent_state_projection, ensure_agent_state_projection_current])
-def test_failed_projection_never_becomes_a_cached_complete_result(canonical_project, refresh):
+@pytest.mark.parametrize("invalid_scope", [False, True])
+def test_failed_projection_never_becomes_a_cached_complete_result(canonical_project, refresh, invalid_scope):
     root, state, _ = canonical_project
     assert rebuild_agent_state_projection(root, state)["success"]
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
-        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
+        checkpoint = json.loads(con.execute("SELECT checkpoint FROM agent_tasks_projection").fetchone()[0])
+        if invalid_scope:
+            checkpoint["state_data"]["_agent_task_scope"]["version"] = 3
+            con.execute(
+                "UPDATE agent_tasks_projection SET owner='runtime-agent', checkpoint=?",
+                (json.dumps(checkpoint),),
+            )
+        else:
+            con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent'")
         con.execute("DELETE FROM agent_project_projection_records WHERE record_kind='task'")
     previous = _projection_rows(state)
     result = refresh(root, state)

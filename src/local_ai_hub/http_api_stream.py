@@ -7,20 +7,20 @@ from .http_server_proxy import services_module
 
 
 class HttpStreamMixin:
-    def _finish_stream_request(self, success: bool, error: str = "") -> None:
+    def _finish_stream_request(self, success: bool, error: str = "", *, status_code: int = 200) -> None:
         """Finish journal/telemetry for responses whose headers/body were streamed manually."""
         if services_module.APP is None:
             return
         response = {"success": success, "streamed": True, "error": error} if error else {"success": success, "streamed": True}
         if getattr(self, "_debug_stream_capture_failed", False):
             response["trace_capture_status"] = "storage_error"
-        self._finish_debug_trace(200 if success else 500, response, error=error)
+        self._finish_debug_trace(status_code, response, error=error)
         request_id = str(getattr(self, "_journal_request_id", "") or "")
         if request_id and not getattr(self, "_journal_finished", False):
             try:
                 services_module.APP.recovery.finish(
-                    request_id, success, error, status_code=200,
-                    response={"success": success, "streamed": True, "error": error} if error else {"success": success, "streamed": True},
+                    request_id, success, error, status_code=status_code,
+                    response=response,
                 )
                 self._journal_finished = True
             except Exception:
@@ -29,7 +29,7 @@ class HttpStreamMixin:
             try:
                 path = str(getattr(self, "_request_path", services_module.urlparse(self.path).path))
                 elapsed_ms = max(0.0, (services_module.time.perf_counter() - float(getattr(self, "_request_started", services_module.time.perf_counter()))) * 1000)
-                services_module.APP.telemetry.record_http(agent=self._agent(), request_id=str(getattr(self, "_trace_request_id", "")), trace_id=str(getattr(self, "_trace_id", "")), action=path, duration_ms=elapsed_ms, success=success, status_code=200, response_bytes=0, model="", cache_hit=False, fallback_used=False, degraded=False, route="stream", evidence_count=0, error_type="stream_error" if error else "")
+                services_module.APP.telemetry.record_http(agent=self._agent(), request_id=str(getattr(self, "_trace_request_id", "")), trace_id=str(getattr(self, "_trace_id", "")), action=path, duration_ms=elapsed_ms, success=success, status_code=status_code, response_bytes=0, model="", cache_hit=False, fallback_used=False, degraded=False, route="stream", evidence_count=0, error_type="stream_error" if error else "")
                 if error:
                     services_module.APP.telemetry.record_error("http", path, error, request_id=str(getattr(self, "_trace_request_id", "")), agent=self._agent(), error_type_override="HttpStreamError", error_code_override="http_stream_failed", retryable=True)
                 self._telemetry_finished = True
@@ -71,17 +71,30 @@ class HttpStreamMixin:
                 except (TypeError, ValueError, OverflowError):
                     pass
 
+        # Validate duration before acquiring a subscription that needs cleanup.
+        app_cfg = getattr(services_module.APP, "config", {}) or {}
+        max_duration = float(app_cfg.get("server", {}).get("max_stream_duration_seconds", 300.0) if isinstance(app_cfg, dict) else 300.0)
+        if timeout <= 0.0 or timeout > max_duration:
+            timeout = max_duration
+
+        event_store = services_module.APP.agent_state
         q = None
 
-        def send_initial_error(_status: int, _payload: services_module.Mapping[str, Any]) -> None:
+        def unsubscribe() -> None:
+            nonlocal q
+            subscriber, q = q, None
+            if subscriber is None:
+                return
             try:
-                if q is not None:
-                    try:
-                        services_module.APP.agent_state.unsubscribe(q)
-                    except Exception as exc:
-                        logger = getattr(services_module.APP, "logger", None)
-                        if logger is not None:
-                            logger.warning("event stream unsubscribe failed error_type=%s", type(exc).__name__)
+                event_store.unsubscribe(subscriber)
+            except Exception as exc:
+                logger = getattr(services_module.APP, "logger", None)
+                if logger is not None:
+                    logger.warning("event stream unsubscribe failed error_type=%s", type(exc).__name__)
+
+        def send_initial_error(_status: int, _payload: services_module.Mapping[str, Any]) -> None:
+            unsubscribe()
+            try:
                 payload = services_module.project_agent_response(dict(_payload), enabled=services_module.detailed_diagnostics_enabled(
                     getattr(services_module.APP, "config", {}), store=getattr(services_module.APP, "debug_traces", None)))
                 self.send_response(_status)
@@ -93,10 +106,10 @@ class HttpStreamMixin:
                 self.wfile.flush()
             except OSError:
                 pass
-            self._finish_stream_request(False, error="event replay unavailable")
+            self._finish_stream_request(False, error="event replay unavailable", status_code=_status)
 
         try:
-            q = services_module.APP.agent_state.subscribe(maxsize=200)
+            q = event_store.subscribe(maxsize=200)
         except Exception as exc:
             logger = getattr(services_module.APP, "logger", None)
             if logger is not None:
@@ -144,12 +157,7 @@ class HttpStreamMixin:
                 })
                 return
 
-        # Bound maximum stream duration to prevent holding worker threads indefinitely
-        app_cfg = getattr(services_module.APP, "config", {}) or {}
-        max_duration = float(app_cfg.get("server", {}).get("max_stream_duration_seconds", 300.0) if isinstance(app_cfg, dict) else 300.0)
-        if timeout <= 0.0 or timeout > max_duration:
-            timeout = max_duration
-
+        headers_sent = False
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -158,9 +166,13 @@ class HttpStreamMixin:
             self.send_header("X-Accel-Buffering", "no")
             self._common_headers()
             self.end_headers()
+            headers_sent = True
         except OSError:
             self._finish_stream_request(False, error="client disconnected before headers")
             return
+        finally:
+            if not headers_sent:
+                unsubscribe()
 
         stream_success = True
         stream_error = ""
@@ -488,7 +500,7 @@ class HttpStreamMixin:
             stream_error = "stream failed"
         finally:
             self.close_connection = True
-            services_module.APP.agent_state.unsubscribe(q)
+            unsubscribe()
             self._finish_stream_request(stream_success, error=stream_error)
 
     def do_OPTIONS(self) -> None:

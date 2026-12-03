@@ -28,6 +28,9 @@ def test_mcp_status_respects_loaded_feature_config(monkeypatch, enabled):
     monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"async_jobs": {"enabled": enabled}}))
     monkeypatch.setattr(mcp_server, "CLIENT", Client())
     monkeypatch.setattr(mcp_server, "_compact", lambda value, _kind, **kwargs: value)
+    # The assertion concerns job dispatch; unrelated batched telemetry may
+    # otherwise flush here depending on preceding tests in the same process.
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
     result = mcp_server.local_ai_task(action="status", job_id="case-066-job")
     assert result["success"] is enabled
     assert bool(calls) is enabled

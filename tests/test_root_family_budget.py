@@ -49,6 +49,19 @@ def test_release_is_idempotent_and_unknown_ids_do_not_change_budget():
     assert budget.used_tokens("family") == 0
 
 
+def test_reset_discards_old_reservations_before_new_budget_usage():
+    budget = RootFamilyBudget()
+    old = budget.reserve("family", input_tokens=7, scope="old", owner="old-run")
+
+    budget.reset("family")
+    current = budget.reserve("family", input_tokens=5, scope="current", owner="new-run")
+
+    assert budget.release(old["reservation_id"], owner="old-run")["status"] == "not_found"
+    assert budget.used_tokens("family") == 5
+    assert budget.release(current["reservation_id"], owner="new-run")["status"] == "released"
+    assert budget.used_tokens("family") == 0
+
+
 def test_reservation_requires_explicit_owner():
     result = RootFamilyBudget().reserve("family", input_tokens=7)
 

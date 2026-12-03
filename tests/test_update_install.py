@@ -16,11 +16,63 @@ from tools import state_migrations, update_install
 
 
 def layout(root, version):
+    from local_ai_hub.generated_assets import publish_generation
+
     for name in ("src", "tools", "skills", "plugins"):
         directory = root / name
         directory.mkdir(parents=True)
-        (directory / "version.txt").write_text(version, encoding="utf-8")
+        value = "shared package baseline" if name in {"skills", "plugins"} else version
+        (directory / "version.txt").write_text(value, encoding="utf-8")
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
+    publish_generation(root, {}, capability_generation=f"test-layout-{version}")
+
+
+@pytest.mark.parametrize(
+    ("staged_bytes", "expected_success"),
+    [(b"verified portable snapshot", True), (b"operator edit during update staging", False)],
+)
+def test_direct_update_rechecks_verified_payload_before_stopping_service(
+    tmp_path, monkeypatch, staged_bytes, expected_success,
+):
+    from local_ai_hub import generated_assets
+
+    source, install = tmp_path / "release", tmp_path / "install"
+    asset = "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    (source / Path(asset).parent).mkdir(parents=True)
+    (source / asset).write_bytes(b"verified portable snapshot")
+    target = install / asset
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"managed generation")
+    previous = generated_assets.publish_generation(
+        install, {asset: b"managed generation"}, capability_generation="one",
+    )
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    recovery = tmp_path / "recovery"
+    stops = []
+    monkeypatch.setattr(update_install, "verify_source_revision", lambda revision, *, source_root: revision)
+    monkeypatch.setattr(
+        update_install, "stop_existing_runtime",
+        lambda *_args, **_kwargs: (stops.append(True) is None, "stopped"),
+    )
+
+    def replace_before_commit(_source, _install, _config, _files, **callbacks):
+        assert callbacks["incoming_verified"] is True
+        target.write_bytes(staged_bytes)
+        return callbacks["before_commit"]()
+
+    monkeypatch.setattr(update_install, "replace_install_payload", replace_before_commit)
+    result = update_install._activate_prepared(
+        source, install, tmp_path / "state", tmp_path / "wheel.whl", tmp_path / "wheelhouse",
+        "8.2.2", "8.2.1", 1, recovery, config,
+        verified_source_revision="a" * 40,
+    )
+
+    assert result["success"] is expected_success
+    assert stops == ([True] if expected_success else [])
+    assert target.read_bytes() == staged_bytes
+    assert generated_assets.read_generation(install)["generation_id"] == previous["generation_id"]
+    assert not recovery.exists()
 
 
 @pytest.mark.parametrize("failure", [None, "projection", "restore"])
@@ -633,6 +685,70 @@ def test_update_lock_blocks_other_operations(tmp_path):
     assert attempted == [True]
 
 
+@pytest.mark.parametrize("payload_directory", ["desktop", "browser_bridge"])
+def test_update_rejects_state_inside_optional_payload_before_stopping(tmp_path, monkeypatch, payload_directory):
+    install, source = tmp_path / "install", tmp_path / "source"
+    layout(install, "8.2.0")
+    state = install / payload_directory / "state"
+    state.mkdir(parents=True)
+    record = state / "user-record.json"
+    record.write_bytes(b'{"preserve":true}')
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *args: pytest.fail("overlap must be rejected first"))
+    monkeypatch.setattr(update_install, "_activate", lambda *args: pytest.fail("state must not be swapped or deleted"))
+
+    with pytest.raises(ValueError, match="state overlaps the install payload"):
+        update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.1", "8.2.0")
+    assert record.read_bytes() == b'{"preserve":true}'
+
+
+@pytest.mark.parametrize("grace,expected_timeout", [(120, 160.0), (180, 220.0), (999, 340.0)])
+@pytest.mark.parametrize("ready", [True, False])
+def test_activation_allows_configured_cold_start_and_closes_client(tmp_path, monkeypatch, grace, expected_timeout, ready):
+    config = {"headless": {"startup_grace_seconds": grace}, "server": {"port": 29876}}
+    original_config = f"[headless]\nstartup_grace_seconds = {grace}\n[server]\nport = 29876\n"
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(original_config, encoding="utf-8")
+    probe_paths = []
+    calls, closed = [], []
+
+    def load_config(path, **kwargs):
+        probe_path = Path(path)
+        assert probe_path != config_path
+        migrated = tomllib.loads(probe_path.read_text(encoding="utf-8"))
+        assert migrated["local_ai_hub"]["config_schema_version"] == 1
+        assert migrated["headless"]["startup_grace_seconds"] == grace
+        probe_paths.append(probe_path)
+        return config
+
+    monkeypatch.setattr(update_install, "load_config", load_config)
+    monkeypatch.setattr(update_install, "_wait_for_rebind", lambda *args, **kwargs: None)
+    monkeypatch.setattr(update_install, "run", lambda cmd, **kwargs: calls.append((cmd, kwargs)))
+
+    class Client:
+        def __init__(self, *, config_path, auto_start):
+            assert config_path == str(probe_paths[-1])
+            assert auto_start is False
+
+        def get(self, path, **kwargs):
+            assert path == "/ready"
+            return {"ready": ready, "version": "8.2.1"}
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(update_install, "HubClient", Client)
+    if ready:
+        update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
+    else:
+        with pytest.raises(RuntimeError, match="did not report readiness"):
+            update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
+    assert calls[0][1]["timeout"] == expected_timeout
+    assert calls[0][1]["env"]["LOCAL_AI_CONFIG"] == str(tmp_path / "config.toml")
+    assert closed == [True]
+    assert config_path.read_text(encoding="utf-8") == original_config
+
+
 @pytest.mark.parametrize(
     ("service_success", "headless", "desktop_error"),
     [(True, False, None), (True, True, None), (False, False, None), (True, False, "release unavailable")],
@@ -654,12 +770,13 @@ def test_update_main_installs_desktop_only_after_service_success(
 
     events, reports, desktop_calls = [], [], []
     monkeypatch.setattr(update_install, "managed_target", lambda _: None)
-    monkeypatch.setattr(update_install, "verify_source_revision", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_install, "verify_source_revision", lambda revision, **_kw: revision)
     monkeypatch.setattr(update_install, "installed_version", lambda _: version)
     monkeypatch.setattr(update_install, "_has_link_component", lambda _: False)
     monkeypatch.setattr(update_install, "configured_state", lambda _: install / "state")
 
-    def install_candidate(*args):
+    def install_candidate(*args, **kwargs):
+        assert kwargs["verified_source_revision"] == revision
         events.append("service")
         return {"success": service_success}
 

@@ -9,7 +9,7 @@ in preprocessing, indexing, and context ranking.
 from __future__ import annotations
 
 import collections
-# import math
+from contextlib import closing
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -102,35 +102,39 @@ def build_graph_from_db(db_path: str | Path, root: str) -> tuple[dict[str, list[
     all_files: set[str] = set()
 
     try:
-        with sqlite3.connect(str(p)) as con:
+        with closing(sqlite3.connect(str(p))) as con:
             # Load known files
             rows = con.execute("SELECT path FROM files WHERE root=?", (root,)).fetchall()
             for r in rows:
                 norm_p = str(r[0]).replace("\\", "/").strip("/")
                 all_files.add(norm_p)
 
-            # If no files filtered by root, load all files
+            # An unindexed repository has no graph. Never substitute another
+            # repository's rows from this shared deterministic database.
             if not all_files:
-                rows = con.execute("SELECT path FROM files").fetchall()
-                for r in rows:
-                    all_files.add(str(r[0]).replace("\\", "/").strip("/"))
+                return {}, []
 
             # Load import facts
             import_rows = con.execute(
-                "SELECT path, value FROM facts WHERE kind='import'"
+                "SELECT path, value FROM facts WHERE root=? AND kind='import'", (root,),
             ).fetchall()
 
             # Map module names to files (e.g., 'src.local_ai_hub.preprocess' -> 'src/local_ai_hub/preprocess.py')
             mod_to_file: dict[str, str] = {}
-            for f in all_files:
+            stems: dict[str, list[str]] = collections.defaultdict(list)
+            for f in sorted(all_files):
                 stem = Path(f).stem
-                without_ext = str(f).replace("/", ".").rstrip(".py")
-                mod_to_file[stem] = f
+                without_ext = Path(f).with_suffix("").as_posix().replace("/", ".")
+                stems[stem].append(f)
                 mod_to_file[without_ext] = f
+            for stem, candidates in stems.items():
+                if len(candidates) == 1:
+                    mod_to_file.setdefault(stem, candidates[0])
 
             for src_path, imp_val in import_rows:
                 src_norm = str(src_path).replace("\\", "/").strip("/")
-                all_files.add(src_norm)
+                if src_norm not in all_files:
+                    continue
                 # Check direct match or module lookup
                 imp_clean = str(imp_val).strip()
                 target_file = mod_to_file.get(imp_clean)

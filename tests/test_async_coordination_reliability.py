@@ -359,6 +359,7 @@ def test_agent_blackboard_retry_busy(tmp_path: Path, monkeypatch):
     connect.side_effect = [
         sqlite3.OperationalError("database is locked"), DEFAULT,
         sqlite3.OperationalError("database is locked"), DEFAULT,
+        DEFAULT,
     ]
     monkeypatch.setattr(board, "_connect", connect)
 
@@ -367,9 +368,11 @@ def test_agent_blackboard_retry_busy(tmp_path: Path, monkeypatch):
     assert connect.call_count == 2
 
     r2 = board.merge(board_id, {"plan": {
+        "section": "plan",
         "content": {"step": 2}, "author": "agent-b", "clock": {"agent-a": 1, "agent-b": 1}, "version": 2,
     }})
     assert r2["success"] is True
     assert r2["merged_count"] == 1
     assert r2["sections"][0]["content"] == {"step": 2}
     assert connect.call_count == 4
+    assert board.get(board_id, "plan")["section"]["content"] == {"step": 2}

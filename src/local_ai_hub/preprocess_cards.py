@@ -26,9 +26,22 @@ def _is_safe_vram_budget_admission_rejection(result: dict[str, Any]) -> bool:
 
 
 class PreprocessCardsMixin:
+    @staticmethod
+    def _derived_epistemic_class(inputs: list[dict[str, Any]]) -> str:
+        trusted = {"deterministic_fact", "source_verified_fact"}
+        if not inputs:
+            return "llm_draft"
+        for item in inputs:
+            card = item.get("card")
+            if not isinstance(card, dict):
+                card = item
+            if not isinstance(card, dict) or card.get("epistemic_class") not in trusted:
+                return "llm_draft"
+        return "deterministic_fact"
+
     def _run_background_generate(
         self, model: str, prompt: str, system: str, schema: Any, max_tokens: int, source: str,
-        *, allow_model_fallback: bool = True,
+        *, allow_model_fallback: bool = False,
     ) -> dict[str, Any]:
         from . import preprocess as services_module
         from .operational_mode import load_operational_mode, operational_mode_gate_error, preprocessing_mode_ready
@@ -97,7 +110,11 @@ class PreprocessCardsMixin:
                     model, prompt, system, int(max_tokens), 0.2,
                     source=source, priority=0, internal=True, use_cache=False, format=schema,
                     request_timeout_seconds=float(self.cfg.get("background_request_timeout_seconds", 300)),
-                    **({} if allow_model_fallback else {"allow_model_fallback": False}),
+                    # Card retries belong to this explicit bounded role graph,
+                    # never the generic foreground model fallback chain.
+                    allow_model_fallback=False,
+                    route={"task_kind": "preprocess", "purpose": "file_card", "language": "en",
+                           "domain": "code", "modality": "text"},
                 )
             except Exception as exc:
                 self._record_model_failure_trace(model, prompt, system, schema, max_tokens, source, exc)
@@ -293,7 +310,7 @@ class PreprocessCardsMixin:
                 for batch in services_module.sqlite_batches(cache_keys):
                     placeholders = ",".join("?" for _ in batch)
                     cached_rows = con.execute(
-                        f"""SELECT content_hash,card_key,card_json,model FROM content_cards
+                        f"""SELECT content_hash,card_key,card_json,model,analyzer_version FROM content_cards
                             WHERE analyzer_version=? AND {cache_column} IN ({placeholders})
                             ORDER BY content_hash,hits DESC""",
                         (services_module.PREPROCESS_ANALYZER_VERSION, *batch),
@@ -338,6 +355,11 @@ class PreprocessCardsMixin:
                 progressed = True
 
         for item in items:
+            if self._yield():
+                # Previously stored cards remain committed. Resume this batch
+                # from the existing per-file references after foreground work.
+                deferred_enrichment = True
+                break
             content_hash = str(item["content_hash"])
             provisional_data: dict[str, services_module.Any] | None = None
 
@@ -367,6 +389,8 @@ class PreprocessCardsMixin:
                 if det.get("success"):
                     card_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic"})
                     det_card = det.get("card", {})
+                    if isinstance(det_card, dict):
+                        det_card = {**det_card, "epistemic_class": "deterministic_fact"}
                     if not self._store_file_card(root, item, card_key, det_card, "deterministic", content_hash):
                         deferred_enrichment = True
                         continue
@@ -403,6 +427,7 @@ class PreprocessCardsMixin:
             )
             if is_trivial_file:
                 data = services_module.derive_barrel_card_data(rel_name, file_text, str(item["path"]))
+                data["epistemic_class"] = "deterministic_fact"
                 barrel_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic-barrel"})
                 self._store_file_card(root, item, barrel_key, data, "deterministic-barrel", content_hash)
                 progressed = True
@@ -431,49 +456,9 @@ class PreprocessCardsMixin:
             if not enrich_cards:
                 continue
 
-            draft_model = self._configured_preprocessing_draft_model()
-            if draft_model and self._file_card_enrichment_enabled():
-                try:
-                    draft_res = self._run_background_generate(
-                        draft_model,
-                        f"FILE: {item['path']}\n\nCURRENT SOURCE (extract facts):\n{file_text[:4000]}",
-                        "Extract basic facts for file card: {\"purpose\":\"\",\"symbols\":[],\"dependencies\":[]}.",
-                        services_module.CARD_SCHEMA,
-                        384,
-                        "preprocess:draft-card",
-                    )
-                    if isinstance(draft_res, dict) and draft_res.get("success"):
-                        data_draft = draft_res.get("data") or draft_res.get("card")
-                        if isinstance(data_draft, dict) and (data_draft.get("symbols") or data_draft.get("purpose")):
-                            # Validate symbols/deps against source (never promote hallucinations)
-                            source_lower = file_text.casefold()
-                            valid_symbols = [
-                                str(s) for s in (data_draft.get("symbols") or [])
-                                if isinstance(s, str) and s.strip() and s.strip().casefold() in source_lower
-                            ]
-                            valid_deps = [
-                                str(d) for d in (data_draft.get("dependencies") or [])
-                                if isinstance(d, str) and d.strip() and d.strip().casefold() in source_lower
-                            ]
-                            draft_card = {
-                                "purpose": str(data_draft.get("purpose") or provisional_data.get("purpose", "")),
-                                "symbols": valid_symbols,
-                                "dependencies": valid_deps,
-                                "side_effects": list(data_draft.get("side_effects") or []),
-                                "risks": list(data_draft.get("risks") or []),
-                                "tests": list(data_draft.get("tests") or []),
-                                "keywords": list(data_draft.get("keywords") or provisional_data.get("keywords", [])),
-                                "epistemic_class": "llm_draft",
-                                "model": draft_model,
-                                "confidence": 0.5,
-                                "read_span": [0, min(len(file_text), 4000)],
-                            }
-                            draft_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": f"draft-{draft_model}"})
-                            self._store_file_card(root, item, draft_key, draft_card, draft_model, content_hash)
-                            progressed = True
-                            provisional_data = draft_card
-                except Exception as exc:
-                    services_module.logger.debug("Draft generation failed for %s: %s", item.get("path"), exc)
+            # One qualified primary pass starts only after the durable content
+            # claim below. Draft/refiner models are optional qualified fallback
+            # candidates, not an unconditional extra pass for every source file.
 
             item_model = background_model
 
@@ -554,6 +539,35 @@ class PreprocessCardsMixin:
             item, card_key, source_hash, provisional_data = meta
             claim = self._claim_file_card_enrichment(source_hash, background_model)
             if claim is not None:
+                from .budget import estimate_tokens
+                from .request_budget import ExecutionBudget, current_execution_budget
+                budget = current_execution_budget()
+                if budget is None:
+                    # A scheduled card has its own finite allowance. On-demand
+                    # preparation instead consumes the requesting call tree's
+                    # existing budget, including all permitted fallback calls.
+                    resilience = self.config.get("resilience", {})
+                    call_limit = 1 + min(len(candidates), max(0, int(resilience.get("max_model_fallbacks", 2))))
+                    packed_input = estimate_tokens(str(task["prompt"])) + estimate_tokens(str(task["system"]))
+                    packed_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
+                    limits = {
+                        "timeout_seconds": min(float(self.cfg.get("background_request_timeout_seconds", 300)),
+                                               float(self.config.get("server", {}).get("request_timeout_seconds", 300))),
+                        "max_model_calls": call_limit, "max_input_tokens_per_call": packed_input,
+                        "max_input_tokens": packed_input * call_limit,
+                        "max_output_tokens": int(task["max_tokens"]) * call_limit,
+                        "max_retries": max(0, call_limit - 1), "max_model_switches": max(0, call_limit - 1),
+                    }
+                    operator_limits = self.config.get("execution_budget", {}).get("limits", {})
+                    for name, value in operator_limits.items():
+                        if name in limits and type(value) in (int, float):
+                            limits[name] = min(limits[name], value)
+                    try:
+                        budget = ExecutionBudget.from_request(self.config, {"execution_budget": limits})
+                    except (TypeError, ValueError) as exc:
+                        self._finish_file_card_enrichment(claim, success=False, error=str(exc))
+                        continue
+                task["_execution_budget"] = budget
                 claimed_tasks.append(task)
                 claimed_meta.append((item, card_key, claim, provisional_data))
         if not claimed_tasks:
@@ -633,20 +647,34 @@ class PreprocessCardsMixin:
             return generated
 
         def scheduled_results():
+            from .request_budget import BudgetExceededError, execution_budget_scope
             for index, task in enumerate(claimed_tasks):
+                if self._gpu_yield():
+                    defer_remaining(index, services_module._RetryablePreprocessingError(
+                        "foreground work pending", retry_after_seconds=0,
+                    ))
+                    return
                 args = task["prompt"], task["system"], task["schema"], int(task["max_tokens"]), str(task["source"])
                 try:
-                    generated = self._run_background_generate(background_model, *args)
-                    yield fallback_scheduled_card(task, generated)
+                    with execution_budget_scope(task["_execution_budget"]):
+                        generated = self._run_background_generate(background_model, *args)
+                        generated = fallback_scheduled_card(task, generated)
+                    yield generated
+                except BudgetExceededError as exc:
+                    yield exc.result()
                 except services_module._RetryablePreprocessingError as exc:
                     defer_remaining(index, exc)
                     raise
 
         if use_background_gpu:
+            from .request_budget import BudgetExceededError, execution_budget_scope
             results = self.background_gpu.generate_many(claimed_tasks, preprocessing=True)
             for index, (task, generated) in enumerate(zip(claimed_tasks, results)):
                 try:
-                    results[index] = fallback_scheduled_card(task, generated)
+                    with execution_budget_scope(task["_execution_budget"]):
+                        results[index] = fallback_scheduled_card(task, generated)
+                except BudgetExceededError as exc:
+                    results[index] = exc.result()
                 except services_module._RetryablePreprocessingError as exc:
                     defer_remaining(index, exc)
                     raise
@@ -738,6 +766,7 @@ class PreprocessCardsMixin:
         bg_ready = bool(self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
+            input_epistemic = self._derived_epistemic_class(compact_cards)
             module_data = None
             if self.deterministic is not None and bool(self.cfg.get("prefer_deterministic_modules", True)):
                 try:
@@ -745,7 +774,9 @@ class PreprocessCardsMixin:
                 except Exception:
                     det = {"success": False}
                 if det.get("success") and (float(det.get("confidence", 0.0)) >= float(self.cfg.get("deterministic_module_confidence", 0.75)) or not bg_ready):
-                    module_data = det.get("card", {})
+                    module_data = dict(det.get("card", {}))
+                    module_data.pop("confidence", None)
+                    module_data["epistemic_class"] = input_epistemic
                     with self._stats_lock:
                         self._stats["deterministic_module_hits"] += 1
             if module_data is not None:
@@ -756,7 +787,7 @@ class PreprocessCardsMixin:
             llm_cards = [{"path": x["path"], **x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
             pending_tasks.append({
                 "prompt": f"MODULE: {module}\nFILE CARDS:\n{services_module.json_dumps(llm_cards, ensure_ascii=False)[:30000]}",
-                "system": "Synthesize a compact module card from supplied factual file cards. Do not invent code. Optimize for future debugging/refactor/navigation queries.",
+                "system": "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. Do not invent code.",
                 "schema": services_module.MODULE_SCHEMA,
                 "max_tokens": int(self.cfg.get("module_output_tokens", 420)),
                 "source": "preprocess:module",
@@ -784,7 +815,10 @@ class PreprocessCardsMixin:
                 with self._stats_lock:
                     self._stats["module_failures"] = self._stats.get("module_failures", 0) + 1
                 continue
-            self._store_module_card(root, module, revision, self._generated_card_data(generated))
+            module_data = self._generated_card_data(generated)
+            module_data["epistemic_class"] = "llm_draft"
+            module_data.pop("confidence", None)
+            self._store_module_card(root, module, revision, module_data)
             progressed = True
             with self._stats_lock:
                 self._stats["module_generations"] += 1
@@ -798,7 +832,11 @@ class PreprocessCardsMixin:
             current = con.execute("SELECT revision_hash FROM project_cards WHERE root=?", (root,)).fetchone()
             obsolete = self._obsolete_module_names(con, root, {item["module"] for item in modules})
         modules = [item for item in modules if item["module"] not in obsolete]
-        revision = services_module.stable_hash([(x["module"], x["revision_hash"]) for x in modules] + [("struct", row.get("structural_hash"))])
+        revision = services_module.stable_hash({
+            "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
+            "modules": [(x["module"], x["revision_hash"]) for x in modules],
+            "struct": row.get("structural_hash"),
+        })
         if current and current["revision_hash"] == revision:
             if obsolete and not self._write_retry(lambda con: self._prune_obsolete_module_cards(con, root, obsolete)):
                 return False
@@ -813,6 +851,7 @@ class PreprocessCardsMixin:
             except (KeyError, services_module.json.JSONDecodeError, TypeError, ValueError) as card_exc:
                 services_module.logger.warning("Malformed module card skipped (%s)", type(card_exc).__name__)
                 pass
+        input_epistemic = self._derived_epistemic_class(module_data)
         project_data = None
         bg_ready = bool(self.background_gpu and self.background_gpu.ready())
         if self.deterministic is not None and bool(self.cfg.get("prefer_deterministic_project", True)):
@@ -821,7 +860,9 @@ class PreprocessCardsMixin:
             except Exception:
                 det = {"success": False}
             if det.get("success") and (float(det.get("confidence", 0.0)) >= float(self.cfg.get("deterministic_project_confidence", 0.75)) or not bg_ready):
-                project_data = det.get("card", {})
+                project_data = dict(det.get("card", {}))
+                project_data.pop("confidence", None)
+                project_data["epistemic_class"] = input_epistemic
                 with self._stats_lock:
                     self._stats["deterministic_project_hits"] += 1
         if project_data is None:
@@ -831,15 +872,17 @@ class PreprocessCardsMixin:
             bg_model = self._configured_preprocessing_model() or str(self.config.get("models", {}).get("background_code", "qwen2.5-coder:0.5b"))
             generated = self._run_background_generate(
                 bg_model, prompt,
-                "Build a compact factual project navigation card. Optimize it for future coding agents: architecture, entry points, tests, config, data flow, security/concurrency hot spots and validation. Do not invent unseen facts.",
+                "Build a compact project navigation draft. Only deterministic_fact and source_verified_fact inputs are verified; treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. Do not invent unseen facts.",
                 services_module.PROJECT_SCHEMA, int(self.cfg.get("project_output_tokens", 650)), "preprocess:project",
             )
             if generated.get("preempted"):
                 return False
             if not generated.get("success"):
-                project_data = {"summary": f"project generation error: {str(generated.get('error', ''))[:200]}", "architecture": {}, "entry_points": [], "modules": module_data[:10], "tests": []}
+                project_data = {"summary": f"project generation error: {str(generated.get('error', ''))[:200]}", "architecture": {}, "entry_points": [], "modules": module_data[:10], "tests": [], "epistemic_class": input_epistemic}
             else:
                 project_data = self._generated_card_data(generated)
+                project_data["epistemic_class"] = "llm_draft"
+                project_data.pop("confidence", None)
             with self._stats_lock:
                 self._stats["project_generations"] += 1
         def store(con: services_module.sqlite3.Connection) -> bool:

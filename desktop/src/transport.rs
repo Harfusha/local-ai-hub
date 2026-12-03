@@ -17,16 +17,23 @@ const MAX_ADAPTER_RESPONSE: usize = 8_100_000;
 pub(crate) fn adapter_timeout(request: &Value) -> Duration {
     let seconds = match request["op"].as_str().unwrap_or("") {
         "probe" => 15,
+        "change_plan" if request["args"]["mode"] == "semantic" => 1860,
+        "benchmark_run" | "eval_suite" | "eval_drift" => 960,
+        "evaluation_report" | "evaluation_record" => 150,
+        "semaphore_acquire" => request["args"]["timeout"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(600)
+            .saturating_add(60)
+            .max(300),
         "read" | "log_tail" | "timeline_page" | "trace_page" | "task_page" | "event_page"
         | "log_sources" | "repair_priorities" | "swarm_page" | "swarm_detail"
         | "task_blackboard" | "daemon_status" | "event_stream" | "operator_catalog"
-        | "vision_inspect" | "evaluation_report" | "evaluation_record" => 60,
+        | "vision_inspect" => 60,
         "vision_review" => 450,
         "lifecycle" | "operator_run" | "compare" | "bundle_import" | "bundle_export"
-        | "diagnostics_export" | "model_manage" | "benchmark_run" | "eval_suite" | "eval_drift" => {
-            900
-        }
-        "prompt_eval" => 60,
+        | "diagnostics_export" | "model_manage" => 900,
+        "prompt_eval" => 90,
         // Some scoped mutations perform two sequential 120-second requests.
         _ => 300,
     };
@@ -225,8 +232,43 @@ pub(crate) fn adapter_exchange(
                 .min(Duration::from_secs(5)),
         )
         .map_err(|_| "Adapter output did not close; outcome unknown".to_string())?
-        .map_err(|e| format!("Cannot read adapter response: {e}"))?;
+        .map_err(|e| format!("Cannot read adapter response: {e}; outcome unknown"))?;
     Ok((status, stdout, overflow))
+}
+
+fn decode_adapter_response(stdout: &[u8], overflow: bool) -> Result<Value, String> {
+    // The request has already crossed the process boundary. A missing receipt
+    // cannot establish whether the Hub applied a mutation.
+    if overflow {
+        return Err(
+            "Adapter response exceeds limit; operation outcome unknown. Reload before retrying."
+                .into(),
+        );
+    }
+    let mut envelope: Value = serde_json::from_slice(stdout).map_err(|_| {
+        "Invalid adapter response; operation outcome unknown. Check Python installation and Hub dependencies, then reload before retrying."
+            .to_string()
+    })?;
+    if envelope["outcome_unknown"] == true {
+        return Err(format!(
+            "Operation outcome unknown: {}. Reload before retrying.",
+            envelope["error"].as_str().unwrap_or("No verified receipt")
+        ));
+    }
+    match envelope["ok"].as_bool() {
+        Some(true) if envelope.get("result").is_some() => Ok(envelope["result"].take()),
+        Some(false)
+            if envelope["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty()) =>
+        {
+            Err(envelope["error"].as_str().unwrap().to_owned())
+        }
+        _ => Err(
+            "Incomplete adapter response; operation outcome unknown. Reload before retrying."
+                .into(),
+        ),
+    }
 }
 
 #[derive(Clone)]
@@ -327,21 +369,54 @@ impl Install {
         let (status, stdout, overflow) =
             adapter_exchange(&mut command, bytes, adapter_timeout(request), on_progress)?;
         if !status.success() {
-            return Err(format!("Adapter exited: {status}"));
+            return Err(format!(
+                "Adapter exited: {status}; operation outcome unknown. Reload before retrying."
+            ));
         }
-        if overflow {
-            return Err("Adapter response exceeds limit".into());
+        decode_adapter_response(&stdout, overflow)
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::decode_adapter_response;
+    use serde_json::json;
+
+    #[test]
+    fn an_unreadable_or_incomplete_receipt_never_claims_a_known_outcome() {
+        for response in [
+            b"".as_slice(),
+            b"{invalid",
+            b"null",
+            b"{}",
+            br#"{"ok":true}"#,
+            br#"{"ok":"true","result":{}}"#,
+            br#"{"ok":false}"#,
+            br#"{"ok":false,"error":""}"#,
+            br#"{"ok":false,"error":"Receipt unavailable","outcome_unknown":true}"#,
+            br#"{"ok":true,"result":{"success":true},"outcome_unknown":true}"#,
+        ] {
+            let error = decode_adapter_response(response, false).unwrap_err();
+            assert!(error.contains("outcome unknown"), "{error}");
         }
-        let envelope: Value = serde_json::from_slice(&stdout).map_err(|_| {
-            "Invalid adapter response; check Python installation and Hub dependencies.".to_string()
-        })?;
-        if envelope["ok"].as_bool() != Some(true) {
-            return Err(envelope["error"]
-                .as_str()
-                .unwrap_or("Unknown adapter failure")
-                .to_owned());
-        }
-        Ok(envelope["result"].clone())
+        let error = decode_adapter_response(br#"{"ok":true,"result":{}}"#, true).unwrap_err();
+        assert!(error.contains("outcome unknown"));
+    }
+
+    #[test]
+    fn verified_bridge_results_and_explicit_failures_are_preserved() {
+        assert_eq!(
+            decode_adapter_response(br#"{"ok":true,"result":{"success":true,"count":2}}"#, false),
+            Ok(json!({"success":true,"count":2})),
+        );
+        assert_eq!(
+            decode_adapter_response(br#"{"ok":true,"result":null}"#, false),
+            Ok(json!(null))
+        );
+        assert_eq!(
+            decode_adapter_response(br#"{"ok":false,"error":"Invalid request"}"#, false),
+            Err("Invalid request".into()),
+        );
     }
 }
 

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..file_locks import exclusive_file_update, replace_with_windows_retry
-from ..process_utils import clean_git_env, hidden_run_kwargs
+from ..process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
 
 from .schema_validation import (
     MAX_PLAN_FILE_BYTES,
@@ -242,61 +242,81 @@ def compute_file_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
-def _verify_git_head_ref(repo_root: Path, head_path: str, observed_ref: str | None) -> tuple[str, bool] | None:
-    """Return the exact HEAD ref and whether it is unborn."""
-    if observed_ref == "HEAD":
-        return "HEAD", False
-    if observed_ref and observed_ref.startswith("refs/heads/") and observed_ref != "refs/heads/":
-        # rev-parse can follow a ref named HEAD when the actual HEAD is unborn.
-        try:
-            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-            with os.fdopen(os.open(repo_root / head_path, flags), "rb") as stream:
-                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    expected = f"ref: {observed_ref}".encode("utf-8")
-                    if stream.read(len(expected) + 3) in {expected, expected + b"\n", expected + b"\r\n"}:
-                        return observed_ref, False
-        except OSError:
-            pass
-
-    git = ["git", "-C", str(repo_root)]
-    options = dict(capture_output=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(text=True))
-    symbolic = subprocess.run([*git, "symbolic-ref", "--quiet", "HEAD"], **options)
-    ref = symbolic.stdout.strip()
-    if symbolic.returncode != 0 or not ref.startswith("refs/heads/") or ref == "refs/heads/":
+def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
+    """Read exact HEAD identity without treating a similarly named tag as HEAD."""
+    if not (root / ".git").exists():
         return None
-    if ref == observed_ref:
-        return ref, False
-    existing = subprocess.run([*git, "show-ref", "--verify", "--quiet", ref], **options)
-    if existing.returncode == 1:
-        return ref, True
-    return None
+    git = ["git", "-C", str(root)]
+    options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
+    error = "Cannot verify repository checkout generation"
+    probe = "symbolic-ref"
+    try:
+        symbolic = subprocess.run(
+            [*git, "symbolic-ref", "--quiet", "HEAD"],
+            timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
+        )
+        ref = symbolic.stdout.strip()
+        if symbolic.returncode == 0 and ref.startswith("refs/heads/") and ref != "refs/heads/":
+            branch = ref.removeprefix("refs/heads/")
+        elif symbolic.returncode == 1 and not ref:
+            ref, branch = "HEAD", ""
+        else:
+            raise RepoPlanValidationError(error)
+
+        # Resolve the pinned full branch ref, not DWIM "HEAD". A symbolic tag
+        # called HEAD otherwise makes an unborn checkout appear committed.
+        # Full symbolic names also avoid "heads/main" for branch/tag collisions.
+        # The final HEAD name detects switching branches (even at the same OID)
+        # between the symbolic-ref observation and this metadata read.
+        probe = "rev-parse"
+        observed = subprocess.run(
+            [*git, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--revs-only",
+             "--show-toplevel", "--git-common-dir", ref, f"{ref}^{{commit}}",
+             "--symbolic-full-name", ref, "HEAD"],
+            timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
+        )
+        fields = observed.stdout.splitlines()
+        if observed.returncode != 0 or len(fields) < 2 or not all(fields):
+            raise RepoPlanValidationError(error)
+        top, common = fields[:2]
+        if len(fields) == 6 and fields[4:] == [ref, ref]:
+            raw_oid, commit_oid = fields[2:4]
+            if raw_oid == commit_oid and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit_oid):
+                return top, common, commit_oid, branch
+
+        if branch:
+            # rev-parse can also DWIM a missing full ref into another namespace.
+            # Only exact absence establishes an unborn branch; corrupt refs and
+            # missing objects must keep publication fenced.
+            probe = "show-ref"
+            existing = subprocess.run(
+                [*git, "show-ref", "--verify", "--quiet", ref], timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
+            )
+            if existing.returncode == 1:
+                probe = "symbolic-ref"
+                current = subprocess.run(
+                    [*git, "symbolic-ref", "--quiet", "HEAD"],
+                    timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
+                )
+                if current.returncode == 0 and current.stdout.strip() == ref:
+                    return top, common, "unborn", branch
+        raise RepoPlanValidationError(error)
+    except subprocess.TimeoutExpired as exc:
+        raise RepoPlanValidationError(f"{error} ({probe} timed out)") from exc
+    except OSError as exc:
+        raise RepoPlanValidationError(f"{error} ({probe} unavailable)") from exc
+    except subprocess.SubprocessError as exc:
+        raise RepoPlanValidationError(f"{error} ({probe} failed)") from exc
 
 
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
-    """Return the checkout identity, using ``unborn`` before its first commit."""
+    """Return branch/commit, with an empty detached branch and ``unborn`` before a first commit."""
     try:
-        if not (repo_root / ".git").exists():
+        identity = _git_checkout_generation(repo_root)
+        if identity is None:
             return None, None
-
-        git = ["git", "-C", str(repo_root)]
-        options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
-        observed = subprocess.run(
-            [*git, "rev-parse", "--revs-only", "--git-path", "HEAD", "HEAD^{commit}",
-             "--symbolic-full-name", "HEAD", "--abbrev-ref", "HEAD"],
-            timeout=4.0, **options,
-        )
-        fields = observed.stdout.splitlines()
-        if observed.returncode != 0 or len(fields) not in {1, 4} or not all(fields):
-            return None, None
-        if len(fields) == 4 and not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fields[1]):
-            return None, None
-        result = _verify_git_head_ref(repo_root, fields[0], fields[2] if len(fields) == 4 else None)
-        if result is None:
-            return None, None
-        ref, unborn = result
-        if unborn:
-            return ref.removeprefix("refs/heads/"), "unborn"
-        return fields[3], fields[1]
+        _top, _common, head, branch = identity
+        return branch, head
     except Exception as exc:
         logger.debug("Failed to read git context: %s", exc)
         return None, None

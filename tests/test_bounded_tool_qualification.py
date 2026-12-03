@@ -58,6 +58,12 @@ def test_qualification_requires_reviewed_case_evidence_and_matching_installed_di
     assert result == {"qualified": True, "model": "local:model", "qualification_artifact_id": "qualification"}
 
 
+def test_max_profile_admits_same_qualified_exploration_as_high():
+    config, _, _, store, runtime = _fixture()
+    config["_hardware"]["profile"] = "max"
+    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is True
+
+
 @pytest.mark.parametrize("name", ["C1", "C2", "C3"])
 def test_qualification_rejects_evidence_from_a_different_fixture(name):
     config, _, artifacts, store, runtime = _fixture()

@@ -259,7 +259,7 @@ def test_legacy_root_scope_conflict_remains_fenced_and_old_schema_refuses(
     finally:
         connection.close()
     migrated_before = migrated_db.read_bytes()
-    with pytest.raises(ValueError, match="explicit offline conversion"):
+    with pytest.raises(ValueError, match="writer fence schema is unsupported"):
         FencingLeaseStore(migrated_db, clock=lambda: 100.0)
     assert migrated_db.read_bytes() == migrated_before
 

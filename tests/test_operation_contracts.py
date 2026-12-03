@@ -300,6 +300,31 @@ def _config(*, enabled: bool = True) -> dict:
     }
 
 
+def _qualified_assist_manifest(generation: str, kind: str, model: str) -> dict[str, Any]:
+    from capability_evidence_support import evidence
+    from local_ai_hub.model_capability_matrix import resolve_execution_manifest
+
+    records = evidence()
+    for section in ("installed", "qualifications", "host_results"):
+        records[section][0]["model"] = model
+    qualification = records["qualifications"][0]
+    qualification.update(
+        task_kind=kind,
+        purpose="local_ai_task.assist",
+        receipt_id=f"{generation}-receipt",
+        dataset_hash=f"{generation}-dataset",
+        run_id=generation,
+    )
+    if kind == "extract":
+        qualification["max_fields"] = 2
+    return resolve_execution_manifest(
+        {"_capability_host_id": "test-host", "_hardware": {"profile": "cpu"}},
+        installed=records["installed"],
+        qualifications=[qualification],
+        host_results=records["host_results"],
+    )
+
+
 def test_artifact_registry_drives_feature_actions_and_generated_schema():
     config = _config()
     actions = list(operation_actions(TOOL))
@@ -674,30 +699,55 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
     for tool, selector in expected_selectors.items():
         contract = OPERATION_CONTRACTS[tool]
         schema = schemas[tool]
-        assert schema["x-operation-contract"]["actions"] == operation_metadata(tool)["actions"]
-        assert schema["parameters"]["properties"][selector]["enum"] == list(contract["actions"])
+        available = operation_actions(tool, FeatureSet(config))
+        assert schema["x-operation-contract"]["actions"] == operation_metadata(tool, FeatureSet(config))["actions"]
+        assert schema["parameters"]["properties"][selector]["enum"] == list(available)
 
 
 @pytest.mark.parametrize(
-    ("profile", "qualified", "expected"),
-    [(profile, qualified, qualified) for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
-     for qualified in (False, True)],
+    ("profile", "opted_in"),
+    [(profile, opted_in) for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
+     for opted_in in (False, True)],
 )
-def test_rag_reranking_capability_is_available_in_every_profile_when_qualified(profile, qualified, expected):
+def test_rag_reranking_capability_needs_exact_evidence_and_verified_runtime(profile, opted_in):
+    capability_cell = {"state": "green", "reason": "qualified_and_measured", "routes": [{
+        "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
+        "receipt_id": "receipt-1", "host_fingerprint": "host-1",
+    }]} if opted_in else {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
     config = {
-        "features": {"rag": True, "local_reranking": qualified},
+        "features": {"rag": True, "tasks": True, "local_reranking": opted_in},
         "hardware": {"profile": profile},
         "server": {"auto_start_ollama": True},
+        "_assist_manifest": {"capabilities": {"reranking": capability_cell}},
     }
 
     feature_set = FeatureSet.from_config(config)
     status = feature_set.capability_status()["reranking"]
 
-    assert status["available"] is expected
+    assert status["available"] is False
+    assert status["qualified"] is opted_in
+    assert status["state"] == ("amber" if opted_in else "grey")
     assert status["minimum_profile"] == "cpu"
     assert "search" in feature_set.supported_rag_actions()
-    if not expected:
-        assert status["reason"] == "qualification_or_feature_gate_disabled"
+    if not opted_in:
+        assert status["reason"] == "disabled_by_operator"
+    else:
+        assert status["reason"] == "verified_runtime_load_required"
+
+
+def test_rag_reranking_qualification_is_independent_of_task_tool_toggle():
+    feature_set = FeatureSet.from_config({
+        "features": {"rag": True, "tasks": False, "local_reranking": True},
+        "hardware": {"profile": "high"},
+        "_assist_manifest": {"capabilities": {"reranking": {"state": "green", "routes": [{
+            "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
+            "receipt_id": "receipt-1", "host_fingerprint": "host-1",
+        }]}}},
+    })
+    status = feature_set.capability_status()["reranking"]
+    assert status["qualified"] is True
+    assert status["available"] is False
+    assert status["state"] == "amber"
 
 
 def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
@@ -1246,23 +1296,25 @@ def test_action_metadata_exposes_consistent_input_and_output_schemas():
         "models": {"fast_code": "test-code", "vision": "test-vision"},
     })
     schemas = generate_mcp_tool_schemas(config)
+    features = FeatureSet(config)
 
     assert set(schemas) == set(OPERATION_CONTRACTS)
     for tool, generated in schemas.items():
-        metadata = operation_metadata(tool)
+        metadata = operation_metadata(tool, features)
         selector = OPERATION_CONTRACTS[tool]["selector_field"]
-        actions = operation_actions(tool)
+        actions = operation_actions(tool, features)
 
-        assert list(metadata["actions"]) == list(OPERATION_CONTRACTS[tool]["action_order"])
-        assert list(generated["x-operation-contract"]["actions"]) == list(metadata["actions"])
+        assert list(metadata["actions"]) == list(actions)
+        generated_actions = generated["x-operation-contract"]["actions"]
+        assert list(generated_actions) == list(actions)
         for action in actions:
             action_metadata = metadata["actions"][action]
-            input_schema = operation_input_schema(tool, action)
+            input_schema = operation_input_schema(tool, action, features)
             output_schema = operation_output_schema(tool, action)
 
             assert action_metadata["input_schema"] == input_schema
             assert action_metadata["output_schema"] == output_schema
-            assert OPERATION_CONTRACTS[tool]["actions"][action]["input_schema"] == input_schema
+            assert OPERATION_CONTRACTS[tool]["actions"][action]["input_schema"] == operation_input_schema(tool, action)
             assert OPERATION_CONTRACTS[tool]["actions"][action]["output_schema"] == output_schema
             assert input_schema["type"] == "object"
             assert input_schema["properties"][selector]["enum"] == [action]
@@ -1270,7 +1322,8 @@ def test_action_metadata_exposes_consistent_input_and_output_schemas():
             assert output_schema["type"] == "object"
             assert output_schema["additionalProperties"] is True
             assert output_schema["title"] == f"{tool}.{action} result"
-            assert generated["x-operation-contract"]["actions"][action] == action_metadata
+            if action in generated_actions:
+                assert generated_actions[action] == action_metadata
 
 
 def test_artifact_list_schema_rejects_fields_used_only_by_get_and_slice():
@@ -1454,6 +1507,46 @@ def test_semantic_task_actions_use_canonical_inputs():
     ) is None
 
 
+def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
+    config = _config()
+    config["features"]["tasks"] = True
+    config["_assist_manifest"] = _qualified_assist_manifest("compact", "classify", "model-a")
+    features = FeatureSet.from_config(config)
+
+    schema = operation_tool_input_schema("local_ai_task", features, compact=True)
+
+    assert "assist" in schema["properties"]["action"]["enum"]
+    assert schema["properties"]["task_kind"]["enum"] == ["classify"]
+
+    config["_assist_manifest"]["tasks"]["classify"] = {"state": "grey", "routes": []}
+    no_qualified_kinds = FeatureSet.from_config(config)
+    unavailable = operation_tool_input_schema("local_ai_task", no_qualified_kinds, compact=True)
+    assert "assist" not in unavailable["properties"]["action"]["enum"]
+
+
+def test_generated_assist_schema_tracks_capability_generation_after_cache_hit():
+    from local_ai_hub.operation_contracts import _cached_operation_parameters_schema
+
+    config = _config()
+    config["features"]["tasks"] = True
+
+    def activate(generation_id, kind, model):
+        config["_assist_manifest"] = _qualified_assist_manifest(generation_id, kind, model)
+        parameters = generate_mcp_tool_schemas(config)["local_ai_task"]["parameters"]
+        gate = next(
+            rule for rule in parameters["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+            and "task_kind" in rule.get("then", {}).get("properties", {})
+        )
+        return gate["then"]["properties"]["task_kind"]["enum"]
+
+    misses = _cached_operation_parameters_schema.cache_info().misses
+    assert activate("assist-generation-test-a", "classify", "model-a") == ["classify"]
+    assert activate("assist-generation-test-b", "classify", "model-b") == ["classify"]
+    assert activate("assist-generation-test-c", "extract", "model-c") == ["extract"]
+    assert _cached_operation_parameters_schema.cache_info().misses >= misses + 3
+
+
 def test_repo_schema_rejects_file_and_symbol_aliases():
     from local_ai_hub.operation_contracts import operation_tool_input_schema
 
@@ -1618,6 +1711,10 @@ def test_aggregate_telemetry_is_not_a_status_tool_action():
 def _stub_registered_mcp_tool(monkeypatch, tool_name: str, value: Any):
     import local_ai_hub.mcp_server as mcp_server
 
+    if tool_name == "local_ai_task":
+        # A fake transport exercises the portable catalog, not real installed
+        # capability admission (covered by the installed-discovery tests).
+        monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     calls: list[dict[str, Any]] = []
     manager = mcp_server.mcp._tool_manager
     registered_tool = manager._tools.get(tool_name)
@@ -1862,3 +1959,31 @@ def test_coord_ask_requires_session_for_private_questions_and_omits_it_for_tasks
     assert validate_operation_arguments("local_ai_coord", "ask", {
         "root": "C:/repo", "session_id": "session-1", "question": "Choose?",
     }) is None
+
+
+def test_assist_route_limits_sort_matches_legacy_json_order_for_prefix_values():
+    import json
+    from local_ai_hub.operation_contracts import _installed_assist_routes
+
+    routes = [{
+        "task_kind": "summarize", "domain": "general", "modality": "text",
+        "purpose": "overview", "language": "en", "model": "model",
+        "model_digest": "digest", "provider": "ollama", "receipt_id": "receipt",
+        "limits": {
+            "max_input_tokens": 128, "max_output_tokens": 64, "max_context_tokens": 512,
+            "fixture_prefix": value,
+        },
+    } for value in ("prefix", "prefix-more")]
+    manifest = {
+        "schema_version": 2, "generation_id": "generation",
+        "tasks": {"summarize": {"state": "green", "routes": list(reversed(routes))}},
+    }
+    feature_view = SimpleNamespace(assist_manifest=manifest)
+    legacy_order = sorted(routes, key=lambda route: (
+        *(str(route.get(field, "")) for field in (
+            "task_kind", "purpose", "language", "model", "model_digest", "provider", "receipt_id",
+        )),
+        json.dumps(route["limits"], sort_keys=True),
+    ))
+
+    assert _installed_assist_routes(feature_view) == legacy_order

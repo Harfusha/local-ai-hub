@@ -998,7 +998,7 @@ def test_hundred_plus_durable_jobs_stay_within_configured_worker_bounds(manager_
             max_running = max(max_running, running)
             if max_running >= 4:
                 entered.set()
-        assert release.wait(60), "synthetic executor release missing"
+        assert release.wait(), "synthetic executor release missing"
         with lock:
             running -= 1
             completed_count += 1
@@ -1011,7 +1011,11 @@ def test_hundred_plus_durable_jobs_stay_within_configured_worker_bounds(manager_
     manager.max_dispatch_workers = 2
     manager.max_pending = job_count
     submitted = [
-        manager.submit("reason", {"request_id": f"bounded-load-{index}", "task": f"job {index}"})
+        manager.submit("reason", {
+            "request_id": f"bounded-load-{index}",
+            "task": f"job {index}",
+            "execution_budget": {"timeout_seconds": 300},
+        })
         for index in range(job_count)
     ]
 

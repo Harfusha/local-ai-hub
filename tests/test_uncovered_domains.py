@@ -5,9 +5,10 @@ from unittest.mock import MagicMock
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.telemetry import TelemetryStore
+from capability_evidence_support import install_synthetic_vision_admission
 
 
-def test_vision_service(tmp_path: Path) -> None:
+def test_vision_service(tmp_path: Path, monkeypatch) -> None:
     img_file = tmp_path / "test.png"
     img_file.write_bytes(b"\x89PNG\r\n\x1a\nfakeimagebytes")
 
@@ -16,22 +17,25 @@ def test_vision_service(tmp_path: Path) -> None:
         "response": '{"summary":"visual inspection","findings":[]}',
     })
     generation_response = runtime.request.return_value
-    def request(endpoint, payload=None, timeout=None):
+    def request(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion", "vision"]}
         return generation_response
     runtime.request.side_effect = request
 
+    scheduler = MagicMock()
     services = LocalAIServices(
         config={"server": {"state_dir": str(tmp_path)}, "models": {"vision": "qwen3-vl:4b"}},
         runtime=runtime,
-        scheduler=MagicMock(),
+        scheduler=scheduler,
         embeddings=MagicMock(),
         artifacts=MagicMock(),
         telemetry=MagicMock(),
         repo_tools=MagicMock(),
         deterministic=None,
     )
+    # This contract test uses explicit synthetic admission; gates have dedicated tests.
+    install_synthetic_vision_admission(monkeypatch, scheduler)
 
     res = services.vision(
         {
@@ -40,7 +44,7 @@ def test_vision_service(tmp_path: Path) -> None:
         },
     )
 
-    assert res["success"] is True
+    assert res["success"] is True, res
     assert res["review"]["summary"] == "visual inspection"
     assert res["response"] == '{"summary":"visual inspection","findings":[]}'
     assert runtime.request.called

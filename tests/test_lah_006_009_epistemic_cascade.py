@@ -71,8 +71,22 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
             },
         }
 
-        # Mock draft run to return adversarial draft
-        prep._run_background_generate = lambda model, *args, **kwargs: adversarial_draft
+        # Exercise the configured primary-to-draft fallback. The primary's
+        # malformed response must fail validation before the draft is used.
+        calls = []
+
+        def mock_generate(model, *args, **kwargs):
+            calls.append(model)
+            if model == target_model:
+                return {
+                    "success": False,
+                    "model": model,
+                    "error_code": "invalid_preprocess_json",
+                }
+            return {**adversarial_draft, "model": model}
+
+        prep._background_work_allowed = lambda: True
+        prep._run_background_generate = mock_generate
 
         # Step file card processing
         row = dict(prep._project_row(str(root)))
@@ -95,16 +109,54 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
                 (content_hash, draft_model),
             ).fetchone()
             assert draft_card is not None
+            assert draft_card["model"] == draft_model
             draft_data = json.loads(draft_card["card_json"])
+            assert draft_data["purpose"] == adversarial_draft["data"]["purpose"]
             assert draft_data["epistemic_class"] == "llm_draft"
-            assert draft_data["model"] == draft_model
-            assert draft_data["confidence"] == 0.5
+            assert "confidence" not in draft_data
             # Crucial: FAKE_NOT_IN_SOURCE_SYMBOL and fake_nonexistent_import must be filtered out!
             assert "FAKE_NOT_IN_SOURCE_SYMBOL" not in draft_data["symbols"]
             assert "fake_nonexistent_import" not in draft_data["dependencies"]
             assert "RealService" in draft_data["symbols"]
+            assert not any(item["field"] == "purpose" for item in draft_data["evidence"])
+        assert calls == [target_model, draft_model]
     finally:
         prep.close()
+
+
+def test_lah_006_purpose_remains_untrusted_with_or_without_lexical_match_or_citation():
+    source = "class RealService:\n    def process(self):\n        return True\n"
+    baseline = {
+        "purpose": "source file (.py)", "symbols": ["RealService"], "dependencies": [],
+        "side_effects": [], "risks": [], "tests": [], "keywords": ["service"],
+        "epistemic_class": "deterministic_fact",
+    }
+    unsupported = ProjectPreprocessor._ground_card_data({
+        "purpose": "Adversarial test service", "symbols": ["Invented"], "dependencies": [],
+        "side_effects": [], "risks": [], "tests": [], "keywords": [], "evidence": [],
+    }, "service.py", source, baseline)
+    assert unsupported["purpose"] == "Adversarial test service"
+    assert not any(item["field"] == "purpose" for item in unsupported["evidence"])
+    assert unsupported["epistemic_class"] == "llm_draft"
+    assert "confidence" not in unsupported
+
+    supported = ProjectPreprocessor._ground_card_data({
+        "purpose": "process", "symbols": [], "dependencies": [], "side_effects": [],
+        "risks": [], "tests": [], "keywords": [],
+        "evidence": [{"field": "purpose", "value": "process", "quote": "def process(self):"}],
+    }, "service.py", source, baseline)
+    assert supported["purpose"] == "process"
+    assert supported["evidence"] == [{"field": "purpose", "value": "process", "quote": "def process(self):"}]
+    # Exact quotation is retained as citation, not semantic validation or calibration.
+    assert supported["epistemic_class"] == "llm_draft"
+    assert "confidence" not in supported
+
+    llm_baseline = {**baseline, "epistemic_class": "llm_enriched", "symbols": ["UnverifiedBaselineClaim"]}
+    from_llm = ProjectPreprocessor._ground_card_data({
+        "purpose": "process", "symbols": [], "dependencies": [], "side_effects": [],
+        "risks": [], "tests": [], "keywords": [], "evidence": [],
+    }, "service.py", source, llm_baseline)
+    assert "UnverifiedBaselineClaim" not in from_llm["symbols"]
 
 
 def test_lah_007_role_graph_derived_immutably_and_disables_roles():
@@ -126,7 +178,8 @@ def test_lah_007_role_graph_derived_immutably_and_disables_roles():
     assert graph_on.draft_model == "qwen2.5-coder:0.5b"
     assert graph_on.refiner_model == "qwen2.5-coder:1.5b"
     assert graph_on.fallback_enabled is True
-    assert "qwen2.5-coder:7b" in graph_on.fallback_models
+    # Foreground fast/heavy roles are never pulled into preprocessing fallback.
+    assert "qwen2.5-coder:7b" not in graph_on.fallback_models
     assert "qwen2.5-coder:1.5b" in graph_on.fallback_models
     assert "qwen2.5-coder:0.5b" in graph_on.fallback_models
     assert graph_on.effective_phases == ("deterministic", "draft", "refiner", "fallback")
@@ -148,9 +201,8 @@ def test_lah_007_role_graph_derived_immutably_and_disables_roles():
     assert graph_off.draft_model is None
     assert graph_off.refiner_model is None
     assert prep_off._configured_preprocessing_draft_model() == ""
-    assert "qwen2.5-coder:0.5b" not in graph_off.fallback_models
-    assert "qwen2.5-coder:1.5b" not in graph_off.fallback_models
-    assert graph_off.effective_phases == ("deterministic", "fallback")
+    assert graph_off.fallback_models == ()
+    assert graph_off.effective_phases == ("deterministic",)
 
     # Test 3: Model fallback disabled -> fallbacks MUST be empty tuple
     cfg_fb_off = {

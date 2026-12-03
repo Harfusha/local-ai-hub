@@ -134,7 +134,7 @@ class RAGRetrievalMixin:
                 return None
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
-    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, allow_cpu_fallback: bool = True) -> dict[str, Any]:
+    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, allow_cpu_fallback: bool = True, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
@@ -646,13 +646,34 @@ class RAGRetrievalMixin:
                 ).strip().lower()
                 if reranker_device and reranker_device not in {"unknown", "none"}:
                     try:
-                        rr = self.reranker.rerank(
-                            query,
-                            [c["text"] for c in candidates],
-                            top_k=top_k,
-                            priority=priority,
-                            allow_cpu_fallback=allow_cpu_fallback,
-                        )
+                        if isinstance(reranker_qualification, dict) and (
+                            len(candidates) > int(reranker_qualification.get("max_candidates", 0))
+                            or int(reranker_qualification.get("max_length", 0)) != int(getattr(self.reranker, "max_length", 0))
+                        ):
+                            raise ValueError("reranker qualification envelope does not cover this request")
+                        rerank_options = {
+                            "top_k": top_k,
+                            "priority": priority,
+                            "allow_cpu_fallback": allow_cpu_fallback,
+                            "qualification": (
+                                reranker_qualification if isinstance(reranker_qualification, dict) else None
+                            ),
+                        }
+                        if cancel_event is not None:
+                            rerank_options["cancel_event"] = cancel_event
+                        rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
+                        if cancel_event is not None and cancel_event.is_set():
+                            return {
+                                "success": False, "cancelled": True, "terminal": True,
+                                "retryable": False, "error": "search cancelled while waiting for reranker",
+                                "results": [], "reranked": False,
+                            }
+                        if rr.get("cancelled") is True:
+                            return {
+                                "success": False, "cancelled": True, "terminal": True,
+                                "retryable": False, "error": rr.get("error") or "search cancelled",
+                                "results": [], "reranked": False,
+                            }
                         if rr.get("success"):
                             ordered: list[dict[str, Any]] = []
                             for item in rr["results"]:

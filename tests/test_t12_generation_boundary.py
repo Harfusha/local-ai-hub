@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
+import json
 from pathlib import Path
 import threading
 import sys
@@ -8,7 +10,11 @@ from unittest.mock import MagicMock
 
 _TEST_SOURCE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_TEST_SOURCE_ROOT / "src"))
+sys.path.insert(0, str(_TEST_SOURCE_ROOT / "tests"))
 
+from capability_evidence_support import evidence
+from local_ai_hub.budget import estimate_tokens, fit_text
+from local_ai_hub.model_capability_matrix import execution_settings_identity
 import local_ai_hub.operational_mode as operational_mode
 from local_ai_hub.async_jobs import AsyncJobManager
 from local_ai_hub.repo_tools import RepositoryTools
@@ -56,6 +62,67 @@ class _Observer:
         return None
 
 
+def _qualify_generation_fixture(service, tmp_path: Path) -> None:
+    model, prompt, system, max_tokens = "local-model", "task prompt", "system", 64
+    input_tokens = estimate_tokens(prompt) + estimate_tokens(system)
+    vram_free_mb = service._available_vram_mb()
+    profile = service.model_policy.profile(
+        model, role="general", input_tokens=input_tokens, output_tokens=max_tokens,
+        background=False, vram_free_mb=vram_free_mb,
+    )
+    candidate_limit = min(56000, profile.prompt_budget_tokens) - estimate_tokens(system)
+    prepared = fit_text(prompt, candidate_limit)
+    payload, _ = service.model_policy.apply_payload(
+        model,
+        {"model": model, "prompt": prepared.text, "system": system, "stream": False,
+         "keep_alive": service.config.get("ollama", {}).get("keep_alive", "-1"),
+         "options": {"num_predict": max_tokens, "temperature": 0.0}},
+        role="general", input_tokens=prepared.estimated_tokens + estimate_tokens(system),
+        output_tokens=max_tokens, background=False, preserve_explicit_think=False,
+        vram_free_mb=vram_free_mb,
+    )
+    record = evidence()
+    prompt_contract = hashlib.sha256(system.encode("utf-8")).hexdigest()
+    settings_hash = execution_settings_identity(payload)
+    for group in ("installed", "qualifications", "host_results"):
+        record[group][0].update(
+            model=model, prompt_contract=prompt_contract,
+            execution_settings_hash=settings_hash, device="cuda:0",
+        )
+    record["installed"][0].update(max_context_tokens=32768, provider_max_context_tokens=32768)
+    record["qualifications"][0].update(
+        task_kind="semantic_analysis", purpose="local_ai_task.delegate", domain="general",
+        max_context_tokens=32768,
+    )
+    record["host_results"][0].update(
+        device_kind="gpu", max_context_tokens=32768,
+        vram_budget_bytes=12 * 1024**3, peak_vram_bytes=1024**3,
+    )
+    service.config["_capability_host_id"] = "test-host"
+    service.config["_capability_evidence_path"] = str(tmp_path / "model-capability-evidence.json")
+    Path(service.config["_capability_evidence_path"]).write_text(json.dumps(record), encoding="utf-8")
+
+
+def _assert_gate_result(result: dict, expected: dict) -> None:
+    assert set(result) == {*expected, "execution_budget"}
+    assert {key: value for key, value in result.items() if key != "execution_budget"} == expected
+    budget = result["execution_budget"]
+    assert set(budget) == {
+        "schema_version", "budget_id", "limits", "usage", "expires_at", "recorded_at",
+        "remaining_seconds", "last_model", "cancelled",
+    }
+    assert budget["schema_version"] == 1
+    assert isinstance(budget["budget_id"], str) and budget["budget_id"]
+    assert budget["limits"]["timeout_seconds"] == 5
+    assert set(budget["usage"]) == {
+        "model_calls", "input_tokens", "output_tokens", "retries", "model_switches",
+        "auxiliary_calls", "auxiliary_input_tokens", "physical_calls",
+        "physical_input_tokens", "physical_output_tokens", "shared_logical_calls",
+    }
+    assert all(type(value) is int and value == 0 for value in budget["usage"].values())
+    assert budget["cancelled"] is False and budget["remaining_seconds"] > 0
+
+
 def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
     tmp_path: Path,
     monkeypatch,
@@ -80,6 +147,7 @@ def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
         repo_tools=RepositoryTools(config),
     )
     service.semantic_cache = _NoopSemanticCache()
+    _qualify_generation_fixture(service, tmp_path)
     manager = AsyncJobManager(
         config=config,
         scheduler=object(),
@@ -149,7 +217,8 @@ def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
 
         assert actions == ["delegate", "delegate"]
         assert expected is not None
-        assert results and results[0] == expected
+        assert results
+        _assert_gate_result(results[0], expected)
         assert runtime.payloads == []
         assert trace_observer.requests == []
     finally:
@@ -193,7 +262,7 @@ def test_generate_pause_before_start_uses_central_retryable_gate_contract(
             "local-model", "task prompt", "system", 64, 0.0,
             source="delegate:general", priority=5, internal=True, use_cache=False,
         )
-        assert result == expected
+        _assert_gate_result(result, expected)
         assert runtime.payloads == []
         assert observer.requests == []
     finally:
@@ -237,5 +306,5 @@ def test_generate_operational_mode_load_failure_fails_closed_with_central_contra
     )
 
     assert expected is not None
-    assert result == expected
+    _assert_gate_result(result, expected)
     assert runtime.payloads == []

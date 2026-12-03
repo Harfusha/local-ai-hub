@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import threading
 import pytest
 
 from local_ai_hub import prompt_contracts
@@ -82,6 +83,13 @@ def test_reranker_init_with_invalid_configs(tmp_path: Path):
 
 def test_reranker_rerank_edge_cases():
     r = Reranker({"features": {"reranker": False}})
+    def forbidden_model_work(*_args, **_kwargs):
+        raise AssertionError("no-op rerank must not touch model or qualification state")
+
+    r._ensure_model = forbidden_model_work
+    r._configured_qualification = forbidden_model_work
+    r._admit_pairs = forbidden_model_work
+
     # Empty documents
     res_empty = r.rerank("query", [])
     assert res_empty["success"] is True
@@ -96,3 +104,19 @@ def test_reranker_rerank_edge_cases():
     res_disabled = r.rerank("query", ["doc1", "doc2"])
     assert res_disabled["success"] is False
     assert "disabled" in res_disabled["error"]
+
+
+def test_cancelled_empty_rerank_keeps_cancellation_precedence():
+    reranker = Reranker({"features": {"reranker": False}})
+    reranker._configured_qualification = lambda: (_ for _ in ()).throw(
+        AssertionError("cancelled no-op must not inspect qualification")
+    )
+    cancel_event = threading.Event()
+    cancel_event.set()
+
+    result = reranker.rerank("query", [], cancel_event=cancel_event)
+
+    assert result["success"] is False
+    assert result["cancelled"] is True
+    assert result["terminal"] is True
+    assert result["retryable"] is False

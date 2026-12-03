@@ -40,7 +40,7 @@ def test_existing_version_preserved_without_wiping(tmp_path: Path):
     assert dummy_db.read_bytes() == b"some cache"
 
 
-@pytest.mark.parametrize("stored_version", [None, 5, 7])
+@pytest.mark.parametrize("stored_version", [None, 5])
 def test_version_mismatch_fails_closed_without_deleting_any_state(tmp_path: Path, stored_version: int | None):
     state_dir = tmp_path / "legacy_state"
     state_dir.mkdir(parents=True)
@@ -64,15 +64,40 @@ def test_version_mismatch_fails_closed_without_deleting_any_state(tmp_path: Path
         write_state_version(state_dir, version=stored_version)
     marker_before = (state_dir / STATE_VERSION_FILE).read_bytes() if stored_version is not None else None
 
-    with pytest.raises(RuntimeError, match="offline state conversion"):
+    with pytest.raises(RuntimeError) as error:
         ensure_state_version(state_dir, target_version=6)
 
+    message = str(error.value)
+    assert "refusing startup without changing state" in message
+    assert "supported setup/update workflow" in message
+    assert "docs/INSTALLER_RECOVERY.md" in message
+    assert "offline state conversion" not in message
     assert {name: (state_dir / name).read_bytes() for name in before} == before
     assert (diagnostic / "diag.json").read_text(encoding="utf-8") == "preserve"
     if marker_before is None:
         assert not (state_dir / STATE_VERSION_FILE).exists()
     else:
         assert (state_dir / STATE_VERSION_FILE).read_bytes() == marker_before
+
+
+def test_newer_state_version_rejection_does_not_recommend_conversion(tmp_path: Path):
+    state_dir = tmp_path / "newer_state"
+    state_dir.mkdir()
+    write_state_version(state_dir, version=7)
+    durable = state_dir / "agent_state.sqlite3"
+    durable.write_bytes(b"preserve newer state")
+    marker_before = (state_dir / STATE_VERSION_FILE).read_bytes()
+
+    with pytest.raises(RuntimeError) as error:
+        ensure_state_version(state_dir, target_version=6)
+
+    message = str(error.value)
+    assert "newer than supported version 6" in message
+    assert "downgrade is not supported" in message
+    assert "Hub version that supports this state version" in message
+    assert "offline state conversion" not in message
+    assert durable.read_bytes() == b"preserve newer state"
+    assert (state_dir / STATE_VERSION_FILE).read_bytes() == marker_before
 
 
 def test_version_mismatch_diagnostic_bounds_unexpected_file_inventory(tmp_path: Path):
@@ -90,6 +115,7 @@ def test_version_mismatch_diagnostic_bounds_unexpected_file_inventory(tmp_path: 
     assert "unexpected_sample" in message
     assert "unexpected-000.lock" in message
     assert "unexpected-099.lock" not in message
+    assert "supported setup/update workflow" in message
     assert len(message) < 700
     assert read_state_version(state_dir) == 11
 

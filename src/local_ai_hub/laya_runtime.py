@@ -28,6 +28,12 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
+from .execution_admission import installed_policy
+from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
+from .auxiliary_execution import (
+    AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call, auxiliary_identity,
+    auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, canonical_json, check_auxiliary_budget,
+)
 
 from .laya_decisions import (
     ContextSourceEvidence,
@@ -187,16 +193,59 @@ class _LayaWorkerSession:
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(raw.encode("utf-8")) > 64 * 1024:
             raise ValueError("isolated Laya request exceeds the size limit")
-        with self._write_lock:
+        # Cleanup has its own finite drain allowance even after the caller's
+        # request budget expires.
+        cleanup = payload.get("action") == "close"
+        timeout = timeout if cleanup else auxiliary_timeout(timeout)
+        deadline = time.monotonic() + timeout
+        while not self._write_lock.acquire(timeout=min(0.05, max(0.0, deadline - time.monotonic()))):
+            if not cleanup:
+                check_auxiliary_budget("Laya worker request lock")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("isolated Laya request lock timed out")
+        try:
             if self._closed or self._process.poll() is not None or self._process.stdin is None:
                 raise LayaRuntimeUnavailable("isolated Laya worker is not running")
-            self._process.stdin.write(raw + "\n")
-            self._process.stdin.flush()
+            written, failures = threading.Event(), []
+            def write() -> None:
+                try:
+                    self._process.stdin.write(raw + "\n")
+                    self._process.stdin.flush()
+                except (OSError, ValueError) as error:
+                    failures.append(error)
+                finally:
+                    written.set()
+            writer = threading.Thread(target=write, name="laya-worker-request", daemon=True)
+            self._writers = [thread for thread in getattr(self, "_writers", []) if thread.is_alive()]
+            self._writers.append(writer)
+            writer.start()
+            while not written.wait(min(0.05, max(0.0, deadline - time.monotonic()))):
+                if not cleanup:
+                    check_auxiliary_budget("Laya worker request write")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("isolated Laya request write timed out")
+            if failures:
+                raise LayaRuntimeUnavailable("isolated Laya request pipe failed") from failures[0]
+        except (BudgetExceededError, TimeoutError) as error:
+            if not self._terminate():
+                raise _LayaCleanupUnconfirmed("isolated Laya worker cleanup unconfirmed") from error
+            raise
+        finally:
+            self._write_lock.release()
         try:
-            line = self._responses.get(timeout=timeout)
-        except queue.Empty as exc:
-            self._terminate()
-            raise TimeoutError("isolated Laya worker response timed out") from exc
+            while True:
+                if not cleanup:
+                    check_auxiliary_budget("Laya worker response")
+                try:
+                    line = self._responses.get(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+                    break
+                except queue.Empty:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("isolated Laya worker response timed out") from None
+        except (BudgetExceededError, TimeoutError) as exc:
+            if not self._terminate():
+                raise _LayaCleanupUnconfirmed("isolated Laya worker cleanup unconfirmed") from exc
+            raise
         if line is None:
             stderr = "".join(self._stderr_tail)[-2048:]
             raise LayaRuntimeUnavailable("isolated Laya worker exited" + (f": {stderr.strip()}" if stderr else ""))
@@ -233,15 +282,20 @@ class _LayaWorkerSession:
     def _terminate(self) -> bool:
         if self._process.poll() is not None:
             self._closed = True
-            return True
-        self._closed = True
-        try:
-            terminated = terminate_tree(
-                self._process.pid, grace_seconds=2.0, process_handle=self._process
-            )
-        except Exception:
-            return False
-        return terminated is True or self._process.poll() is not None
+            terminated = True
+        else:
+            self._closed = True
+            try:
+                terminated = terminate_tree(
+                    self._process.pid, grace_seconds=2.0, process_handle=self._process
+                )
+            except Exception:
+                return False
+        for writer in getattr(self, "_writers", []):
+            if writer is not threading.current_thread():
+                writer.join(timeout=0.5)
+        return (terminated is True or self._process.poll() is not None) and not any(
+            writer.is_alive() for writer in getattr(self, "_writers", []))
 
 
 def select_laya_device(candidates: Sequence[DeviceCandidate]) -> DeviceCandidate:
@@ -344,13 +398,14 @@ def managed_laya_adapter(
     install_dir: Path, *, checkpoint_path: str, revision: str,
     expected_sha256: Mapping[str, str], allow_cpu: bool, cpu_only: bool = False,
     capacity_manager: Any | None = None,
+    config: Mapping[str, Any] | None = None,
 ) -> LayaRuntimeAdapter:
     bin_dir, executable = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
     python = install_dir.resolve() / "tool-envs" / "laya" / bin_dir / executable
     try:
         result = subprocess.run(
             [str(python), "-I", str(_WORKER), "--devices"], check=True, capture_output=True,
-            encoding="utf-8", timeout=45, **hidden_run_kwargs(),
+            encoding="utf-8", timeout=auxiliary_timeout(45), **hidden_run_kwargs(),
         )
         devices = tuple(DeviceCandidate(**device) for device in json.loads(result.stdout))
     except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
@@ -362,7 +417,7 @@ def managed_laya_adapter(
     return LayaRuntimeAdapter(
         checkpoint_path=checkpoint_path, revision=revision, expected_sha256=expected_sha256,
         device_candidates=devices, runtime_python=python, capacity_manager=capacity_manager,
-        qualify_devices=True,
+        qualify_devices=True, config=config,
     )
 
 
@@ -391,6 +446,7 @@ class LayaRuntimeOutcome:
     decision: DecisionResult
     runtime: LayaRuntimeMetadata | None
     capture_status: str = "not_requested"
+    execution_error: dict[str, Any] | None = None
 
 
 class LayaRuntimeUnavailable(RuntimeError):
@@ -427,6 +483,7 @@ class LayaRuntimeAdapter:
         capacity_manager: Any | None = None,
         capacity_request_bytes: int | None = None,
         qualify_devices: bool = False,
+        config: Mapping[str, Any] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
@@ -458,6 +515,8 @@ class LayaRuntimeAdapter:
         self.enabled = enabled
         self._loader = loader
         self._qualify_devices = qualify_devices
+        self.config = dict(config or {})
+        self._admission_request: tuple[DecisionRequest, Any] | None = None
         self._runtime_python = Path(runtime_python) if runtime_python is not None else None
         if self._runtime_python is not None and not self._runtime_python.is_absolute():
             raise ValueError("isolated Laya Python path must be absolute")
@@ -526,6 +585,13 @@ class LayaRuntimeAdapter:
             model = None
             capacity_lease = None
             try:
+                if installed_policy(self.config):
+                    if self._admission_request is None:
+                        raise AuxiliaryAdmissionError({"success": False, "error": "Laya qualification requires an explicit evaluation request",
+                            "error_code": "model_task_not_qualified", "terminal": True, "retryable": False})
+                    active_request, active_input = self._admission_request
+                    state, questions = self._decision_input(active_request, active_input)
+                    self._admit_prediction(selected, active_request, state, questions)
                 if selected.device_class == "dgpu" and self._capacity_manager is not None:
                     if self._capacity_lease is not None:
                         if not self._release_capacity_lease(self._capacity_lease):
@@ -581,8 +647,10 @@ class LayaRuntimeAdapter:
                     actual_device = self._parameter_device(model)
                 if actual_device != selected.device:
                     raise RuntimeError("device mismatch")
-                if selected.quality_passed is None:
+                if selected.quality_passed is None and not installed_policy(self.config):
                     self._qualify_prediction(model)
+            except (AuxiliaryAdmissionError, BudgetExceededError):
+                raise
             except _LayaCleanupUnconfirmed:
                 if capacity_lease is not None:
                     self._capacity_lease = {
@@ -811,7 +879,36 @@ class LayaRuntimeAdapter:
             return None
         return value
 
+    def _admit_prediction(self, selected: DeviceCandidate, request: DecisionRequest, state: Any, questions: Any) -> dict[str, Any]:
+        payload = {"state": state, "questions": questions, "options": {"advisory": True}}
+        execution = auxiliary_identity(
+            model_digest=self.expected_sha256.get("model.safetensors"), provider=selected.provider,
+            device=selected.device, runtime_version=selected.runtime_version,
+            tokenizer_digest=self.expected_sha256.get("tokenizer/tokenizer.json"),
+            payload=payload, contract="laya-advice-v1", prompt=canonical_json(questions),
+        )
+        return admit_auxiliary(self.config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
+            purpose=request.category.value, domain="coordination", payload=payload, execution=execution,
+            input_tokens=auxiliary_tokens(payload), resource_counts={"payload_bytes": len(canonical_json(payload).encode("utf-8"))})
+
     def evaluate_decision(
+        self, request: DecisionRequest, decision_input: ContextSourceEvidence | DecisionInput,
+        *, session_lifecycle: Any, outcome_recorder: Any = None,
+    ) -> LayaRuntimeOutcome:
+        if not installed_policy(self.config) and current_execution_budget() is None:
+            return self._evaluate_decision(request, decision_input, session_lifecycle=session_lifecycle, outcome_recorder=outcome_recorder)
+        try:
+            budget = current_execution_budget() or ExecutionBudget.from_request(self.config)
+            with execution_budget_scope(budget):
+                auxiliary_preflight(self.config, kind="laya_advice", model="convaiinnovations/laya-multilingual", purpose=request.category.value)
+                return self._evaluate_decision(request, decision_input, session_lifecycle=session_lifecycle, outcome_recorder=outcome_recorder)
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            result = error.result()
+            return LayaRuntimeOutcome(decision=DecisionResult(request=request, success=False,
+                status=DecisionStatus.SKIPPED, suggestion=None, reason_codes=(result["error_code"].upper(),)),
+                runtime=None, execution_error=result)
+
+    def _evaluate_decision(
         self,
         request: DecisionRequest,
         decision_input: ContextSourceEvidence | DecisionInput,
@@ -845,10 +942,16 @@ class LayaRuntimeAdapter:
             )
             return LayaRuntimeOutcome(decision=skipped, runtime=None)
         started = self._clock()
-        self._call_lock.acquire()
+        lock_deadline = time.monotonic() + auxiliary_timeout()
+        while not self._call_lock.acquire(timeout=min(0.05, max(0.0, lock_deadline - time.monotonic()))):
+            check_auxiliary_budget("Laya adapter queue")
+            if time.monotonic() >= lock_deadline:
+                raise BudgetExceededError("deadline", current_execution_budget())
 
         try:
             acquired = self._clock()
+            check_auxiliary_budget("Laya session admission")
+            self._admission_request = (request, decision_input)
             queue_wait = max(0.0, (acquired - started) * 1000.0)
             if not math.isfinite(queue_wait):
                 queue_wait = 0.0
@@ -867,7 +970,18 @@ class LayaRuntimeAdapter:
                 state, questions = self._decision_input(request, decision_input)
                 inference_started = self._clock()
                 try:
-                    result = model.predict(state, questions)
+                    selected = self._selected_device
+                    if selected is None:
+                        raise LayaRuntimeUnavailable("selected Laya device metadata is unavailable")
+                    self._admit_prediction(selected, request, state, questions)
+                    with auxiliary_call(model="convaiinnovations/laya-multilingual", kind="laya",
+                            input_tokens=auxiliary_tokens({"state": state, "questions": questions, "options": {"advisory": True}})):
+                        result = model.predict(state, questions)
+                except (AuxiliaryAdmissionError, BudgetExceededError):
+                    raise
+                except _LayaCleanupUnconfirmed:
+                    self._capacity_provider_cleanup_unconfirmed = True
+                    raise
                 except Exception as exc:
                     failure_signature = f"{type(exc).__name__} {exc}".casefold()
                     capacity_failure = isinstance(exc, MemoryError) or any(
@@ -963,6 +1077,14 @@ class LayaRuntimeAdapter:
                             decision=decision, runtime=runtime, capture_status="failed"
                         )
                 return outcome
+        except (AuxiliaryAdmissionError, BudgetExceededError):
+            raise
+        except _LayaCleanupUnconfirmed as error:
+            failed = DecisionResult(request=request, success=False, status=DecisionStatus.ERROR,
+                suggestion=None, reason_codes=("OUTCOME_UNKNOWN",))
+            return LayaRuntimeOutcome(decision=failed, runtime=None, execution_error={
+                "success": False, "error": str(error), "outcome_unknown": True,
+                "cleanup_unconfirmed": True, "terminal": False, "retryable": False})
         except Exception:
             reason = "MODEL_UNAVAILABLE"
             failed = DecisionResult(
@@ -974,6 +1096,7 @@ class LayaRuntimeAdapter:
             )
             return LayaRuntimeOutcome(decision=failed, runtime=None)
         finally:
+            self._admission_request = None
             self._call_lock.release()
 
     @staticmethod

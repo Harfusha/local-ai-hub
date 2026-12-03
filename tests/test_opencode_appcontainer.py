@@ -124,6 +124,8 @@ def test_file_info_identity_uses_volume_and_file_index_fields():
 
 
 @pytest.mark.parametrize("exit_codes,job_empty,error", [
+    ({}, True, "successful child exits"),
+    ({12: 0}, True, "successful child exits"),
     ({11: 1}, True, "successful child exits"),
     ({11: 0}, False, "Job is not empty"),
 ])
@@ -133,6 +135,7 @@ def test_workspace_export_fails_closed(monkeypatch, exit_codes, job_empty, error
     session = object.__new__(ManagedAppContainerProcessSession)
     session.workspace_snapshot = Mock(spec=GitWorkspaceSnapshot)
     session.workspace_finalized = False
+    session.workspace_owner_pid = 11
     session.process_exit_codes = exit_codes
     session.processes = []
     session.job_handle = 99
@@ -195,3 +198,45 @@ def test_session_close_preserves_unfinalized_workspace_but_removes_secret_files(
     assert session.state == "recovery_required"
     assert recoverable.read_text(encoding="utf-8") == "keep"
     assert list(session.stage.iterdir()) == [recoverable]
+
+
+def test_timed_out_owner_cancels_all_children_and_preserves_unexportable_workspace(monkeypatch, tmp_path):
+    import local_ai_hub.opencode_appcontainer as appcontainer
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    snapshot = Mock(spec=GitWorkspaceSnapshot)
+    session = _cleanup_session(tmp_path, workspace_snapshot=snapshot)
+    owner = Mock(pid=11)
+    owner.wait.side_effect = TimeoutError("child deadline elapsed")
+    relay = Mock(pid=12)
+    session.state = "running"
+    session.job_handle = 99
+    session.processes = [owner, relay]
+    session.process = owner
+    session.process_exit_codes = {}
+    recoverable = session.stage / "partial.txt"
+    recoverable.write_text("unfinished work", encoding="utf-8")
+    terminate = Mock(return_value=True)
+    monkeypatch.setattr(appcontainer, "terminate_job_object", terminate)
+    monkeypatch.setattr(appcontainer, "wait_job_object_empty", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(appcontainer, "close_job_object", lambda _job: True)
+
+    with pytest.raises(TimeoutError, match="child deadline"):
+        session.wait_child(11, 100)
+
+    terminate.assert_called_once_with(99)
+    owner.close.assert_called_once()
+    relay.close.assert_called_once()
+    assert session.state == "cancelled" and session.processes == []
+    assert session.process_exit_codes == {}
+    with pytest.raises(RuntimeError, match="successful child exits"):
+        session.export_workspace_patch()
+    assert not session.workspace_finalized
+
+    session.close()
+
+    assert session.state == "recovery_required"
+    assert recoverable.read_text(encoding="utf-8") == "unfinished work"
+    assert not session.secret and session.job_handle == 0
+    assert not (session.stage / "opencode.json").exists()
+    assert not session.bridge_port_path.exists()

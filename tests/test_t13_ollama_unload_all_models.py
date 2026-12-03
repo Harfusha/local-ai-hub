@@ -40,6 +40,6 @@ def test_gaming_unload_requests_every_loaded_ollama_model_and_verifies_empty_set
         "/api/ps", "/api/generate", "/api/generate", "/api/ps",
     ]
     assert [payload for _endpoint, payload in calls[1:3]] == [
-        {"model": "fast:latest", "prompt": "", "keep_alive": 0},
-        {"model": "smart:latest", "prompt": "", "keep_alive": 0},
+        {"model": "fast:latest", "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}},
+        {"model": "smart:latest", "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}},
     ]

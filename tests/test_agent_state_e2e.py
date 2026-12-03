@@ -163,6 +163,30 @@ def test_interrupted_task_resumes_with_fresh_evidence_and_no_duplicate_command(
     assert resumed.status is TaskStatus.ACTIVE
     assert resumed.checkpoint is not None
     assert resumed.checkpoint.next_action == "verify_tests"
+    memory_audit = {
+        "used_ids": [],
+        "not_used_reason": "This interrupted command scenario does not use memory context.",
+    }
+    resumed_state_data = dict(resumed.checkpoint.state_data)
+    resumed_state_data["memory_audit"] = memory_audit
+    app2.agent_tasks.checkpoint(
+        t.task_id,
+        TaskCheckpoint(
+            phase=resumed.checkpoint.phase,
+            next_action=resumed.checkpoint.next_action,
+            affected_paths=resumed.checkpoint.affected_paths,
+            evidence_ids=resumed.checkpoint.evidence_ids,
+            blockers=resumed.checkpoint.blockers,
+            state_data=resumed_state_data,
+        ),
+        actor="agent",
+        idempotency_key="resume-memory-audit",
+    )
+    resumed = app2.agent_tasks.get(t.task_id)
+    assert resumed is not None and resumed.checkpoint is not None
+    assert resumed.checkpoint.state_data["memory_audit"]["used_ids"] == []
+    assert resumed.checkpoint.state_data["memory_audit"]["not_used_reason"] == memory_audit["not_used_reason"]
+    assert resumed.checkpoint.state_data["repository_revision"] == receipt["repository_revision"]
 
     # Transition to verifying then completed
     app2.agent_tasks.transition(t.task_id, TaskStatus.VERIFYING, reason="verifying", actor="agent", idempotency_key="tx-v")
@@ -239,6 +263,7 @@ def test_e2e_completion_gate_enforcement(tmp_path: Path):
             "repo_root": str(repo_root),
             "repository_revision": revision,
             "mutation_generation": 0,
+            "memory_audit": {"used_ids": [], "not_used_reason": "Task used no checkpoint memory."},
         }),
         actor="agent",
         idempotency_key="g-root",

@@ -9,10 +9,13 @@ from local_ai_hub.token_accounting import json_tokens
 
 
 @pytest.fixture(autouse=True)
-def qualified_semantic_actions(monkeypatch):
+def portable_semantic_actions_for_mocked_dispatch(monkeypatch):
+    # These tests mock Hub responses and measure wire projection only; no
+    # synthetic local-model qualification or inference is represented.
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
 

@@ -367,6 +367,63 @@ def test_checked_in_corpus_has_synthetic_and_historical_adjudicated_cases():
     assert payment["expected_commit_groups"][1] == ["docs/quickstart.md"]
 
 
+def test_pinned_corpus_checkout_preserves_bytes_with_crlf_git_defaults(tmp_path):
+    from tools.benchmark_git_change_evaluation import validate_corpus_sources
+
+    root = Path(__file__).parents[1]
+    corpus = json.loads((root / "benchmarks/git_change_evaluation_corpus.json").read_text(encoding="utf-8"))
+    corpus["cases"] = [case for case in corpus["cases"] if case["source"]["kind"] == "synthetic_fixture"]
+    fixtures = {
+        item["fixture"]: (root / item["fixture"]).read_bytes()
+        for case in corpus["cases"] for item in case["source"]["files"]
+    }
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True, capture_output=True)
+    (tmp_path / ".gitattributes").write_bytes((root / ".gitattributes").read_bytes())
+    for path, content in fixtures.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    # Seed the exact reviewed bytes, then perform a real checkout with Windows
+    # line-ending defaults. No history copy or platform-specific shell is needed.
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "add", "--", ".gitattributes", *fixtures],
+        cwd=tmp_path, check=True, capture_output=True,
+    )
+    for path in fixtures:
+        (tmp_path / path).unlink()
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=true", "-c", "core.eol=crlf", "checkout-index", "--all", "--force"],
+        cwd=tmp_path, check=True, capture_output=True,
+    )
+    for path, content in fixtures.items():
+        assert (tmp_path / path).read_bytes() == content, f"Checkout changed pinned fixture {path}"
+    validate_corpus_sources(corpus, tmp_path)
+
+
+@pytest.mark.parametrize("alteration", ["line_endings", "source_text"])
+def test_pinned_corpus_rejects_changed_bytes_without_normalizing_them(tmp_path, alteration):
+    from tools.benchmark_git_change_evaluation import validate_corpus_sources
+
+    root = Path(__file__).parents[1]
+    corpus = json.loads((root / "benchmarks/git_change_evaluation_corpus.json").read_text(encoding="utf-8"))
+    corpus["cases"] = [case for case in corpus["cases"] if case["source"]["kind"] == "synthetic_fixture"]
+    for case in corpus["cases"]:
+        for item in case["source"]["files"]:
+            target = tmp_path / item["fixture"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((root / item["fixture"]).read_bytes())
+    validate_corpus_sources(corpus, tmp_path)
+
+    target = tmp_path / "benchmarks/fixtures/git_change_evaluation/payments.py"
+    original = target.read_bytes()
+    changed = original.replace(b"\n", b"\r\n") if alteration == "line_endings" else original.replace(b"== 0", b"<= 0")
+    assert changed != original
+    target.write_bytes(changed)
+
+    with pytest.raises(ValueError, match="Synthetic fixture content digest changed"):
+        validate_corpus_sources(corpus, tmp_path)
+
+
 def test_corpus_rejects_unsafe_fixture_and_unverifiable_evidence():
     from tools.benchmark_git_change_evaluation import validate_corpus, validate_corpus_sources
 

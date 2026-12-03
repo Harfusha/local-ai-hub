@@ -1,4 +1,4 @@
-"""Exercise compression argument rejection over an isolated MCP stdio process."""
+"""Exercise fail-closed rejection of an unqualified action over MCP stdio."""
 
 import json
 import os
@@ -11,7 +11,7 @@ from mcp.client.stdio import stdio_client
 from local_ai_hub.token_accounting import json_tokens
 
 
-def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_path):
+def test_unqualified_compress_is_rejected_with_compact_error_over_mcp(tmp_path):
     from tools.state_migrations import run_state_migrations
 
     state_dir = tmp_path / "state"
@@ -33,6 +33,10 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
         async with stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
+                listed = await session.list_tools()
+                task_tool = next(tool for tool in listed.tools if tool.name == "local_ai_task")
+                advertised = task_tool.inputSchema["properties"]["action"]["enum"]
+                assert "compress" not in advertised
                 result = await session.call_tool("local_ai_task", {
                     "action": "compress", "task": "preserve facts", "input": "source",
                     "response_profile": "minimal", "max_response_tokens": 256,
@@ -44,7 +48,64 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
     assert payload["success"] is False
     assert payload["status_code"] == 400
     assert payload["terminal"] is True and payload["retryable"] is False
-    assert "input" in payload["error"] and "text" in payload["error"]
+    assert "invalid action 'compress'" in payload["error"]
+    assert json_tokens({
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in result.content],
+        "structuredContent": result.structuredContent, "isError": result.isError,
+    }) <= 256
+
+
+def test_portable_source_catalog_stdio_reports_compress_input_alias(tmp_path):
+    """Test argument diagnostics in source-catalog mode, not installed qualification."""
+    from tools.state_migrations import run_state_migrations
+
+    state_dir = tmp_path / "state"
+    run_state_migrations(state_dir)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 1\n'
+        'auto_start_ollama = false\nstate_dir = "' + state_dir.as_posix() + '"\n'
+        '[hardware]\nprofile = "high"\n'
+        '[features]\nlocal_semantic_analysis = true\n', encoding="utf-8"
+    )
+    # None selects the portable source catalog for this argument-validation
+    # test. It supplies no execution receipt and makes no live qualification claim.
+    (tmp_path / "sitecustomize.py").write_text(
+        "from local_ai_hub import model_capability_matrix\n"
+        "model_capability_matrix.load_execution_manifest = lambda config: None\n",
+        encoding="utf-8",
+    )
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("GIT_") and key not in {"LOCAL_AI_TENANT", "LOCAL_AI_HUB_TOKEN"}}
+    env.update(
+        LOCAL_AI_CONFIG=str(config),
+        PYTHONPATH=os.pathsep.join((str(tmp_path), str(Path(__file__).resolve().parents[1] / "src"))),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    params = StdioServerParameters(
+        command=sys.executable, args=["-B", "-m", "local_ai_hub.mcp_server"],
+        env=env, cwd=str(tmp_path),
+    )
+
+    async def call():
+        async with stdio_client(params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                listed = await session.list_tools()
+                task_tool = next(tool for tool in listed.tools if tool.name == "local_ai_task")
+                advertised = task_tool.inputSchema["properties"]["action"]["enum"]
+                assert "compress" in advertised
+                return await session.call_tool("local_ai_task", {
+                    "action": "compress", "task": "instructions", "input": "source",
+                    "response_profile": "minimal", "max_response_tokens": 256,
+                })
+
+    result = anyio.run(call)
+    payload = json.loads(result.content[0].text)
+    assert payload["success"] is False
+    assert payload["status_code"] == 400
+    assert payload["terminal"] is True and payload["retryable"] is False
+    assert "use text for source and task for instructions" in payload["error"]
     assert json_tokens({
         "content": [item.model_dump(mode="json", exclude_none=True) for item in result.content],
         "structuredContent": result.structuredContent, "isError": result.isError,

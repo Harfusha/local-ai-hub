@@ -231,6 +231,14 @@ installed instructions from effective configuration. The seven checked-in
 provider bundles are portable defaults snapshots, not a capture of one
 developer's hardware or installed state.
 
+Installed action selectors and `x-operation-contract` metadata, including nested
+action input schemas, use the same effective feature snapshot. The portable
+operation catalog still describes all registered actions. Disabling Laya removes
+`laya_decision` from the installed coordination contract and omits its instructions
+from generated policies and host context hooks. Enabling it advertises an
+advisory operation; callers must still check provider readiness and the live
+schema before using it.
+
 Run `python tools/sync_provider_docs.py --check` to detect bundle drift and
 `--write` after intentional source changes. Follow
 [documentation maintenance](DOCUMENTATION.md) and the

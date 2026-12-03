@@ -27,6 +27,28 @@ def test_circuit_breaker_edge_cases():
     assert cb.allow("model").allowed is True
 
 
+def test_execution_scope_keys_preserve_whitespace_sensitive_identity_hashes():
+    import hashlib
+    import json
+
+    registry = CircuitBreakerRegistry()
+    identity = {
+        "provider": "ollama", "model_digest": "a" * 64, "device": "cpu",
+        "execution_settings_hash": "b" * 64,
+    }
+    endpoint = "http://127.0.0.1:11434/api/generate"
+    shape = "cpu:2x4"
+    admission = registry.allow_execution(identity, endpoint=endpoint, resource_shape=shape)
+    backend = {"provider": identity["provider"], "endpoint": endpoint}
+    resource = {**backend, **identity, "shape": shape}
+    expected = (
+        ("backend", "backend:" + hashlib.sha256(json.dumps(backend, sort_keys=True).encode()).hexdigest()),
+        ("resource", "resource:" + hashlib.sha256(json.dumps(resource, sort_keys=True).encode()).hexdigest()),
+    )
+    assert admission.allowed is True
+    assert tuple((scope, key) for scope, key, _decision in admission.scopes) == expected
+
+
 def test_response_budget_safe_limit_and_evidence():
     # Boolean limit must fall back to default, not convert True -> 1
     assert _safe_limit(True, 1200) == 1200

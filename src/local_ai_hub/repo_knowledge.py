@@ -15,7 +15,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
 from .evidence import EvidenceStore, _evidence_path_under_root, _valid_portable_locator
@@ -24,7 +24,7 @@ from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_r
 from .repo_plan.schema_validation import (
     MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError, parse_plan_json,
 )
-from .repo_plan.storage import RepoPlanStorage, _verify_git_head_ref
+from .repo_plan.storage import RepoPlanStorage, _git_checkout_generation
 from .secret_scan_config import _SECRET_SCAN_PATTERNS
 from .source_slice import read_source_slice
 
@@ -46,31 +46,46 @@ _KINDS = {
 }
 
 
-def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
-    if not (root / ".git").exists():
-        return None
-    base = ["git", "-C", str(root)]
-    options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
-    error = "Cannot verify repository checkout generation"
-    try:
-        identity = subprocess.run(
-            [*base, "rev-parse", "--revs-only", "--show-toplevel", "--git-common-dir",
-             "--git-path", "HEAD", "HEAD", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
-            timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
-        )
-        fields = identity.stdout.splitlines()
-        if identity.returncode != 0 or len(fields) not in {3, 6} or not all(fields):
-            raise RepoPlanValidationError(error)
-        if len(fields) == 6 and not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in fields[3:5]):
-            raise RepoPlanValidationError(error)
-        top, common, head_path = fields[:3]
-        result = _verify_git_head_ref(root, head_path, fields[5] if len(fields) == 6 else None)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RepoPlanValidationError(error) from exc
-    if result is None:
-        raise RepoPlanValidationError(error)
-    ref, unborn = result
-    return top, common, "unborn" if unborn else fields[4], "" if ref == "HEAD" else ref.removeprefix("refs/heads/")
+class _ReadOnlyRepoPlanStorage(RepoPlanStorage):
+    @staticmethod
+    def _deny_write() -> NoReturn:
+        raise RepoPlanConflictError("Read-only knowledge store cannot publish records")
+
+    def save_plan_file(
+        self, rel_path: str, plan_dict: dict[str, Any], *,
+        expected_revision: str | None = None, owner: str = "agent",
+        idempotency_key: str = "", lease_check_fn: Callable[[], bool] | None = None,
+        client_request_fingerprint: str = "",
+        client_response_data: dict[str, Any] | None = None,
+    ) -> NoReturn:
+        self._deny_write()
+
+    def save_knowledge_file(
+        self, rel_path: str, data: bytes, *, expected_revision: str,
+        owner: str, idempotency_key: str, lease_check_fn: Callable[[], bool],
+    ) -> NoReturn:
+        self._deny_write()
+
+    def save_knowledge_batch(
+        self, candidates: list[tuple[str, bytes, str]], *, owner: str,
+        idempotency_key: str, lease_check_fn: Callable[[], bool],
+    ) -> NoReturn:
+        self._deny_write()
+
+    def save_spec_and_plan(
+        self, spec_rel_path: str, spec_content: str, plan_rel_path: str,
+        plan_dict: dict[str, Any], *, expected_spec_rev: str | None = None,
+        expected_plan_rev: str | None = None, owner: str = "agent",
+        idempotency_key: str = "", lease_check_fn: Callable[[], bool] | None = None,
+    ) -> NoReturn:
+        self._deny_write()
+
+    def recover_pending_intents(
+        self, *, lease_check_fn: Callable[[], bool] | None = None,
+        only_key: str | None = None, resume_unapplied: bool = False,
+        expected_targets: dict[str, tuple[str, str]] | None = None,
+    ) -> NoReturn:
+        self._deny_write()
 
 
 def _invalid() -> RepoPlanValidationError:
@@ -269,9 +284,16 @@ def _encode(record: Mapping[str, Any]) -> bytes:
 
 
 class RepoKnowledgeStore:
-    """Read and explicitly edit shared records in the current checkout only."""
+    """Read and explicitly edit shared records in the current checkout only.
 
-    def __init__(self, root: str | Path) -> None:
+    Read-only stores skip the write-bound checkout token; their consumers must
+    bind and validate any read scope themselves. Every store and storage write
+    entrypoint rejects publication from a read-only instance.
+    """
+
+    def __init__(self, root: str | Path, *, read_only: bool = False) -> None:
+        if type(read_only) is not bool:
+            raise TypeError("read_only must be a bool")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise _invalid()
@@ -283,8 +305,10 @@ class RepoKnowledgeStore:
         # silently route a customized workspace into another record store.
         if settings.knowledge_dir != _DIR or settings.intents_dir != ".local-ai-hub/local/intents":
             raise RepoPlanValidationError("Custom knowledge workspace is not yet supported")
-        self.storage = RepoPlanStorage(self.root, intents_dir=settings.intents_dir)
-        self._checkout_identity = _git_checkout_generation(self.root)
+        storage_type = _ReadOnlyRepoPlanStorage if read_only else RepoPlanStorage
+        self.storage = storage_type(self.root, intents_dir=settings.intents_dir)
+        self._read_only = read_only
+        self._checkout_identity = None if read_only else _git_checkout_generation(self.root)
 
     def _read(self, rel: str) -> tuple[dict[str, Any], str]:
         raw, revision = self._read_raw(rel)
@@ -346,6 +370,8 @@ class RepoKnowledgeStore:
 
     def _require_local_journal_ignored(self) -> None:
         """A tracked or unignored transaction journal must never receive record contents."""
+        if self._read_only:
+            raise RepoPlanConflictError("Read-only knowledge store cannot publish records")
         if _git_checkout_generation(self.root) != self._checkout_identity:
             raise RepoPlanConflictError("Git checkout changed since repository knowledge store was opened")
         if not (self.root / ".git").exists():

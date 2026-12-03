@@ -1,6 +1,10 @@
 """Regression tests for native desktop display acceptance."""
 
 import ctypes
+import json
+from pathlib import Path
+import subprocess
+import sys
 import threading
 import pytest
 from types import SimpleNamespace
@@ -10,6 +14,48 @@ from tools.desktop import HubControl
 from tools import desktop_smoke
 
 
+def test_refresh_observer_only_counts_successful_default_projects_response():
+    observed = threading.Event()
+    desktop_smoke._observe_successful_projects_refresh("/api/live/status?light=1", 200, observed)
+    desktop_smoke._observe_successful_projects_refresh("/ready", 200, observed)
+    desktop_smoke._observe_successful_projects_refresh("/api/preprocess/projects", 503, observed)
+    assert not observed.is_set()
+
+    desktop_smoke._observe_successful_projects_refresh("/api/preprocess/projects", 200, observed)
+    assert observed.is_set()
+
+
+def test_refresh_observer_requires_complete_successful_inventory_payload():
+    for payload in (
+        {"success": False, "projects": []},
+        {"success": True},
+        {"success": True, "projects": [], "outcome_unknown": True},
+    ):
+        observed = threading.Event()
+        desktop_smoke._observe_successful_projects_refresh(
+            "/api/preprocess/projects", 200, observed, payload,
+        )
+        assert not observed.is_set()
+
+    observed = threading.Event()
+    desktop_smoke._observe_successful_projects_refresh(
+        "/api/preprocess/projects", 200, observed, {"success": True, "projects": []},
+    )
+    assert observed.is_set()
+
+
+def test_online_smoke_requires_initial_projects_read_before_refresh():
+    observed = threading.Event()
+    observed.set()
+
+    desktop_smoke._wait_for_initial_view_read(observed, timeout=0.01)
+
+
+def test_online_smoke_fails_if_initial_projects_read_is_missing():
+    with pytest.raises(RuntimeError, match="Initial native Projects read did not return a successful inventory"):
+        desktop_smoke._wait_for_initial_view_read(threading.Event(), timeout=0.01)
+
+
 def test_linux_window_id_matches_xwininfo_tree_entry():
     tree = '0x50d (the root window) (has no name)\n  0x200003 "Local AI Hub": ("local-ai-hub-desktop" "local-ai-hub-desktop") 1200x760+0+0  +0+0\n'
 
@@ -17,6 +63,16 @@ def test_linux_window_id_matches_xwininfo_tree_entry():
 
     assert callable(parser)
     assert parser(tree) == "0x200003"
+
+
+def test_verified_refresh_requires_successful_projects_inventory_on_selected_route():
+    inventory = {"success": True, "projects": []}
+    assert desktop_smoke._is_successful_projects_refresh("/api/preprocess/projects", 200, inventory)
+    assert desktop_smoke._is_successful_projects_refresh("/api/preprocess/projects?limit=1", 200, inventory)
+    assert not desktop_smoke._is_successful_projects_refresh(
+        "/api/live/status?light=1&scope=process", 200, inventory,
+    )
+    assert not desktop_smoke._is_successful_projects_refresh("/ready", 200, inventory)
 
 
 def test_windows_handle_comparison_uses_numeric_handle_values():
@@ -67,29 +123,131 @@ def test_macos_smoke_targets_f5_at_the_desktop_process(monkeypatch):
 
 
 def test_active_refresh_requires_observed_hub_request(monkeypatch):
+    calls = []
     observed = threading.Event()
-    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: observed.set())
+    monkeypatch.setattr(
+        desktop_smoke, "focus_window",
+        lambda _process, window_id: calls.append(("focus", window_id)),
+    )
 
-    desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+    def send_key(_process):
+        calls.append(("key", None))
+        observed.set()
+
+    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", send_key)
+
+    desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=0.01)
 
     assert observed.is_set()
+    assert calls == [("focus", "0x200003"), ("key", None)]
 
 
 def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
     observed = threading.Event()
+    observed.set()  # A previous read must never satisfy the next F5 check.
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
     monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
 
     with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
-        desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+        desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=0.01)
+
+
+def _run_isolated_adapter(config, request):
+    root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [sys.executable, str(root / "tools" / "desktop.py"), "--bridge", "--config", str(config)],
+        input=json.dumps(request), capture_output=True, text=True, timeout=30, cwd=root,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    return json.loads(completed.stdout)
+
+
+def test_isolated_hub_observes_actual_projects_adapter_refresh(tmp_path, monkeypatch):
+    request = {"op": "read", "args": {"view": "Projects", "root": "", "period": "process"}}
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
+    with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        initial = _run_isolated_adapter(config, request)
+        assert initial["ok"] is True
+        assert initial["result"]["success"] is True
+        assert initial["result"]["projects"] == []
+        assert ready.wait(timeout=5)
+        assert observed.wait(timeout=5)
+        refreshes = []
+
+        def send_refresh(_process):
+            assert not observed.is_set(), "the initial inventory was not cleared before F5"
+            refreshes.append(_run_isolated_adapter(config, request))
+
+        monkeypatch.setattr(desktop_smoke, "_send_refresh_key", send_refresh)
+        desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=5)
+
+        assert len(refreshes) == 1
+        assert refreshes[0]["ok"] is True
+        assert refreshes[0]["result"]["success"] is True
+        assert observed.is_set()
+
+
+@pytest.mark.parametrize("operation", [
+    {"op": "probe", "args": {}},
+    {"op": "read", "args": {"view": "Overview", "root": "", "period": "process"}},
+])
+def test_readiness_and_other_views_do_not_count_as_projects_refresh(tmp_path, operation):
+    with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        receipt = _run_isolated_adapter(config, operation)
+
+        assert receipt["ok"] is True
+        assert ready.wait(timeout=5)
+        assert not observed.is_set()
+
+
+@pytest.mark.parametrize(("status", "payload"), [
+    (503, {"success": False, "error": "inventory unavailable"}),
+    (503, {"success": True, "projects": []}),
+    (200, {"success": False, "projects": []}),
+    (200, {"projects": []}),
+    (200, {"success": True, "projects": "invalid inventory"}),
+    (200, {"success": True, "projects": [], "outcome_unknown": True}),
+])
+def test_failed_project_http_receipt_cannot_verify_native_refresh(tmp_path, monkeypatch, status, payload):
+    from local_ai_hub import http_server
+
+    original_get = http_server.Handler.do_GET
+
+    def reject_inventory(handler):
+        if handler.path == "/api/preprocess/projects":
+            handler._send(status, payload)
+        else:
+            original_get(handler)
+
+    monkeypatch.setattr(http_server.Handler, "do_GET", reject_inventory)
+    with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        receipt = _run_isolated_adapter(config, {
+            "op": "read", "args": {"view": "Projects", "root": "", "period": "process"},
+        })
+
+        assert receipt["ok"] is False
+        assert ready.wait(timeout=5)
+        assert not observed.is_set()
 
 
 def test_active_refresh_cannot_reuse_startup_request(monkeypatch):
     observed = threading.Event()
     observed.set()
+    monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
     monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
 
     with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
-        desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+        desktop_smoke._verified_refresh(object(), "0x200003", observed, timeout=0.01)
+
+
+def test_isolated_hub_observes_projects_refresh(tmp_path):
+    with desktop_smoke.isolated_hub(tmp_path) as (config, _ready, _url, observed):
+        assert not observed.is_set()
+        result = HubControl(str(config)).read("Projects")
+        assert result["success"] is True
+        assert observed.wait(timeout=5)
+        observed.clear()
+        assert not observed.is_set()
 
 
 def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeypatch):
@@ -104,7 +262,7 @@ def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeyp
     projects = Mock()
     projects.wait.return_value = False
 
-    with pytest.raises(RuntimeError, match="startup Projects"):
+    with pytest.raises(RuntimeError, match="Initial native Projects read did not return a successful inventory"):
         desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
     verify.assert_not_called()
 
@@ -118,7 +276,6 @@ def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):
 
         assert control.read("Projects")["success"] is True
         assert observed.wait(timeout=2)
-
 
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):
@@ -218,3 +375,13 @@ def test_windows_focus_failure_reports_missing_foreground(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"foreground=0x0"):
         desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), 123)
+
+
+def test_linux_focus_activates_window_through_window_manager(monkeypatch):
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "linux")
+    monkeypatch.setattr(desktop_smoke.subprocess, "run", run)
+
+    desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), "0x200003")
+
+    assert run.call_args.args[0] == ["xdotool", "windowactivate", "--sync", "0x200003"]

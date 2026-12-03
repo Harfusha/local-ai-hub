@@ -179,10 +179,14 @@ class RootFamilyBudget:
             if family is None:
                 self._used.clear()
                 self._scopes.clear()
+                self._reservations.clear()
             else:
                 key = self._clean(family) or "default"
                 self._used.pop(key, None)
                 self._scopes.pop(key, None)
+                for reservation_id, reservation in list(self._reservations.items()):
+                    if reservation["family"] == key:
+                        del self._reservations[reservation_id]
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

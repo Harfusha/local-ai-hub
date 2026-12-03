@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import sys
 import argparse
@@ -92,11 +93,74 @@ def check_codex_config(path: Path) -> tuple[str, str]:
     return "CONFIG_PRESENT_NO_HUB_ROUTE", "Valid TOML; no enabled Hub plugin or mcp_servers.local-ai route"
 
 
-def check_codex_plugin_cache(codex_home: Path, expected_version: str) -> tuple[str, str]:
+def verified_plugin_generation(plugin_dir: Path) -> tuple[dict[str, Any] | None, str]:
+    """Verify the generated contract against its real files, without mutating a cache."""
+    marker_path = plugin_dir / "capability-generation.json"
+    try:
+        if marker_path.is_symlink() or marker_path.stat().st_size > 1024 * 1024:
+            return None, "capability marker is not a bounded regular file"
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        required = {"schema_version", "capability_generation", "generator_contract", "files", "content_id"}
+        if (not isinstance(marker, dict) or set(marker) != required
+                or type(marker.get("schema_version")) is not int or marker["schema_version"] != 1
+                or type(marker.get("generator_contract")) is not int or marker["generator_contract"] != 2
+                or type(marker.get("capability_generation")) is not str or not marker["capability_generation"]):
+            return None, "capability marker schema or generation is unavailable"
+        files = marker.get("files")
+        if not isinstance(files, dict) or not 1 <= len(files) <= 1024:
+            return None, "capability marker does not list a bounded generated payload"
+        basis = {key: value for key, value in marker.items() if key != "content_id"}
+        digest = hashlib.sha256(json.dumps(basis, sort_keys=True, ensure_ascii=False,
+                                          separators=(",", ":")).encode("utf-8")).hexdigest()
+        if marker.get("content_id") != digest:
+            return None, "capability marker content identity is inconsistent"
+        total_bytes = 0
+        for name, expected in files.items():
+            if (type(name) is not str or not name or "\\" in name or "\0" in name
+                    or name.startswith("/") or ":" in name or ".." in name.split("/")
+                    or type(expected) is not str or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
+                return None, "capability marker contains an unsafe path or digest"
+            target = plugin_dir / name
+            for component in (target, *target.parents):
+                if component == plugin_dir.parent:
+                    break
+                metadata = component.lstat()
+                if component.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                    return None, "generated payload traverses a symbolic link or reparse point"
+            if not target.is_file() or target.stat().st_size > 8 * 1024 * 1024:
+                return None, f"generated payload is absent or oversized: {name}"
+            total_bytes += target.stat().st_size
+            if total_bytes > 64 * 1024 * 1024:
+                return None, "generated plugin payload exceeds its verification bound"
+            if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+                return None, f"generated payload differs from the marker: {name}"
+        return marker, "generated payload bytes verified"
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return None, "capability marker or generated payload is missing or invalid"
+
+
+def check_plugin_generation(plugin_dir: Path, source_plugin: Path) -> tuple[str, str]:
+    """Compare installed instructions with one complete locally generated source."""
+    expected, error = verified_plugin_generation(source_plugin)
+    if expected is None:
+        return "PLUGIN_GENERATION_UNVERIFIED", f"Source {error}; regenerate installed provider instructions"
+    actual, error = verified_plugin_generation(plugin_dir)
+    if actual is None:
+        return "STALE_PLUGIN_CACHE", f"Cached {error}; refresh the selected plugin"
+    if (actual["capability_generation"] != expected["capability_generation"]
+            or actual["content_id"] != expected["content_id"]):
+        return "STALE_PLUGIN_CACHE", "Cached capability generation differs from the effective installation"
+    return ("PLUGIN_CACHE_CURRENT", f"Generated payload {actual['capability_generation']} verified on disk; "
+            "running provider activation remains pending reconnect/restart unless separately observed")
+
+
+def check_codex_plugin_cache(codex_home: Path, expected_version: str, *,
+                             source_plugin: Path | None = None) -> tuple[str, str]:
     """Detect an installed Codex plugin snapshot older than the source bundle."""
     cache_root = codex_home / "plugins" / "cache"
     versions: set[str] = set()
-    for manifest_path in cache_root.glob("*/local-ai-hub/*/plugin.json"):
+    candidates: list[Path] = []
+    for manifest_path in cache_root.glob("local-ai-hub/local-ai-hub/*/plugin.json"):
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeError, json.JSONDecodeError):
@@ -105,17 +169,22 @@ def check_codex_plugin_cache(codex_home: Path, expected_version: str) -> tuple[s
             version = manifest.get("version")
             if isinstance(version, str) and version.strip():
                 versions.add(version.strip())
+                if version.strip() == expected_version:
+                    candidates.append(manifest_path.parent)
     if not versions:
         return "PLUGIN_CACHE_NOT_OBSERVED", "No installed Local AI Hub Codex plugin cache found"
     if expected_version in versions:
-        return "PLUGIN_CACHE_CURRENT", f"Codex plugin cache includes source version {expected_version}"
+        source_plugin = source_plugin or Path(__file__).resolve().parents[1] / "plugins" / "codex" / "local-ai-hub"
+        if len(candidates) != 1:
+            return "PLUGIN_GENERATION_UNVERIFIED", "Codex source-version cache is ambiguous"
+        return check_plugin_generation(candidates[0], source_plugin)
     relations = {version: release_version_relation(version, expected_version) for version in versions}
     if any(relation is None for relation in relations.values()):
         rendered = ", ".join(sorted(versions))
         return "STALE_PLUGIN_CACHE", f"Codex plugin cache version(s) {rendered} cannot be compared safely with source {expected_version}"
     newer = sorted(version for version, relation in relations.items() if relation is not None and relation > 0)
     if newer:
-        return "PLUGIN_CACHE_CURRENT", f"Codex plugin cache has newer verified release(s) {', '.join(newer)} than source {expected_version}"
+        return "PLUGIN_CACHE_NEWER_PRESERVED", f"Codex plugin cache has newer release(s) {', '.join(newer)} than source {expected_version}; preserved, capability generation unverified"
     rendered = ", ".join(sorted(versions))
     return (
         "STALE_PLUGIN_CACHE",
@@ -123,7 +192,8 @@ def check_codex_plugin_cache(codex_home: Path, expected_version: str) -> tuple[s
     )
 
 
-def check_claude_plugin_cache(claude_home: Path, expected_version: str) -> tuple[str, str]:
+def check_claude_plugin_cache(claude_home: Path, expected_version: str, *,
+                              source_plugin: Path | None = None) -> tuple[str, str]:
     """Check the enabled Claude plugin's recorded install and cached manifest versions."""
     installed_path = claude_home / "plugins" / "installed_plugins.json"
     try:
@@ -163,8 +233,9 @@ def check_claude_plugin_cache(claude_home: Path, expected_version: str) -> tuple
             f"Enabled Claude plugin cache version {installed_version.strip()} is older than Hub source {expected_version}; update the plugin and restart Claude Code",
         )
     if relation > 0:
-        return "PLUGIN_CACHE_CURRENT", f"Enabled Claude plugin cache version {installed_version.strip()} is newer than Hub source {expected_version}"
-    return "PLUGIN_CACHE_CURRENT", f"Enabled Claude plugin cache matches Hub source {expected_version}"
+        return "PLUGIN_CACHE_NEWER_PRESERVED", f"Enabled Claude plugin cache version {installed_version.strip()} is newer than Hub source {expected_version}; preserved, capability generation unverified"
+    source_plugin = source_plugin or Path(__file__).resolve().parents[1] / "plugins" / "claude" / "local-ai-hub"
+    return check_plugin_generation(manifest_path.parent.parent, source_plugin)
 
 
 def check_codex_active_mcp_processes(
@@ -232,8 +303,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLin
         )
     newer = sorted(version for version, relation in relations.items() if relation is not None and relation > 0)
     if newer:
-        return "ACTIVE_MCP_PROCESS_CURRENT", f"Running Codex MCP process uses newer release(s) {', '.join(newer)} than source {expected_version}"
-    return "ACTIVE_MCP_PROCESS_CURRENT", f"Running Codex MCP process uses source cache version {expected_version}"
+        return "ACTIVE_MCP_GENERATION_UNVERIFIED", f"Running Codex MCP process uses newer release(s) {', '.join(newer)}; loaded capability generation is unverified"
+    return "ACTIVE_MCP_GENERATION_UNVERIFIED", f"Running Codex MCP process uses source cache version {expected_version}; loaded instructions need a separately observed refresh or restart"
 
 def check_claude_settings(path: Path) -> tuple[str, str]:
     if not path.is_file():
@@ -544,8 +615,10 @@ def main() -> int:
         source_version = source_data.get("version") if isinstance(source_data, dict) else None
         if isinstance(source_version, str) and source_version.strip():
             cache_status, cache_detail = check_codex_plugin_cache(codex_home, source_version.strip())
-            if cache_status == "STALE_PLUGIN_CACHE":
+            if cache_status != "PLUGIN_CACHE_CURRENT":
                 codex_status, msg_codex = cache_status, cache_detail
+            else:
+                msg_codex = f"{msg_codex}; {cache_detail}"
     results.append({"agent": "Codex (config.toml)", "status": codex_status, "detail": msg_codex})
     if codex_status == "PLUGIN_ENABLED_CONFIGURED" and isinstance(source_version, str) and source_version.strip():
         runtime_status, runtime_detail = check_codex_active_mcp_processes(codex_home, source_version.strip())
@@ -567,7 +640,8 @@ def main() -> int:
             else:
                 msg_claude = f"{msg_claude}; {cache_detail}"
     if claude_status != "PLUGIN_ENABLED_CONFIGURED":
-        if claude_status not in {"STALE_PLUGIN_CACHE", "INVALID_CONFIG", "SOURCE_VERSION_UNAVAILABLE"}:
+        if claude_status not in {"STALE_PLUGIN_CACHE", "INVALID_CONFIG", "SOURCE_VERSION_UNAVAILABLE",
+                                 "PLUGIN_GENERATION_UNVERIFIED", "PLUGIN_CACHE_NEWER_PRESERVED"}:
             mcp_status, mcp_detail = check_mcp_json_file(claude_mcp)
             if mcp_status in {"HUB_ROUTE_CONFIGURED", "INVALID_CONFIG"}:
                 claude_status, msg_claude = mcp_status, mcp_detail

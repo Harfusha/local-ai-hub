@@ -12,6 +12,7 @@ from typing import Any
 
 from .budget import chars_for_tokens, estimate_tokens
 from .cache import stable_hash
+from .execution_admission import installed_policy, request_budgeted
 from .process_utils import hidden_run_kwargs
 from .prompt_contracts import build_prompt
 from .repository_scope import reject_retired_tenancy_fields
@@ -283,6 +284,7 @@ def compress(
     return services.artifacts.compact(final, kind="compress")
 
 
+@request_budgeted
 def complete_code(
     services: Any,
     args: dict[str, Any],
@@ -293,6 +295,48 @@ def complete_code(
     reject_retired_tenancy_fields(args)
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled", "validated": False}
+    if installed_policy(services.config):
+        prefix = args.get("prefix", "")
+        suffix = args.get("suffix", "")
+        max_tokens = args.get("max_tokens", 80)
+        if (not isinstance(prefix, str) or not isinstance(suffix, str)
+                or type(max_tokens) is not int or not 1 <= max_tokens <= 256):
+            return {"success": False, "error_code": "invalid_request", "validated": False,
+                    "error": "prefix and suffix must be strings; max_tokens must be an integer in [1,256]",
+                    "terminal": True, "retryable": False}
+        model = str(services.config.get("models", {}).get("fast_code", "qwen2.5-coder:3b"))
+        # The shared generation owner qualifies the exact raw FIM prompt and
+        # stop tokens, then owns cache identity, subscribers and physical work.
+        # Preserve the complete caller input; an oversized context is rejected.
+        result = services._generate(
+            model, f"<|fim_prefix|>{prefix}<|fim_suffix|>{suffix}<|fim_middle|>", "", max_tokens, 0.0,
+            source="complete_code", priority=int(args.get("priority", 5)),
+            raw=True, stop=["<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>", "<|endoftext|>", "<|file_separator|>"],
+            allow_model_fallback=False, request_timeout_seconds=max(6.0, min(30.0, max_tokens / 4)),
+            route={"task_kind": "code_generation", "purpose": "complete_code", "language": "en",
+                   "domain": "code", "prompt_contract": "qwen-fim-v1", "recipe_version": "direct-v1"},
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
+        )
+        if result.get("success") is not True or any(result.get(flag) for flag in (
+                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled",
+                "preempted", "partial", "output_truncated", "_lah_partial_response")):
+            failure = {**result, "success": False, "validated": False}
+            if result.get("_lah_partial_response") is True:
+                failure["partial"] = True
+            if result.get("_lah_repetition_loop_detected") is True:
+                failure.setdefault("error_code", "model_repetition_loop")
+                failure["repetition_loop_detected"] = True
+                failure.setdefault("terminal", True)
+                failure.setdefault("retryable", False)
+            if any(failure.get(flag) is True for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
+                failure["retryable"] = False
+            return failure
+        if cancel_event is not None and cancel_event.is_set():
+            return {**result, "success": False, "cancelled": True, "reason": "cancelled", "validated": False}
+        completion = result.get("text")
+        if not isinstance(completion, str) or not completion.strip():
+            return {**result, "success": False, "error": "Model returned an empty completion.", "validated": False}
+        return {**result, "completion": completion, "validated": False}
     prefix = str(args.get("prefix", ""))
     suffix = str(args.get("suffix", ""))
     max_tokens = min(256, max(8, int(args.get("max_tokens", 80))))
@@ -395,7 +439,8 @@ def complete_code(
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled", "validated": False}
     result = copy.deepcopy(raw)
-    result["cache_hit"] = hit or coalesced
+    result["cache_hit"] = hit
+    result["coalesced"] = coalesced
     return result
 
 

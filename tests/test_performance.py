@@ -43,10 +43,16 @@ class Scheduler:
 
 
 class Runtime:
+    def __init__(self):
+        self.requests = []
+
     def model_digest(self, model):
         return "0" * 64
 
-    def request(self, path, payload):
+    def request(self, path, payload, **kwargs):
+        if path == "/api/show":
+            return {"capabilities": []}
+        self.requests.append(payload)
         return {"message": {"content": '{"summary":"cached intelligence used","confidence":0.97}'}, "total_duration": 1}
 
 
@@ -267,12 +273,12 @@ class MiniCache:
 
 
 class Pre:
-    def __init__(self): self.compact_calls = 0
+    def __init__(self): self.compact_calls = 0; self.context = '{"project":{"architecture":"precomputed"}}'
     def touch_if_registered(self, root): return True
     def context_revision(self, root): return "ctx-1"
     def compact_context(self, root, task, max_chars):
         self.compact_calls += 1
-        return '{"project":{"architecture":"precomputed"}}'
+        return self.context
     def lookup(self, *a, **k): return {"success": True, "preprocessed": True}
 
 
@@ -290,8 +296,11 @@ class Services:
         return {"success": True, "symbols": [{"name":"A","path":"a.py"}]}
 
 
-def test_local_agent_checks_exact_cache_before_bootstrap_and_prompts_with_preprocessed_data(tmp_path: Path):
+def test_local_agent_bypasses_result_cache_and_prompts_with_preprocessed_data(tmp_path: Path):
     config = cfg(tmp_path)
+    # Fake inference uses the portable contract; installed routes require real qualification evidence.
+    config.pop("_execution_manifest", None)
+    config.pop("_capability_evidence_path", None)
     repo = tmp_path / "repo"; repo.mkdir(); (repo / "a.py").write_text("class A: pass\n", encoding="utf-8")
     tools = RepositoryTools(config); pre = Pre(); services = Services(config, tools)
     class RR:
@@ -301,10 +310,17 @@ def test_local_agent_checks_exact_cache_before_bootstrap_and_prompts_with_prepro
     assert first["success"] is True
     assert first["tool_agent"]["direct_synthesis"] is True
     assert first["tool_agent"]["preprocessed"] is True
+    assert "precomputed" in str(services.runtime.requests[0]["messages"])
+    assert first["tool_agent_cache"]["hit"] is False
+    assert first["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
     assert services.det_calls == 1 and services.code_calls == 1 and pre.compact_calls == 1
+    pre.context = '{"project":{"architecture":"updated"}}'
     second = agent.run("qwen2.5-coder:3b-instruct-q5_K_M", "worker", "where is A", str(repo), 128, 5)
-    assert second["tool_agent_cache"]["hit"] is True
-    assert services.det_calls == 1 and services.code_calls == 1 and pre.compact_calls == 1
+    assert second["success"] is True
+    assert "updated" in str(services.runtime.requests[1]["messages"])
+    assert second["tool_agent_cache"]["hit"] is False
+    assert second["tool_agent_cache"]["bypass_reason"] == "request_specific_tools"
+    assert services.det_calls == 2 and services.code_calls == 2 and pre.compact_calls == 2
 
 
 def test_git_grep_searches_source_files_when_rag_extensions_are_unconfigured(tmp_path: Path):

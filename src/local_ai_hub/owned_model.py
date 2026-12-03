@@ -50,6 +50,7 @@ class _ModelProcess:
         self._close_lock = threading.Lock()
         self._sequence = 0
         self._closed = False
+        self.closed_event = threading.Event()
         self._writers = []
         self._stderr_tail = bytearray()
         self._stderr_lock = threading.Lock()
@@ -122,10 +123,16 @@ class _ModelProcess:
         raw = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
         if len(raw) > _INPUT_LIMIT:
             raise ValueError("model request exceeds byte limit")
+        from .auxiliary_execution import auxiliary_timeout, check_auxiliary_budget
+
+        timeout = auxiliary_timeout(timeout)
         deadline = time.monotonic() + timeout
-        if not self._lock.acquire(timeout=timeout):
-            raise TimeoutError("model request lock timed out")
+        while not self._lock.acquire(timeout=min(0.05, max(0.0, deadline - time.monotonic()))):
+            check_auxiliary_budget("model request lock")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("model request lock timed out")
         try:
+            check_auxiliary_budget("model handoff")
             if self._closed:
                 raise RuntimeError("model process is closed")
             self._sequence += 1
@@ -147,14 +154,20 @@ class _ModelProcess:
             self._writers = [thread for thread in self._writers if thread.is_alive()]
             self._writers.append(writer)
             writer.start()
-            if not written.wait(max(0.0, deadline - time.monotonic())):
-                raise TimeoutError("model request write timed out" + self._worker_failure_context())
+            while not written.wait(min(0.05, max(0.0, deadline - time.monotonic()))):
+                check_auxiliary_budget("model request write")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("model request write timed out" + self._worker_failure_context())
             if failures:
                 raise RuntimeError("model request pipe failed") from failures[0]
-            try:
-                response = self._responses.get(timeout=max(0.0, deadline - time.monotonic()))
-            except queue.Empty:
-                raise TimeoutError("model operation timed out" + self._worker_failure_context()) from None
+            while True:
+                check_auxiliary_budget("model response")
+                try:
+                    response = self._responses.get(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+                    break
+                except queue.Empty:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("model operation timed out" + self._worker_failure_context()) from None
             if isinstance(response, Exception):
                 raise response
             if not isinstance(response, dict) or response.get("request_id") != self._sequence:
@@ -192,6 +205,7 @@ class _ModelProcess:
             if finalizer is not None:
                 finalizer()
             self._closed = True
+            self.closed_event.set()
 
 
 class OwnedNLPModel:
@@ -208,6 +222,7 @@ class OwnedNLPModel:
             "kwargs": kwargs, "max_length": max_length, "allow_downloads": allow_downloads is True}, timeout=120)
         self.model_name = metadata["model_name"]
         self.prompts = metadata.get("prompts", {})
+        self.default_prompt_name = metadata.get("default_prompt_name")
         self.config = SimpleNamespace(_commit_hash=metadata.get("revision"))
         self.max_seq_length = metadata.get("max_seq_length", max_length)
 
@@ -235,6 +250,13 @@ class OwnedNLPModel:
             batch_bytes += added_bytes
         if batch:
             batches.append(batch)
+        if len(batches) > 1:
+            from .request_budget import current_execution_budget
+
+            if current_execution_budget() is not None:
+                # The adapter admitted one physical batch. Splitting at the
+                # transport boundary would silently add encoder invocations.
+                raise ValueError("admitted physical embedding batch exceeds the transport byte limit")
         values: list[Any] = []
         for batch in batches:
             values.extend(self._transport.request(
@@ -248,6 +270,10 @@ class OwnedNLPModel:
     def close(self):
         self._transport.close()
         self._finalizer.detach()
+
+    @property
+    def cleanup_event(self):
+        return self._transport.closed_event
 
 
 def _load(spec):
@@ -330,8 +356,15 @@ def _load(spec):
         pass
     revision = next((getattr(getattr(item, "config", None), "_commit_hash", None) for item in candidates
                      if getattr(getattr(item, "config", None), "_commit_hash", None)), None)
+    prompts = getattr(model, "prompts", {}) or {}
+    default_prompt = getattr(model, "default_prompt_name", None)
+    if (not isinstance(prompts, dict) or len(prompts) > 64
+            or any(not isinstance(key, str) or not isinstance(value, str) for key, value in prompts.items())
+            or len(json.dumps(prompts, ensure_ascii=False).encode("utf-8")) > 65536
+            or (default_prompt is not None and (not isinstance(default_prompt, str) or default_prompt not in prompts))):
+        raise ValueError("model prompt metadata exceeds its bounded contract")
     return model, {"model_name": name, "max_seq_length": getattr(model, "max_seq_length", spec["max_length"]),
-                   "revision": revision, "prompts": {str(key): "" for key in (getattr(model, "prompts", {}) or {})}}
+                   "revision": revision, "prompts": prompts, "default_prompt_name": default_prompt}
 
 
 def worker_main():

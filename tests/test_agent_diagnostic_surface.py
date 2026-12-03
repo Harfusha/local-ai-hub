@@ -11,6 +11,8 @@ from local_ai_hub.agent_surface import diagnostics_disabled_response
 
 def test_disabled_diagnostics_point_to_desktop_settings():
     message = diagnostics_disabled_response()["error"]
+    guidance = message.casefold()
+    assert all(term in guidance for term in ("desktop", "settings", "telemetry", "detailed telemetry"))
     assert "Local AI Hub Desktop Settings" in message
     assert "Telemetry > Detailed telemetry" in message
 

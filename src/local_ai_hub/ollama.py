@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -19,6 +21,7 @@ _ORIGINAL_URLOPEN = urlopen
 
 from .llama_cpp import LlamaCppRouter, _cancel_response_on_stop, _open_interruptible_response, _read_response_body, _set_response_timeout, _stop_requested
 from .llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected
+from .inference_route import required_inference_device
 from .llm_context_recovery import fit_recovered_context
 from .ollama_models import (
     ModelPreparationAdmissionRejected,
@@ -28,6 +31,9 @@ from .ollama_models import (
     OllamaModelsMixin,
 )
 from .ollama_benchmark import OllamaBenchmarkMixin
+from .execution_admission import admit_transport, installed_policy, measured_usage, model_input_tokens
+from .request_budget import BudgetExceededError, current_execution_budget
+from .monotonic_deadline import current_deadline
 from .json_utils import dumps as json_dumps
 
 __all__ = [
@@ -44,6 +50,16 @@ logger = logging.getLogger(__name__)
 
 
 _HTTP_ERROR_BODY_LIMIT = 65_536
+
+
+def _admit_nested_model_retry(attempt: int, endpoint: str = "/api/generate") -> bool:
+    """Charge additional physical provider attempts to an enclosing work budget."""
+    if attempt <= 1 or endpoint not in {"/api/chat", "/api/generate"}:
+        return True
+    from .work_contracts import reserve_work_model_attempt
+
+    admitted = reserve_work_model_attempt()
+    return admitted is not False
 
 
 def _oom_context_request(payload: dict[str, Any], default_context: int) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -317,6 +333,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         configured = str(self.config.get("models", {}).get("embedding", "") or "").strip()
         return bool(configured) and str(model or "").strip() == configured
 
+    def cpu_route_device_for_model(self, model: str) -> str | None:
+        return self.llama_cpp.cpu_route_device_for_model(model)
+
     def _llama_version_label(self) -> str:
         if llama_cpp_managed_selected(self.config):
             mode = str(self.llama_cpp_managed.status().get("mode", ""))
@@ -378,9 +397,17 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         request_deadline = time.monotonic() + total_timeout
         last_error = "unknown Ollama error"
         for attempt in range(1, attempts + 1):
+            if not _admit_nested_model_retry(attempt, endpoint):
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_retry_count": attempt - 1}
             remaining = request_deadline - time.monotonic()
             if remaining <= 0:
                 break
+            if endpoint == "/api/embed":
+                from .auxiliary_execution import admit_auxiliary_attempt
+                denied = admit_auxiliary_attempt(self, payload, attempt)
+                if denied is not None:
+                    return denied
             req = Request(f"{self.base_url}{endpoint}", data=body, headers=headers)
             try:
                 with urlopen(req, timeout=max(0.05, remaining)) as response, _cancel_response_on_stop(response, None, request_deadline):
@@ -445,10 +472,18 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         attempts_used = 0
         for attempt in range(1, attempts + 1):
             attempts_used = attempt
+            if not _admit_nested_model_retry(attempt, endpoint):
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_retry_count": attempt - 1, "_lah_provider": "ollama"}
             if _stop_requested(should_stop):
                 return {"success": False, "preempted": True, "error": "request cancelled during Ollama request", "_lah_retry_count": attempt - 1, "_lah_provider": "ollama"}
             if time.monotonic() >= request_deadline:
                 return {"error": last_error, "timed_out": True, "_lah_retry_count": attempt - 1, "_lah_provider": "ollama"}
+            if endpoint == "/api/embed":
+                from .auxiliary_execution import admit_auxiliary_attempt
+                denied = admit_auxiliary_attempt(self, payload, attempt)
+                if denied is not None:
+                    return denied
             req = Request(f"{self.base_url}{endpoint}", data=body, headers=headers)
             retryable = False
             try:
@@ -674,6 +709,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if _stop_requested(should_stop):
             return {"success": False, "preempted": True, "error": "request cancelled before start", "_lah_provider": "ollama"}
         llama_router = getattr(self, "llama_cpp", None)
+        required_device = required_inference_device()
+        if required_device is not None:
+            route_resolver = getattr(self, "cpu_route_device_for_model", None)
+            model = str(payload.get("model", "")) if isinstance(payload, dict) else ""
+            if (required_device != "none" or force_ollama or not callable(route_resolver)
+                    or route_resolver(model) != required_device):
+                return {
+                    "success": False,
+                    "error": "admitted CPU inference route is no longer enforced",
+                    "error_code": "inference_route_changed",
+                    "request_not_sent": True,
+                    "terminal": True,
+                    "retryable": False,
+                    "_lah_provider": "llama.cpp-cpu",
+                }
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
         mixed_selected = (
@@ -715,6 +765,19 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 if any(not expected(row) for row in rows) and not all(isinstance(row, dict) and row.get("backend") == "ollama" for row in rows):
                     return {"error": "mixed-provider model residency is not exclusive", "_lah_provider": "llama.cpp"}
                 mixed_ready = len(rows) == 1 and expected(rows[0])
+        if (llama_selected or mixed_ready) and llama_router is not None:
+            backend = str(llama_config.get("backend", ""))
+            provider_name = "llama.cpp-cuda" if backend == "cuda" else "llama.cpp-sycl" if backend == "sycl" else "llama.cpp-cpu" if backend == "cpu" else "llama.cpp"
+            if installed_policy(self.config):
+                from .backend_execution_identity import observe_llama_cpp_identity
+                observed = observe_llama_cpp_identity(self, str((payload or {}).get("model", "")),
+                    payload=payload, deadline=request_deadline, should_stop=should_stop)
+                if observed is not None:
+                    provider_name = str(observed["provider"])
+            rejection = admit_transport(self, endpoint, payload or {}, provider=provider_name,
+                                        device_kind="cpu" if provider_name == "llama.cpp-cpu" else "")
+            if rejection is not None:
+                return rejection
         llama_result = llama_router.request_stream(
             endpoint, payload, llama_chunk if callable(on_chunk) else None, timeout=remaining,
             on_thinking=llama_thinking if callable(on_thinking) else None,
@@ -728,7 +791,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 return {"error": "request deadline expired before backend fallback", "timed_out": True, "_lah_provider": provider}
         if llama_result is not None:
             if "_lah_backend_unavailable" not in llama_result:
-                if llama_cpp_managed_selected(self.config) or mixed_selected:
+                if installed_policy(self.config):
+                    llama_result["_lah_provider"] = provider_name
+                elif llama_cpp_managed_selected(self.config) or mixed_selected:
                     device = str(self.llama_cpp_managed.status().get("mode", ""))
                     llama_result["_lah_provider"] = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl" if device else "llama.cpp"
                 return llama_result
@@ -795,6 +860,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         thinking_parts: list[str] = []
         emitted_output = False
         for attempt in range(1, attempts + 2):
+            if not _admit_nested_model_retry(attempt):
+                return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
+                        "terminal": True, "retryable": False, "_lah_retry_count": attempt - 1,
+                        "_lah_provider": provider}
             remaining = request_deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
@@ -808,6 +877,20 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             last_error_backend_completed = False
             final: dict[str, Any] = {}
             watchdog = RepetitionWatchdog(max_repeat=3)
+            rejection = admit_transport(self, endpoint, clean, provider="ollama",
+                                        device_kind="cpu" if clean.get("options", {}).get("num_gpu") == 0 else "")
+            if rejection is not None:
+                return rejection
+            retry_ticket = None
+            active_budget = current_execution_budget()
+            if active_budget is not None and (attempt > 1 or llama_result is not None):
+                try:
+                    retry_ticket = active_budget.reserve(
+                        str(clean.get("model", "")), model_input_tokens(clean),
+                        max(0, int(clean.get("options", {}).get("num_predict", 0))), retry=True,
+                    )
+                except BudgetExceededError as error:
+                    return error.result()
             req = Request(f"{self.base_url}{endpoint}", data=body, headers=headers)
             try:
                 if _stop_requested(should_stop):
@@ -974,6 +1057,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 if thinking_parts:
                     final["thinking"] = "".join(thinking_parts)
                 if final.get("done") is True and not final.get("error") and not stream_error:
+                    if retry_ticket is not None:
+                        retry_ticket.complete(input_tokens=measured_usage(final, "prompt_eval_count"),
+                                              output_tokens=measured_usage(final, "eval_count"), confirmed=True)
                     final["_lah_retry_count"] = max(0, attempt - 1)
                     final.setdefault("_lah_provider", provider)
                     if context_recovery is not None:
@@ -1423,8 +1509,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return llama_models
         return list(self._meta_cache.get("installed", []))
 
-    def model_digest(self, model: str) -> str | None:
+    def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
         """Return the installed Ollama digest for an exact model name."""
+        config = getattr(self, "config", {})
+        if installed_policy(config) and not config.get("ollama", {}).get("enabled", False):
+            from .backend_execution_identity import observe_llama_cpp_identity
+            identity = observe_llama_cpp_identity(self, model, deadline=current_deadline())
+            return str(identity["model_digest"]) if identity is not None else None
         target = str(model or "").strip().casefold()
         if not target:
             return None
@@ -1435,12 +1526,18 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         cache_at = cache_at if isinstance(cache_at, dict) else {}
         cached = meta_cache.get("model_digests")
         if (
-            now - cache_at.get("model_digests", 0) < 5.0
+            not force_refresh
+            and not installed_policy(config)
+            and now - cache_at.get("model_digests", 0) < 5.0
             and isinstance(cached, dict)
         ):
             return cached.get(target)
 
-        result = self.request("/api/tags", timeout=1.0)
+        deadline = current_deadline()
+        if deadline is not None:
+            deadline.check("model artifact identity")
+        result = self.request("/api/tags", timeout=min(1.0, deadline.remaining_seconds) if deadline else 1.0,
+                              **({"deadline": deadline.deadline} if deadline else {}))
         digests: dict[str, str] = {}
         rows = result.get("models") if isinstance(result, dict) else None
         if isinstance(rows, list):
@@ -1461,6 +1558,59 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         meta_cache["model_digests"] = digests
         cache_at["model_digests"] = now
         return digests.get(target)
+
+    def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
+        """Observe serving artifact, tokenizer, template and runtime identity.
+
+        A configured backend name is insufficient provenance. Unsupported
+        backends stay unverified until their adapter supplies equivalent data.
+        Metadata is bounded by the same remaining request deadline.
+        """
+        if provider.startswith("llama.cpp"):
+            from .backend_execution_identity import observe_llama_cpp_identity
+            identity = observe_llama_cpp_identity(self, model, payload=payload, deadline=current_deadline())
+            return identity if identity is not None and identity.get("provider") == provider else None
+        if provider != "ollama" or not self.config.get("ollama", {}).get("enabled", False):
+            return None
+        deadline = current_deadline()
+        timeout = min(2.0, deadline.remaining_seconds) if deadline is not None else 2.0
+        if timeout <= 0:
+            return None
+        options = {"timeout": timeout, **({"deadline": deadline.deadline} if deadline is not None else {})}
+        details = self._request_json_interruptible("/api/show", {"model": model}, **options)
+        version = self._request_json_interruptible("/api/version", None, **options)
+        digest = self.model_digest(model)
+        if (not digest or not isinstance(details, dict) or type(details.get("template")) is not str
+                or not details["template"] or not isinstance(version, dict) or not version.get("version")):
+            return None
+        info = details.get("model_info", {})
+        if not isinstance(info, dict) or not isinstance(details.get("details"), dict):
+            return None
+        tokenizer = {"artifact": digest, "metadata": {key: value for key, value in info.items() if "tokenizer" in key}}
+        placement = self._request_json_interruptible("/api/ps", None, **options)
+        rows = placement.get("models", []) if isinstance(placement, dict) else []
+        row = next((item for item in rows if isinstance(item, dict)
+                    and item.get("name", item.get("model")) == model), None) if isinstance(rows, list) else None
+        expected_context = payload.get("options", {}).get("num_ctx") if isinstance(payload, dict) else None
+        if (type(expected_context) is int and (not isinstance(row, dict)
+                or type(row.get("context_length")) is not int or row["context_length"] != expected_context)):
+            return None
+        device, device_kind = "", ""
+        if (isinstance(row, dict) and type(row.get("size")) is int and row["size"] > 0
+                and type(row.get("size_vram")) is int and row["size_vram"] == 0):
+            device, device_kind = "cpu:" + platform.machine(), "cpu"
+        elif (isinstance(row, dict) and type(row.get("size_vram")) is int
+              and row["size_vram"] > 0 and row.get("size") == row["size_vram"]):
+            hardware = self.config.get("_hardware", {})
+            gpus = hardware.get("gpus", []) if isinstance(hardware, dict) else []
+            if isinstance(gpus, list) and len(gpus) == 1 and isinstance(gpus[0], dict) and gpus[0].get("name"):
+                device, device_kind = "gpu:" + str(gpus[0]["name"]), "gpu"
+        return {"model_digest": digest, "provider": provider,
+                "quantization": details["details"].get("quantization_level"),
+                "template_digest": hashlib.sha256(details["template"].encode()).hexdigest(),
+                "tokenizer_digest": hashlib.sha256(json.dumps(tokenizer, sort_keys=True, ensure_ascii=False,
+                                                              separators=(",", ":"), allow_nan=False).encode()).hexdigest(),
+                "runtime_version": str(version["version"]), "device": device, "device_kind": device_kind}
 
     def loaded_models(self) -> list[str]:
         details = self.loaded_model_details()

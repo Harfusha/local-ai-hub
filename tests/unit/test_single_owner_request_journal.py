@@ -132,7 +132,8 @@ def test_legacy_request_schema_is_rejected_read_only(tmp_path) -> None:
 
     journal = RecoveryJournal.__new__(RecoveryJournal)
     journal.path = database
-    with pytest.raises(_IncompatibleRecoveryJournalSchema, match="explicit offline conversion required"):
+    with pytest.raises(_IncompatibleRecoveryJournalSchema,
+                       match="application updates do not migrate this journal, and the original database is preserved"):
         journal._verify_existing_schema()
 
     with closing(sqlite3.connect(database)) as connection, connection:

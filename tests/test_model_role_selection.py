@@ -1,3 +1,6 @@
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from local_ai_hub.model_policy import ModelExecutionPolicy
@@ -125,14 +128,26 @@ def test_generation_reserves_system_and_schema_before_fitting_prompt(monkeypatch
     assert not seen
 
 
-def test_background_generation_reserves_system_and_schema(monkeypatch):
+def test_background_generation_reserves_system_and_schema(monkeypatch, tmp_path):
     import json
     from local_ai_hub.background_gpu import IdleGPUWorker
     from local_ai_hub.budget import estimate_tokens
 
     worker = object.__new__(IdleGPUWorker)
     worker.model = "model"
+    worker.config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "_hardware": {"profile": "high"},
+    }
     worker.runtime = object()
+    worker._stop_unconfirmed = False
+    worker._cpu_stop_unconfirmed = False
+    worker._cancel = threading.Event()
+    worker.scheduler = SimpleNamespace(
+        foreground_busy=lambda: False,
+        foreground_idle_seconds=lambda: 60.0,
+    )
     worker._bg_config = {}
     worker.policy = ModelExecutionPolicy({"model_execution": {"background": {
         "context_tokens": 8192, "background_context_tokens": 8192,
@@ -145,7 +160,7 @@ def test_background_generation_reserves_system_and_schema(monkeypatch):
     system = "system " * 1000
     schema = {"type": "object", "description": "schema " * 200}
     with pytest.raises(RuntimeError, match="captured before inference"):
-        worker._generate_one({"prompt": "evidence " * 5000, "system": system,
+        worker._generate_one({"prompt": "evidence " * 1000, "system": system,
                               "schema": schema, "max_tokens": 512}, preemptible=False)
     used = (estimate_tokens(captured["payload"]["prompt"]) + estimate_tokens(system)
             + estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":"))))
@@ -199,25 +214,48 @@ def test_preprocess_fallback_reserves_system_and_schema(monkeypatch):
 
 
 @pytest.mark.parametrize("prompt,truncated", [("short task", False), ("evidence " * 5000, True)], ids=["complete", "truncated"])
-def test_background_generation_reports_prompt_truncation(monkeypatch, prompt, truncated):
+def test_background_generation_respects_prompt_truncation_boundary(monkeypatch, prompt, truncated):
     from types import SimpleNamespace
     from local_ai_hub.background_gpu import IdleGPUWorker
     from local_ai_hub import operational_mode
 
     worker = object.__new__(IdleGPUWorker)
     worker.model = "model"
-    worker.config = {"server": {"state_dir": "unused"}}
+    worker.config = {
+        "server": {"state_dir": "unused"},
+        "hardware": {"profile": "high"},
+        "_hardware": {"profile": "high"},
+    }
+    worker._stop_unconfirmed = False
+    worker._cpu_stop_unconfirmed = False
+    worker._cancel = threading.Event()
+    worker.scheduler = SimpleNamespace(
+        foreground_busy=lambda: False,
+        foreground_idle_seconds=lambda: 60.0,
+    )
     worker._bg_config = {}
     worker.request_timeout = 1
-    worker.runtime = SimpleNamespace(request_interruptible=lambda *_args, **_kwargs: {"response": '{"purpose":"x"}'})
+    requests = []
+    worker.runtime = SimpleNamespace(
+        request_interruptible=lambda *_args, **_kwargs: requests.append(True) or {
+            "response": '{"purpose":"x"}', "done": True,
+        },
+    )
+    context_tokens = 4096 if truncated else 8192
     worker.policy = ModelExecutionPolicy({"model_execution": {"background": {
-        "context_tokens": 8192, "background_context_tokens": 8192,
-        "large_context_tokens": 8192, "max_context_tokens": 8192}}})
+        "context_tokens": context_tokens, "background_context_tokens": context_tokens,
+        "large_context_tokens": context_tokens, "max_context_tokens": context_tokens}}})
     monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _state: SimpleNamespace(degraded=False, mode="active"))
     result = worker._generate_one({"prompt": prompt, "system": "system", "max_tokens": 512}, preemptible=False)
-    assert result["success"] is True
-    assert result["prompt_budget"]["truncated"] is truncated
-    assert result["prompt_budget"]["estimated_tokens"] <= result["prompt_budget"]["original_estimated_tokens"]
+    if truncated:
+        assert result["success"] is False
+        assert result["error_code"] == "context_budget_exceeded"
+        assert requests == []
+    else:
+        assert result["success"] is True
+        assert result["prompt_budget"]["truncated"] is False
+        assert result["prompt_budget"]["estimated_tokens"] <= result["prompt_budget"]["original_estimated_tokens"]
+        assert requests == [True]
 
 
 def test_preprocessing_card_preserves_only_trusted_prompt_budget():

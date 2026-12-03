@@ -95,16 +95,26 @@ class ReviewDiffRoutingTests(unittest.TestCase):
         self.assertEqual(complexity, "heavy")
         self.assertEqual(route["model"], "7b")
 
-    def test_large_diff_escalates_but_explicit_fast_is_respected(self):
+    def test_large_diff_escalates_even_with_fast_preference(self):
         diff = {"changed_files": [f"file-{index}.py" for index in range(6)]}
         self.assertEqual(review_diff_complexity({}, {}, diff), "heavy")
         self.assertEqual(
             review_diff_complexity({"complexity": "fast"}, {"risk_level": "critical"}, diff),
-            "fast",
+            "heavy",
         )
 
     def test_small_low_risk_diff_keeps_auto_routing(self):
         self.assertEqual(review_diff_complexity({}, {}, {"changed_files": ["one.py"]}), "auto")
+        self.assertEqual(review_diff_complexity({"complexity": "fast"}, {}, {"changed_files": ["one.py"]}), "fast")
+
+    def test_fast_preference_does_not_downgrade_detected_complexity(self):
+        router = ModelRouter({
+            "models": {"fast_code": "fast-model", "heavy_code": "strong-model", "general": "fast-model"},
+            "routing": {"heavy_min_score": 2},
+        })
+        result = router.classify("Investigate concurrency deadlock", task_type="code", complexity="fast")
+        self.assertEqual(result["model"], "strong-model")
+        self.assertEqual(result["requested_complexity"], "fast")
 
 
 if __name__ == "__main__":

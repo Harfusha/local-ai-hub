@@ -20,7 +20,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
     assert spec and spec.loader
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
-    from local_ai_hub import config, generator, hardware
+    from local_ai_hub import config, generated_assets, generator, hardware
 
     origins = {"setup": Path(setup.__file__).resolve()}
     for module in (config, generator, hardware):
@@ -97,7 +97,17 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         )
         retained = {path: path.read_bytes() for path in (installed_config, runtime)}
         stale_schema = install / "generated/schemas/retired-fixture.json"
-        stale_schema.write_text("{}", encoding="utf-8")
+        stale_schema.write_text("{}\n", encoding="utf-8")
+        generation = generated_assets.read_generation(install)
+        managed_assets = {
+            name: (install / name).read_bytes() for name in generation["files"]
+        }
+        managed_assets["generated/schemas/retired-fixture.json"] = stale_schema.read_bytes()
+        generated_assets.publish_generation(
+            install, managed_assets, capability_generation=generation["capability_generation"],
+        )
+        unowned_schema = install / "generated/schemas/unowned-fixture.json"
+        unowned_schema.write_text('{"keep": true}\n', encoding="utf-8")
         # Installed setup's no-explicit-config branch, without reading real user config.
         preview_defaults = []
 
@@ -126,6 +136,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         )
         assert all(path.read_bytes() == content for path, content in retained.items())
         assert not stale_schema.exists()
+        assert unowned_schema.read_text(encoding="utf-8") == '{"keep": true}\n'
         new_policy = (install / "generated/agent-policy.md").read_text(encoding="utf-8")
         assert new_policy == old_policy
         assert "`qwen3.5:9b` for ordinary tasks" not in new_policy
@@ -157,10 +168,16 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         claude = json.loads(claude_config.read_text(encoding="utf-8"))
         assert claude["user_fixture"] == {"keep": True}
         assert claude["mcpServers"]["external"] == {"command": "keep"}
-        schemas = {path.stem: json.loads(path.read_text(encoding="utf-8"))
-                   for path in (install / "generated/schemas").glob("*.json")}
+        published = generated_assets.read_generation(install)
+        schemas = {
+            Path(name).stem: json.loads((install / name).read_text(encoding="utf-8"))
+            for name in published["files"] if name.startswith("generated/schemas/") and name.endswith(".json")
+        }
         # Operation metadata uses tuples; persisted JSON necessarily uses arrays.
-        assert schemas == json.loads(json.dumps(generator.generate_mcp_tool_schemas(updated)))
+        expected_schemas = json.loads(json.dumps(generator.generate_mcp_tool_schemas(updated)))
+        for schema in expected_schemas.values():
+            schema["x-capability-generation"] = published["capability_generation"]
+        assert schemas == expected_schemas
         snapshot = {path.relative_to(home): path.read_bytes() for path in home.rglob("*") if path.is_file()}
         # Deliberate idempotency assertion, not a retry of a failed operation.
         setup.configure_agents(

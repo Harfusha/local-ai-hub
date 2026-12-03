@@ -260,7 +260,7 @@ def test_codex_plugin_cache_accepts_newer_provider_snapshot(tmp_path):
 
     status, detail = verify_agent_handshake.check_codex_plugin_cache(codex_home, "8.2.0")
 
-    assert status == "PLUGIN_CACHE_CURRENT"
+    assert status == "PLUGIN_CACHE_NEWER_PRESERVED"
     assert "newer" in detail.lower()
     assert "8.2.1" in detail
 
@@ -296,7 +296,7 @@ def test_claude_plugin_cache_accepts_newer_active_user_install(tmp_path):
 
     status, detail = verify_agent_handshake.check_claude_plugin_cache(claude_home, "8.2.0")
 
-    assert status == "PLUGIN_CACHE_CURRENT"
+    assert status == "PLUGIN_CACHE_NEWER_PRESERVED"
     assert "8.2.1" in detail
 
 
@@ -334,7 +334,7 @@ def test_codex_runtime_distinguishes_current_process_from_no_observed_process(tm
 
     assert verify_agent_handshake.check_codex_active_mcp_processes(
         codex_home, "8.1.0", process_commands=[current_command],
-    )[0] == "ACTIVE_MCP_PROCESS_CURRENT"
+    )[0] == "ACTIVE_MCP_GENERATION_UNVERIFIED"
     assert verify_agent_handshake.check_codex_active_mcp_processes(
         codex_home, "8.1.0", process_commands=[],
     )[0] == "RUNTIME_NOT_OBSERVED"
@@ -504,5 +504,5 @@ def test_codex_runtime_accepts_newer_live_plugin_process(tmp_path):
         codex_home, "8.2.0", process_commands=[newer_command]
     )
 
-    assert status == "ACTIVE_MCP_PROCESS_CURRENT"
+    assert status == "ACTIVE_MCP_GENERATION_UNVERIFIED"
     assert "newer" in detail.lower()

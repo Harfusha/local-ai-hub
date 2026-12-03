@@ -16,20 +16,64 @@ def _router():
     })
 
 
-def test_review_score_four_stays_on_fast_model():
+def test_review_score_three_stays_on_fast_model():
     route = _router().classify("review one two tri\n" * 161)
 
     assert route["task_type"] == "review"
-    assert route["complexity_score"] == 4
+    assert route["complexity_score"] == 3
     assert route["model"] == "fast"
 
 
-def test_review_score_five_uses_smart_model():
-    route = _router().classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8)
+def test_review_score_threshold_is_reachable_and_keeps_quality_floor():
+    from local_ai_hub.router import ModelRouter
+
+    router = ModelRouter({
+        "models": {"fast_code": "fast", "heavy_code": "smart", "general": "fast"},
+        "routing": {
+            "heavy_min_score": 3,
+            "review_heavy_min_score": 5,
+            "complex_terms": ["one", "two", "tri", "four", "five"],
+        },
+    })
+
+    below_threshold = router.classify("review one two tri four")
+    at_threshold = router.classify("review one two tri four five five five")
+
+    assert below_threshold["complexity_score"] == 4
+    assert below_threshold["complexity"] == "fast"
+    assert below_threshold["model"] == "fast"
+    assert at_threshold["complexity_score"] == 5
+    assert at_threshold["complexity"] == "heavy"
+    assert at_threshold["model"] == "smart"
+    with pytest.raises(ValueError, match="quality floor"):
+        router.apply_model_override(at_threshold, "fast")
+
+
+def test_explicit_heavy_review_uses_smart_model():
+    route = _router().classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8, complexity="heavy")
 
     assert route["task_type"] == "review"
     assert route["complexity_score"] == 5
     assert route["model"] == "smart"
+
+
+def test_large_mechanical_input_does_not_increase_reasoning_complexity():
+    router = _router()
+    task = "Extract fields from this record"
+    short = router.classify(task, context="row\n", task_type="general")
+    long = router.classify(task, context="row\n" * 30000, task_type="general")
+    assert long["complexity_score"] == short["complexity_score"]
+    assert long["complexity"] == short["complexity"]
+    assert long["input_chars"] > short["input_chars"]
+    assert long["exceeds_fast_context_limit"] is True
+    assert short["exceeds_fast_context_limit"] is False
+
+
+def test_classification_source_words_do_not_escalate_reasoning():
+    router = _router()
+    route = router.classify("Classify each line", context="one two tri\n" * 500, task_type="classify")
+    assert route["complexity"] == "fast"
+    assert route["complexity_score"] == 0
 
 
 def test_reasoning_uses_basic_qwen_until_complexity_requires_smart_model():
@@ -77,7 +121,7 @@ def test_balanced_profile_reserves_9b_for_extreme_reasoning():
 
 def test_heavy_review_cannot_be_downgraded_below_configured_quality_floor():
     router = _router()
-    route = router.classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8)
+    route = router.classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8, complexity="heavy")
 
     assert route["complexity"] == "heavy"
     with pytest.raises(ValueError, match="quality floor"):

@@ -69,7 +69,7 @@ def test_existing_tenant_schema_fails_before_writes_and_preserves_database(tmp_p
     store.path = database
     before = database.read_bytes()
 
-    with pytest.raises(RuntimeError, match="offline conversion required"):
+    with pytest.raises(RuntimeError, match="retired tenant schema"):
         store._reject_retired_schema()
 
     assert database.read_bytes() == before

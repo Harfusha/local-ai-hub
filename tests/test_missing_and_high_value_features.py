@@ -330,18 +330,20 @@ def test_incident_webhooks(tmp_path: Path):
     assert "http://127.0.0.1:9999/hook" not in incidents.webhook_urls
 
 
-def test_audio_transcription_service_without_whisper_is_not_false_success(tmp_path: Path, monkeypatch):
+def test_audio_transcription_service_requires_language_before_cli(tmp_path: Path, monkeypatch):
     from unittest.mock import MagicMock
-    from types import SimpleNamespace
 
     dummy_audio = tmp_path / "voice.wav"
     dummy_audio.write_bytes(b"RIFFdummywaveheader12345678")
-    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: None)
-
+    monkeypatch.setattr(
+        "local_ai_hub.services.shutil.which",
+        lambda _name: pytest.fail("installed unqualified route must not reach CLI lookup"),
+    )
     srv = LocalAIServices(
         config={
             "server": {"state_dir": str(tmp_path / "state")},
             "models": {"general": "qwen2.5-coder:7b"},
+            "transcription": {"enabled": True},
         },
         runtime=MagicMock(),
         scheduler=MagicMock(),
@@ -351,6 +353,28 @@ def test_audio_transcription_service_without_whisper_is_not_false_success(tmp_pa
         repo_tools=MagicMock(),
         deterministic=None,
     )
+
+    res = srv.transcribe({"audio_path": str(dummy_audio)})
+
+    assert res["success"] is False
+    assert res["error_code"] == "transcription_language_required"
+    assert res["reason"] == "language_required"
+    assert res["operation_not_started"] is True
+    assert not res.get("text")
+
+
+def test_portable_audio_transcription_service_without_whisper_is_not_false_success(
+    tmp_path: Path, monkeypatch,
+):
+    dummy_audio = tmp_path / "voice.wav"
+    dummy_audio.write_bytes(b"RIFFdummywaveheader12345678")
+    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: None)
+
+    # This fixture intentionally tests the portable CLI adapter. Constructing
+    # LocalAIServices normally resolves an installed manifest and therefore
+    # exercises only its fail-closed qualified path.
+    srv = object.__new__(LocalAIServices)
+    srv.config = {"transcription": {"enabled": True}}
     res = srv.transcribe({"audio_path": str(dummy_audio)})
     assert res["success"] is False
     assert res["reason"] == "cli_missing"
@@ -358,8 +382,7 @@ def test_audio_transcription_service_without_whisper_is_not_false_success(tmp_pa
     assert not res.get("text")
 
 
-def test_audio_transcription_service(tmp_path: Path, monkeypatch):
-    from unittest.mock import MagicMock
+def test_portable_audio_transcription_service_parses_cli_output(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
     import wave
     from local_ai_hub.whisper_policy import WhisperModelPolicy
@@ -388,20 +411,14 @@ def test_audio_transcription_service(tmp_path: Path, monkeypatch):
         ),
     )
 
-    srv = LocalAIServices(
-        config={
-            "server": {"state_dir": str(tmp_path / "state")},
-            "models": {"general": "qwen2.5-coder:7b"},
-        },
-        runtime=MagicMock(),
-        scheduler=MagicMock(),
-        embeddings=MagicMock(),
-        artifacts=MagicMock(),
-        telemetry=MagicMock(),
-        repo_tools=MagicMock(),
-        deterministic=None,
-    )
-    res = srv.transcribe({"audio_path": str(dummy_audio)})
+    # Bypass only constructor-installed qualification metadata; this exercises
+    # the documented portable CLI adapter with mocked CLI/model-cache edges.
+    srv = object.__new__(LocalAIServices)
+    srv.config = {
+        "models": {"general": "qwen2.5-coder:7b"},
+        "transcription": {"enabled": True, "allow_model_downloads": False, "device": "cpu"},
+    }
+    res = srv.transcribe({"audio_path": str(dummy_audio), "language": "en"})
     assert res["success"] is True, res
     assert "audio_path" in res
     assert res["text"] == "transcribed audio"

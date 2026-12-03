@@ -1,5 +1,8 @@
 """Deferred service boundary cases; inline fake provider, all state under tmp_path."""
 from contextlib import nullcontext
+import contextvars
+import concurrent.futures
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -11,6 +14,7 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub import resilience
 from local_ai_hub import services as services_module
 from local_ai_hub.http_server import _api_result_http_response
+from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT, reserve_work_model_attempt
 
 
 def _service(tmp_path, response):
@@ -46,6 +50,10 @@ def _service(tmp_path, response):
 
     runtime = Runtime()
     service = LocalAIServices(config, runtime, Scheduler(), MagicMock(), MagicMock(), MagicMock(), RepositoryTools(config))
+    # These portable fakes exercise legacy recovery, independently of the installed
+    # qualification gate covered by the execution-policy integration tests.
+    config.pop("_execution_manifest", None)
+    config.pop("_capability_evidence_path", None)
     service.stale_generation_cache = MagicMock()
     service.stale_generation_cache.get.return_value = {"success": True, "text": "STALE"}
     return service, runtime
@@ -109,6 +117,52 @@ def test_partial_or_unknown_failure_never_replays_another_model_or_stale_cache(t
     service.stale_generation_cache.get.assert_not_called()
 
 
+def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path, monkeypatch):
+    service, runtime = _service(tmp_path, {"error": "connection refused"})
+    requested_model = "qwen2.5-coder:3b"
+    service.config["models"].update({"fast_code": requested_model, "general": "mistral-nemo:12b"})
+    # This test targets nested fallback budget accounting. Avoid the separate
+    # shared-generation single-flight path, which correctly suppresses retries.
+    monkeypatch.setattr(service.generation_cache, "get_or_compute_shared", None)
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()  # outer work executor reserves the logical call
+    token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": True, "lock": threading.Lock()})
+    try:
+        result = service._generate(requested_model, "prompt", "system", 32, 0.0,
+                                   source="delegate:solve", priority=5)
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert result["success"] is False
+    assert result["error_code"] == "work_model_call_budget_exhausted"
+    assert result["terminal"] is True and result["retryable"] is False
+    assert runtime.calls == [requested_model]
+    assert shared.used == 1
+    service.stale_generation_cache.get.assert_not_called()
+
+
+@pytest.mark.parametrize("include_lock", [False, True])
+def test_shared_base_model_slot_is_claimed_once_across_threads(include_lock):
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()
+    context = {"budget": shared, "base_pending": True}
+    if include_lock:
+        context["lock"] = threading.Lock()
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    gate = threading.Barrier(3)
+    try:
+        contexts = [contextvars.copy_context() for _ in range(2)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(ctx.run, lambda: (gate.wait(), reserve_work_model_attempt())[1]) for ctx in contexts]
+            gate.wait()
+            answers = [future.result(timeout=3) for future in futures]
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert sorted(answers) == [False, True]
+    assert shared.used == 1
+
+
 def test_recovered_context_provenance_survives_service_boundary_without_caching(tmp_path):
     metadata = {"original_num_ctx": 8192, "effective_num_ctx": 4096, "input_truncated": False}
     service, runtime = _service(tmp_path, {"done": True, "response": "ok", "context_recovery": metadata, "_lah_provider": "llama.cpp-sycl", "_lah_retry_count": 1})
@@ -117,7 +171,7 @@ def test_recovered_context_provenance_survives_service_boundary_without_caching(
     result = service._generate("requested", "prompt", "system", 32, 0.0, source="delegate:test", priority=5,
                                use_cache=True, semantic_query="query")
     assert result["success"] and result["context_recovery"] == metadata
-    assert result["_lah_provider"] == "llama.cpp-sycl" and not result["_cacheable"]
+    assert result["_lah_provider"] == "llama.cpp-sycl"
     assert runtime.calls == ["requested"]
     service.stale_generation_cache.set.assert_not_called()
     service.semantic_cache.set.assert_not_called()

@@ -355,6 +355,19 @@ def _agent_output(
     operate independently and do not pollute agent context windows.
     """
     services_module = _get_services_module()
+    learning_field = ({
+        "candidate_create": "candidate", "candidate_advance": "candidate", "candidate_promote": "decision",
+    }.get(arguments.get("action")) if tool == "local_ai_task" else None)
+    if (learning_field and isinstance(value, dict) and value.get("success") is True
+            and isinstance(value.get(learning_field), dict)):
+        # Metrics and empty fields are part of the signed candidate snapshot,
+        # even when their names resemble ordinary diagnostic envelope fields.
+        envelope = _agent_output(
+            {key: item for key, item in value.items() if key != learning_field},
+            tool, arguments, retain_internal_metadata=retain_internal_metadata,
+        )
+        envelope[learning_field] = services_module.copy.deepcopy(value[learning_field])
+        return envelope
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
     # Full telemetry capture stays internal. It must not turn every ordinary

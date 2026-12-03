@@ -111,7 +111,7 @@ def test_advance_rejects_invalid_candidate_status_transitions(
         created_at=candidate.created_at,
         updated_at=candidate.updated_at,
     )
-    store._save(candidate)
+    store._save(candidate, expected_candidate=store.get(candidate.candidate_id))
 
     with pytest.raises(ValueError, match="transition"):
         store.advance(candidate.candidate_id, new_status)
@@ -372,7 +372,7 @@ def test_save_logs_rollback_failure_and_preserves_original_error(
 
     with caplog.at_level(logging.WARNING):
         with pytest.raises(ValueError, match="candidate insert failed"):
-            store._save(valid_candidate())
+            store._save(valid_candidate(), expected_candidate=None)
 
     assert any(
         record.name == agent_learning.__name__

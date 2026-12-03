@@ -45,7 +45,7 @@ def test_legacy_database_schema_fails_before_mutating_it(tmp_path) -> None:
 
     orchestrator = WorkOrchestrator.__new__(WorkOrchestrator)
     orchestrator.path = database
-    with pytest.raises(RuntimeError, match="explicit offline conversion required"):
+    with pytest.raises(RuntimeError, match="unsupported work_orders database schema"):
         orchestrator._init_db()
 
     with closing(sqlite3.connect(database)) as connection, connection:
