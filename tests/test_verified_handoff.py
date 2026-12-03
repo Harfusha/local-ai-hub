@@ -79,7 +79,7 @@ class _Services:
         diff = subprocess.run(["git", "-C", root, "diff"], capture_output=True, text=True, check=True).stdout
         return {"success": True, "diff": diff, "changed_files": ["a.txt"] if diff else []}
 
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         if self.delegate_calls == 1:
             plan = {
@@ -94,7 +94,7 @@ class _Services:
             return {"success": True, "text": json.dumps(plan)}
         return {"success": True, "text": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"}
 
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         return {"success": True, "text": json.dumps({
             "passed": True,
             "summary": "model says tests pass",
@@ -102,7 +102,7 @@ class _Services:
             "risks": [],
         })}
 
-    def command(self, args):
+    def command(self, args, *, request_cancel_event=None):
         if args.get("action") == "discover":
             return {"success": True, "validation_commands": [self.validation_command]}
         self.commands_run.append(args.get("command"))
