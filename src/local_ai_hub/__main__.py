@@ -5,7 +5,6 @@ import os
 from typing import Sequence
 
 from . import __version__
-from .http_server import serve
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,6 +40,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply-caveman", action="store_true", help="Apply semantically reviewed candidates after verifying backup and source hashes.")
     parser.add_argument("--restore-caveman", action="append", metavar="MANIFEST", help="Restore a previously applied file from its verified Caveman manifest; repeat for multiple files.")
     return parser
+
+
+def serve(config_path: str | None = None) -> None:
+    """Start the HTTP service without loading it for source-only commands."""
+    from .http_server import serve as serve_http
+
+    serve_http(config_path)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -132,6 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for k, v in res.items():
             print(f"  {k}: {len(v)} files")
         return 0
+    # Generation and instruction-management commands do not need the HTTP
+    # server (or its runtime-only dependencies); the wrapper imports it here.
     serve(args.config)
     return 0
 

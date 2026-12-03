@@ -4,8 +4,11 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -189,6 +192,51 @@ def test_generator_entrypoints_keep_source_outputs_portable_but_honor_in_place_i
 
     assert generator.main(["--output-dir", str(tmp_path / "explicit-output")]) == 0
     assert calls[-1] == ((tmp_path / "explicit-output").resolve(), True)
+
+
+def test_main_cli_defers_http_server_until_service_startup():
+    script = r"""
+import os
+import sys
+from importlib.abc import MetaPathFinder
+from types import ModuleType
+
+class BlockMinimalEnvironmentImports(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "jsonschema" or fullname.startswith("jsonschema."):
+            raise ModuleNotFoundError("jsonschema intentionally unavailable", name=fullname)
+        if fullname == "local_ai_hub.http_server":
+            raise AssertionError("source generation must not import the HTTP server")
+        return None
+
+sys.meta_path.insert(0, BlockMinimalEnvironmentImports())
+from local_ai_hub import __main__ as cli
+from local_ai_hub import config, generator
+
+config.load_config = lambda _path=None: {"setup": {"install_dir": "/separate/install"}}
+generator.write_all_generated = lambda *_args, **_kwargs: {}
+assert cli.main(["--generate", "--output-dir", "."]) == 0
+assert "local_ai_hub.http_server" not in sys.modules
+
+server = ModuleType("local_ai_hub.http_server")
+dispatched = []
+server.serve = lambda config_path=None: dispatched.append(config_path)
+sys.modules["local_ai_hub.http_server"] = server
+os.environ["LOCAL_AI_CONFIG"] = "configured.toml"
+assert cli.main([]) == 0
+assert dispatched == ["configured.toml"], dispatched
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_release_provider_asset_check_matches_current_operator_prompts():
