@@ -109,6 +109,8 @@ pub(super) struct InventoryRequest {
 struct Running {
     generation: u64,
     request: InventoryRequest,
+    #[cfg(test)]
+    started_at: Instant,
     receiver: mpsc::Receiver<Result<Value, String>>,
     adopted_view: Option<u64>,
 }
@@ -451,6 +453,8 @@ impl Desktop {
         self.inventory_prefetch.running = Some(Running {
             generation: self.inventory_prefetch.generation,
             request,
+            #[cfg(test)]
+            started_at: Instant::now(),
             receiver,
             adopted_view: None,
         });
@@ -540,6 +544,8 @@ mod tests {
         app.inventory_prefetch.running = Some(Running {
             generation: app.inventory_prefetch.generation,
             request: app.inventory_request("Projects", true),
+            #[cfg(test)]
+            started_at: Instant::now(),
             receiver,
             adopted_view: None,
         });
@@ -772,7 +778,12 @@ mod tests {
             "Run history prefetch did not start: {}",
             app.inventory_prefetch.attempted.join(", ")
         );
-        let history_prefetch_started = Instant::now();
+        let history_prefetch_started = app
+            .inventory_prefetch
+            .running
+            .as_ref()
+            .expect("Run history prefetch started")
+            .started_at;
         let prefetch_requests = app.inventory_prefetch.attempted.len();
         let cold = Instant::now();
         let requests_before_navigation = app.next_request_id;
