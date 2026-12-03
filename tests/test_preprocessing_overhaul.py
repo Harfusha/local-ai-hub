@@ -399,6 +399,11 @@ def test_worktree_cache_inheritance(mock_repo: Path, tmp_path: Path):
             "INSERT INTO source_index(root, path, content_hash, text, updated_at) VALUES(?, ?, ?, ?, ?)",
             (p_root, "foo.py", real_hash, "def hello(): pass", 10.0),
         )
+        con.execute(
+            """INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused,force_refresh,last_complete_at,inventory_hash,structural_hash)
+               VALUES(?, 'ws-1', 'complete', 'complete', 10.0, 10.0, 0, 0, 10.0, 'inventory', 'structure')""",
+            (p_root,),
+        )
         con.commit()
 
     with closing(det._connect()) as con:
@@ -458,6 +463,7 @@ def test_worktree_cache_seed_logs_expected_sqlite_failures_without_paths(tmp_pat
         deterministic=deterministic,
     )
     monkeypatch.setattr(pre, "_connect", BrokenCacheStore()._connect)
+    monkeypatch.setattr(pre, "_parent_snapshot_is_current", lambda _root: True)
     try:
         with caplog.at_level("WARNING", logger="local_ai_hub.preprocess"):
             stats = pre._seed_from_parent(str(child), str(parent))
@@ -496,6 +502,7 @@ def test_worktree_cache_seed_propagates_unexpected_errors(tmp_path: Path, monkey
         raise RuntimeError("unexpected cache seed defect")
 
     monkeypatch.setattr(pre, "_connect", fail_with_programming_error)
+    monkeypatch.setattr(pre, "_parent_snapshot_is_current", lambda _root: True)
     try:
         with pytest.raises(RuntimeError, match="unexpected cache seed defect"):
             pre._seed_from_parent(str(child), str(parent))

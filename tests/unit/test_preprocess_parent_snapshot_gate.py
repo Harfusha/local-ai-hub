@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import hashlib
+import subprocess
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.repo_tools import RepositoryTools
+
+
+class _Rag:
+    def workspace_id(self, _root: str) -> str:
+        return "parent-gate-test"
+
+
+class _Scheduler:
+    def background_allowed(self) -> bool:
+        return True
+
+    def foreground_busy(self) -> bool:
+        return False
+
+
+def test_linked_worktree_waits_for_current_parent_and_retries_after_delay(tmp_path: Path, monkeypatch) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    source = parent / "module.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(parent)], check=True)
+    subprocess.run(["git", "-C", str(parent), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(parent), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(parent), "add", "module.py"], check=True)
+    subprocess.run(["git", "-C", str(parent), "commit", "--quiet", "-m", "snapshot"], check=True)
+    child = tmp_path / "worktrees" / "feature"
+    child.parent.mkdir()
+    subprocess.run(["git", "-C", str(parent), "worktree", "add", "--quiet", "--detach", str(child), "HEAD"], check=True)
+
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": True}}
+    repo_tools = RepositoryTools(config)
+    pre = ProjectPreprocessor(config, None, _Rag(), _Scheduler(), None, repo_tools)
+    parent_root, child_root = pre._root(str(parent)), pre._root(str(child))
+    now = time.time()
+    with closing(pre._connect()) as con:
+        con.execute(
+            """INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at)
+               VALUES(?, 'parent-gate-test', 'running', 'inventory', ?, ?)""",
+            (parent_root, now, now),
+        )
+        con.execute(
+            """INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at)
+               VALUES(?, 'parent-gate-test', 'queued', 'inventory', ?, ?)""",
+            (child_root, now, now),
+        )
+        con.commit()
+
+    try:
+        assert pre._linked_worktree_parent(child_root) == parent_root
+        monkeypatch.setattr(pre.repo_tools, "file_inventory", lambda *_a, **_kw: pytest.fail("inventory ran before parent completion"))
+        assert pre._step_inventory({"root": child_root, "generation": 0}) is True
+        with closing(pre._connect()) as con:
+            child_row = con.execute("SELECT status,retry_after FROM projects WHERE root=?", (child_root,)).fetchone()
+        assert child_row["status"] == "waiting"
+        assert child_row["retry_after"] > time.time()
+        selected = pre._next_cpu_project()
+        assert selected is None or selected["root"] != child_root
+
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        stat = source.stat()
+        with closing(pre._connect()) as con:
+            con.execute(
+                """UPDATE projects SET status='complete',phase='complete',last_complete_at=?,
+                   inventory_hash='inventory',structural_hash='structure' WHERE root=?""",
+                (time.time(), parent_root),
+            )
+            con.execute(
+                """INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,generation,updated_at)
+                   VALUES(?,?,?,?,?,0,1,?)""",
+                (parent_root, "module.py", digest, stat.st_size, stat.st_mtime_ns, time.time()),
+            )
+            con.execute(
+                "UPDATE projects SET status='waiting',retry_after=0,next_check_at=0 WHERE root=?",
+                (child_root,),
+            )
+            con.commit()
+        with pytest.raises(RuntimeError, match="parent gate passed"):
+            monkeypatch.setattr(
+                pre, "_project_config_context",
+                lambda _root: (_ for _ in ()).throw(RuntimeError("parent gate passed")),
+            )
+            pre._step_inventory({"root": child_root, "generation": 0})
+        with closing(pre._connect()) as con:
+            inherited = con.execute("SELECT content_hash FROM file_refs WHERE root=? AND path='module.py'", (child_root,)).fetchone()
+        assert inherited["content_hash"] == digest
+    finally:
+        pre.close()

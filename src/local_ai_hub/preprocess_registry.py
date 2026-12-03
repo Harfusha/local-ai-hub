@@ -628,6 +628,8 @@ class PreprocessRegistryMixin:
             return stats
         if resolved == parent_resolved:
             return stats
+        if not self._parent_snapshot_is_current(parent_resolved):
+            return stats
 
         now = services_module.time.time()
         base = services_module.Path(resolved)
@@ -769,6 +771,30 @@ class PreprocessRegistryMixin:
         # Shared content-addressed parse blobs remain available to later indexing.
 
         return stats
+
+    def _parent_snapshot_is_current(self, parent_root: str) -> bool:
+        """Only share cache from a completed parent with no known pending edits."""
+        from . import preprocess as services_module
+        try:
+            with services_module.closing(self._read_connection()) as con:
+                row = con.execute(
+                    "SELECT status,phase,paused,force_refresh,last_complete_at,inventory_hash,structural_hash "
+                    "FROM projects WHERE root=?",
+                    (parent_root,),
+                ).fetchone()
+            return bool(
+                row
+                and row["status"] == "complete"
+                and row["phase"] == "complete"
+                and not row["paused"]
+                and not row["force_refresh"]
+                and float(row["last_complete_at"] or 0) > 0
+                and row["inventory_hash"]
+                and row["structural_hash"]
+                and not self._dirty_paths_pending(parent_root)
+            )
+        except Exception:
+            return False
 
     def register(self, root: str, *, force: bool = False, source: str = "agent", is_worktree: bool = False, parent_root: str | None = None) -> dict[str, Any]:
         from . import preprocess as services_module

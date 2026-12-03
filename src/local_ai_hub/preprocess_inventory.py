@@ -181,9 +181,39 @@ class PreprocessInventoryMixin:
             self._stats["watcher_incremental_files"] = self._stats.get("watcher_incremental_files", 0) + len(content_changed)
         return True
 
+    def _linked_worktree_parent(self, root: str) -> str | None:
+        from . import preprocess as services_module
+        root_path = services_module.Path(root)
+        if not (root_path / ".git").is_file():
+            return None
+        try:
+            from .project_config import _git_common_dir, _git_primary_worktree_root
+            common_dir = _git_common_dir(root_path)
+            primary = _git_primary_worktree_root(root_path, common_dir)
+            return str(primary) if primary is not None else ""
+        except (OSError, RuntimeError, ValueError):
+            return ""
+
+    def _wait_for_parent_preprocessing(self, root: str) -> bool:
+        from . import preprocess as services_module
+        parent_root = self._linked_worktree_parent(root)
+        if parent_root is None:
+            return False
+        if not parent_root or not self._parent_snapshot_is_current(parent_root):
+            now = services_module.time.time()
+            self._set_project(
+                root, status="waiting", phase="inventory", next_check_at=now + 30,
+                retry_after=now + 30, last_error=None,
+            )
+            return True
+        self._seed_from_parent(root, parent_root)
+        return False
+
     def _step_inventory(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
+        if self._wait_for_parent_preprocessing(root):
+            return True
         _api, project_context = self._project_config_context(root)
         settings = project_context.settings if project_context is not None else services_module.resolve_project_config(root).settings
         config_digest = str(getattr(project_context, "config_digest", ""))

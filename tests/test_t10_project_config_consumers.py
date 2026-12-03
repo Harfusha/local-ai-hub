@@ -435,8 +435,8 @@ def test_candidate_consumers_with_real_root_project_config(tmp_path, monkeypatch
                 )
                 now = 1.0
                 con.execute(
-                    "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (str(primary), "test", "running", "inventory", 0, 0, now, now, 0, 0, now, "test"),
+                    "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source,last_complete_at,inventory_hash,structural_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (str(primary), "test", "complete", "complete", 0, 0, now, now, 0, 0, now, "test", now, "inventory", "structure"),
                 )
                 for rel in ("src/main.py", "shared/hidden.py", "private/secret.py"):
                     path = primary / rel
