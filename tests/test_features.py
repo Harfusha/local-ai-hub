@@ -102,15 +102,19 @@ def test_task_async_job_controls_require_known_job_id_and_use_status_for_readine
 def test_local_task_actions_follow_hardware_tiers_and_unknown_fails_closed():
     low = FeatureSet({"hardware": {"profile": "low"}}).supported_task_actions()
     balanced = FeatureSet({"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}).supported_task_actions()
-    high = FeatureSet({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "local_automation": True}, "hardware": {"profile": "high"}}).supported_task_actions()
+    high_fs = FeatureSet({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "local_automation": True}, "hardware": {"profile": "high"}})
+    high = high_fs.supported_task_actions()
     unknown = FeatureSet({"hardware": {"profile": "mystery"}})
 
     assert "compress" in low
     assert {"reason", "review", "second_opinion"}.isdisjoint(low)
-    assert {"reason", "review", "second_opinion"}.issubset(balanced)
-    assert "vision" not in balanced and "vision" in high
+    assert {"reason", "review", "second_opinion"}.isdisjoint(balanced)
+    assert "vision" not in balanced and "vision" not in high
+    assert high_fs.capability_status()["vision"]["state"] == "grey"
+    assert high_fs.capability_status()["vision"]["reason"] == "no_vision_task_evidence"
     assert "automation" in high
-    assert "scaffold" not in balanced and "scaffold" in high
+    assert "scaffold" not in balanced and "scaffold" not in high
+    assert "complete_code" not in high and "speculative_draft" not in high
     assert unknown.hardware_profile == "low"
 
 
@@ -141,13 +145,21 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["search_summaries"]["available"] is False
     assert balanced["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
     assert qualified["search_summaries"]["available"] is True
-    assert balanced["semantic_analysis"]["available"] is True
-    assert balanced["semantic_analysis"]["state"] == "enabled_by_operator"
+    assert balanced["semantic_analysis"]["available"] is False
+    assert balanced["semantic_analysis"]["state"] == "grey"
+    assert balanced["semantic_analysis"]["reason"] == "semantic_evidence_unavailable"
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
     assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
     assert high["bounded_local_work"]["available"] is True
     assert high["bounded_local_work"]["reason"] == "task_quality_and_explicit_permissions_required"
+    assert high["bounded_local_work"]["local_exploration"] == {
+        "available": False,
+        "state": "grey",
+        "reason": "backend_digest_pin_unavailable",
+        "backend": "local_model",
+        "quality_gate": "immutable_model_artifact_pin_through_inference",
+    }
 
 
 def test_repository_semantic_actions_use_shared_tier_registry():
@@ -157,10 +169,10 @@ def test_repository_semantic_actions_use_shared_tier_registry():
 
     assert {"investigate", "diagnose"}.issubset(low)
     assert {"delegate", "review_diff", "solve"}.isdisjoint(low)
-    assert "review_diff" in balanced
-    assert "delegate" in balanced
+    assert "review_diff" not in balanced
+    assert "delegate" not in balanced
     assert "solve" not in balanced
-    assert "solve" in high
+    assert "solve" not in high
 
 
 def test_high_profile_does_not_promote_unqualified_capabilities():
@@ -170,6 +182,23 @@ def test_high_profile_does_not_promote_unqualified_capabilities():
     assert {"review_diff", "solve"}.isdisjoint(fs.supported_repo_actions())
     assert "submit" not in fs.supported_work_actions()
     assert fs.capability_status()["semantic_analysis"]["state"] == "feature_disabled"
+
+
+def test_transcription_is_hidden_without_task_language_model_host_evidence():
+    unqualified = FeatureSet({
+        "transcription": {"enabled": True},
+        "hardware": {"profile": "high"},
+    })
+    assert "transcribe" not in unqualified.supported_task_actions()
+    assert unqualified.capability_status()["transcription"]["state"] == "grey"
+    assert unqualified.capability_status()["transcription"]["reason"] == "no_transcription_task_evidence"
+
+    disabled = FeatureSet({
+        "ollama": {"enabled": False}, "llama_cpp": {"mode": "off"},
+        "transcription": {"enabled": False}, "hardware": {"profile": "cpu"},
+    })
+    assert "transcribe" not in disabled.supported_task_actions()
+    assert disabled.capability_status()["transcription"]["available"] is False
 
 
 def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():

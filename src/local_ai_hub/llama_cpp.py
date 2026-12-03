@@ -1359,6 +1359,7 @@ class LlamaCppRouter:
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
         timeout: float | None = None, should_stop: Any | None = None,
         on_thinking: Any | None = None, deadline: float | None = None,
+        work_attempt_admitted: bool = False,
     ) -> dict[str, Any] | None:
         if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict):
             return None
@@ -1366,6 +1367,13 @@ class LlamaCppRouter:
         selected = self._entry(model)
         if selected is None:
             return None
+        from .work_contracts import claim_work_model_first_attempt
+
+        first_attempt_admitted = True if work_attempt_admitted is True else claim_work_model_first_attempt()
+        if first_attempt_admitted is False:
+            return {"success": False, "error": "work model-call budget exhausted",
+                    "error_code": "work_model_call_budget_exhausted", "terminal": True,
+                    "retryable": False, "_lah_provider": "llama.cpp"}
         started = time.monotonic()
         limit = started + max(0.05, float(timeout if timeout is not None else self.config.get("server", {}).get("request_timeout_seconds", 300)))
         if deadline is not None:
@@ -1424,6 +1432,13 @@ class LlamaCppRouter:
                     return {"success": False, "error": "llama.cpp recovery cannot confirm original model unload",
                             "outcome_unknown": True, "cleanup_unconfirmed": True,
                             "context_recovery": recovery, "terminal": True, "retryable": False}
+                from .work_contracts import reserve_work_model_attempt
+
+                if reserve_work_model_attempt() is False:
+                    return {"success": False, "error": "work model-call budget exhausted",
+                            "error_code": "work_model_call_budget_exhausted", "terminal": True,
+                            "retryable": False, "context_recovery": recovery,
+                            "_lah_provider": "llama.cpp-sycl"}
                 self._active_recoveries[model] = fallback
                 self._models.pop(selected[1], None)
                 self._models.pop("__loaded_details__", None)

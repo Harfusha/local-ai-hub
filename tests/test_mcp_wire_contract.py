@@ -113,6 +113,8 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     )
     monkeypatch.setattr(mcp_server, "operation_tool_output_schema", lambda name, features: {})
     monkeypatch.setattr(mcp_server, "_desc_task", lambda: "Current capability evidence")
+    monkeypatch.setattr(mcp_server, "_desc_repo", lambda: "Current repository capabilities")
+    monkeypatch.setattr(mcp_server, "_project_repo_batch_schema", lambda *_args: None)
 
     try:
         response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
@@ -163,11 +165,14 @@ def test_server_advertises_and_sends_tools_list_changed_on_runtime_refresh(monke
     assert notifications == ["notifications/tools/list_changed"]
 
 
-def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_call(monkeypatch, tmp_path) -> None:
+def test_real_feature_set_keeps_classify_grey_until_serving_can_pin_digest(monkeypatch, tmp_path) -> None:
     import json
 
     from capability_evidence_support import config as qualified_config, evidence as qualified_evidence
+    import local_ai_hub.model_capability_matrix as matrix
     from local_ai_hub.model_capability_matrix import host_fingerprint
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
 
     evidence_path = tmp_path / "model-capability-evidence.json"
     cfg = {**qualified_config(), "server": {"state_dir": str(tmp_path)},
@@ -203,16 +208,12 @@ def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_ca
     list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
     try:
         write_green_evidence()
-        green_response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
-        green_tool = next(item for item in green_response.root.tools if item.name == "local_ai_task")
-        assert "assist" in green_tool.inputSchema["properties"]["action"]["enum"]
-        nested_rules = green_tool.inputSchema.get("then", {}).get("allOf", [])
-        assert any(
-            rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-            and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
-            for rule in nested_rules
-        )
-        assert mcp_server.FEATURES.assist_kinds == ("classify",)
+        matched_response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
+        matched_tool = next(item for item in matched_response.root.tools if item.name == "local_ai_task")
+        assert "assist" not in matched_tool.inputSchema["properties"]["action"]["enum"]
+        assert mcp_server.FEATURES.assist_kinds == ()
+        assert mcp_server.FEATURES.assist_manifest["tasks"]["classify"]["state"] == "grey"
+        assert mcp_server.FEATURES.assist_manifest["tasks"]["classify"]["reason"] == "backend_digest_pin_unavailable"
 
         evidence_path.write_text(json.dumps({
             "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],

@@ -51,24 +51,27 @@ def test_exact_cache_persists_across_processes_without_optional_numpy(tmp_path: 
     assert read_result.returncode == 0, read_result.stderr or read_result.stdout
 
 
-def test_vector_similarity_uses_lazily_loaded_numpy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    numpy = pytest.importorskip("numpy")
+def test_semantic_similarity_stays_unavailable_without_own_qualification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from local_ai_hub import semantic_cache
 
     class Embeddings:
         def encode(self, texts: list[str], *, query: bool) -> dict[str, object]:
-            return {"success": True, "embeddings": [[1.0, 0.0] for _ in texts]}
+            raise AssertionError("semantic-cache lookup must not reuse RAG embedding permission")
 
-    monkeypatch.setattr(semantic_cache, "_load_numpy", lambda: numpy)
+    monkeypatch.setattr(
+        semantic_cache, "_load_numpy",
+        lambda: (_ for _ in ()).throw(AssertionError("semantic comparison must be gated first")),
+    )
     cache = semantic_cache.SemanticGenerationCache(
         {"server": {"state_dir": str(tmp_path)}}, embeddings=Embeddings(),
     )
     cache.set("scope", "stored base query", {"answer": "similar"})
 
-    value, score = cache.get("scope", "different retrieval query")
+    value, score, reason = cache.get_with_reason("scope", "different retrieval query")
 
-    assert value == {"answer": "similar"}
-    assert score >= cache.threshold
+    assert value is None
+    assert score == 0.0
+    assert reason == "semantic_embedding_qualification_unavailable"
 
 
 def test_empty_semantic_scope_skips_query_embedding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

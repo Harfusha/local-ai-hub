@@ -1,4 +1,5 @@
 from local_ai_hub.pipeline import LocalAgentPipeline
+from types import SimpleNamespace
 
 
 
@@ -46,4 +47,32 @@ def test_pipeline_initialization_has_max_final_chars(tmp_path):
     }
     p2 = LocalAgentPipeline(cfg_fallback, None, None)
     assert p2.max_final_chars == 1800
+
+
+def test_solve_repo_keeps_deterministic_answer_but_blocks_model_and_tool_routes(tmp_path):
+    tool_calls = []
+    deterministic = {"success": True, "direct_answer": True, "confidence": 0.99,
+                     "root": str(tmp_path), "evidence": []}
+    services = SimpleNamespace(
+        config={},
+        router=SimpleNamespace(classify=lambda *_args: {"semantic_required": False}),
+        deterministic=SimpleNamespace(render_answer=lambda _result: "deterministic answer"),
+        deterministic_query=lambda *_args: deterministic,
+    )
+    pipeline = object.__new__(LocalAgentPipeline)
+    pipeline.services = services
+    pipeline.enabled = True
+    pipeline.default_mode = "adaptive"
+    pipeline.tool_agent = SimpleNamespace(run=lambda *args, **kwargs: tool_calls.append((args, kwargs)))
+    pipeline.runs = 0
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "show exact facts"})
+    assert result["success"] is True
+    assert result["text"] == "deterministic answer"
+
+    services.deterministic_query = lambda *_args: {"success": False, "confidence": 0.0}
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "analyze behavior"})
+    assert result["success"] is False
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert result["request_sent"] is False
+    assert tool_calls == []
 

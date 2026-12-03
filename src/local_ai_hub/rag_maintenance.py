@@ -164,7 +164,9 @@ class RAGMaintenanceMixin:
             policy_factory = getattr(api, "ProjectPathPolicy", None)
             if callable(policy_factory):
                 path_policy = policy_factory(root_path, project_context.settings)
-        embedding_space = _space_override or self._embedding_space_id()
+        embedding_route = self._embedding_retrieval_route("document")
+        lexical_only = embedding_route is None
+        embedding_space = "" if lexical_only else (_space_override or self._embedding_space_id())
         processed_paths: list[str] = []
         embedded_chunks = 0
         reused_chunks = 0
@@ -175,6 +177,22 @@ class RAGMaintenanceMixin:
                 )
             except ProjectPolicySyncError as exc:
                 return {"success": False, "error": str(exc), "retryable": exc.retryable}
+            if lexical_only:
+                with closing(self._connect()) as con:
+                    existing_vectors = con.execute(
+                        """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
+                           AND length(trim(CAST(embedding AS TEXT)))>0
+                           AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                        (workspace,),
+                    ).fetchone()
+                if existing_vectors is not None:
+                    return {
+                        "success": False, "workspace": workspace, "degraded": True,
+                        "error_code": "embedding_retrieval_unavailable_index_preserved",
+                        "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
+                        "index_preserved": True, "request_not_sent": True,
+                        "retryable": False, "fallback": "embedding_qualification_unavailable",
+                    }
             with closing(self._connect()) as con:
                 stored_chunker_version = self._stored_workspace_chunker_version(con, workspace)
                 workspace_has_index = (
@@ -208,10 +226,15 @@ class RAGMaintenanceMixin:
                     "rebuild_required": True, "retryable": False,
                     "recovery_instruction": "Run an explicit workspace reindex after verifying the configured embedding model.",
                 }
-            if stored_space is not None and not self._embedding_space_is_resolved():
+            if lexical_only:
+                embedding_space = ""
+                embedding_space_resolved = False
+            elif stored_space is not None and not self._embedding_space_is_resolved():
                 embedding_space = stored_space
-            embedding_space_resolved = bool(stored_space or self._embedding_space_is_resolved())
-            if reindex_target:
+                embedding_space_resolved = True
+            else:
+                embedding_space_resolved = bool(stored_space or self._embedding_space_is_resolved())
+            if reindex_target and not lexical_only:
                 embedding_space = reindex_target
                 embedding_space_resolved = True
             # 1. Read files and chunk
@@ -370,7 +393,12 @@ class RAGMaintenanceMixin:
                 item["records"] = records
 
             # Reuse vectors for identical file content even after its source workspace is removed.
-            if all_missing_texts:
+            if lexical_only:
+                for file_item in file_data:
+                    for record in file_item["records"]:
+                        record["embedding"] = ""
+                        record["embedding_space"] = ""
+            elif all_missing_texts:
                 content_hashes = list(dict.fromkeys(file_data[f_idx]["file_hash"] for f_idx, _ in missing_pointers))
                 cached_chunks: dict[tuple[str, int], tuple[str, Any]] = {}
                 with closing(self._connect()) as con:
@@ -413,7 +441,7 @@ class RAGMaintenanceMixin:
                     missing_pointers = still_missing_pointers
 
             # 4. Cross-workspace / cross-worktree instant chunk embedding reuse
-            if all_missing_texts:
+            if all_missing_texts and not lexical_only:
                 missing_hashes = [file_data[f_idx]["records"][rec_idx]["hash"] for f_idx, rec_idx in missing_pointers]
                 global_chunks: dict[str, Any] = {}
                 with closing(self._connect()) as con:
@@ -444,7 +472,7 @@ class RAGMaintenanceMixin:
                     missing_pointers = still_missing_pointers
 
             # 5. Embed bounded batches. Do not publish partial vector batches.
-            if all_missing_texts:
+            if all_missing_texts and not lexical_only:
                 if callable(should_yield) and should_yield():
                     return {
                         "success": True, "workspace": workspace, "preempted": True,
@@ -462,7 +490,10 @@ class RAGMaintenanceMixin:
                     batch_texts = all_missing_texts[offset:offset + _INDEX_EMBED_BATCH_SIZE]
                     batch_pointers = missing_pointers[offset:offset + _INDEX_EMBED_BATCH_SIZE]
                     try:
-                        vectors_result = self.services.embed(batch_texts, priority=0, query=False, background=True)
+                        vectors_result = self.services.embed(
+                            batch_texts, priority=0, query=False, background=True,
+                            _embedding_operation="document",
+                        )
                     except (TimeoutError, QueueFullError) as exc:
                         return {
                             "success": True, "workspace": workspace, "preempted": True,
@@ -698,6 +729,9 @@ class RAGMaintenanceMixin:
             "success": True, "workspace": workspace, "preempted": False,
             "embedding_space_id": embedding_space,
             "embedding_space_resolved": embedding_space_resolved,
+            "degraded": lexical_only,
+            "retrieval_mode": "lexical_only" if lexical_only else "semantic",
+            "fallback": "embedding_qualification_unavailable" if lexical_only else None,
             "processed_paths": processed_paths, "embedded_chunks": embedded_chunks,
             "reused_chunks": reused_chunks,
             "policy_deleted_paths": sorted(policy_deleted),

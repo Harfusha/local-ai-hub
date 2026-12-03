@@ -312,10 +312,12 @@ class WorkRecoveryMixin:
             store._adopt_fenced_work_mutation(task.task_id, **args)
             def finalize() -> None:
                 self._verify_handoff_postimages(root_path, manifest, allowed)
-                self._clear_journal(work_id)
             store._finish_fenced_work_mutation(task.task_id, rollback=False, finalize=finalize, **args)
+            self._clear_journal(work_id, attempt=attempt)
             return True
         except (LeaseUnavailableError, LeaseLostError):
+            raise
+        except OSError:
             raise
         except Exception:
             return False
@@ -379,12 +381,18 @@ class WorkRecoveryMixin:
                         or not isinstance(state, dict)
                         or "_pending_fenced_work" in state
                         or type(state.get("mutation_generation")) is not int
-                        or state["mutation_generation"] != identity["mutation_generation"]
-                        or self._load_journal(work_id) != []):
+                        or state["mutation_generation"] != identity["mutation_generation"]):
+                    return False
+                journal = self._load_journal(work_id)
+                if journal is None or (journal and self._handoff_postimage_manifest(journal) != manifest):
                     return False
                 self._verify_handoff_postimages(Path(root), manifest, allowed)
+                if journal:
+                    self._clear_journal(work_id, attempt=attempt)
             return True
         except (LeaseUnavailableError, LeaseLostError, _FinalizationLookupTimeout):
+            raise
+        except OSError:
             raise
         except Exception:
             return False
@@ -400,23 +408,35 @@ class WorkRecoveryMixin:
                 except Exception:
                     pass
 
-    def _report_terminal_task_barriers(self) -> None:
+    def _report_terminal_task_barriers(self, *, work_ids: set[str] | None = None) -> bool:
         """Expose terminal work whose task barrier still needs reconciliation."""
         store = getattr(self.verification_store, "task_store", None)
         if store is None:
-            return
+            return False
+        retry_needed = False
         with self._lock:
             with closing(self._connect()) as con:
-                rows = con.execute(
-                    "SELECT work_id,root,state,payload_json,result_json FROM work_orders "
-                    "WHERE state IN ('complete','needs_agent','failed','cancelled') AND work_id>? "
-                    "ORDER BY work_id LIMIT 129", (self._terminal_recovery_cursor,)
-                ).fetchall()
+                if work_ids:
+                    selected = sorted(work_ids)
+                    marks = ",".join("?" for _ in selected)
+                    rows = con.execute(
+                        "SELECT work_id,root,state,payload_json,result_json FROM work_orders "
+                        f"WHERE state IN ('complete','needs_agent','failed','cancelled') AND work_id IN ({marks}) "
+                        "ORDER BY work_id LIMIT 129", selected,
+                    ).fetchall()
+                else:
+                    rows = con.execute(
+                        "SELECT work_id,root,state,payload_json,result_json FROM work_orders "
+                        "WHERE state IN ('complete','needs_agent','failed','cancelled') AND work_id>? "
+                        "ORDER BY work_id LIMIT 129", (self._terminal_recovery_cursor,)
+                    ).fetchall()
             if len(rows) > 128:
-                self._terminal_recovery_cursor = str(rows[127]["work_id"])
                 self._recovery_retry_requested = True
+                retry_needed = True
+                if not work_ids:
+                    self._terminal_recovery_cursor = str(rows[127]["work_id"])
                 rows = rows[:128]
-            else:
+            elif not work_ids:
                 self._terminal_recovery_cursor = ""
         for row in rows:
             attempt = None
@@ -439,7 +459,12 @@ class WorkRecoveryMixin:
                     continue
                 marker_absent = isinstance(state_data, dict) and "_pending_fenced_work" not in state_data
                 if marker_absent:
-                    if result.get("task_barrier_status") != "pending_finalization":
+                    barrier_status = result.get("task_barrier_status")
+                    if barrier_status == "released":
+                        journal = self._load_journal(str(row["work_id"]))
+                        if journal in ([], None):
+                            continue
+                    elif barrier_status != "pending_finalization":
                         continue
                 elif not isinstance(marker, dict) or marker.get("work_id") != str(row["work_id"]):
                     continue
@@ -454,7 +479,9 @@ class WorkRecoveryMixin:
                 except _FinalizationLookupTimeout:
                     result["task_barrier_status"] = "pending_finalization"
                     result["task_barrier_error"] = "finalization_event_lookup_timeout"
-                    self._recovery_retry_requested = True
+                    retry_needed = True
+                    if not work_ids:
+                        self._recovery_retry_requested = True
                 else:
                     result["task_barrier_status"] = "released" if reconciled else "reconciliation_required"
                     result.pop("task_barrier_error", None)
@@ -462,12 +489,21 @@ class WorkRecoveryMixin:
                 target = "needs_agent" if row["state"] == "complete" else row["state"]
                 with self.fencing_store.attempt_guard(attempt):
                     with closing(self._connect()) as con:
-                        con.execute("UPDATE work_orders SET state=?,result_json=?,updated_at=? "
-                                    "WHERE work_id=? AND state=? AND result_json=?",
-                                    (target, json_dumps(result, ensure_ascii=False, separators=(",", ":")),
-                                     time.time(), row["work_id"], row["state"], row["result_json"]))
+                        changed = con.execute("UPDATE work_orders SET state=?,result_json=?,updated_at=? "
+                                              "WHERE work_id=? AND state=? AND result_json=?",
+                                              (target, json_dumps(result, ensure_ascii=False, separators=(",", ":")),
+                                               time.time(), row["work_id"], row["state"], row["result_json"])).rowcount
+                if changed:
+                    self._notify_terminal(str(row["work_id"]))
             except (LeaseUnavailableError, LeaseLostError):
-                self._recovery_retry_requested = True
+                retry_needed = True
+                if not work_ids:
+                    self._recovery_retry_requested = True
+                continue
+            except OSError:
+                retry_needed = True
+                if not work_ids:
+                    self._recovery_retry_requested = True
                 continue
             except Exception:
                 continue
@@ -477,6 +513,7 @@ class WorkRecoveryMixin:
                         self.fencing_store.release_attempt(attempt)
                     except Exception:
                         pass
+        return retry_needed
 
     def _recover(self) -> None:
         self._recovery_retry_requested = False
@@ -810,6 +847,98 @@ class WorkRecoveryMixin:
             timer.daemon = True
             self._recovery_timer = timer
             timer.start()
+
+    def _schedule_terminal_task_recovery_retry_once(self, work_id: str) -> None:
+        """Schedule at most one deferred barrier reconciliation for this work order."""
+        if self._stop.is_set():
+            return
+        with self._lock:
+            if work_id in self._terminal_recovery_retry_attempted:
+                return
+            self._terminal_recovery_retry_attempted.add(work_id)
+            timer = threading.Timer(30.0, self._retry_terminal_task_recovery_once, args=(work_id,))
+            timer.name = f"local-ai-terminal-recovery-{work_id[:16]}"
+            timer.daemon = True
+            self._terminal_recovery_timers[work_id] = timer
+            timer.start()
+
+    def _retry_terminal_task_recovery_once(self, work_id: str) -> None:
+        with self._lock:
+            self._terminal_recovery_timers.pop(work_id, None)
+        if self._stop.is_set():
+            return
+        # Deliberately do not reschedule on another failure; surface fail-closed state.
+        try:
+            retry_needed = self._report_terminal_task_barriers(work_ids={work_id})
+        except Exception:
+            retry_needed = True
+        if retry_needed:
+            self._mark_terminal_barrier_reconciliation_required(work_id)
+
+    def _mark_terminal_barrier_reconciliation_required(self, work_id: str) -> None:
+        """Expose exhausted recovery only while its fenced barrier/journal is still unresolved."""
+        attempt = None
+        try:
+            initial = self._row(work_id)
+            if initial is None:
+                return
+            root = str(Path(str(initial["root"])).resolve(strict=False))
+            payload = json.loads(str(initial["payload_json"] or "{}"))
+            task_id = payload.get("task_id") if isinstance(payload, dict) else None
+            store = getattr(self.verification_store, "task_store", None)
+            if not isinstance(task_id, str) or not task_id or store is None:
+                return
+            attempt = self.fencing_store.claim_attempt(
+                root, work_id, f"terminal-exhausted:{work_id}:{uuid.uuid4().hex}",
+                ttl_seconds=900, coordination_id=self._coordination_id(root),
+            )
+            with self.fencing_store.attempt_guard(attempt):
+                row = self._row(work_id)
+                if row is None or str(row["state"]) not in {"complete", "needs_agent", "failed", "cancelled"}:
+                    return
+                raw_result = str(row["result_json"] or "{}")
+                result = json.loads(raw_result)
+                if not isinstance(result, dict) or result.get("task_barrier_status") not in {
+                    "pending_finalization", "released",
+                }:
+                    return
+                task = store.get(task_id)
+                from .agent_tasks import _task_matches_scope
+
+                state = getattr(getattr(task, "checkpoint", None), "state_data", None)
+                if task is None or not _task_matches_scope(task, root, task_id, require_current_snapshot=False):
+                    return
+                marker = state.get("_pending_fenced_work") if isinstance(state, dict) else None
+                if result["task_barrier_status"] == "pending_finalization":
+                    if not isinstance(marker, dict) or marker.get("work_id") != work_id:
+                        return
+                else:
+                    if not isinstance(state, dict) or "_pending_fenced_work" in state:
+                        return
+                    journal = self._load_journal(work_id)
+                    manifest = result.get("_task_handoff_manifest")
+                    if (not journal or not isinstance(manifest, dict)
+                            or self._handoff_postimage_manifest(journal) != manifest):
+                        return
+                result["task_barrier_status"] = "reconciliation_required"
+                result["task_barrier_error"] = "terminal_recovery_attempt_exhausted"
+                with closing(self._connect()) as con:
+                    changed = con.execute(
+                        "UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state=? AND result_json=?",
+                        (json_dumps(result, ensure_ascii=False, separators=(",", ":")), time.time(),
+                         work_id, str(row["state"]), raw_result),
+                    ).rowcount
+            if changed:
+                self._notify_terminal(work_id)
+        except (LeaseUnavailableError, LeaseLostError):
+            # A concurrent recovery owns the decision; never overwrite its success.
+            return
+        finally:
+            if attempt is not None:
+                try:
+                    self.fencing_store.release_attempt(attempt)
+                except Exception:
+                    pass
 
     def _retry_deferred_recovery(self) -> None:
         with self._lock:

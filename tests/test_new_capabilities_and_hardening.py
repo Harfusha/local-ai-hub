@@ -449,6 +449,7 @@ def test_eval_suite_records_installed_model_digest():
     result = services.eval_suite({"cases": [{"id": "identity", "input": "prompt", "expected": "expected"}]})
 
     assert result["cases"][0]["model_digest"] == "a" * 64
+    assert result["cases"][0]["model_digest_status"] == "backend_reported_installed"
     services.runtime.model_digest.assert_called_once_with("test-model")
 
 

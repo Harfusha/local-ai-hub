@@ -181,13 +181,34 @@ _EMBEDDING_LOAD_WAIT_CAP_SECONDS = 8.0
 
 
 class ServiceRepositoryMixin:
-    def _encode_openvino_bounded(
+    def _encode_qualified_embedding_bounded(
         self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
+        expected_model_digest: str | None = None, cancel_event: threading.Event | None = None,
+        wait_deadline: float | None = None,
     ) -> dict[str, Any]:
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "success": False, "error_code": "embedding_cancelled",
+                "error": "qualified embedding cancellation requested",
+                "cancelled": True, "outcome_unknown": False, "retryable": False,
+                "terminal": True, "request_not_sent": True, "operation_not_started": True,
+            }
+        if wait_deadline is not None and time.monotonic() >= wait_deadline:
+            return {
+                "success": False, "error_code": "embedding_warming",
+                "error": "qualified embedding request budget exhausted",
+                "timed_out": True, "outcome_unknown": False, "retryable": True,
+                "terminal": False, "request_not_sent": True, "operation_not_started": True,
+            }
+        worker_cancel = (
+            _LinkedCancelEvent(threading.Event(), cancel_event.is_set if cancel_event is not None else lambda: False)
+            if expected_model_digest is not None else cancel_event
+        )
         key = stable_hash({
             "service": id(self), "embedder": id(self.embeddings), "model": model,
-            "texts": texts, "query": query,
             "budget": current_execution_budget().budget_id if current_execution_budget() is not None else "",
+            "texts": texts, "query": query, "expected_model_digest": expected_model_digest,
+            "request_id": id(worker_cancel) if expected_model_digest is not None else None,
         })
         with _EMBEDDING_LOAD_LOCK:
             future = _EMBEDDING_LOADS.get(key)
@@ -195,12 +216,18 @@ class ServiceRepositoryMixin:
                 if not _EMBEDDING_LOAD_CAPACITY.acquire(blocking=False):
                     return {
                         "success": False, "error_code": "embedding_busy",
-                        "error": "OpenVINO embedding model is warming up; retry shortly",
+                        "error": "qualified embedding worker is busy",
                         "operation_not_started": True, "retryable": True, "terminal": False,
                     }
                 try:
+                    encode = (self.embeddings.encode_qualified if expected_model_digest is not None
+                              else self.embeddings.encode)
+                    options = ({"expected_model_digest": expected_model_digest}
+                               if expected_model_digest is not None else {})
+                    if expected_model_digest is not None:
+                        options["cancel_event"] = worker_cancel
                     future = _EMBEDDING_LOAD_EXECUTOR.submit(
-                        contextvars.copy_context().run, self.embeddings.encode, texts, query=query, priority=priority,
+                        contextvars.copy_context().run, encode, texts, query=query, priority=priority, **options,
                         wait_timeout_seconds=wait_timeout,
                     )
                 except Exception:
@@ -217,12 +244,33 @@ class ServiceRepositoryMixin:
                 future.add_done_callback(forget_finished)
 
         bounded_wait = max(0.0, min(float(wait_timeout), auxiliary_timeout(_EMBEDDING_LOAD_WAIT_CAP_SECONDS)))
-        wait_deadline = time.monotonic() + bounded_wait
+        if wait_deadline is None:
+            wait_deadline = time.monotonic() + bounded_wait
         try:
             while True:
                 check_auxiliary_budget("OpenVINO load wait")
+                if cancel_event is not None and cancel_event.is_set():
+                    if expected_model_digest is not None and worker_cancel is not None:
+                        worker_cancel.set()
+                    return {
+                        "success": False, "error_code": "embedding_cancelled",
+                        "error": "qualified embedding cancellation requested",
+                        "cancelled": True, "outcome_unknown": not future.done(),
+                        "retryable": False, "terminal": future.done(),
+                    }
                 try:
                     result = future.result(timeout=min(0.05, max(0.0, wait_deadline - time.monotonic())))
+                    if cancel_event is not None and cancel_event.is_set():
+                        if expected_model_digest is not None and worker_cancel is not None:
+                            worker_cancel.set()
+                        return {
+                            "success": False, "error_code": "embedding_cancelled",
+                            "error": "qualified embedding cancellation requested",
+                            "cancelled": True, "outcome_unknown": not future.done(),
+                            "retryable": False, "terminal": future.done(),
+                        }
+                    if time.monotonic() >= wait_deadline:
+                        raise FutureTimeout()
                     break
                 except FutureTimeout:
                     if time.monotonic() >= wait_deadline:
@@ -231,6 +279,8 @@ class ServiceRepositoryMixin:
             return {**error.result(), "outcome_unknown": not future.done(),
                     "cleanup_unconfirmed": not future.done(), "terminal": future.done(), "retryable": False}
         except FutureTimeout:
+            if expected_model_digest is not None and worker_cancel is not None:
+                worker_cancel.set()
             return {
                 "success": False, "error_code": "embedding_warming",
                 "error": "OpenVINO embedding model is still warming up",
@@ -242,15 +292,64 @@ class ServiceRepositoryMixin:
     @request_budgeted
     def embed(self, texts: list[str], *, priority: int = 3, query: bool = False,
               background: bool | None = None, wait_timeout: float | None = None,
-              cancel_event: threading.Event | None = None) -> dict[str, Any]:
+              cancel_event: threading.Event | None = None,
+              _embedding_operation: str | None = None,
+              language: str | None = None) -> dict[str, Any]:
         backend = self.config["models"].get("embedding_backend", "sentence-transformers")
         model = str(self.config.get("models", {}).get("embedding", "qwen3-embedding:0.6b"))
+        qualified_backend = backend in {"sentence-transformers", "openvino"}
+        qualified_budget = max(
+            0.0,
+            min(float(wait_timeout), _EMBEDDING_LOAD_WAIT_CAP_SECONDS)
+            if wait_timeout is not None else _EMBEDDING_LOAD_WAIT_CAP_SECONDS,
+        )
+        request_deadline = time.monotonic() + qualified_budget if qualified_backend else None
         if not texts:
             return {"success": True, "model": model, "backend": "ollama", "embeddings": []}
+        expected_operation = "query" if query is True else "document" if query is False else None
+        if _embedding_operation not in {"query", "document"} or _embedding_operation != expected_operation:
+            return {
+                "success": False, "degraded": True,
+                "error_code": "embedding_qualification_unavailable",
+                "error": "embedding retrieval requires an internal task-qualified route",
+                "embedding_retrieval_available": False,
+                "request_not_sent": True, "operation_not_started": True,
+                "terminal": True, "retryable": False,
+            }
+        from .model_capability_matrix import current_embedding_retrieval_route
+
+        qualification_args = {"operation": expected_operation}
+        if language is not None:
+            qualification_args["language"] = language
+        qualification = current_embedding_retrieval_route(self.config, **qualification_args)
+        if qualification is None:
+            return {
+                "success": False, "degraded": True,
+                "error_code": "embedding_qualification_unavailable",
+                "error": "embedding retrieval lacks current task, language, model, backend, and host evidence",
+                "embedding_retrieval_available": False,
+                "request_not_sent": True, "operation_not_started": True,
+                "terminal": True, "retryable": False,
+            }
         cancelled = {"success": False, "cancelled": True, "error": "embedding cancelled",
                      "terminal": True, "retryable": False}
-        if cancel_event is not None and cancel_event.is_set():
-            return dict(cancelled, request_not_sent=True, operation_not_started=True)
+
+        def request_budget_result(*, before_start: bool = False) -> dict[str, Any] | None:
+            if cancel_event is not None and cancel_event.is_set():
+                return dict(cancelled, request_not_sent=before_start, operation_not_started=before_start)
+            if request_deadline is not None and time.monotonic() >= request_deadline:
+                return {
+                    "success": False, "error_code": "embedding_warming",
+                    "error": "qualified embedding request budget exhausted",
+                    "timed_out": True, "outcome_unknown": not before_start,
+                    "retryable": True, "terminal": False,
+                    **({"request_not_sent": True, "operation_not_started": True} if before_start else {}),
+                }
+            return None
+
+        expired = request_budget_result(before_start=True)
+        if expired is not None:
+            return expired
         try:
             auxiliary_preflight(self.config, kind="embedding", model=model, purpose="query" if query else "document")
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
@@ -267,6 +366,9 @@ class ServiceRepositoryMixin:
             return result
 
         def encode_uncached(batch: list[str]) -> dict[str, Any]:
+            expired = request_budget_result(before_start=True)
+            if expired is not None:
+                return expired
             if backend in {"auto", "sentence-transformers", "openvino"}:
                 from .client import CURRENT_REQUEST_CANCEL_EVENT
 
@@ -276,6 +378,16 @@ class ServiceRepositoryMixin:
                 token = CURRENT_REQUEST_CANCEL_EVENT.set(linked)
                 try:
                     encode_options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
+                    if backend in {"sentence-transformers", "openvino"}:
+                        if not callable(getattr(self.embeddings, "encode_qualified", None)):
+                            return {"success": False, "error_code": "qualified_embedding_backend_unavailable",
+                                    "error": "embedding backend cannot enforce an immutable model snapshot"}
+                        bounded_wait = _EMBEDDING_LOAD_WAIT_CAP_SECONDS if wait_timeout is None else wait_timeout
+                        return reject_uncertain(self._encode_qualified_embedding_bounded(
+                            batch, model=model, query=query, priority=priority, wait_timeout=bounded_wait,
+                            expected_model_digest=qualification["model_digest"], cancel_event=linked,
+                            wait_deadline=request_deadline,
+                        ))
                     if backend == "openvino" and wait_timeout is not None:
                         return reject_uncertain(self._encode_openvino_bounded(
                             batch, model=model, query=query, priority=priority, wait_timeout=wait_timeout,
@@ -353,22 +465,42 @@ class ServiceRepositoryMixin:
             result = encode_uncached(list(texts))
             if not isinstance(result, dict):
                 return {"success": False, "error": "embedding failed"}
-            return result
+            output = result
+        else:
+            # A mutable Ollama tag does not establish which model produced a
+            # vector. Deduplicate within this request, but do not reuse a vector
+            # across calls without an execution-bound model identity.
+            unique_texts = list(dict.fromkeys(texts))
+            result = encode_uncached(unique_texts)
+            if not isinstance(result, dict) or result.get("success") is not True:
+                return result if isinstance(result, dict) else {"success": False, "error": "embedding failed"}
+            vectors = result.get("embeddings")
+            if not isinstance(vectors, list) or len(vectors) != len(unique_texts):
+                return {"success": False, "error": "embedding count mismatch"}
+            by_text = dict(zip(unique_texts, vectors))
+            output = dict(result)
+            output["embeddings"] = [by_text[text] for text in texts]
 
-        # A mutable Ollama tag does not establish which model produced a
-        # vector. Deduplicate within this request, but do not reuse a vector
-        # across calls without an execution-bound model identity.
-        unique_texts = list(dict.fromkeys(texts))
-        result = encode_uncached(unique_texts)
-        if not isinstance(result, dict) or result.get("success") is not True:
-            return result if isinstance(result, dict) else {"success": False, "error": "embedding failed"}
-        vectors = result.get("embeddings")
-        if not isinstance(vectors, list) or len(vectors) != len(unique_texts):
-            return {"success": False, "error": "embedding count mismatch"}
-        by_text = dict(zip(unique_texts, vectors))
-        result = dict(result)
-        result["embeddings"] = [by_text[text] for text in texts]
-        return result
+        if output.get("success") is True and not all(
+            output.get(key) == qualification.get(route_key)
+            for key, route_key in (
+                ("model", "model"), ("backend", "backend"),
+                ("device", "device"), ("model_digest", "model_digest"),
+            )
+        ):
+            return {
+                "success": False, "degraded": True,
+                "error_code": "embedding_route_identity_changed",
+                "error": "embedding runtime identity differs from its qualified route",
+                "embedding_retrieval_available": False,
+                "request_not_sent": False, "terminal": True, "retryable": False,
+            }
+        if output.get("success") is True:
+            expired = request_budget_result(before_start=False)
+            if expired is not None:
+                expired.pop("embeddings", None)
+                return expired
+        return output
 
     def _context_evidence_current(self, value: Any) -> bool:
         if not isinstance(value, dict) or value.get("success") is False:

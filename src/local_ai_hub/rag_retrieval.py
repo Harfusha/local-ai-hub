@@ -134,7 +134,18 @@ class RAGRetrievalMixin:
                 return None
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
-    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, allow_cpu_fallback: bool = True, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not lexical_only:
+            route_options = {"language": embedding_language} if embedding_language is not None else {}
+            if self._embedding_retrieval_route("query", **route_options) is None:
+                if semantic_only:
+                    return {
+                        "success": True, "workspace": workspace, "results": [], "degraded": True,
+                        "fallback": "embedding_qualification_unavailable",
+                        "reason": "query embedding lacks task, language, model, backend, and host qualification",
+                        "embedding_retrieval_available": False,
+                    }
+                lexical_only = True
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
@@ -190,9 +201,12 @@ class RAGRetrievalMixin:
                     embed_options["wait_timeout"] = remaining
                 if cancel_event is not None:
                     embed_options["cancel_event"] = cancel_event
+                if embedding_language is not None:
+                    embed_options["language"] = embedding_language
                 query_result = self.services.embed(
                     [embedding_query if embedding_query is not None else query],
                     priority=priority, query=True, **embed_options,
+                    _embedding_operation="query",
                 )
             except Exception as exc:
                 query_result = {"success": False, "error": str(exc)}

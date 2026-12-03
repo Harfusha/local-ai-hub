@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from tools import qualify_embedding_retrieval as qualification
+
+
+def _dataset() -> dict:
+    return {
+        "schema": "embedding_retrieval_dataset.v1", "held_out": True, "operator_id": "operator-1",
+        "documents": [
+            {"document_id": "a", "text": "alpha document", "language": "en"},
+            {"document_id": "b", "text": "beta document", "language": "en"},
+        ],
+        "cases": [
+            {"case_id": "q1", "text": "alpha", "language": "en", "relevant_document_ids": ["a"]},
+            {"case_id": "q2", "text": "beta", "language": "en", "relevant_document_ids": ["b"]},
+        ],
+    }
+
+
+def _write_review_inputs(tmp_path: Path, *, ranking_mode: str = "perfect", expires_at: str | None = None):
+    dataset_path = tmp_path / "dataset.json"
+    dataset_bytes = json.dumps(_dataset(), sort_keys=True).encode("utf-8")
+    dataset_path.write_bytes(dataset_bytes)
+    dataset_sha = hashlib.sha256(dataset_bytes).hexdigest()
+    if ranking_mode == "perfect":
+        ranked = {"q1": ["a", "b"], "q2": ["b", "a"]}
+        metrics = {"recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0}
+    else:
+        ranked = {"q1": ["b", "a"], "q2": ["a", "b"]}
+        metrics = {"recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 0.5,
+                   "ndcg_at_10": 1 / math.log2(3)}
+    candidate = {
+        "schema": "embedding_retrieval_candidate_report.v1",
+        "candidate_status": "candidate_only",
+        "qualification_receipt_issued": False,
+        "activation_allowed": False,
+        "run_id": "test-run",
+        "evaluator": {"id": "qualify_embedding_retrieval.v1", "sha256": "a" * 64},
+        "dataset": {
+            "sha256": dataset_sha, "operator_id": "operator-1",
+            "held_out_claimed_by_operator": True, "case_count": 2,
+            "document_count": 2,
+            "case_count_by_query_language": {"en": 2},
+        },
+        "source": {"path": "src/local_ai_hub/embeddings.py", "sha256": "b" * 64},
+        "model": {"name": "fixture-model", "tree_sha256": "c" * 64,
+                  "embedding_space_id": "fixture-space", "digest_matched_by_embedding_runtime": True},
+        "host_fingerprint": "d" * 64,
+        "runtime": {"backend": "sentence-transformers", "device": "cpu", "python": "test",
+                    "packages": {"sentence-transformers": "test", "torch": "test"}},
+        "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
+        "ranked_document_ids": ranked,
+        "retrieval_metrics": metrics,
+        "retrieval_metrics_by_query_language": {"en": metrics},
+        "measurements": {
+            "query_embedding_plus_bruteforce_p95_ms": 5.0,
+            "query_samples": 2,
+            "peak_working_set_bytes": 1024,
+            "latency_budget_ms": 10.0,
+            "memory_budget_bytes": 2048,
+        },
+    }
+    candidate_path = tmp_path / "candidate.json"
+    candidate_bytes = json.dumps(candidate, sort_keys=True).encode("utf-8")
+    candidate_path.write_bytes(candidate_bytes)
+    expires_at = expires_at or (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    policy = {
+        "schema": "embedding_retrieval_reviewer_policy.v1",
+        "decision": "approve_candidate",
+        "reviewer_id": "reviewer-1",
+        "bindings": {
+            "candidate_report_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
+            "dataset_sha256": dataset_sha,
+            "run_id": "test-run", "evaluator_sha256": "a" * 64,
+            "source_sha256": "b" * 64, "model_tree_sha256": "c" * 64,
+            "host_fingerprint": "d" * 64,
+        },
+        "dataset_review": {
+            "operator_id": "operator-1", "held_out_confirmed": True,
+            "label_provenance": "test-only fixture claim",
+        },
+        "quality_thresholds_by_language": {
+            "en": {"min_case_count": 2, "minimums": {
+                "recall_at_5": 0.5, "recall_at_10": 0.5, "mrr": 0.5, "ndcg_at_10": 0.5,
+            }},
+        },
+        "candidate_measurement_limits": {
+            "max_query_embedding_plus_bruteforce_p95_ms": 8.0,
+            "max_process_peak_working_set_bytes": 1536,
+        },
+        "expires_at": expires_at,
+    }
+    policy_path = tmp_path / "review-policy.json"
+    policy_path.write_text(json.dumps(policy, sort_keys=True), encoding="utf-8")
+    return candidate_path, dataset_path, policy_path, candidate, policy
+
+
+def _rewrite_candidate_and_policy(candidate_path: Path, policy_path: Path,
+                                  report: dict, policy: dict) -> None:
+    candidate_bytes = json.dumps(report, sort_keys=True).encode("utf-8")
+    candidate_path.write_bytes(candidate_bytes)
+    policy["bindings"]["candidate_report_sha256"] = hashlib.sha256(candidate_bytes).hexdigest()
+    policy_path.write_text(json.dumps(policy, sort_keys=True), encoding="utf-8")
+
+
+def test_candidate_review_binds_exact_report_and_dataset_and_never_qualifies(tmp_path: Path):
+    candidate, dataset, policy, _, _ = _write_review_inputs(tmp_path)
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_passed"
+    assert result["candidate_review_only"] is True
+    assert result["qualification_receipt_issued"] is False
+    assert result["activation_allowed"] is False
+    assert result["provenance_assessment"]["reviewer_identity"] == "unverified_claim"
+    assert result["provenance_assessment"]["held_out_and_label_provenance"] == "operator_and_reviewer_claim_only"
+    assert result["bindings"]["candidate_report_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    assert result["bindings"]["dataset_sha256"] == hashlib.sha256(dataset.read_bytes()).hexdigest()
+
+
+def test_candidate_review_rejects_changed_report_bytes(tmp_path: Path):
+    candidate, dataset, policy, report, _ = _write_review_inputs(tmp_path)
+    candidate.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "candidate_report_sha256_mismatch" in result["reasons"]
+    assert result["qualification_receipt_issued"] is False
+
+
+def test_candidate_review_rejects_changed_dataset_bytes(tmp_path: Path):
+    candidate, dataset, policy, _, _ = _write_review_inputs(tmp_path)
+    dataset.write_bytes(dataset.read_bytes() + b" ")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "dataset_sha256_mismatch" in result["reasons"]
+
+
+def test_candidate_review_recomputes_metrics_instead_of_trusting_reported_values(tmp_path: Path):
+    candidate, dataset, policy, report, reviewer_policy = _write_review_inputs(tmp_path, ranking_mode="reverse")
+    false_metrics = {"recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0}
+    report["retrieval_metrics"] = false_metrics
+    report["retrieval_metrics_by_query_language"] = {"en": false_metrics}
+    reviewer_policy["quality_thresholds_by_language"]["en"]["minimums"] = {
+        name: 0.1 for name in false_metrics
+    }
+    _rewrite_candidate_and_policy(candidate, policy, report, reviewer_policy)
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "candidate_retrieval_metrics_mismatch" in result["reasons"]
+    assert "candidate_language_metrics_mismatch" in result["reasons"]
+    assert result["qualification_receipt_issued"] is False
+    assert result["observations"]["recomputed_retrieval_metrics"]["mrr"] == 0.5
+
+
+@pytest.mark.parametrize("value", [10 ** 400, float("nan"), float("inf")])
+def test_candidate_review_rejects_overflow_and_nonfinite_policy_thresholds(tmp_path: Path, value):
+    candidate, dataset, policy, _, reviewer_policy = _write_review_inputs(tmp_path)
+    reviewer_policy["quality_thresholds_by_language"]["en"]["minimums"]["mrr"] = value
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "review_threshold_missing_or_invalid:en:mrr" in result["reasons"]
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("missing_case", "candidate_ranking_case_set_mismatch"),
+    ("missing_document", "candidate_ranking_document_set_mismatch:q1"),
+    ("duplicate_document", "candidate_ranking_duplicate_document_id:q1"),
+    ("unknown_document", "candidate_ranking_unknown_document_id:q1"),
+])
+def test_candidate_review_rejects_invalid_ranking_ids(tmp_path: Path, change: str, reason: str):
+    candidate, dataset, policy, report, reviewer_policy = _write_review_inputs(tmp_path)
+    if change == "missing_case":
+        report["ranked_document_ids"].pop("q2")
+    elif change == "missing_document":
+        report["ranked_document_ids"]["q1"] = ["a"]
+    elif change == "duplicate_document":
+        report["ranked_document_ids"]["q1"] = ["a", "a"]
+    else:
+        report["ranked_document_ids"]["q1"] = ["a", "unknown"]
+    _rewrite_candidate_and_policy(candidate, policy, report, reviewer_policy)
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert reason in result["reasons"]
+
+
+@pytest.mark.parametrize(("identity", "reason"), [
+    ("run_id", "candidate_run_id_missing"),
+    ("evaluator_sha256", "candidate_evaluator_sha256_missing"),
+    ("source_sha256", "candidate_source_sha256_missing"),
+    ("model_tree_sha256", "candidate_model_tree_sha256_missing"),
+    ("host_fingerprint", "candidate_host_fingerprint_missing"),
+])
+def test_candidate_review_missing_identity_is_incomplete(tmp_path: Path, identity: str, reason: str):
+    candidate, dataset, policy, report, reviewer_policy = _write_review_inputs(tmp_path)
+    if identity == "run_id":
+        report.pop("run_id")
+    elif identity == "evaluator_sha256":
+        report["evaluator"].pop("sha256")
+    elif identity == "source_sha256":
+        report["source"].pop("sha256")
+    elif identity == "model_tree_sha256":
+        report["model"].pop("tree_sha256")
+    else:
+        report.pop("host_fingerprint")
+    candidate_bytes = json.dumps(report, sort_keys=True).encode("utf-8")
+    candidate.write_bytes(candidate_bytes)
+    reviewer_policy["bindings"]["candidate_report_sha256"] = hashlib.sha256(candidate_bytes).hexdigest()
+    if identity == "run_id":
+        reviewer_policy["bindings"].pop("run_id")
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert reason in result["reasons"]
+
+
+def test_candidate_review_fails_unexpired_quality_and_runtime_limits(tmp_path: Path):
+    candidate, dataset, policy, _, reviewer_policy = _write_review_inputs(tmp_path, ranking_mode="reverse")
+    reviewer_policy["candidate_measurement_limits"]["max_query_embedding_plus_bruteforce_p95_ms"] = 4.0
+    reviewer_policy["candidate_measurement_limits"]["max_process_peak_working_set_bytes"] = 512
+    reviewer_policy["quality_thresholds_by_language"]["en"]["minimums"]["ndcg_at_10"] = 0.7
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_failed"
+    assert "quality_threshold_failed:en:ndcg_at_10" in result["reasons"]
+    assert "review_candidate_measurement_latency_limit_exceeded" in result["reasons"]
+    assert "review_candidate_measurement_memory_limit_exceeded" in result["reasons"]
+
+
+def test_candidate_review_enforces_reviewer_case_floor_and_identity(tmp_path: Path):
+    candidate, dataset, policy, _, reviewer_policy = _write_review_inputs(tmp_path)
+    reviewer_policy["reviewer_id"] = ""
+    reviewer_policy["quality_thresholds_by_language"]["en"]["min_case_count"] = 3
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "reviewer_id_missing" in result["reasons"]
+    assert "quality_case_count_below_minimum:en" in result["reasons"]
+
+
+def test_candidate_review_rejects_expired_policy_and_failed_thresholds(tmp_path: Path):
+    expired = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    candidate, dataset, policy, _, reviewer_policy = _write_review_inputs(tmp_path, ranking_mode="reverse", expires_at=expired)
+    reviewer_policy["quality_thresholds_by_language"]["en"]["minimums"]["ndcg_at_10"] = 0.7
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "review_policy_expired" in result["reasons"]
+    assert "quality_threshold_failed:en:ndcg_at_10" in result["reasons"]
+
+
+def test_candidate_review_requires_explicit_thresholds_and_no_clobber_output(tmp_path: Path):
+    candidate, dataset, policy, _, reviewer_policy = _write_review_inputs(tmp_path)
+    reviewer_policy["quality_thresholds_by_language"]["en"]["minimums"].pop("mrr")
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "review_thresholds_missing:en:mrr" in result["reasons"]
+    output = tmp_path / "existing-review.json"
+    output.write_text("keep", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        qualification._write_report(output, result)
+    assert output.read_text(encoding="utf-8") == "keep"
+
+
+def test_review_cli_writes_only_candidate_review_and_never_clobbers(tmp_path: Path, monkeypatch, capsys):
+    candidate, dataset, policy, _, _ = _write_review_inputs(tmp_path)
+    output = tmp_path / "review.json"
+    monkeypatch.setattr("sys.argv", [
+        "qualify_embedding_retrieval.py", "--dataset", str(dataset),
+        "--candidate-report", str(candidate), "--review-policy", str(policy),
+        "--output", str(output),
+    ])
+
+    qualification.main()
+
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    summary = json.loads(capsys.readouterr().out)
+    assert saved["schema"] == "embedding_retrieval_candidate_review.v1"
+    assert saved["qualification_receipt_issued"] is False
+    assert saved["activation_allowed"] is False
+    assert "receipt_id" not in saved
+    assert "state" not in saved
+    assert summary["qualification_receipt_issued"] is False
+    output.write_text("keep", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        qualification.main()
+    assert exc.value.code == 1
+    assert output.read_text(encoding="utf-8") == "keep"
+
+
+def test_review_cli_failing_candidate_policy_writes_review_and_exits_nonzero(
+    tmp_path: Path, monkeypatch, capsys,
+):
+    candidate, dataset, policy, _, reviewer_policy = _write_review_inputs(tmp_path, ranking_mode="reverse")
+    reviewer_policy["quality_thresholds_by_language"]["en"]["minimums"]["ndcg_at_10"] = 0.7
+    policy.write_text(json.dumps(reviewer_policy, sort_keys=True), encoding="utf-8")
+    original_candidate_bytes = candidate.read_bytes()
+    output = tmp_path / "failed-review.json"
+    monkeypatch.setattr("sys.argv", [
+        "qualify_embedding_retrieval.py", "--dataset", str(dataset),
+        "--candidate-report", str(candidate), "--review-policy", str(policy),
+        "--output", str(output),
+    ])
+
+    with pytest.raises(SystemExit) as exc:
+        qualification.main()
+
+    assert exc.value.code == 2
+    assert json.loads(output.read_text(encoding="utf-8"))["review_result"] == "candidate_review_failed"
+    assert candidate.read_bytes() == original_candidate_bytes
+    assert json.loads(capsys.readouterr().out)["activation_allowed"] is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="qualified snapshots require Windows file-sharing enforcement")
+def test_snapshot_digest_matches_embeddings_tree_framing(tmp_path: Path):
+    (tmp_path / "model.bin").write_bytes(b"abc")
+    name = b"model.bin"
+    digest = hashlib.sha256()
+    digest.update(len(name).to_bytes(4, "big"))
+    digest.update(name)
+    digest.update((3).to_bytes(8, "big"))
+    digest.update(b"abc")
+
+    assert qualification._snapshot_digest(tmp_path) == digest.hexdigest()
+
+
+def test_dataset_requires_explicit_held_out_labels(tmp_path: Path):
+    import json
+
+    path = tmp_path / "dataset.json"
+    value = _dataset()
+    value["held_out"] = False
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="operator attestation"):
+        qualification._read_dataset(path)
+
+
+def test_dataset_size_limit_reads_only_one_byte_past_bound(tmp_path: Path, monkeypatch):
+    path = tmp_path / "oversized.json"
+    path.write_bytes(b"123456")
+    monkeypatch.setattr(qualification, "MAX_DATASET_BYTES", 5)
+
+    with pytest.raises(ValueError, match="exceeds 5 bytes"):
+        qualification._read_dataset(path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="qualified snapshots require Windows file-sharing enforcement")
+def test_candidate_benchmark_measures_real_route_without_qualification(monkeypatch, tmp_path: Path):
+    import json
+
+    from local_ai_hub import embeddings
+
+    dataset = _dataset()
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps(dataset), encoding="utf-8")
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "weights.bin").write_bytes(b"weights")
+    digest = qualification._snapshot_digest(snapshot)
+    calls = []
+
+    class FakeEmbeddingModel:
+        def __init__(self, config):
+            assert config["models"]["embedding"] == str(snapshot.resolve())
+            assert config["models"]["embedding_backend"] == "sentence-transformers"
+            assert config["models"]["embedding_device"] == "cpu"
+
+        def encode_qualified(self, texts, *, query, expected_model_digest, **_kwargs):
+            calls.append((texts, query, expected_model_digest))
+            vectors = {"alpha document": [1.0, 0.0], "beta document": [0.0, 1.0],
+                       "alpha": [1.0, 0.0], "beta": [0.0, 1.0]}
+            return {"success": True, "model_digest": digest, "backend": "sentence-transformers",
+                    "device": "cpu", "degraded": False,
+                    "embedding_space_id": "space-1",
+                    "embeddings": [vectors[text] for text in texts]}
+
+        def release(self):
+            return True
+
+    monkeypatch.setattr(embeddings, "EmbeddingModel", FakeEmbeddingModel)
+    monkeypatch.setattr(qualification, "_host_fingerprint", lambda: "h" * 64)
+    monkeypatch.setattr(qualification, "_runtime_versions", lambda _backend: {"sentence-transformers": "1", "torch": "1"})
+    monkeypatch.setattr(qualification, "_peak_working_set_bytes", lambda: 1024)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+    report = qualification.run_candidate_benchmark(
+        dataset_path, snapshot=snapshot,
+        latency_budget_ms=1000, memory_budget_bytes=2048,
+    )
+
+    assert [call[1] for call in calls] == [False, True, True]
+    assert all(call[2] == digest for call in calls)
+    assert report["candidate_status"] == "candidate_only"
+    assert report["qualification_receipt_issued"] is False
+    assert report["activation_allowed"] is False
+    assert report["dataset"]["sha256"] == hashlib.sha256(dataset_path.read_bytes()).hexdigest()
+    assert report["source"]["sha256"] == hashlib.sha256(qualification.SOURCE_FILE.read_bytes()).hexdigest()
+    assert report["retrieval_metrics"] == {
+        "recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0,
+    }
+    assert report["ranked_document_ids"] == {"q1": ["a", "b"], "q2": ["b", "a"]}
+    assert report["measurements"]["source"] == "measured_in_this_process"
+    assert "load_and_encode" in next(key for key in report["measurements"] if key.startswith("document_"))
+    assert "bruteforce" in next(key for key in report["measurements"] if key.startswith("query_"))
+    assert report["measurements"]["deadline_mode"].startswith("cooperative")
+    assert "cannot be interrupted" in report["measurements"]["deadline_mode"]
+    assert "receipt_id" not in report
+    assert "state" not in report
+
+
+def test_unc_snapshot_is_rejected_before_path_access():
+    with pytest.raises(ValueError, match="UNC or network"):
+        qualification._local_snapshot(Path(r"\\server\share\snapshot"))
+
+
+def test_report_output_uses_exclusive_create(tmp_path: Path):
+    output = tmp_path / "existing.json"
+    output.write_text("keep", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        qualification._write_report(output, {"candidate_status": "candidate_only"})
+
+    assert output.read_text(encoding="utf-8") == "keep"
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_report_link_failure_leaves_no_partial_output_or_temporary_file(tmp_path: Path, monkeypatch):
+    output = tmp_path / "candidate.json"
+
+    def fail_link(*_args):
+        raise OSError("simulated link failure")
+
+    monkeypatch.setattr(qualification.os, "link", fail_link)
+    with pytest.raises(OSError, match="simulated link failure"):
+        qualification._write_report(output, {"candidate_status": "candidate_only"})
+
+    assert not output.exists()
+    assert list(tmp_path.glob(".*.tmp")) == []

@@ -383,6 +383,18 @@ class LocalAgentPipeline:
                 "repo_context": {"root": deterministic.get("root", root), "evidence": deterministic.get("evidence", []), "local_context_tokens": 0, "semantic_used": False},
                 "pipeline": {"mode": mode, "degraded": False, "stages": ["deterministic-script"], "confidence": deterministic.get("confidence"), "ollama_calls": 0},
             }
+        # This is the common admission point for the explorer/worker/critic
+        # model and tool-agent branches. Keep deterministic answers above, but
+        # fail before stage caches or either runtime can dispatch model work.
+        from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            return {
+                "success": False,
+                "error_code": "backend_digest_pin_unavailable",
+                "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
+                "status_code": 503, "terminal": True, "retryable": False,
+                "request_sent": False,
+            }
         scheduler = getattr(self.services, "scheduler", None)
         admission_blocked = False
         try:

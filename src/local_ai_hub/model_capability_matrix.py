@@ -1,38 +1,118 @@
-"""One evidence-derived capability manifest for installed semantic routes.
+"""Evidence-based eligibility for bounded local semantic assistance.
 
-Resolution is deterministic and performs no inference, provisioning or network
-probe. Task quality and host feasibility are deliberately separate. A model tag,
-parameter count, profile or operator feature flag never supplies missing evidence.
+This module never runs inference, pulls weights, or probes hardware.  It combines
+explicit installed-model identity, reproducible task evaluation and measured
+host performance.  Missing evidence is unknown, not a model-size guess.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import re
+from datetime import datetime, timezone
 from pathlib import Path
-import platform
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .model_policy import ModelExecutionPolicy
-from .model_quality import quality_floor_failures
-from .operation_contracts import CAPABILITY_REGISTRY
 from .host_identity import host_fingerprint as host_instance_fingerprint
 
-SCHEMA_VERSION = 2
-EVIDENCE_SCHEMA_VERSION = SCHEMA_VERSION
-REPOSITORY_SEARCH_PURPOSE = "repository_search.v1"
-ASSIST_PROMPT_CONTRACT_ID = "bounded_assist.prompt.v1"
+import platform
+
+from .model_policy import ModelExecutionPolicy
+
+from .model_quality import quality_floor_failures
+
+from .operation_contracts import CAPABILITY_REGISTRY
+
 ASSIST_KINDS = ("classify", "extract", "summarize")
+CODE_GENERATION_ACTIONS = ("complete_code", "generate_tests", "scaffold", "speculative_draft")
+CODE_GENERATION_PURPOSES = {action: f"code_generation.{action}.v1" for action in CODE_GENERATION_ACTIONS}
+CODE_GENERATION_PROMPT_CONTRACTS = {
+    "complete_code": "code_generation.complete_code.fim.v1",
+    "generate_tests": "code_generation.generate_tests.unit_tests.v1",
+    "scaffold": "code_generation.scaffold.source.v1",
+    "speculative_draft": "code_generation.speculative_draft.candidate.v1",
+    "speculative_draft_tier1": "code_generation.speculative_draft.tier1.v1",
+    "speculative_draft_tier3": "code_generation.speculative_draft.tier3.v1",
+}
+CODE_GENERATION_OUTPUT_SCHEMAS = {
+    "complete_code": "code_generation.completion_text.v1",
+    "generate_tests": "code_generation.unit_test_source.v1",
+    "scaffold": "code_generation.source_text.v1",
+    "speculative_draft": "code_generation.candidate_text.v1",
+}
 ASSIST_OUTPUT_SCHEMAS = {
     "classify": "bounded_assist.classify.v1",
     "extract": "bounded_assist.extract.v1",
     "summarize": "bounded_assist.summarize.v1",
 }
+SEMANTIC_PURPOSES = {
+    "reason": "semantic.reason.v1",
+    "review": "semantic.review.v1",
+    "second_opinion": "semantic.second_opinion.v1",
+    "explore": "semantic.explore.v1",
+    "compress": "semantic.compress.v1",
+    "review_diff": "semantic.review_diff.v1",
+    "repo_solve": "semantic.repo_solve.v1",
+    "repo_delegate": "semantic.repo_delegate.v1",
+    "delegate_code": "semantic.delegate.code.v1",
+    "delegate_review": "semantic.delegate.review.v1",
+    "delegate_reasoning": "semantic.delegate.reasoning.v1",
+    "delegate_general": "semantic.delegate.general.v1",
+    "context_relevance": "semantic.context_relevance.v1",
+    "critic": "semantic.critic.v1",
+    "conversation": "semantic.conversation.v1",
+    "profile_delegate": "semantic.profile_delegate.v1",
+}
+SEMANTIC_OUTPUT_SCHEMAS = {
+    action: f"{purpose.rsplit('.', 1)[0]}.output.v1"
+    for action, purpose in SEMANTIC_PURPOSES.items()
+}
+SEMANTIC_PROMPT_CONTRACTS = {
+    action: f"{purpose}.prompt.v1"
+    for action, purpose in SEMANTIC_PURPOSES.items()
+}
+SEMANTIC_TOOL_ACTIONS = {
+    "local_ai_task": {
+        "delegate": "delegate_general", "explore": "explore", "reason": "reason",
+        "review": "review", "second_opinion": "second_opinion",
+    },
+    "local_ai_repo": {"delegate": "repo_delegate", "solve": "repo_solve"},
+}
+VISION_PURPOSES = {
+    "describe": "vision.describe.v1",
+    "fix": "vision.fix.v1",
+    "review": "vision.review.v1",
+    "compare": "vision.compare.v1",
+}
+VISION_OUTPUT_SCHEMAS = {purpose: f"{purpose.rsplit('.', 1)[0]}.output.v1" for purpose in VISION_PURPOSES.values()}
+VISION_PROMPT_CONTRACTS = {purpose: f"{purpose}.prompt.v1" for purpose in VISION_PURPOSES.values()}
+REPOSITORY_SEARCH_PURPOSE = "repository_search.v1"
+ASSIST_PROMPT_CONTRACT_ID = "bounded_assist.prompt.v1"
+RERANKER_PURPOSE = "rag_search.reranking.v1"
+RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
+EVIDENCE_SCHEMA_VERSION = 2
+_MIN_EVALUATED_CASES = 20
+_RECEIPT_FIELDS = ("receipt_id", "model_digest", "suite_version", "dataset_hash", "run_id", "evaluator_id")
+_SERVING_BACKEND_DIGEST_PIN_SUPPORTED = False
+_TRANSCRIPTION_ARTIFACT_PIN_SUPPORTED = False
+TRANSCRIPTION_PURPOSE = "transcription.transcribe.v1"
+TRANSCRIPTION_OUTPUT_SCHEMA = "transcription.transcript.v1"
+TRANSCRIPTION_PROMPT_CONTRACT = "transcription.asr.v1"
+EMBEDDING_RETRIEVAL_PURPOSES = {
+    "query": "embedding_retrieval.query.v1",
+    "document": "embedding_retrieval.document.v1",
+}
+
+
+
+SCHEMA_VERSION = 2
+
 AUXILIARY_KINDS = ("embedding", "reranking", "laya_advice")
+
 _AUXILIARY_COUNT = {"embedding": "items", "reranking": "candidates", "laya_advice": "payload_bytes"}
-# These are projections of the existing operation registry, not another router.
+
 _CAPABILITY_KINDS = {
     "semantic_analysis": "task.semantic_analysis",
     "repository_review": "repo.diff_review",
@@ -44,105 +124,44 @@ _CAPABILITY_KINDS = {
     "bounded_local_work": "work.bounded_submission",
     "search_summaries": "repo.search_summary",
 }
+
 TASK_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     kind: tuple(CAPABILITY_REGISTRY[capability]["operations"])
     for kind, capability in _CAPABILITY_KINDS.items()
 }
-TASK_ACTIONS.update({kind: (("local_ai_task", "assist"),) for kind in ASSIST_KINDS})
+
 TASK_ACTIONS["semantic_analysis"] = tuple(
     operation for operation in TASK_ACTIONS["semantic_analysis"]
     if operation not in TASK_ACTIONS["repository_review"]
 )
+
+# Preserve execution-manifest task kinds from the candidate while keeping the
+# PR capability registry as the source for its specialized operations.
+TASK_ACTIONS.update({kind: (("local_ai_task", "assist"),) for kind in ASSIST_KINDS})
 TASK_ACTIONS.update({
     "compress": (("local_ai_task", "compress"),), "preprocess": (), "embedding": (),
     "laya_advice": (("local_ai_coord", "laya_decision"),),
     "transcription": (("local_ai_task", "transcribe"),),
 })
+
 TASK_KINDS = tuple(TASK_ACTIONS)
+
 EXECUTION_IDENTITY_FIELDS = (
     "model_digest", "provider", "quantization", "tokenizer_digest",
     "template_digest", "prompt_contract", "recipe_version", "stop_contract",
     "execution_settings_hash",
 )
-RERANKER_PURPOSE = "rag_search.reranking.v1"
-RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
-_MIN_EVALUATED_CASES = 20
+
 _MAX_RECORDS = 512
+
 _MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
-_RECEIPT_FIELDS = (
-    "receipt_id", "suite_version", "dataset_hash", "run_id", "evaluator_id",
-    "evidence_artifact_id", "purpose", "language", "domain", "modality",
-)
-
-
-def _text(value: Any) -> bool:
-    return type(value) is str and bool(value.strip()) and value == value.strip() and "\0" not in value
-
 
 def _positive_int(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
-def _nonnegative_int(value: Any) -> int | None:
-    return value if type(value) is int and value >= 0 else None
-
-
 def _positive_finite(value: Any) -> float:
     return float(value) if type(value) in (int, float) and math.isfinite(float(value)) and value > 0 else 0.0
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
-                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
-
-
-def execution_identity(record: Mapping[str, Any]) -> dict[str, str] | None:
-    """Return the complete material execution identity, or no identity at all."""
-    if not isinstance(record, Mapping) or any(not _text(record.get(k)) for k in EXECUTION_IDENTITY_FIELDS):
-        return None
-    return {key: record[key] for key in EXECUTION_IDENTITY_FIELDS}
-
-
-def execution_settings_parameters(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Expose material settings while keeping context/output envelope separate."""
-    options = payload.get("options", {})
-    if not isinstance(options, Mapping):
-        raise ValueError("execution options must be a mapping")
-    return {
-        "options": {key: value for key, value in options.items()
-                    if key not in {"num_ctx", "num_predict"}},
-        "think": payload.get("think", False), "format": payload.get("format"),
-        **{key: payload[key] for key in ("truncate", "dimensions", "tools", "tool_choice", "response_format", "raw")
-           if key in payload},
-    }
-
-
-def execution_settings_identity(payload: Mapping[str, Any]) -> str:
-    """Fingerprint final sampler/execution settings, excluding bounded envelope.
-
-    ``num_ctx`` and ``num_predict`` are admitted separately against measured
-    limits. All other supplied options, thinking mode and output format remain
-    material; stream transport and keep-alive do not change answer semantics.
-    Embedding truncation policy, vector dimensions, tool definitions, tool
-    choice and response schemas bind when supplied. Absent optional settings
-    preserve existing generative identities.
-    """
-    return _digest(execution_settings_parameters(payload))
-
-
-def current_host_identity(config: Mapping[str, Any] | None = None) -> str:
-    """Bind host measurements locally without querying or loading a backend."""
-    # Runtime injection supports installations with their own stable device ID.
-    supplied = config.get("_capability_host_id") if isinstance(config, Mapping) else None
-    if _text(supplied):
-        return str(supplied)
-    return _digest({"node": platform.node(), "system": platform.system(),
-                    "machine": platform.machine()})
-
-
-def _identity_matches(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    identity = execution_identity(left)
-    return identity is not None and identity == execution_identity(right)
 
 
 def _fresh(record: Mapping[str, Any]) -> bool:
@@ -156,7 +175,7 @@ def _fresh(record: Mapping[str, Any]) -> bool:
         return False
 
 
-def _assist_identity_matches(model: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+def _identity_matches(model: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
     return all(
         type(model.get(key)) is str and bool(model[key])
         and receipt.get(key) == model.get(key)
@@ -344,11 +363,10 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
 
 
 def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
-    required = ("receipt_id", "suite_version", "dataset_hash", "run_id", "evaluator_id", "evidence_artifact_id")
-    if any(type(receipt.get(field)) is not str or not receipt[field].strip() for field in required):
+    if any(type(receipt.get(field)) is not str or not receipt[field].strip() for field in _RECEIPT_FIELDS):
         return False
     return (
-        receipt.get("revoked") is not True and _fresh(receipt) and receipt.get("passed") is True
+        _fresh(receipt) and receipt.get("passed") is True
         and _positive_int(receipt.get("case_count")) >= _MIN_EVALUATED_CASES
         and type(receipt.get("critical_failures")) is int and receipt["critical_failures"] == 0
         and _positive_int(receipt.get("max_input_tokens")) > 0
@@ -365,7 +383,7 @@ def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
                             receipt: Mapping[str, Any], expected_host: str) -> bool:
     if host.get("measured") is not True or not _fresh(host):
         return False
-    if not _assist_identity_matches(model, host):
+    if not _identity_matches(model, host):
         return False
     if not expected_host or host.get("host_fingerprint") != expected_host:
         return False
@@ -392,8 +410,891 @@ def _measured_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
     if _positive_int(host.get("peak_memory_bytes")) <= 0:
         return False
     memory_limit = _positive_int(host.get("memory_budget_bytes"))
-    return bool(memory_limit and _positive_int(host["peak_memory_bytes"]) <= memory_limit)
+    if not memory_limit or _positive_int(host["peak_memory_bytes"]) > memory_limit:
+        return False
+    return True
 
+
+def _semantic_receipt_qualified(record: Mapping[str, Any], task_kind: str) -> bool:
+    purpose = SEMANTIC_PURPOSES.get(task_kind)
+    if purpose is None:
+        return False
+    return (
+        all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+        and _fresh(record)
+        and record.get("task_kind") == task_kind
+        and record.get("purpose") == purpose
+        and record.get("language") == "*"
+        and record.get("output_schema_id") == SEMANTIC_OUTPUT_SCHEMAS[task_kind]
+        and record.get("prompt_contract_id") == SEMANTIC_PROMPT_CONTRACTS[task_kind]
+        and _sha256_digest(record.get("dataset_hash"))
+        and _sha256_digest(record.get("runtime_fingerprint"))
+        and record.get("passed") is True
+        and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+        and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+        and _positive_int(record.get("max_input_tokens")) > 0
+        and _positive_int(record.get("max_output_tokens")) > 0
+        and _positive_int(record.get("max_context_tokens")) >= (
+            _positive_int(record.get("max_input_tokens")) + _positive_int(record.get("max_output_tokens"))
+        )
+    )
+
+
+def _semantic_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                   qualifications: Sequence[Mapping[str, Any]],
+                   host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    if features.get("tasks", True) is not True or features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("local_semantic_analysis") is not True:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    if not current_host:
+        return {"state": "grey", "reason": "host_identity_unavailable", "routes": []}
+
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and item.get("installed") is True
+        and item.get("backend_ready") is True and _sha256_digest(item.get("model_digest"))
+    }
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    digest_pin_blocked = False
+    for record in qualifications:
+        if not isinstance(record, Mapping):
+            continue
+        task_kind = record.get("task_kind")
+        if task_kind not in SEMANTIC_PURPOSES:
+            continue
+        model_name = record.get("model")
+        model = known_models.get(model_name) if isinstance(model_name, str) else None
+        if model is None or not _identity_matches(model, record):
+            incomplete = True
+            continue
+        if not _semantic_receipt_qualified(record, task_kind):
+            rejected |= record.get("passed") is False or record.get("critical_failures", 0) not in (0, None)
+            incomplete |= not rejected
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == model_name
+                     and item.get("task_kind") == task_kind
+                     and item.get("purpose") == record.get("purpose")
+                     and item.get("qualification_receipt_id") == record.get("receipt_id")
+                     and item.get("dataset_hash") == record.get("dataset_hash")
+                     and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                     and _measured_host_eligible(item, model, record, current_host)), None)
+        if host is None:
+            incomplete = True
+            continue
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            digest_pin_blocked = True
+            continue
+        routes.append({
+            "action": task_kind, "model": model_name, "model_digest": model["model_digest"],
+            "provider": model["provider"], "quantization": model["quantization"],
+            "purpose": record["purpose"], "language": record["language"],
+            "output_schema_id": record["output_schema_id"],
+            "prompt_contract_id": record["prompt_contract_id"],
+            "limits": {key: record[key] for key in (
+                "max_input_tokens", "max_output_tokens", "max_context_tokens",
+            )},
+            "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+            "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["purpose"], route["model"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if digest_pin_blocked:
+        return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "semantic_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_semantic_evidence" if incomplete else "no_semantic_task_evidence", "routes": []}
+
+
+def _vision_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                 qualifications: Sequence[Mapping[str, Any]],
+                 host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    models_cfg = config.get("models", {})
+    models_cfg = models_cfg if isinstance(models_cfg, Mapping) else {}
+    if features.get("tasks", True) is not True or features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("vision", True) is not True or features.get("local_vision") is not True:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    expected_model = models_cfg.get("vision")
+    if type(expected_model) is not str or not expected_model.strip() or not current_host:
+        return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and item.get("model") == expected_model
+        and item.get("installed") is True and item.get("backend_ready") is True
+        and _sha256_digest(item.get("model_digest"))
+    }
+    model = known_models.get(expected_model)
+    if model is None:
+        return {"state": "grey", "reason": "installed_vision_model_evidence_unavailable", "routes": []}
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    digest_pin_blocked = False
+    for record in qualifications:
+        if not isinstance(record, Mapping) or record.get("task_kind") != "vision":
+            continue
+        purpose = record.get("purpose")
+        if purpose not in VISION_PURPOSES.values():
+            continue
+        valid = (
+            all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+            and _fresh(record) and record.get("passed") is True
+            and record.get("model") == expected_model and _identity_matches(model, record)
+            and record.get("output_schema_id") == VISION_OUTPUT_SCHEMAS[purpose]
+            and record.get("prompt_contract_id") == VISION_PROMPT_CONTRACTS[purpose]
+            and _sha256_digest(record.get("dataset_hash"))
+            and _sha256_digest(record.get("runtime_fingerprint"))
+            and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+            and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+            and _positive_int(record.get("max_input_tokens")) > 0
+            and _positive_int(record.get("max_output_tokens")) > 0
+            and _positive_int(record.get("max_context_tokens")) >= (
+                _positive_int(record.get("max_input_tokens")) + _positive_int(record.get("max_output_tokens"))
+            )
+        )
+        if not valid:
+            rejected |= record.get("passed") is False or record.get("critical_failures", 0) not in (0, None)
+            incomplete |= not rejected
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == expected_model and item.get("task_kind") == "vision"
+                     and item.get("purpose") == purpose
+                     and item.get("qualification_receipt_id") == record.get("receipt_id")
+                     and item.get("dataset_hash") == record.get("dataset_hash")
+                     and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                     and _measured_host_eligible(item, model, record, current_host)), None)
+        if host is None:
+            incomplete = True
+            continue
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            digest_pin_blocked = True
+            continue
+        operation = next(key for key, value in VISION_PURPOSES.items() if value == purpose)
+        routes.append({
+            "action": operation, "model": expected_model, "model_digest": model["model_digest"],
+            "provider": model["provider"], "quantization": model["quantization"],
+            "purpose": purpose, "output_schema_id": record["output_schema_id"],
+            "prompt_contract_id": record["prompt_contract_id"],
+            "limits": {key: record[key] for key in ("max_input_tokens", "max_output_tokens", "max_context_tokens")},
+            "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+            "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["purpose"], route["model"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if digest_pin_blocked:
+        return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "vision_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_vision_evidence" if incomplete else "no_vision_task_evidence", "routes": []}
+
+
+def _transcription_language(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    language = value.strip().casefold()
+    if language in {"", "auto"}:
+        return "auto"
+    return language if re.fullmatch(r"[a-z]{2,3}", language) else None
+
+
+def _transcription_host_eligible(host: Mapping[str, Any], model: Mapping[str, Any],
+                                receipt: Mapping[str, Any], current_host: str) -> bool:
+    return (
+        _fresh(host) and host.get("measured") is True and host.get("backend_ready") is True
+        and all(host.get(key) == model.get(key) for key in ("model", "model_digest", "provider", "quantization"))
+        and host.get("host_fingerprint") == current_host
+        and host.get("task_kind") == "transcribe"
+        and host.get("purpose") == TRANSCRIPTION_PURPOSE
+        and host.get("language") == receipt.get("language")
+        and host.get("output_schema_id") == receipt.get("output_schema_id")
+        and host.get("prompt_contract_id") == receipt.get("prompt_contract_id")
+        and host.get("qualification_receipt_id") == receipt.get("receipt_id")
+        and host.get("dataset_hash") == receipt.get("dataset_hash")
+        and host.get("runtime_fingerprint") == receipt.get("runtime_fingerprint")
+        and type(host.get("device")) is str and bool(host.get("device", "").strip())
+        and _positive_finite(host.get("p95_total_ms")) > 0
+        and _positive_int(host.get("peak_memory_bytes")) > 0
+        and _positive_int(host.get("memory_budget_bytes")) >= _positive_int(host.get("peak_memory_bytes"))
+    )
+
+
+def _transcription_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                        qualifications: Sequence[Mapping[str, Any]],
+                        host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    policy = config.get("transcription", {})
+    policy = policy if isinstance(policy, Mapping) else {}
+    if features.get("tasks", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "local_models_disabled", "routes": []}
+    if policy.get("enabled", True) is False:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    if not current_host:
+        return {"state": "grey", "reason": "host_identity_unavailable", "routes": []}
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and type(item.get("model")) is str and item.get("model")
+        and item.get("installed") is True and item.get("backend_ready") is True
+        and _sha256_digest(item.get("model_digest"))
+    }
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    pin_blocked = False
+    for record in qualifications:
+        if not isinstance(record, Mapping) or record.get("task_kind") != "transcribe":
+            continue
+        model_name = record.get("model")
+        model = known_models.get(model_name) if isinstance(model_name, str) else None
+        language = _transcription_language(record.get("language"))
+        metrics = record.get("transcription_metrics")
+        metrics_valid = (
+            isinstance(metrics, Mapping) and metrics.get("status") == "measured"
+            and type(metrics.get("reference_words")) is int and metrics["reference_words"] > 0
+            and type(metrics.get("word_error_rate")) in (int, float)
+            and math.isfinite(float(metrics["word_error_rate"])) and 0 <= float(metrics["word_error_rate"]) <= 1
+            and type(metrics.get("max_word_error_rate")) in (int, float)
+            and math.isfinite(float(metrics["max_word_error_rate"]))
+            and 0 <= float(metrics["max_word_error_rate"]) <= 1
+            and float(metrics["word_error_rate"]) <= float(metrics["max_word_error_rate"])
+        )
+        valid = (
+            model is not None and _identity_matches(model, record)
+            and all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+            and _fresh(record) and record.get("passed") is True
+            and record.get("purpose") == TRANSCRIPTION_PURPOSE
+            and language is not None and record.get("language") == language
+            and record.get("output_schema_id") == TRANSCRIPTION_OUTPUT_SCHEMA
+            and record.get("prompt_contract_id") == TRANSCRIPTION_PROMPT_CONTRACT
+            and _sha256_digest(record.get("dataset_hash"))
+            and _sha256_digest(record.get("runtime_fingerprint"))
+            and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+            and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+            and record.get("operator_reviewed") is True
+            and type(record.get("reviewer_id")) is str and bool(record["reviewer_id"].strip())
+            and metrics_valid
+        )
+        if not valid:
+            rejected |= (
+                record.get("passed") is False
+                or record.get("critical_failures", 0) not in (0, None)
+                or not metrics_valid
+            )
+            incomplete |= not rejected
+            continue
+        host = next((item for item in host_results if isinstance(item, Mapping)
+                     and item.get("model") == model_name
+                     and item.get("task_kind") == "transcribe"
+                     and item.get("purpose") == TRANSCRIPTION_PURPOSE
+                     and item.get("language") == language
+                     and _transcription_host_eligible(item, model, record, current_host)), None)
+        if host is None:
+            incomplete = True
+            continue
+        if not _TRANSCRIPTION_ARTIFACT_PIN_SUPPORTED:
+            pin_blocked = True
+            continue
+        routes.append({
+            "action": "transcribe", "model": model_name, "model_digest": model["model_digest"],
+            "provider": model["provider"], "quantization": model["quantization"],
+            "purpose": TRANSCRIPTION_PURPOSE, "language": language,
+            "output_schema_id": TRANSCRIPTION_OUTPUT_SCHEMA,
+            "prompt_contract_id": TRANSCRIPTION_PROMPT_CONTRACT,
+            "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+            "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+            "word_error_rate": float(metrics["word_error_rate"]),
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["model"], route["language"], route["receipt_id"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if pin_blocked:
+        return {"state": "grey", "reason": "whisper_artifact_pin_unavailable", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "transcription_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_transcription_evidence" if incomplete else "no_transcription_task_evidence", "routes": []}
+
+
+def _embedding_retrieval_cell(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep vector retrieval unavailable until its own task/backend evidence exists.
+
+    Semantic LLM receipts do not qualify query/document embeddings, and current
+    serving backends cannot attest that a mutable model tag still names the
+    evaluated weights. Lexical FTS remains a separate capability.
+    """
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    if features.get("rag", True) is not True:
+        return {"state": "red", "reason": "rag_disabled", "routes": []}
+    if features.get("local_models", True) is not True:
+        return {"state": "grey", "reason": "local_models_disabled", "routes": []}
+    return {"state": "grey", "reason": "embedding_retrieval_evidence_unavailable", "routes": []}
+
+
+def _code_generation_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
+                          qualifications: Sequence[Mapping[str, Any]],
+                          host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    models_cfg = config.get("models", {})
+    models_cfg = models_cfg if isinstance(models_cfg, Mapping) else {}
+    if features.get("tasks", True) is not True or features.get("local_models", True) is not True:
+        return {"state": "red", "reason": "tasks_disabled", "routes": []}
+    if features.get("local_code_generation") is not True:
+        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
+    if not current_host:
+        return {"state": "grey", "reason": "host_identity_unavailable", "routes": []}
+
+    known_models = {
+        item.get("model"): item for item in installed
+        if isinstance(item, Mapping) and item.get("installed") is True and item.get("backend_ready") is True
+        and _sha256_digest(item.get("model_digest"))
+    }
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    for action in CODE_GENERATION_ACTIONS:
+        for record in qualifications:
+            if not isinstance(record, Mapping) or record.get("task_kind") != action:
+                continue
+            prompt_contract_id = record.get("prompt_contract_id")
+            if action == "speculative_draft" and prompt_contract_id == CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier1"]:
+                model_name = models_cfg.get("draft_code")
+            else:
+                model_name = models_cfg.get("fast_code")
+            model = known_models.get(model_name) if isinstance(model_name, str) else None
+            if model is None:
+                incomplete = True
+                continue
+            valid_receipt = (
+                all(type(record.get(key)) is str and record[key].strip() for key in _RECEIPT_FIELDS)
+                and _fresh(record) and record.get("passed") is True
+                and type(record.get("case_count")) is int and record["case_count"] >= _MIN_EVALUATED_CASES
+                and type(record.get("critical_failures")) is int and record["critical_failures"] == 0
+                and _positive_int(record.get("max_input_tokens")) > 0
+                and _positive_int(record.get("max_output_tokens")) > 0
+                and _positive_int(record.get("max_context_tokens")) > 0
+                and record.get("model") == model_name
+                and _identity_matches(model, record)
+                and record.get("purpose") == CODE_GENERATION_PURPOSES[action]
+                and record.get("language") == "*"
+                and record.get("output_schema_id") == CODE_GENERATION_OUTPUT_SCHEMAS[action]
+                and prompt_contract_id in tuple(
+                    value for key, value in CODE_GENERATION_PROMPT_CONTRACTS.items()
+                    if key == action or key.startswith(action + "_")
+                )
+            )
+            if not valid_receipt:
+                rejected = record.get("passed") is False or record.get("critical_failures", 0) not in (0, None)
+                incomplete = incomplete or not rejected
+                continue
+            host = next((item for item in host_results if isinstance(item, Mapping)
+                         and item.get("model") == model_name
+                         and _measured_host_eligible(item, model, record, current_host)), None)
+            if host is None:
+                incomplete = True
+                continue
+            routes.append({
+                "action": action, "model": model_name, "model_digest": model["model_digest"],
+                "provider": model["provider"], "quantization": model["quantization"],
+                "purpose": record["purpose"], "language": "*",
+                "output_schema_id": record["output_schema_id"],
+                "prompt_contract_id": record["prompt_contract_id"],
+                "limits": {key: record[key] for key in (
+                    "max_input_tokens", "max_output_tokens", "max_context_tokens",
+                )},
+                "receipt_id": record["receipt_id"], "host_fingerprint": current_host,
+                "device": host["device"], "p95_total_ms": host["p95_total_ms"],
+            })
+    if routes:
+        # Current inference adapters send mutable Ollama tags in /api/generate.
+        # No supported adapter contract pins the evaluated digest through inference.
+        return {"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+    return {
+        "state": "red" if rejected else "grey",
+        "reason": "evaluation_failed" if rejected else "insufficient_or_stale_code_generation_evidence",
+        "routes": [],
+    }
+
+
+def resolve_assist_manifest(
+    config: Mapping[str, Any],
+    *,
+    installed: Sequence[Mapping[str, Any]],
+    qualifications: Sequence[Mapping[str, Any]],
+    host_results: Sequence[Mapping[str, Any]],
+    code_generation_qualifications: Sequence[Mapping[str, Any]] = (),
+    code_generation_host_results: Sequence[Mapping[str, Any]] = (),
+    semantic_qualifications: Sequence[Mapping[str, Any]] = (),
+    semantic_host_results: Sequence[Mapping[str, Any]] = (),
+    vision_qualifications: Sequence[Mapping[str, Any]] = (),
+    vision_host_results: Sequence[Mapping[str, Any]] = (),
+    transcription_qualifications: Sequence[Mapping[str, Any]] = (),
+    transcription_host_results: Sequence[Mapping[str, Any]] = (),
+    reranker_qualifications: Sequence[Mapping[str, Any]] = (),
+    reranker_host_results: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Resolve the installation's eligible bounded-assistance *variants*.
+
+    Every green cell names an actual installed and task-qualified model, a
+    specific purpose/language, the enforceable input/output envelope and a host
+    measurement.  The caller must enforce these constraints at request time.
+    """
+    cfg = config if isinstance(config, Mapping) else {}
+    features = cfg.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    models_cfg = cfg.get("models", {})
+    models_cfg = models_cfg if isinstance(models_cfg, Mapping) else {}
+    enabled = features.get("tasks", True) is True and features.get("local_models", True) is not False
+    known_models = {
+        str(m.get("model")): m for m in installed
+        if isinstance(m, Mapping) and type(m.get("model")) is str and m.get("model")
+    }
+    cells: dict[str, dict[str, Any]] = {}
+    hardware = cfg.get("_hardware", {})
+    current_host = host_fingerprint(hardware) if isinstance(hardware, Mapping) else ""
+    for kind in ASSIST_KINDS:
+        matches: list[dict[str, Any]] = []
+        incomplete = False
+        rejected = False
+        for record in qualifications:
+            if not isinstance(record, Mapping) or record.get("task_kind") != kind:
+                continue
+            model_name = record.get("model")
+            model = known_models.get(model_name) if isinstance(model_name, str) else None
+            if model is None or not _identity_matches(model, record):
+                incomplete = True
+                continue
+            if not _receipt_qualified(record, kind):
+                if (type(record.get("critical_failures")) is int and record["critical_failures"] >= 0
+                    and (record.get("passed") is False or record["critical_failures"] > 0)) and _receipt_qualified(
+                    {**record, "passed": True, "critical_failures": 0}, kind
+                ):
+                    rejected = True
+                else:
+                    incomplete = True
+                continue
+            context = _positive_int(model.get("max_context_tokens"))
+            need = _positive_int(record["max_input_tokens"]) + _positive_int(record["max_output_tokens"])
+            if context < need or context < _positive_int(record["max_context_tokens"]):
+                rejected = True
+                continue
+            if model.get("backend_ready") is not True or model.get("installed") is not True:
+                incomplete = True
+                continue
+            matched_host = next(
+                (h for h in host_results if isinstance(h, Mapping) and
+                 h.get("model") == model_name and _measured_host_eligible(h, model, record, current_host)),
+                None,
+            )
+            if matched_host is None:
+                incomplete = True
+                continue
+            limits = {
+                "max_input_tokens": record["max_input_tokens"],
+                "max_output_tokens": record["max_output_tokens"],
+                "max_context_tokens": min(record["max_context_tokens"], context),
+            }
+            if kind == "classify":
+                limits["max_labels"] = _positive_int(record.get("max_labels"))
+                if not limits["max_labels"]:
+                    incomplete = True
+                    continue
+            if kind == "extract":
+                limits["max_fields"] = _positive_int(record.get("max_fields"))
+                if not limits["max_fields"]:
+                    incomplete = True
+                    continue
+            matches.append({
+                "model": model_name, "model_digest": model["model_digest"],
+                "provider": model["provider"], "quantization": model["quantization"],
+                "purpose": record["purpose"], "language": record["language"],
+                "output_schema_id": record["output_schema_id"],
+                **({"prompt_contract_id": record["prompt_contract_id"]}
+                   if isinstance(record.get("prompt_contract_id"), str) else {}),
+                "limits": limits, "receipt_id": record["receipt_id"],
+                "host_fingerprint": current_host,
+                "device": matched_host["device"], "p95_total_ms": matched_host["p95_total_ms"],
+            })
+        if not enabled:
+            cell = {"state": "red", "reason": "tasks_disabled", "routes": []}
+        elif matches:
+            matches.sort(key=lambda m: (float(m["p95_total_ms"]), m["model"], m["purpose"], m["language"]))
+            # Ollama requests still address mutable tags. Evaluation digests
+            # therefore cannot be bound to the weights used by serving.
+            cell = ({"state": "grey", "reason": "backend_digest_pin_unavailable", "routes": []}
+                    if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED else
+                    {"state": "green", "reason": "qualified_and_measured", "routes": matches})
+        elif incomplete:
+            cell = {"state": "grey", "reason": "insufficient_or_stale_evidence", "routes": []}
+        elif rejected:
+            cell = {"state": "red", "reason": "identity_or_qualification_failed", "routes": []}
+        else:
+            cell = {"state": "grey", "reason": "insufficient_task_evidence", "routes": []}
+        cells[kind] = cell
+    # Stable identity represents model/qualification/host evidence, not queue
+    # pressure or a temporary residency choice.
+    reranking = _reranker_cell(
+        cfg, installed, reranker_qualifications, reranker_host_results, current_host,
+    )
+    code_generation = _code_generation_cell(
+        cfg, installed, code_generation_qualifications, code_generation_host_results, current_host,
+    )
+    semantic = _semantic_cell(
+        cfg, installed, semantic_qualifications, semantic_host_results, current_host,
+    )
+    vision = _vision_cell(
+        cfg, installed, vision_qualifications, vision_host_results, current_host,
+    )
+    transcription = _transcription_cell(
+        cfg, installed, transcription_qualifications, transcription_host_results, current_host,
+    )
+    embedding_retrieval = _embedding_retrieval_cell(cfg)
+    basis = {
+        "schema_version": EVIDENCE_SCHEMA_VERSION,
+        "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping) else
+                    cfg.get("hardware", {})).get("profile", "unknown"),
+        "tasks": cells,
+        "capabilities": {"reranking": reranking, "code_generation": code_generation,
+                         "semantic_analysis": semantic, "vision": vision,
+                         "transcription": transcription,
+                         "embedding_retrieval": embedding_retrieval},
+    }
+    encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    execution_manifest = resolve_execution_manifest(
+        cfg, installed=installed, qualifications=qualifications, host_results=host_results,
+        reranker_qualifications=reranker_qualifications,
+        reranker_host_results=reranker_host_results,
+    )
+    return {
+        **basis,
+        "generation_id": execution_manifest["generation_id"],
+        "capability_generation_id": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+        "available_kinds": [kind for kind in ASSIST_KINDS if cells[kind]["state"] == "green"],
+    }
+
+
+def select_assist_route(
+    manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str,
+    input_tokens: int, output_tokens: int, variant: str = "", label_count: int = 0,
+    field_count: int = 0, prompt_contract_id: str = "",
+) -> dict[str, Any] | None:
+    """Select from either full execution evidence or the bounded-assist projection."""
+    if isinstance(manifest, Mapping) and "host_id" in manifest:
+        route = select_task_route(
+            manifest, kind, purpose=purpose, language=language,
+            input_tokens=input_tokens, output_tokens=output_tokens,
+            variant=variant, label_count=label_count, field_count=field_count,
+        )
+        if route is not None and prompt_contract_id and route.get("prompt_contract_id") != prompt_contract_id:
+            return None
+        return route
+    return _select_bounded_assist_route(
+        manifest, kind, purpose=purpose, language=language,
+        input_tokens=input_tokens, output_tokens=output_tokens, variant=variant,
+        label_count=label_count, field_count=field_count,
+        prompt_contract_id=prompt_contract_id,
+    )
+
+
+def select_code_generation_route(
+    manifest: Mapping[str, Any], action: str, *, input_tokens: int, output_tokens: int,
+    variant: str, model_digest: str, prompt_contract_id: str,
+) -> dict[str, Any] | None:
+    """Require the current model, exact code-generation prompt, and measured envelope."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("code_generation") if isinstance(capabilities, Mapping) else None
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    if (action not in CODE_GENERATION_ACTIONS or not isinstance(input_tokens, int) or input_tokens < 0
+            or not isinstance(output_tokens, int) or output_tokens < 1):
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        limits = route.get("limits", {})
+        if not isinstance(limits, Mapping):
+            continue
+        if (route.get("action") != action or route.get("purpose") != CODE_GENERATION_PURPOSES[action]
+                or route.get("model") != variant or route.get("model_digest") != model_digest
+                or route.get("output_schema_id") != CODE_GENERATION_OUTPUT_SCHEMAS[action]
+                or route.get("prompt_contract_id") != prompt_contract_id):
+            continue
+        if (input_tokens > _positive_int(limits.get("max_input_tokens"))
+                or output_tokens > _positive_int(limits.get("max_output_tokens"))
+                or input_tokens + output_tokens > _positive_int(limits.get("max_context_tokens"))):
+            continue
+        return dict(route)
+    return None
+
+
+def capability_evidence_path(config: Mapping[str, Any]) -> Path | None:
+    """Return the one local state file used by explicit qualification/setup."""
+    server = config.get("server", {})
+    server = server if isinstance(server, Mapping) else {}
+    state_dir = server.get("state_dir")
+    if type(state_dir) is not str or not state_dir.strip() or "\0" in state_dir:
+        return None
+    try:
+        return Path(state_dir).expanduser() / "model-capability-evidence.json"
+    except (OSError, ValueError):
+        return None
+
+
+def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Read bounded reviewed evidence, not a pre-computed, writable green flag.
+
+    The file is created through an explicit qualification/setup workflow.  It
+    cannot be generated by discovery or an ordinary model request.  Invalid,
+    missing or oversized evidence is equivalent to no qualification.
+    """
+    path = capability_evidence_path(config)
+    evidence: dict[str, Any] = {}
+    if path is not None:
+        try:
+            if path.is_file() and path.stat().st_size <= 1024 * 1024:
+                obj = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and obj.get("schema_version") == EVIDENCE_SCHEMA_VERSION:
+                    evidence = obj
+        except (OSError, ValueError, UnicodeError):
+            evidence = {}
+    return resolve_assist_manifest(
+        config,
+        installed=evidence.get("installed", []) if isinstance(evidence.get("installed"), list) else [],
+        qualifications=evidence.get("qualifications", []) if isinstance(evidence.get("qualifications"), list) else [],
+        host_results=evidence.get("host_results", []) if isinstance(evidence.get("host_results"), list) else [],
+        code_generation_qualifications=(evidence.get("code_generation_qualifications", [])
+                                        if isinstance(evidence.get("code_generation_qualifications"), list) else []),
+        code_generation_host_results=(evidence.get("code_generation_host_results", [])
+                                      if isinstance(evidence.get("code_generation_host_results"), list) else []),
+        reranker_qualifications=(evidence.get("reranker_qualifications", [])
+                                 if isinstance(evidence.get("reranker_qualifications"), list) else []),
+        reranker_host_results=(evidence.get("reranker_host_results", [])
+                               if isinstance(evidence.get("reranker_host_results"), list) else []),
+        semantic_qualifications=(evidence.get("semantic_qualifications", [])
+                                 if isinstance(evidence.get("semantic_qualifications"), list) else []),
+        semantic_host_results=(evidence.get("semantic_host_results", [])
+                               if isinstance(evidence.get("semantic_host_results"), list) else []),
+        vision_qualifications=(evidence.get("vision_qualifications", [])
+                               if isinstance(evidence.get("vision_qualifications"), list) else []),
+        vision_host_results=(evidence.get("vision_host_results", [])
+                             if isinstance(evidence.get("vision_host_results"), list) else []),
+        transcription_qualifications=(evidence.get("transcription_qualifications", [])
+                                      if isinstance(evidence.get("transcription_qualifications"), list) else []),
+        transcription_host_results=(evidence.get("transcription_host_results", [])
+                                    if isinstance(evidence.get("transcription_host_results"), list) else []),
+    )
+
+
+def select_vision_route(
+    manifest: Mapping[str, Any], *, purpose: str, model: str, model_digest: str = "",
+) -> dict[str, Any] | None:
+    """Select only exact task-purpose/model evidence from a green vision cell."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("vision") if isinstance(capabilities, Mapping) else None
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    if purpose not in VISION_PURPOSES.values() or not isinstance(model, str) or not model:
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if route.get("purpose") != purpose or route.get("model") != model:
+            continue
+        digest = route.get("model_digest")
+        if not _sha256_digest(digest) or (model_digest and model_digest != digest):
+            continue
+        if (route.get("output_schema_id") != VISION_OUTPUT_SCHEMAS[purpose]
+                or route.get("prompt_contract_id") != VISION_PROMPT_CONTRACTS[purpose]
+                or not isinstance(route.get("receipt_id"), str)
+                or not route.get("receipt_id")):
+            continue
+        return dict(route)
+    return None
+
+
+def current_vision_route(config: Mapping[str, Any], *, purpose: str, model: str) -> dict[str, Any] | None:
+    """Resolve current host/model evidence, fail-closed on missing serving pin."""
+    return select_vision_route(load_assist_manifest(config), purpose=purpose, model=model)
+
+
+def select_transcription_route(
+    manifest: Mapping[str, Any], *, model: str, language: str | None,
+    model_digest: str = "",
+) -> dict[str, Any] | None:
+    """Select task, language and exact model route; never use modality inference."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("transcription") if isinstance(capabilities, Mapping) else None
+    requested_language = _transcription_language("auto" if language is None else language)
+    if not isinstance(cell, Mapping) or cell.get("state") != "green":
+        return None
+    if not isinstance(model, str) or not model or requested_language is None:
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if (route.get("purpose") != TRANSCRIPTION_PURPOSE or route.get("language") != requested_language
+                or route.get("model") != model or route.get("output_schema_id") != TRANSCRIPTION_OUTPUT_SCHEMA
+                or route.get("prompt_contract_id") != TRANSCRIPTION_PROMPT_CONTRACT):
+            continue
+        digest = route.get("model_digest")
+        if not _sha256_digest(digest) or (model_digest and model_digest != digest):
+            continue
+        if not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]:
+            continue
+        return dict(route)
+    return None
+
+
+def current_transcription_route(
+    config: Mapping[str, Any], *, model: str, language: str | None,
+) -> dict[str, Any] | None:
+    return select_transcription_route(load_assist_manifest(config), model=model, language=language)
+
+
+def select_embedding_retrieval_route(
+    manifest: Mapping[str, Any], *, operation: str, model: str, backend: str,
+    device: str, language: str | None = None,
+) -> dict[str, Any] | None:
+    """Select an exact query/document embedding route from its own evidence cell."""
+    capabilities = manifest.get("capabilities", {})
+    cell = capabilities.get("embedding_retrieval") if isinstance(capabilities, Mapping) else None
+    purpose = EMBEDDING_RETRIEVAL_PURPOSES.get(operation)
+    if not isinstance(cell, Mapping) or cell.get("state") != "green" or purpose is None:
+        return None
+    if not all(type(value) is str and value.strip() for value in (model, backend, device)):
+        return None
+    if (type(language) is not str or not language.strip() or language != language.strip()
+            or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
+        return None
+    unresolved = {"auto", "default", "unknown", "unspecified", "none"}
+    if any(value.strip().casefold() in unresolved for value in (backend, device)):
+        return None
+    if backend.strip().casefold() == "ollama":
+        # Current Ollama embeddings accept mutable model tags and return no
+        # digest/device attestation, so configured identity cannot pin inference.
+        return None
+    for route in cell.get("routes", ()):
+        if not isinstance(route, Mapping):
+            continue
+        if (route.get("purpose") != purpose or route.get("model") != model
+                or route.get("backend") != backend or route.get("device") != device
+                or route.get("language") != language):
+            continue
+        artifact = route.get("artifact_attestation")
+        if not isinstance(artifact, Mapping):
+            continue
+        if (artifact.get("artifact_digest") != route.get("model_digest")
+                or artifact.get("pin_mode") != "immutable_digest"
+                or not isinstance(artifact.get("attestation_id"), str)
+                or not artifact.get("attestation_id")):
+            continue
+        if (not _sha256_digest(route.get("model_digest"))
+                or not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]
+                or not isinstance(route.get("host_fingerprint"), str) or not route["host_fingerprint"]
+                or not isinstance(route.get("runtime_fingerprint"), str) or not route["runtime_fingerprint"]):
+            continue
+        return dict(route)
+    return None
+
+
+def current_embedding_retrieval_route(
+    config: Mapping[str, Any], *, operation: str, language: str | None = None,
+) -> dict[str, Any] | None:
+    models = config.get("models", {})
+    models = models if isinstance(models, Mapping) else {}
+    return select_embedding_retrieval_route(
+        load_assist_manifest(config), operation=operation,
+        model=str(models.get("embedding", "")),
+        backend=str(models.get("embedding_backend", "")),
+        device=str(models.get("embedding_device", "")), language=language,
+    )
+
+
+def current_code_generation_route(
+    config: Mapping[str, Any], runtime: Any, action: str, *, model: str, input_tokens: int,
+    output_tokens: int, prompt_contract_id: str,
+) -> dict[str, Any] | None:
+    """Fail closed until the serving backend can pin digest through inference."""
+    # A tag digest read is only a snapshot. Ollama's generate request accepts the
+    # mutable tag and exposes no digest pin/attestation, so it cannot prove which
+    # model handled the request after a tag changes in the admission-to-inference gap.
+    return None
+
+
+def _text(value: Any) -> bool:
+    return type(value) is str and bool(value.strip()) and value == value.strip() and "\0" not in value
+
+def _nonnegative_int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+def execution_identity(record: Mapping[str, Any]) -> dict[str, str] | None:
+    """Return the complete material execution identity, or no identity at all."""
+    if not isinstance(record, Mapping) or any(not _text(record.get(k)) for k in EXECUTION_IDENTITY_FIELDS):
+        return None
+    return {key: record[key] for key in EXECUTION_IDENTITY_FIELDS}
+
+
+def _execution_identity_matches(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    """Match the complete execution contract; bounded assist keeps its narrower evidence helper."""
+    identity = execution_identity(left)
+    return identity is not None and identity == execution_identity(right)
+
+def execution_settings_parameters(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose material settings while keeping context/output envelope separate."""
+    options = payload.get("options", {})
+    if not isinstance(options, Mapping):
+        raise ValueError("execution options must be a mapping")
+    return {
+        "options": {key: value for key, value in options.items()
+                    if key not in {"num_ctx", "num_predict"}},
+        "think": payload.get("think", False), "format": payload.get("format"),
+        **{key: payload[key] for key in ("truncate", "dimensions", "tools", "tool_choice", "response_format", "raw")
+           if key in payload},
+    }
+
+def execution_settings_identity(payload: Mapping[str, Any]) -> str:
+    """Fingerprint final sampler/execution settings, excluding bounded envelope.
+
+    ``num_ctx`` and ``num_predict`` are admitted separately against measured
+    limits. All other supplied options, thinking mode and output format remain
+    material; stream transport and keep-alive do not change answer semantics.
+    Embedding truncation policy, vector dimensions, tool definitions, tool
+    choice and response schemas bind when supplied. Absent optional settings
+    preserve existing generative identities.
+    """
+    return _digest(execution_settings_parameters(payload))
+
+def current_host_identity(config: Mapping[str, Any] | None = None) -> str:
+    """Bind host measurements locally without querying or loading a backend."""
+    # Runtime injection supports installations with their own stable device ID.
+    supplied = config.get("_capability_host_id") if isinstance(config, Mapping) else None
+    if _text(supplied):
+        return str(supplied)
+    return _digest({"node": platform.node(), "system": platform.system(),
+                    "machine": platform.machine()})
+
+def _assist_identity_matches(model: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+    return all(
+        type(model.get(key)) is str and bool(model[key])
+        and receipt.get(key) == model.get(key)
+        for key in ("model_digest", "provider", "quantization")
+    )
 
 def _not_expired(record: Mapping[str, Any]) -> bool:
     expiry = record.get("expires_at")
@@ -406,7 +1307,6 @@ def _not_expired(record: Mapping[str, Any]) -> bool:
         return parsed.tzinfo is not None and parsed > datetime.now(timezone.utc)
     except (ValueError, OverflowError):
         return False
-
 
 def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
     if receipt.get("revoked") is True:
@@ -450,7 +1350,6 @@ def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
     if receipt.get("task_kind") == "extract" and not _positive_int(receipt.get("max_fields")):
         return "qualification_envelope_missing"
     return None
-
 
 def effective_context_envelope(
     config: Mapping[str, Any], model: Mapping[str, Any],
@@ -537,10 +1436,9 @@ def effective_context_envelope(
             limits[name] = value
     return limits
 
-
 def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str,
                  host_fingerprint_id: str = "") -> str | None:
-    if not _identity_matches(model, host) or host.get("host_id") != host_id:
+    if not _execution_identity_matches(model, host) or host.get("host_id") != host_id:
         return "host_identity_mismatch"
     if "host_fingerprint" in host and (
         not host_fingerprint_id or host.get("host_fingerprint") != host_fingerprint_id
@@ -582,18 +1480,15 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
         return "host_measurement_expired"
     return None
 
-
 def _safe_records(records: Any) -> list[Mapping[str, Any]]:
     if not isinstance(records, (list, tuple)) or len(records) > _MAX_RECORDS:
         return []
     return [record for record in records if isinstance(record, Mapping)]
 
-
 def _stable_route(route: Mapping[str, Any]) -> dict[str, Any]:
     # Ordinary timing/history/queue changes do not publish a new agent contract.
     return {key: value for key, value in route.items()
             if key not in {"p95_total_ms", "performance", "quality_metrics", "case_count"}}
-
 
 def resolve_execution_manifest(
     config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
@@ -628,7 +1523,7 @@ def resolve_execution_manifest(
                 diagnostics.append({"receipt_id": str(record.get("receipt_id", "")), "reason": reason})
                 continue
             model = next((item for item in inventory if item.get("model") == record.get("model")
-                          and _identity_matches(item, record)), None)
+                          and _execution_identity_matches(item, record)), None)
             quality_eligible = True
             if model is None:
                 diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "verified_execution_identity_missing"})
@@ -738,7 +1633,6 @@ def resolve_execution_manifest(
     result["generation_id"] = _digest(stable)
     return result
 
-
 def select_task_route(
     manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str = "en",
     modality: str = "text", domain: str = "general", input_tokens: int,
@@ -782,7 +1676,7 @@ def select_task_route(
             continue
         if variant and route.get("model") != variant:
             continue
-        if execution is not None and not _identity_matches(route, execution):
+        if execution is not None and not _execution_identity_matches(route, execution):
             continue
         minimum = _nonnegative_int(limits.get("min_input_tokens", 0))
         reserve = _nonnegative_int(limits.get("context_reserve_tokens", 0))
@@ -814,19 +1708,6 @@ def select_task_route(
     ranked = rank_qualified_routes(eligible, preference)
     return dict(ranked[0]) if ranked else None
 
-
-def capability_evidence_path(config: Mapping[str, Any]) -> Path | None:
-    server = config.get("server", {})
-    server = server if isinstance(server, Mapping) else {}
-    state_dir = server.get("state_dir")
-    if not _text(state_dir):
-        return None
-    try:
-        return Path(state_dir).expanduser() / "model-capability-evidence.json"
-    except (OSError, ValueError):
-        return None
-
-
 def load_capability_evidence(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read the bounded versioned source snapshot; no derived flags are trusted."""
     path = capability_evidence_path(config)
@@ -843,7 +1724,6 @@ def load_capability_evidence(config: Mapping[str, Any]) -> dict[str, Any]:
             evidence = {}
     return evidence
 
-
 def load_execution_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
     """Revalidate bounded source evidence; ignore all precomputed green flags."""
     evidence = load_capability_evidence(config)
@@ -852,7 +1732,6 @@ def load_execution_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
                                       host_results=_safe_records(evidence.get("host_results", [])),
                                       reranker_qualifications=_safe_records(evidence.get("reranker_qualifications", [])),
                                       reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])))
-
 
 def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
                                      qualifications: Sequence[Mapping[str, Any]],
@@ -962,24 +1841,9 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
         "available_kinds": [kind for kind in ASSIST_KINDS if cells[kind]["state"] == "green"],
     }
 
-
 def _assist_projection(manifest: Mapping[str, Any]) -> dict[str, Any]:
     return {**manifest, "tasks": {kind: manifest["tasks"][kind] for kind in ASSIST_KINDS},
             "available_kinds": [kind for kind in ASSIST_KINDS if kind in manifest["available_kinds"]]}
-
-
-def resolve_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
-                            qualifications: Sequence[Mapping[str, Any]],
-                            host_results: Sequence[Mapping[str, Any]],
-                            reranker_qualifications: Sequence[Mapping[str, Any]] = (),
-                            reranker_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
-    """Project assist tasks from the complete execution identity matrix."""
-    projection = _assist_projection(resolve_execution_manifest(
-        config, installed=installed, qualifications=qualifications, host_results=host_results,
-        reranker_qualifications=reranker_qualifications, reranker_host_results=reranker_host_results,
-    ))
-    return projection
-
 
 def _select_bounded_assist_route(manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str,
                          input_tokens: int, output_tokens: int, variant: str = "",
@@ -1014,46 +1878,3 @@ def _select_bounded_assist_route(manifest: Mapping[str, Any], kind: str, *, purp
             continue
         return dict(route)
     return None
-
-
-def select_assist_route(manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str,
-                        input_tokens: int, output_tokens: int, variant: str = "",
-                        label_count: int = 0, field_count: int = 0,
-                        prompt_contract_id: str = "") -> dict[str, Any] | None:
-    """Select from either the full execution matrix or strict bounded-assist manifest."""
-    if isinstance(manifest, Mapping) and "host_id" in manifest:
-        route = select_task_route(
-            manifest, kind, purpose=purpose, language=language, input_tokens=input_tokens,
-            output_tokens=output_tokens, variant=variant, label_count=label_count,
-            field_count=field_count,
-        )
-        if route is not None and prompt_contract_id and route.get("prompt_contract_id") != prompt_contract_id:
-            return None
-        return route
-    return _select_bounded_assist_route(
-        manifest, kind, purpose=purpose, language=language, input_tokens=input_tokens,
-        output_tokens=output_tokens, variant=variant, label_count=label_count,
-        field_count=field_count, prompt_contract_id=prompt_contract_id,
-    )
-
-
-def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Read bounded reviewed evidence, not a pre-computed, writable green flag."""
-    path = capability_evidence_path(config)
-    evidence: dict[str, Any] = {}
-    if path is not None:
-        try:
-            if path.is_file() and path.stat().st_size <= 1024 * 1024:
-                obj = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(obj, dict) and obj.get("schema_version") == EVIDENCE_SCHEMA_VERSION:
-                    evidence = obj
-        except (OSError, ValueError, UnicodeError, RecursionError):
-            evidence = {}
-    return resolve_bounded_assist_manifest(
-        config,
-        installed=_safe_records(evidence.get("installed", [])),
-        qualifications=_safe_records(evidence.get("qualifications", [])),
-        host_results=_safe_records(evidence.get("host_results", [])),
-        reranker_qualifications=_safe_records(evidence.get("reranker_qualifications", [])),
-        reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])),
-    )

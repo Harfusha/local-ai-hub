@@ -151,27 +151,9 @@ class SemanticGenerationCache:
         return f"{scope}:{active_space}"
 
     def _vector(self, text: str) -> list[float] | None:
-        try:
-            result = self.embeddings.encode([text], query=True)
-            if not result.get("success"):
-                return None
-            vectors = result.get("embeddings", [])
-            if not vectors:
-                return None
-            values = vectors[0]
-            if not isinstance(values, (list, tuple)) or not values:
-                return None
-            vector = []
-            for value in values:
-                if isinstance(value, bool) or not isinstance(value, (int, float)):
-                    return None
-                number = float(value)
-                if not math.isfinite(number) or abs(number) > 3.4028234663852886e38:
-                    return None
-                vector.append(number)
-            return vector
-        except Exception:
-            return None
+        # Semantic generation has its own purpose and no independent embedding
+        # qualification yet. It must not borrow the RAG query receipt.
+        return None
 
     def get(self, scope: str, query_text: str) -> tuple[dict[str, Any] | None, float]:
         value, score, _reason = self.get_with_reason(scope, query_text)
@@ -234,89 +216,11 @@ class SemanticGenerationCache:
             self.misses += 1
             return None, 0.0, "no_candidates"
 
-        numpy = _load_numpy()
-        if numpy is None:
-            self.misses += 1
-            return None, 0.0, "numpy_unavailable"
-        vector = self._vector(query_text)
-        if vector is None:
-            self.misses += 1
-            return None, 0.0, "query_embedding_unavailable"
-        with self._lock, closing(self._connect()) as con:
-            rows = con.execute(
-                "SELECT id,vector_blob,value_json,created_at FROM semantic_entries WHERE scope_key=? AND created_at>=? ORDER BY accessed_at DESC LIMIT ?",
-                (scope_key, cutoff, self.max_candidates),
-            ).fetchall()
-            if not rows:
-                self.misses += 1
-                return None, 0.0, "no_candidates"
+        # Keep exact L1/L2 hits above. Paraphrase comparison is unavailable until
+        # this purpose gets its own qualified, pinned embedding route.
+        self.misses += 1
+        return None, 0.0, "semantic_embedding_qualification_unavailable"
 
-            best: tuple[int, dict[str, Any], float] | None = None
-            query_vector = numpy.asarray(vector, dtype=numpy.float32)
-            query_norm = float(numpy.linalg.norm(query_vector))
-            if not math.isfinite(query_norm) or query_norm <= 1e-9:
-                self.misses += 1
-                return None, 0.0, "invalid_query_vector"
-            query_vector = query_vector / query_norm
-
-            vector_rows: list[Any] = []
-            for row in rows:
-                raw_vector = row[1]
-                if isinstance(raw_vector, memoryview):
-                    raw_vector = raw_vector.tobytes()
-                try:
-                    candidate = numpy.frombuffer(raw_vector, dtype=numpy.float32)
-                    if candidate.shape[0] != len(vector):
-                        candidate = numpy.zeros(len(vector), dtype=numpy.float32)
-                except (TypeError, ValueError):
-                    candidate = numpy.zeros(len(vector), dtype=numpy.float32)
-                vector_rows.append(candidate)
-
-            matrix = numpy.vstack(vector_rows)
-            norms = numpy.linalg.norm(matrix, axis=1, keepdims=True)
-            valid_rows = numpy.isfinite(matrix).all(axis=1) & numpy.isfinite(norms[:, 0]) & (norms[:, 0] > 1e-9)
-            norms[~valid_rows] = 1.0
-            scores = numpy.dot(matrix / norms, query_vector)
-            scores[~valid_rows] = -numpy.inf
-            self.comparisons += len(rows)
-
-            best_index = int(numpy.argmax(scores))
-            best_score = float(scores[best_index])
-            if best_score >= self.threshold:
-                value = rows[best_index][2]
-                value_dict = json.loads(value) if isinstance(value, str) else value
-                if isinstance(value_dict, dict):
-                    best = (int(rows[best_index][0]), value_dict, best_score)
-
-            if best is None:
-                self.misses += 1
-                if not math.isfinite(best_score):
-                    return None, 0.0, "invalid_candidates"
-                if best_score < self.threshold:
-                    return None, best_score, "below_threshold"
-                return None, best_score, "invalid_candidate_value"
-            # Persistent hit telemetry is intentionally sampled once per entry/process.
-            # Semantic hits are promoted to L1, so writing SQLite on every hit only adds
-            # lock contention without improving reuse quality.
-            if best[0] not in self._touched_ids:
-                try:
-                    retry_busy(
-                        lambda: (
-                            con.execute("UPDATE semantic_entries SET accessed_at=?, hits=hits+1 WHERE id=?", (time.time(), best[0])),
-                            con.commit(),
-                        ),
-                        retries=2,
-                    )
-                    self._touched_ids.add(best[0])
-                except sqlite3.OperationalError:
-                    self.busy_fallbacks += 1
-                    try:
-                        con.rollback()
-                    except sqlite3.Error:
-                        pass
-            self._recent.set(stable_hash({"s": scope, "q": query_text}), best[1])
-            self.hits += 1
-            return best[1], best[2], "semantic_hit"
 
     def set(self, scope: str, query_text: str, value: dict[str, Any]) -> None:
         if not isinstance(scope, str) or "\x00" in scope or not isinstance(value, dict):
@@ -324,22 +228,20 @@ class SemanticGenerationCache:
         query_text = normalize_query(query_text)
         if not self.enabled or len(query_text) < self.min_query_chars:
             return
-        numpy = _load_numpy()
-        vector = self._vector(query_text) if numpy is not None else None
-        if numpy is not None and vector is None:
-            return
         now = time.time()
         qhash = stable_hash(query_text)
-        vec_blob = sqlite3.Binary(
-            numpy.asarray(vector, dtype=numpy.float32).tobytes() if numpy is not None else b""
-        )
+        # Exact-result storage remains useful and never requires a model call.
+        # Empty vector blobs cannot be used for semantic comparisons.
+        vec_blob = sqlite3.Binary(b"")
         with self._lock, closing(self._connect()) as con:
             def write() -> None:
                 con.execute(
                     """INSERT INTO semantic_entries(scope_key,query_hash,query_text,vector_blob,value_json,created_at,accessed_at,hits)
                        VALUES(?,?,?,?,?,?,?,0)
                        ON CONFLICT(scope_key,query_hash) DO UPDATE SET
-                         vector_blob=excluded.vector_blob,value_json=excluded.value_json,created_at=excluded.created_at,accessed_at=excluded.accessed_at""",
+                         vector_blob=CASE WHEN length(semantic_entries.vector_blob)>0
+                                           THEN semantic_entries.vector_blob ELSE excluded.vector_blob END,
+                         value_json=excluded.value_json,created_at=excluded.created_at,accessed_at=excluded.accessed_at""",
                     (self._scoped_key(scope), qhash, query_text, vec_blob, json_dumps(value, ensure_ascii=False, separators=(",", ":"), default=str), now, now),
                 )
                 count = int(con.execute("SELECT COUNT(*) FROM semantic_entries WHERE scope_key=?", (self._scoped_key(scope),)).fetchone()[0])

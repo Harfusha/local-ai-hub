@@ -134,6 +134,53 @@ def test_stale_mcp_search_client_is_revoked_by_live_evidence_without_restart(tmp
     assert len(responses) == 3
 
 
+def test_http_rag_search_forwards_only_explicit_string_language(tmp_path, monkeypatch):
+    calls = []
+
+    class Rag:
+        def require_workspace_root(self, **_kwargs):
+            return None
+
+        def search(self, query, **kwargs):
+            calls.append((query, kwargs))
+            return {"success": True, "results": []}
+
+    app = SimpleNamespace(
+        config={"server": {"state_dir": str(tmp_path)}, "models": {}},
+        recovery=None,
+        rag=Rag(),
+        services=SimpleNamespace(_touch_project=lambda _root: None),
+    )
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = "/api/rag/search"
+    handler.headers = {"Content-Type": "application/json"}
+    handler._handler_execution_started = 0.0
+    handler._require_authorized = lambda: True
+    handler._begin_trace = lambda _path: None
+    handler._validate_payload = lambda *_args: None
+    handler.responses = []
+    handler._send = lambda status, body: handler.responses.append((status, body))
+    payloads = [
+        {"root": str(tmp_path), "workspace": "w", "query": "topic", "language": "cs"},
+        {"root": str(tmp_path), "workspace": "w", "query": "topic"},
+        {"root": str(tmp_path), "workspace": "w", "query": "topic", "language": ["cs"]},
+    ]
+    current_payload = {"value": payloads[0]}
+    handler._read_json = lambda: current_payload["value"]
+
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args: None)
+    monkeypatch.setattr(http_server, "repository_search_timeout", lambda _config: 2.0)
+    for payload in payloads:
+        current_payload["value"] = payload
+        handler.do_POST()
+
+    assert calls[0][1]["language"] == "cs"
+    assert "language" not in calls[1][1]
+    assert "language" not in calls[2][1]
+    assert len(handler.responses) == 3
+
+
 def test_direct_rerank_endpoint_requires_live_evidence_for_old_client(tmp_path, monkeypatch):
     evidence_path = tmp_path / "model-capability-evidence.json"
     config = {

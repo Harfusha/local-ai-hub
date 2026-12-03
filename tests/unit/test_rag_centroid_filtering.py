@@ -8,6 +8,14 @@ import local_ai_hub.rag as rag_module
 from local_ai_hub.rag import RAGStore
 
 
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_centroid_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
+
+
 class _Embeddings:
     space_id = "centroid-test-space"
 

@@ -1,10 +1,19 @@
 import json
 from contextlib import closing
+import pytest
 
 import local_ai_hub.external_gpu_reservation as gpu_reservation_module
 from local_ai_hub.rag import RAGStore
 import local_ai_hub.reranker as reranker_module
 from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
+
+
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_direct_rag_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
 
 
 class _Embeddings:
@@ -241,7 +250,8 @@ def test_rag_embedding_gpu_reservation_denial_uses_lexical_candidates(tmp_path, 
     store = _store_with_two_chunks(tmp_path / "rag")
     calls = []
 
-    def deny_gpu_admission(texts, priority=3, query=False):
+    def deny_gpu_admission(texts, priority=3, query=False, _embedding_operation=None):
+        assert _embedding_operation == "query"
         calls.append((texts, priority, query))
         return {
             "success": False,

@@ -7,9 +7,20 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub import process_utils
+from local_ai_hub import process_utils, service_transcription
 from local_ai_hub.services import LocalAIServices
 from whisper_fixture_support import _verified_whisper_cache
+
+
+def _run_whisper_flow_unit_only(
+    services: LocalAIServices,
+    args: object,
+    *,
+    cancel_event: threading.Event | None = None,
+):
+    return service_transcription._transcribe_after_qualification(
+        services, args, cancel_event=cancel_event
+    )
 
 
 def _service() -> LocalAIServices:
@@ -50,7 +61,7 @@ def test_transcribe_honors_requested_model_and_cleans_task_owned_output(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", fake_run)
 
-    result = _service().transcribe({"audio": str(audio), "model": "base.en"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "base.en"})
 
     assert command[command.index("--model") + 1] == str(_verified_whisper_cache / "base.en.pt")
     assert command[command.index("--model_dir") + 1] == str(_verified_whisper_cache)
@@ -81,7 +92,7 @@ def test_transcribe_defaults_to_base_model(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", fake_run)
 
-    result = _service().transcribe({"audio": str(audio)})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio)})
 
     assert command[command.index("--model") + 1] == str(_verified_whisper_cache / "base.pt")
     assert command[command.index("--model_dir") + 1] == str(_verified_whisper_cache)
@@ -108,7 +119,8 @@ def test_transcribe_forwards_explicit_language_hint(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", fake_run)
 
-    result = _service().transcribe(
+    result = _run_whisper_flow_unit_only(
+        _service(),
         {"audio": str(audio), "model": "base", "language": "cs"}
     )
 
@@ -135,7 +147,8 @@ def test_transcribe_auto_language_keeps_whisper_autodetection(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", fake_run)
 
-    result = _service().transcribe(
+    result = _run_whisper_flow_unit_only(
+        _service(),
         {"audio": str(audio), "language": " AUTO "}
     )
 
@@ -167,7 +180,7 @@ def test_missing_whisper_cli_does_not_report_metadata_as_transcription(
     audio.write_bytes(b"not decoded audio")
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: None)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "cli_missing"
@@ -199,7 +212,7 @@ def test_missing_output_after_cli_success_is_not_reported_as_missing_cli(
     monkeypatch.setattr(process_utils, "run_hidden", fake_run)
     monkeypatch.setattr(Path, "read_text", missing_output)
 
-    result = _service().transcribe({"audio": str(audio)})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio)})
 
     assert result["success"] is False
     assert result["reason"] == "process_error"
@@ -208,7 +221,7 @@ def test_missing_output_after_cli_success_is_not_reported_as_missing_cli(
 
 
 def test_audio_directory_is_not_reported_as_missing_file_preserved_checkpoint_1(tmp_path: Path) -> None:
-    result = _service().transcribe({"audio": str(tmp_path), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(tmp_path), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "audio_not_regular_file"
@@ -235,7 +248,7 @@ def test_audio_directory_is_not_reported_as_missing_file_preserved_checkpoint_1(
 def test_missing_audio_has_machine_readable_failure_reason(tmp_path: Path) -> None:
     missing_audio = tmp_path / "missing.wav"
 
-    result = _service().transcribe({"audio": str(missing_audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(missing_audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "audio_not_found"
@@ -244,7 +257,7 @@ def test_missing_audio_has_machine_readable_failure_reason(tmp_path: Path) -> No
 
 
 def test_audio_directory_is_not_reported_as_missing_file(tmp_path: Path) -> None:
-    result = _service().transcribe({"audio": str(tmp_path), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(tmp_path), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "audio_not_regular_file"
@@ -270,7 +283,7 @@ def test_transcribe_reports_cancellation_after_owned_output_cleanup(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", cancelled_run)
 
-    result = _service().transcribe({"audio": str(audio)}, cancel_event=cancel_event)
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio)}, cancel_event=cancel_event)
 
     assert result["success"] is False
     assert result["reason"] == "cancelled"
@@ -320,7 +333,7 @@ def test_transcribe_cancellation_waits_for_worker_and_model_release_before_clean
     monkeypatch.setattr(process_utils, "run_hidden", wait_for_worker)
 
     def transcribe() -> None:
-        results.append(_service().transcribe({"audio": str(audio)}, cancel_event=cancel_event))
+        results.append(_run_whisper_flow_unit_only(_service(), {"audio": str(audio)}, cancel_event=cancel_event))
         request_finished.set()
 
     request = threading.Thread(target=transcribe, daemon=True)
@@ -362,7 +375,7 @@ def test_unreadable_audio_has_degraded_unavailable_reason(
 
     monkeypatch.setattr(Path, "stat", deny_audio_stat)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "audio_unavailable"
@@ -383,7 +396,7 @@ def test_audio_resolution_failure_has_invalid_path_reason(
 
     monkeypatch.setattr(Path, "resolve", fail_audio_resolution)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "audio_path_invalid"
@@ -402,7 +415,7 @@ def test_whisper_binary_removed_after_lookup_reports_cli_missing(
 
     monkeypatch.setattr(process_utils, "run_hidden", binary_removed)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "cli_missing"
@@ -435,7 +448,7 @@ def test_whisper_process_failure_never_returns_successful_transcript(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", fake_run)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == ("timeout" if outcome == "timeout" else "process_failed")
@@ -465,7 +478,7 @@ def test_unexpected_whisper_error_uses_process_error_and_cleans_output(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", fail_unexpectedly)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "process_error"
@@ -486,7 +499,7 @@ def test_empty_whisper_output_is_not_a_successful_transcription(
         lambda args, **_kwargs: subprocess.CompletedProcess(args, 0, stdout="", stderr=""),
     )
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "empty_transcript"
@@ -512,7 +525,7 @@ def test_whisper_decode_skip_does_not_report_successful_transcription_preserved_
         ),
     )
 
-    result = _service().transcribe({"audio": str(audio), "model": "base"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "base"})
 
     assert result["success"] is False
     assert result["reason"] == "invalid_audio"
@@ -549,7 +562,7 @@ def test_whisper_decode_skip_does_not_report_successful_transcription(
 
     monkeypatch.setattr(process_utils, "run_hidden", whisper_skip)
 
-    result = _service().transcribe({"audio": str(audio), "model": "base"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "base"})
 
     assert result["success"] is False
     assert result["reason"] == "invalid_audio"
@@ -571,7 +584,7 @@ def test_malformed_whisper_json_is_not_a_successful_transcription(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", malformed_output)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "empty_transcript"
@@ -592,7 +605,7 @@ def test_cancellation_cleans_task_owned_whisper_output(
     monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
     monkeypatch.setattr(process_utils, "run_hidden", cancel)
 
-    result = _service().transcribe({"audio": str(audio), "model": "small"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "small"})
 
     assert result["success"] is False
     assert result["reason"] == "cancelled"
@@ -668,6 +681,20 @@ def test_http_transcribe_route_preserves_requested_model(tmp_path: Path, monkeyp
         app.close()
 
 
+def test_http_transcribe_default_enabled_route_fails_closed_without_qualification() -> None:
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    result = _http_hardware_capability_error(
+        "/api/task/transcribe",
+        {"audio": "client-input.wav", "model": "base", "language": "en"},
+        {"hardware": {"profile": "cpu"}, "transcription": {"enabled": True}},
+    )
+    assert result is not None
+    assert result["status_code"] == 403
+    assert result["error_code"] == "transcription_not_qualified"
+    assert result["request_not_sent"] is True
+
+
 def test_whisper_decode_skip_stderr_does_not_report_successful_transcription(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -685,7 +712,7 @@ def test_whisper_decode_skip_stderr_does_not_report_successful_transcription(
         return subprocess.CompletedProcess(args, 0, stdout="", stderr=notice)
 
     monkeypatch.setattr(process_utils, "run_hidden", whisper_skip)
-    result = _service().transcribe({"audio": str(audio), "model": "base"})
+    result = _run_whisper_flow_unit_only(_service(), {"audio": str(audio), "model": "base"})
 
     assert result["success"] is False
     assert result["reason"] == "invalid_audio"

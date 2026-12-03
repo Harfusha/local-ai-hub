@@ -325,7 +325,6 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
             "checks": [{"name": "review"}],
         }},
     )
-
     class ReviewServices(FakeServices):
         def second_opinion(self, args, *, cancel_event=None):
             self.verify_calls += 1
@@ -1134,8 +1133,11 @@ def test_effective_work_deadline_preserves_ingress_deadline_for_every_mode(mode)
 
 
 def test_model_call_budget_persists_across_attempt_instances_and_concurrent_reservations(tmp_path):
+    from local_ai_hub.work_fencing import FencingLeaseStore, LeaseLostError
+
     state = tmp_path / "state"
     wo = WorkOrchestrator(config(tmp_path), state, FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo.fencing_store = FencingLeaseStore(state / "work-fences.sqlite3")
     work_id = "durable-model-budget"
     try:
         now = time.time()
@@ -1146,14 +1148,34 @@ def test_model_call_budget_persists_across_attempt_instances_and_concurrent_rese
                 (work_id, str(tmp_path), "task", "queued", "{}", now, now),
             )
 
-        reserve = lambda count: wo._reserve_work_model_calls(work_id, 2, count)
+        attempt = wo.fencing_store.claim_attempt(str(tmp_path), work_id, "budget-owner", ttl_seconds=60)
+        reserve = lambda count: wo._reserve_work_model_calls(work_id, 2, count, attempt=attempt)
         first_attempt = WorkModelCallBudget(2, reserve_callback=reserve)
         assert first_attempt.reserve()
         row = wo._row(work_id)
         stored = json.loads(row["payload_json"])
         assert stored["_work_model_calls_used"] == 1
 
-        resumed_attempt = WorkModelCallBudget(2, initial_used=stored["_work_model_calls_used"], reserve_callback=reserve)
+        refundable = WorkModelCallBudget(
+            2, initial_used=stored["_work_model_calls_used"], reserve_callback=reserve,
+            release_callback=lambda count: wo._release_work_model_calls(work_id, count, attempt=attempt),
+        )
+        assert refundable.reserve()
+        assert refundable.release()
+        assert refundable.used == stored["_work_model_calls_used"]
+        refunded = json.loads(wo._row(work_id)["payload_json"])
+        assert refunded["_work_model_calls_used"] == 1
+
+        assert wo.fencing_store.release_attempt(attempt)
+        replacement = wo.fencing_store.claim_attempt(str(tmp_path), work_id, "new-owner", ttl_seconds=60)
+        with pytest.raises(LeaseLostError):
+            wo._release_work_model_calls(work_id, 1, attempt=attempt)
+        assert json.loads(wo._row(work_id)["payload_json"])["_work_model_calls_used"] == 1
+
+        resumed_attempt = WorkModelCallBudget(
+            2, initial_used=refunded["_work_model_calls_used"],
+            reserve_callback=lambda count: wo._reserve_work_model_calls(work_id, 2, count, attempt=replacement),
+        )
         assert resumed_attempt.reserve()
         assert not resumed_attempt.reserve()
 
@@ -1210,6 +1232,300 @@ def test_work_deadline_survives_retry_and_reanchors_to_monotonic_clock(tmp_path,
         assert recovered_monotonic_deadline - 50.0 == 15.0
         assert recovered_monotonic_deadline == 65.0
     finally:
+        wo.close()
+
+
+@pytest.mark.parametrize(
+    ("finalizer", "initial_state"),
+    [("_complete_if_not_cancelled", "verifying"), ("_set_terminal_if_not_cancelled", "planning")],
+)
+def test_final_handoff_timeout_commits_failure_without_discarding_work(
+    tmp_path, monkeypatch, finalizer, initial_state,
+):
+    root = init_repo(tmp_path)
+    (root / "a.txt").write_text("already changed\n", encoding="utf-8")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None,
+                          FakeLeases(), FakeArtifacts())
+    monkeypatch.setattr(
+        work_orchestrator_module, "time",
+        SimpleNamespace(time=lambda: 2000.0, monotonic=lambda: 11.0),
+    )
+    work_id = "final-handoff-deadline"
+    try:
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (work_id, str(root), "finish handoff", initial_state, "{}", 2000.0, 2000.0),
+            )
+
+        finalize = getattr(wo, finalizer)
+        result = {"summary": "work complete"}
+        budget_result = {"deadline_at": 10.0, "timeout_result": {"summary": "timed out", "timed_out": True}}
+        committed = (
+            finalize(work_id, result, expected_state=initial_state, **budget_result)
+            if finalizer == "_complete_if_not_cancelled" else
+            finalize(work_id, "needs_agent", result, **budget_result)
+        )
+        assert committed
+
+        result = wo.get(work_id, profile="debug")
+        assert result["status"] == "failed"
+        assert result["timed_out"] is True
+        assert (root / "a.txt").read_text(encoding="utf-8") == "already changed\n"
+    finally:
+        wo.close()
+
+
+@pytest.mark.parametrize("fault_point", ["none", "task_commit", "result_update", "retry_once", "retry_exhausted", "retry_race", "journal_clear"])
+def test_bounded_task_fence_releases_before_timeout_waiters_are_notified(
+    tmp_path, monkeypatch, fault_point,
+):
+    from local_ai_hub.execution_inventory import repository_resources
+
+    root = init_repo(tmp_path)
+    task_id = "bounded-handoff-deadline"
+    criterion = "review: a.txt"
+    criteria = tuple(f"review: {path}" for path in repository_resources(str(root)))
+    deadline_advance = [0.0]
+    original_monotonic = time.monotonic()
+    monkeypatch.setattr(
+        work_orchestrator_module, "time",
+        SimpleNamespace(
+            time=time.time,
+            monotonic=lambda: original_monotonic + deadline_advance[0],
+            perf_counter=time.perf_counter,
+        ),
+    )
+
+    class SlowHandoffArtifacts(FakeArtifacts):
+        def put(self, text, *, kind):
+            artifact_id = super().put(text, kind=kind)
+            if kind == "work-handoff":
+                deadline_advance[0] += 31.0
+            return artifact_id
+
+    artifacts = SlowHandoffArtifacts()
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=criteria,
+        evidence_types={item: "source_review" for item in criteria},
+        verified_execution={"inventory": {
+            "scope": "repository", "resources": list(repository_resources(str(root))),
+            "checks": [{"name": "review"}],
+        }},
+    )
+    from local_ai_hub.agent_verification import VerificationReceipt
+    task_owner = verification_store.task_store.get(task_id).owner
+    prior_receipt = VerificationReceipt.create(
+        task_id=task_id, criterion=criterion, passed=False, owner=task_owner,
+        evidence_type="source_review", mutation_generation=0,
+        details={"summary": "prior verification attempt"},
+    )
+    verification_store.record(prior_receipt, update_task=False)
+
+    class ScopedReviewServices(FakeServices):
+        def second_opinion(self, args, *, cancel_event=None):
+            self.verify_calls += 1
+            if "Review exactly one acceptance obligation" in args.get("question", ""):
+                result = {"criterion": criterion, "passed": True, "summary": "source reviewed", "risks": []}
+            else:
+                result = {"passed": True, "summary": "verified",
+                          "criteria": [{"criterion": criterion, "passed": True}], "risks": []}
+            return {"success": True, "text": json.dumps(result)}
+
+        def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+            result = super().repo_diff(root, base, staged, max_tokens)
+            result.update(truncated=False, paths_complete=True)
+            return result
+
+    wo = WorkOrchestrator(
+        config(tmp_path), tmp_path / "state",
+        ScopedReviewServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"),
+        None, FakeLeases(), artifacts, verification_store=verification_store,
+    )
+    if fault_point == "result_update":
+        import local_ai_hub.work_executor as work_executor_module
+
+        dump = work_executor_module.json_dumps
+
+        def fail_released_handoff_dump(value, *args, **kwargs):
+            if isinstance(value, dict) and value.get("task_barrier_status") == "released" and value.get("timed_out"):
+                raise RuntimeError("simulated post-barrier result update interruption")
+            return dump(value, *args, **kwargs)
+
+        monkeypatch.setattr(work_executor_module, "json_dumps", fail_released_handoff_dump)
+    scheduled_retries = []
+    retry_scheduled = threading.Event()
+    if fault_point in {"retry_once", "retry_exhausted", "retry_race"}:
+        from local_ai_hub.work_fencing import LeaseUnavailableError
+
+        claim_attempt = wo.fencing_store.claim_attempt
+        failures_left = [2 if fault_point in {"retry_exhausted", "retry_race"} else 1]
+
+        def claim_with_one_transient_failure(*args, **kwargs):
+            owner_id = str(args[2] if len(args) > 2 else kwargs.get("owner_id", ""))
+            if owner_id.startswith("terminal-recovery:") and failures_left[0]:
+                failures_left[0] -= 1
+                raise LeaseUnavailableError("injected transient terminal-recovery lease conflict")
+            return claim_attempt(*args, **kwargs)
+
+        monkeypatch.setattr(wo.fencing_store, "claim_attempt", claim_with_one_transient_failure)
+        monkeypatch.setattr(
+            wo, "_schedule_terminal_task_recovery_retry_once",
+            lambda work_id: (scheduled_retries.append(work_id), retry_scheduled.set()),
+        )
+    if fault_point == "journal_clear":
+        clear_journal = wo._clear_journal
+        clear_failed = [False]
+
+        def fail_journal_clear_once(work_id, *, attempt=None):
+            if not clear_failed[0]:
+                clear_failed[0] = True
+                raise OSError("simulated journal cleanup failure")
+            return clear_journal(work_id, attempt=attempt)
+
+        monkeypatch.setattr(wo, "_clear_journal", fail_journal_clear_once)
+    barrier_entered = threading.Event()
+    release_barrier = threading.Event()
+    recovery_entered = threading.Event()
+    release_recovery = threading.Event()
+    task_store = verification_store.task_store
+    commit_update = task_store._commit_update
+    target_work = {"id": ""}
+    failed_once = [False]
+
+    def pause_final_barrier(current, updated, event, **kwargs):
+        if event.kind == "task.fenced_work_finalized" and target_work["id"]:
+            row = wo._row(target_work["id"])
+            result = json.loads(str(row["result_json"] or "{}")) if row is not None else {}
+            if row is not None and row["state"] in {"failed", "needs_agent"} and result.get("task_barrier_status") == "pending_finalization":
+                barrier_entered.set()
+                if fault_point in {"task_commit", "retry_once", "retry_exhausted", "retry_race"}:
+                    if not failed_once[0]:
+                        failed_once[0] = True
+                        raise RuntimeError("simulated task barrier commit interruption")
+                elif fault_point in {"none", "journal_clear"}:
+                    assert release_barrier.wait(timeout=20)
+        return commit_update(current, updated, event, **kwargs)
+
+    monkeypatch.setattr(task_store, "_commit_update", pause_final_barrier)
+    report_barriers = wo._report_terminal_task_barriers
+
+    def pause_recovery(**kwargs):
+        if fault_point != "none" and not recovery_entered.is_set():
+            recovery_entered.set()
+            assert release_recovery.wait(timeout=20)
+        return report_barriers(**kwargs)
+
+    monkeypatch.setattr(wo, "_report_terminal_task_barriers", pause_recovery)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "change old to new", "task_id": task_id,
+            "acceptance_criteria": [criterion], "mode": "bounded",
+            "allowed_paths": ["a.txt"], "approved_commands": ["git diff --check"],
+            "permissions": {"edit": True, "tests": True, "build": True},
+            "budget": {"max_steps": 4, "max_edits": 1, "max_commands": 1,
+                       "max_llm_calls": 8, "max_seconds": 30},
+            "response_profile": "debug",
+        })
+        target_work["id"] = submitted["work_id"]
+        event = wo._event(submitted["work_id"])
+        assert barrier_entered.wait(timeout=40), wo.get(submitted["work_id"], profile="debug")
+        event.clear()  # Ignore queued/planning wakeups; observe only terminal publication.
+
+        intermediate = wo.get(submitted["work_id"], profile="debug")
+        task_state = task_store.get(task_id).checkpoint.state_data
+        assert intermediate["status"] == "finalizing", intermediate
+        assert intermediate["timed_out"] is True
+        assert intermediate["task_barrier_status"] == "pending_finalization"
+        assert "_pending_fenced_work" in task_state
+        if fault_point not in {"none", "journal_clear"}:
+            assert recovery_entered.wait(timeout=20)
+            row = wo._row(submitted["work_id"])
+            pending_result = json.loads(str(row["result_json"] or "{}"))
+            journal = wo._load_journal(submitted["work_id"])
+            assert journal
+            manifest = wo._handoff_postimage_manifest(journal)
+            assert manifest == pending_result["_task_handoff_manifest"]
+            assert hashlib.sha256((root / "a.txt").read_bytes()).hexdigest() == manifest["files"][0]["sha256"]
+            if fault_point in {"task_commit", "retry_once", "retry_exhausted", "retry_race"}:
+                assert "_pending_fenced_work" in task_store.get(task_id).checkpoint.state_data
+            else:
+                assert "_pending_fenced_work" not in task_store.get(task_id).checkpoint.state_data
+            release_recovery.set()
+        else:
+            assert not event.is_set()
+            release_barrier.set()
+            if fault_point == "journal_clear":
+                assert recovery_entered.wait(timeout=20)
+                released_result = wo.get(submitted["work_id"], profile="debug")
+                assert released_result["status"] == "failed"
+                assert released_result["task_barrier_status"] == "released"
+                assert wo._load_journal(submitted["work_id"])
+                release_recovery.set()
+                worker_deadline = time.monotonic() + 20
+                while wo._load_journal(submitted["work_id"]) and time.monotonic() < worker_deadline:
+                    time.sleep(0.01)
+        if fault_point in {"retry_once", "retry_exhausted", "retry_race"}:
+            assert retry_scheduled.wait(timeout=10), {
+                "status": wo.get(submitted["work_id"], profile="debug"),
+                "retry_requested": wo._recovery_retry_requested,
+                "task_state": task_store.get(task_id).checkpoint.state_data,
+            }
+            assert scheduled_retries == [submitted["work_id"]]
+            assert "_pending_fenced_work" in task_store.get(task_id).checkpoint.state_data
+            if fault_point == "retry_once":
+                report_barriers(work_ids={submitted["work_id"]})  # one bounded retry, as the timer callback would do
+            elif fault_point == "retry_exhausted":
+                wo._retry_terminal_task_recovery_once(submitted["work_id"])
+            else:
+                mark_started = threading.Event()
+                resume_mark = threading.Event()
+                mark_reconciliation = wo._mark_terminal_barrier_reconciliation_required
+
+                def synchronized_mark(work_id):
+                    mark_started.set()
+                    assert resume_mark.wait(timeout=20)
+                    return mark_reconciliation(work_id)
+
+                monkeypatch.setattr(wo, "_mark_terminal_barrier_reconciliation_required", synchronized_mark)
+                retry_thread = threading.Thread(
+                    target=wo._retry_terminal_task_recovery_once,
+                    args=(submitted["work_id"],), daemon=True,
+                )
+                retry_thread.start()
+                assert mark_started.wait(timeout=20)
+                report_barriers(work_ids={submitted["work_id"]})  # concurrent successful recovery wins
+                resume_mark.set()
+                retry_thread.join(timeout=20)
+                assert not retry_thread.is_alive()
+        result = wait_terminal(wo, submitted["work_id"])
+        task_state = task_store.get(task_id).checkpoint.state_data
+        assert result["status"] == "failed"
+        assert result["timed_out"] is True
+        if fault_point == "retry_exhausted":
+            assert result["task_barrier_status"] == "reconciliation_required", result
+            assert result["task_barrier_error"] == "terminal_recovery_attempt_exhausted"
+            assert wo.status(submitted["work_id"])["status"] == "failed"
+            waited = wo.wait(submitted["work_id"], timeout_seconds=1)
+            assert waited["status"] == "failed"
+            assert waited["task_barrier_status"] == "reconciliation_required"
+            assert "_pending_fenced_work" in task_state
+            journal = wo._load_journal(submitted["work_id"])
+            assert journal
+            manifest = wo._handoff_postimage_manifest(journal)
+            assert manifest == result["_task_handoff_manifest"]
+            assert hashlib.sha256((root / "a.txt").read_bytes()).hexdigest() == manifest["files"][0]["sha256"]
+        else:
+            assert result["task_barrier_status"] == "released", result
+            assert "_pending_fenced_work" not in task_state
+        receipt_history = verification_store.receipt_history_page(task_id, offset=0, limit=10)
+        assert prior_receipt.receipt_id in {item["receipt_id"] for item in receipt_history["receipts"]}
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        release_barrier.set()
+        release_recovery.set()
         wo.close()
 
 

@@ -1426,6 +1426,34 @@ device, process and connected endpoint are verified. If listener ownership
 cannot be established, the route remains unavailable. These checks do not
 constitute model qualification or measured hardware performance.
 
+Code completion, scaffold, speculative drafts and model-generated tests stay
+grey while the configured generation backend cannot bind inference to the
+qualified model digest. An explicit deterministic test template remains
+available; it is incomplete and requires review. This is a current limitation,
+not evidence that any code-generation model has been evaluated.
+
+Bounded assistance and semantic model steps also remain grey while the serving
+backend cannot pin and attest the evaluated digest. Deterministic direct
+answers remain available. The retained bounded-assistance execution flow is
+not enabled until the shared generation path implements that contract.
+
+Vision operations and transcription also stay unavailable without their own
+task, language or purpose, model and host evidence and an enforceable artifact
+pin. Image modality declarations and verified Whisper download hashes alone
+do not establish task quality. No model or transcription benchmark is claimed.
+
+MCP host inventory expires after five minutes and becomes unavailable while a
+coalesced background refresh runs. Machine identity changes invalidate it on
+the next refresh. Hardware hotplug without an identity signal may remain
+undetected until expiry; a failed or stuck probe leaves capabilities grey.
+
+Embedding retrieval and similarity cache use remain unavailable until their
+own evaluated model and immutable serving identity can be established. Exact
+cache and lexical search remain available. Existing vector indexes are kept
+when they cannot be safely updated; project scope and deletion policy still
+apply. Raw generation proxy and model-backed bounded-work exploration are
+also unavailable until the serving backend can pin the qualified digest.
+
 Run the maintained documentation checker, direct link/anchor validation,
 focused tests and `git diff --check` on the resulting revision. Report each
 actual result and keep hardware, model-quality, desktop and end-to-end

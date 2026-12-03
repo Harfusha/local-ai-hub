@@ -826,9 +826,15 @@ class AppRuntimeMixin:
     def capabilities(self) -> dict[str, Any]:
         from .features import FeatureSet
         from .execution_admission import capability_snapshot
-        from .model_capability_matrix import ASSIST_KINDS, load_execution_manifest
+        from .model_capability_matrix import ASSIST_KINDS, load_assist_manifest, load_execution_manifest
         manifest = load_execution_manifest(self.config)
-        fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
+        assist_manifest = load_assist_manifest(self.config)
+        fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest,
+                                     "_assist_manifest": assist_manifest})
+        feature_status = fs.capability_status()
+        vision = feature_status.get("vision", {})
+        transcription = feature_status.get("transcription", {})
+        embedding_retrieval = feature_status.get("embedding_retrieval", {})
         reranking = fs.capability_status().get("reranking", {})
         qualification = fs.reranker_qualification
         reranker = getattr(getattr(self, "rag", None), "reranker", None)
@@ -858,6 +864,21 @@ class AppRuntimeMixin:
         assist_capabilities = fs.assist_manifest.get("capabilities", {})
         reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
         reranker_routes = reranker_cell.get("routes", []) if isinstance(reranker_cell, dict) else []
+        assist_task_cells = assist_manifest.get("tasks", {})
+        assist_task_cells = assist_task_cells if isinstance(assist_task_cells, dict) else {}
+        public_assist_tasks = {}
+        for kind in ASSIST_KINDS:
+            cell = assist_task_cells.get(kind)
+            if not isinstance(cell, dict):
+                continue
+            routes = cell.get("routes", [])
+            public_assist_tasks[kind] = {
+                "state": cell.get("state", "grey"),
+                "reason": cell.get("reason"),
+                "routes": [{key: route[key] for key in ("model", "purpose", "language", "limits")
+                            if key in route}
+                           for route in routes if isinstance(route, dict)],
+            }
         return {
             "success": True,
             "version": __version__,
@@ -873,15 +894,34 @@ class AppRuntimeMixin:
                         )} for route in reranker_routes
                                       if isinstance(route, dict)],
                     },
+                    "vision": {
+                        **vision,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "purpose", "receipt_id", "host_fingerprint",
+                        )} for route in ((manifest.get("capabilities", {}).get("vision", {})
+                                         .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
+                                      if isinstance(route, dict)],
+                    },
+                    "transcription": {
+                        **transcription,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "language", "purpose", "receipt_id",
+                            "host_fingerprint", "device", "word_error_rate",
+                        )} for route in ((manifest.get("capabilities", {}).get("transcription", {})
+                                         .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
+                                      if isinstance(route, dict)],
+                    },
+                    "embedding_retrieval": {
+                        **embedding_retrieval,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "backend", "device", "language",
+                            "purpose", "receipt_id", "host_fingerprint", "runtime_fingerprint",
+                        )} for route in ((manifest.get("capabilities", {}).get("embedding_retrieval", {})
+                                         .get("routes", [])) if isinstance(manifest.get("capabilities"), dict) else [])
+                                      if isinstance(route, dict)],
+                    },
                 },
-                "tasks": {
-                    kind: {
-                        "state": cell["state"], "reason": cell["reason"],
-                        "routes": [{key: route[key] for key in ("model", "purpose", "language", "limits")}
-                                   for route in cell["routes"]],
-                    }
-                    for kind, cell in manifest["tasks"].items() if kind in ASSIST_KINDS
-                },
+                "tasks": public_assist_tasks,
             },
             "mcp_surface": "compact",
             "execution_capabilities": capability_snapshot(self.config, manifest),
@@ -900,17 +940,11 @@ class AppRuntimeMixin:
                 "subagents": fs.subagents,
                 "agent_os": fs.agent_os,
                 "work_orchestrator": fs.work_orchestrator,
-                "vision": fs.vision,
+                "vision": fs.local_vision_qualified,
+                "transcription": fs.local_transcription_qualified,
             },
             "models": {
-                "vision": fs.vision_model or (
-                    str(self.config.get("models", {}).get("vision", ""))
-                    if bool(self.config.get("features", {}).get("vision", True))
-                    and isinstance(self.config.get("models", {}).get("vision"), str)
-                    and self.config.get("models", {}).get("vision", "").strip() == self.config.get("models", {}).get("vision")
-                    and "\x00" not in self.config.get("models", {}).get("vision")
-                    else ""
-                ),
+                "vision": fs.vision_model if fs.local_vision_qualified else "",
             },
             "token_saving": [
                 "compact MCP surface with agent-specific final projection and field-selectable work handoffs",

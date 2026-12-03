@@ -46,6 +46,14 @@ def _store(tmp_path, dimension: int = 2) -> RAGStore:
     )
 
 
+@pytest.fixture
+def _qualified_embedding_route(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation: {"operation": operation},
+    )
+
+
 def _insert_vectors(store: RAGStore, workspace: str, vectors: np.ndarray) -> None:
     with closing(store._connect()) as con:
         con.executemany(
@@ -62,7 +70,7 @@ def _insert_vectors(store: RAGStore, workspace: str, vectors: np.ndarray) -> Non
         con.commit()
 
 
-def test_vector_search_streams_rows_and_keeps_golden_relevance(tmp_path, monkeypatch):
+def test_vector_search_streams_rows_and_keeps_golden_relevance(tmp_path, monkeypatch, _qualified_embedding_route):
     store = _store(tmp_path)
     workspace = "golden-workspace"
     vectors = np.asarray([[0.0, 1.0], [0.7, 0.714], [1.0, 0.0], [0.9, 0.436]], dtype=np.float32)
@@ -105,7 +113,7 @@ def test_vector_search_streams_rows_and_keeps_golden_relevance(tmp_path, monkeyp
     assert [row["chunk_no"] for row in result["results"][:3]] == [2, 3, 1]
 
 
-def test_vector_search_skips_redundant_local_sort_for_unique_scores(tmp_path, monkeypatch):
+def test_vector_search_skips_redundant_local_sort_for_unique_scores(tmp_path, monkeypatch, _qualified_embedding_route):
     store = _store(tmp_path)
     store.config["rag"]["search_batch_size"] = 32
     workspace = "unique-score-workspace"
@@ -122,7 +130,7 @@ def test_vector_search_skips_redundant_local_sort_for_unique_scores(tmp_path, mo
     assert [row["chunk_no"] for row in result["results"]] == [0, 1, 2, 3]
 
 
-def test_vector_search_reuses_norm_buffer_for_scores(tmp_path, monkeypatch):
+def test_vector_search_reuses_norm_buffer_for_scores(tmp_path, monkeypatch, _qualified_embedding_route):
     store = _store(tmp_path)
     store.config["rag"]["search_batch_size"] = 32
     workspace = "score-buffer-workspace"
@@ -144,7 +152,7 @@ def test_vector_search_reuses_norm_buffer_for_scores(tmp_path, monkeypatch):
     assert all(np.isfinite(row["embedding_score"]) for row in result["results"])
 
 
-def test_vector_search_keeps_deterministic_ties_at_candidate_cutoff(tmp_path):
+def test_vector_search_keeps_deterministic_ties_at_candidate_cutoff(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     vectors = np.asarray([[1.0, 0.0]] * 32, dtype=np.float32)
     _insert_vectors(store, "tie-workspace", vectors)
@@ -157,7 +165,7 @@ def test_vector_search_keeps_deterministic_ties_at_candidate_cutoff(tmp_path):
     assert [row["chunk_no"] for row in result["results"]] == list(range(16))
 
 
-def test_golden_corpus_keeps_relevant_credentials_above_realistic_distractors(tmp_path):
+def test_golden_corpus_keeps_relevant_credentials_above_realistic_distractors(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path, dimension=3)
     baseline_workspace = "credential-golden-baseline"
     candidate_workspace = "credential-golden-candidate"
@@ -266,7 +274,7 @@ def test_python_cosine_fallback_rejects_non_finite_vectors():
     assert RAGStore._cosine([float("inf"), 1.0], [1.0, 0.0]) == 0.0
 
 
-def test_document_ingest_does_not_report_zero_vector_as_embedded(tmp_path):
+def test_document_ingest_does_not_report_zero_vector_as_embedded(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
 
     class _ZeroVectorServices:
@@ -280,7 +288,7 @@ def test_document_ingest_does_not_report_zero_vector_as_embedded(tmp_path):
     assert result["embedded"] is False
 
 
-def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_ties(tmp_path):
+def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_ties(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     workspace = "zero-query-workspace"
     _insert_vectors(store, workspace,  np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32))
@@ -300,7 +308,7 @@ def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_tie
     assert result["results"] == []
 
 
-def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path):
+def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     workspace = "gpu-reranker-fallback-workspace"
     _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
@@ -394,7 +402,7 @@ def test_fallback_embedding_reports_identity_of_backend_that_produced_vectors():
     assert vector_entries[0]["identity"] == fallback_identity
 
 
-def test_subthreshold_query_embedding_returns_degraded_empty_results(tmp_path):
+def test_subthreshold_query_embedding_returns_degraded_empty_results(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     workspace = "zero-query-workspace"
     _insert_vectors(
@@ -419,7 +427,7 @@ def test_subthreshold_query_embedding_returns_degraded_empty_results(tmp_path):
     assert result["reason"] == "invalid_query_embedding"
 
 
-def test_public_search_does_not_cache_empty_lexical_fallback(tmp_path):
+def test_public_search_does_not_cache_empty_lexical_fallback(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
 
     class _ZeroQueryServices(_QueryServices):
@@ -455,7 +463,7 @@ def test_public_search_does_not_cache_empty_lexical_fallback(tmp_path):
 
 
 
-def test_numpy_vector_parse_skips_integer_overflow(tmp_path):
+def test_numpy_vector_parse_skips_integer_overflow(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     workspace = "overflow-workspace"
     with closing(store._connect()) as con:
@@ -471,7 +479,7 @@ def test_numpy_vector_parse_skips_integer_overflow(tmp_path):
     assert np.isfinite(result["results"][0]["embedding_score"])
 
 
-def test_equal_scores_use_semantic_path_order_not_row_order(tmp_path):
+def test_equal_scores_use_semantic_path_order_not_row_order(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     workspace = "tie-workspace"
     with closing(store._connect()) as con:
@@ -488,7 +496,7 @@ def test_equal_scores_use_semantic_path_order_not_row_order(tmp_path):
     assert [row["path"] for row in result["results"]] == ["a-first.py", "m-middle.py", "z-last.py"]
 
 
-def test_configured_candidate_count_has_hard_upper_bound(tmp_path):
+def test_configured_candidate_count_has_hard_upper_bound(tmp_path, _qualified_embedding_route):
     store = _store(tmp_path)
     store.config["rag"]["rerank_candidates"] = 100_000
     workspace = "bounded-workspace"
@@ -505,7 +513,7 @@ def test_configured_candidate_count_has_hard_upper_bound(tmp_path):
     [(2, None, 512), (2, 8192, 8192), (384, 8192, 2730)],
 )
 def test_search_uses_larger_bounded_vector_batches_when_configured(
-    tmp_path, monkeypatch, dimension, configured_batch_size, expected_batch_size
+    tmp_path, monkeypatch, dimension, configured_batch_size, expected_batch_size, _qualified_embedding_route
 ):
     store = _store(tmp_path, dimension)
     workspace = "larger-batch-workspace"
@@ -555,7 +563,7 @@ def test_search_uses_larger_bounded_vector_batches_when_configured(
     assert fetch_sizes and max(fetch_sizes) == expected_batch_size
 
 
-def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypatch):
+def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypatch, _qualified_embedding_route):
     import local_ai_hub.rag as rag_module
 
     store = _store(tmp_path)
@@ -611,7 +619,7 @@ def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypa
     assert state["cursor"].closed is True
 
 
-def test_retrieval_latency_and_peak_memory_baseline(tmp_path, monkeypatch):
+def test_retrieval_latency_and_peak_memory_baseline(tmp_path, monkeypatch, _qualified_embedding_route):
     if os.environ.get("RAG_BENCHMARK") != "1":
         import pytest
         pytest.skip("set RAG_BENCHMARK=1 to run bounded retrieval latency and memory measurements")

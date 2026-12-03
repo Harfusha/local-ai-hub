@@ -74,6 +74,7 @@ class ServiceGenerationMixin:
         allow_model_fallback: bool = True,
         raw: bool = False,
         stop: list[str] | None = None,
+        code_generation_prompt_contract_id: str = "",
     ) -> dict[str, Any]:
         if type(raw) is not bool or (stop is not None and (not isinstance(stop, list) or len(stop) > 16
                                     or any(type(value) is not str or not 1 <= len(value) <= 256 for value in stop))):
@@ -91,6 +92,11 @@ class ServiceGenerationMixin:
         )
 
         admission_action = source.split(":", 1)[0].strip().replace("-", "_")
+        semantic_sources = {
+            "delegate", "reason", "review", "review_diff", "second_opinion",
+            "compress", "solve", "context_relevance", "semantic_critic",
+            "profile", "pipeline",
+        }
         known_actions = {
             "delegate", "preprocess", "reason", "review", "review_diff", "second_opinion",
             "compress", "route", "batch", "embed", "rerank", "transcribe",
@@ -108,6 +114,19 @@ class ServiceGenerationMixin:
             rejection = operational_mode_gate_error(mode, admission_action)
             if rejection is not None:
                 return rejection
+        # Keep operational-mode authorization ahead of semantic qualification;
+        # both gates run before cache lookup, scheduler admission, or inference.
+        # Serving cannot pin mutable backend model tags to an evaluated digest.
+        if admission_action in semantic_sources:
+            from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
+            if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+                return {
+                    "success": False,
+                    "error_code": "backend_digest_pin_unavailable",
+                    "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
+                    "status_code": 503, "terminal": True, "retryable": False,
+                    "request_sent": False,
+                }
         trace_system = system if trace_system_override is None else str(trace_system_override)
         mode_pause_result: dict[str, Any] | None = None
         effective_route = dict(route) if isinstance(route, Mapping) else {}
@@ -287,6 +306,34 @@ class ServiceGenerationMixin:
             admitted["strategy"]["quality_comparison"] = "same_corpus_95_percent_intervals_no_regressions"
         else:
             prepared, base_payload, execution_profile = prepare_candidate(model)
+        code_generation_qualification = None
+        if admission_action in {"complete_code", "generate_tests", "scaffold", "speculative_draft"}:
+            from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS, current_code_generation_route
+
+            prompt_contract_id = (
+                code_generation_prompt_contract_id
+                or CODE_GENERATION_PROMPT_CONTRACTS.get(admission_action, "")
+            )
+            code_generation_qualification = current_code_generation_route(
+                self.config, self.runtime, admission_action, model=model,
+                input_tokens=prepared.estimated_tokens + fixed_input_tokens,
+                output_tokens=max_tokens, prompt_contract_id=prompt_contract_id,
+            )
+            if code_generation_qualification is None:
+                return {
+                    "success": False, "error_code": "code_generation_not_qualified",
+                    "error": "No current model, task, prompt, and host qualification covers this request.",
+                    "operation_not_started": True, "terminal": True, "retryable": False,
+                    "validated": False,
+                }
+            project_config_digest = stable_hash({
+                "project_config_digest": project_config_digest,
+                "code_generation_generation_id": code_generation_qualification.get("generation_id"),
+                "receipt_id": code_generation_qualification.get("receipt_id"),
+                "host_fingerprint": code_generation_qualification.get("host_fingerprint"),
+                "prompt_contract_id": prompt_contract_id,
+            })
+            allow_model_fallback = False
         options = dict(base_payload.get("options", {}))
         if not semantic_query and prompt:
             clean_first = re.sub(r"^(TASK|QUESTION|INSTRUCTION|PROMPT|Problem|PROBLEM):\s*", "", prompt.strip(), flags=re.I)
@@ -469,7 +516,7 @@ class ServiceGenerationMixin:
             cancel_requested = False
             scheduler_state = ""
             work_budget_exhausted = False
-            from .work_contracts import reserve_work_model_attempt
+            from .work_contracts import reserve_work_model_candidate_attempt
 
             def record_attempt_failures(*, recovered: bool) -> None:
                 for failed in attempt_failures:
@@ -492,7 +539,7 @@ class ServiceGenerationMixin:
                     self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate, success=False, degraded=True, error_type="circuit_open")
                     continue
                 probe_generation = breaker_admission.probe_generation
-                work_attempt_admitted = reserve_work_model_attempt()
+                work_attempt_admitted = reserve_work_model_candidate_attempt()
                 if work_attempt_admitted is False:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)

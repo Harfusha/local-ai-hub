@@ -278,8 +278,14 @@ CAPABILITY_REGISTRY = {
         "feature_gate": "local_vision",
         "unavailable_reason": "requires_high_profile_and_vision_role_qualification",
     },
+    "task.transcription": {
+        "operations": (("local_ai_task", "transcribe"),), "minimum_profile": "cpu",
+        "backend": "whisper_cli", "authority": "advisory",
+        "quality_gate": "task_language_model_host_receipt_and_verified_artifact_pin",
+        "unavailable_reason": "requires_language_model_host_quality_evidence_and_artifact_pin",
+    },
     "task.code_generation": {
-        "operations": tuple(("local_ai_task", action) for action in (
+        "operations": (("local_ai_repo", "generate_tests"),) + tuple(("local_ai_task", action) for action in (
             "complete_code", "scaffold", "speculative_draft", "speculative_lint"
         )), "minimum_profile": "medium", "backend": "local_model", "authority": "proposal",
         "quality_gate": "task_specific_evaluation", "feature_gate": "local_code_generation",
@@ -524,6 +530,9 @@ _ACTION_SCOPED_FIELDS = {
             name: frozenset({"delegate", "explore", "reason", "review", "second_opinion", "compress"})
             for name in ("phase", "focus", "preload_profile", "repository_revision", "changed_paths")
         },
+    },
+    "local_ai_rag": {
+        "language": frozenset({"search"}),
     },
     "local_ai_repo": {
         "execution_budget": EXECUTION_BUDGET_ACTIONS["local_ai_repo"],
@@ -901,7 +910,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
     "local_ai_task": _tool_contract(
         "local_ai_task", "tasks", "action", _TASK_ACTIONS, timeout="model 1800 seconds or long 2400 seconds; HubClient cap applies",
         projection="semantic result", default_effect="local_model_execution",
-        feature_requirements=("has_any_model",), action_requirements={"vision": ("vision",)},
+        feature_requirements=("has_any_model",), action_requirements={
+            "vision": ("vision",), "transcribe": ("transcription_action_exposed",),
+        },
         read_only=("status", "wait", "result", "evaluation_report"),
         required={
             "assist": ("task_kind", "purpose", "text"),
@@ -1075,6 +1086,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         properties={
             "action": {"type": "string"},
             "query": {"type": "string", "default": ""},
+            "language": {"type": "string", "description": "Optional explicit language identifier for search only; never inferred."},
             "root": {"type": "string", "description": "Explicit absolute authorized repository root required for index, search, docset_index, ingest_document and ingest_diagram; never inferred from adapter cwd."},
             "top_k": {"type": "integer", "default": 6},
             "workspace": {"type": "string", "default": ""},
@@ -1750,8 +1762,16 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
     actions = tuple(
         action
         for action in contract["action_order"]
-        if _requirements_met(features, contract["actions"][action].get("requires", ()))
+        if (
+            bool(getattr(features, "transcription_action_exposed", False))
+            if features is not None and tool == "local_ai_task" and action == "transcribe" else
+            _requirements_met(features, contract["actions"][action].get("requires", ()))
+        )
     )
+    has_model = getattr(features, "has_any_model", None)
+    has_model = bool(has_model()) if callable(has_model) else True
+    if tool == "local_ai_task" and not has_model and bool(getattr(features, "transcription_action_exposed", False)):
+        actions = tuple(action for action in actions if action == "transcribe")
     if features is not None:
         profile = getattr(features, "hardware_profile", "cpu")
         actions = tuple(
@@ -1759,7 +1779,7 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             if capability_profile_available(profile, capability_minimum_profile(tool, action))
         )
         gate_attributes = {
-            "local_semantic_analysis": "local_semantic_analysis",
+            "local_semantic_analysis": "local_semantic_analysis_qualified",
             "local_vision": "local_vision_qualified",
             "local_code_generation": "local_code_generation_qualified",
             "local_automation": "local_automation_qualified",
@@ -1770,6 +1790,13 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             if not (gate := capability_feature_gate(tool, action))
             or bool(getattr(features, gate_attributes.get(gate, gate), False))
         )
+        if tool in {"local_ai_task", "local_ai_repo"}:
+            codegen_actions = getattr(features, "code_generation_qualified_actions", ())
+            actions = tuple(
+                action for action in actions
+                if capability_feature_gate(tool, action) != "local_code_generation"
+                or action in codegen_actions
+            )
         qualification = getattr(features, "operation_qualified", None)
         if callable(qualification):
             actions = tuple(action for action in actions if qualification(tool, action))
@@ -1778,6 +1805,26 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
                 action for action in actions
                 if action != "assist" or bool(_installed_assist_routes(features))
             )
+        semantic_actions = getattr(features, "semantic_qualified_actions", ())
+        if tool in {"local_ai_task", "local_ai_repo"}:
+            semantic_map = {
+                "local_ai_task": {
+                    "delegate": "delegate_general", "explore": "explore", "reason": "reason",
+                    "review": "review", "second_opinion": "second_opinion",
+                },
+                "local_ai_repo": {"delegate": "repo_delegate", "solve": "repo_solve"},
+            }
+            actions = tuple(
+                action for action in actions
+                if action not in semantic_map.get(tool, {})
+                or f"{tool}:{action}" in semantic_actions
+            )
+        if tool == "local_ai_repo" and "review_diff" in actions:
+            if "local_ai_repo:review_diff" not in semantic_actions:
+                actions = tuple(action for action in actions if action != "review_diff")
+        if tool == "local_ai_task" and "review_diff" in actions:
+            if "local_ai_task:review_diff" not in semantic_actions:
+                actions = tuple(action for action in actions if action != "review_diff")
     return actions
 
 
@@ -2505,10 +2552,9 @@ def validate_operation_output(tool: str, action: str, result: Any) -> str | None
             error = _validate_output_schema(result[field], schema, f"result.{field}")
             if error:
                 return f"{error} for action='{action}'"
-    if tool in {"local_ai_artifact", "local_ai_status"}:
-        error = _validate_output_schema(result, operation_output_schema(tool, action))
-        if error:
-            return f"{error} for action='{action}'"
+    error = _validate_output_schema(result, operation_output_schema(tool, action))
+    if error:
+        return f"{error} for action='{action}'"
     return None
 
 
@@ -2518,9 +2564,16 @@ def operation_enabled(features: Any, tool: str) -> bool:
     if not contract:
         return False
     gate = contract.get("feature_gate")
-    if not gate or not _requirements_met(features, (str(gate),)):
+    transcription_only = (
+        tool == "local_ai_task"
+        and bool(getattr(features, "transcription_action_exposed", False))
+    )
+    if not gate or (not _requirements_met(features, (str(gate),)) and not transcription_only):
         return False
-    return _requirements_met(features, contract.get("feature_requirements", ()))
+    requirements = contract.get("feature_requirements", ())
+    if transcription_only:
+        requirements = tuple(value for value in requirements if value != "has_any_model")
+    return _requirements_met(features, requirements)
 
 
 def _requirements_met(features: Any, requirements: tuple[str, ...] | list[str]) -> bool:

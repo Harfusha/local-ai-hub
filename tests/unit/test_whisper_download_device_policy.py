@@ -7,8 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from local_ai_hub import whisper_policy
+from local_ai_hub import service_transcription, whisper_policy
 from local_ai_hub.services import LocalAIServices
+
+
+def _run_whisper_flow_unit_only(services: LocalAIServices, args: object) -> dict[str, object]:
+    return service_transcription._transcribe_after_qualification(services, args)
 
 
 def _cache_with_model(root: Path, model: str = "base", payload: bytes = b"verified model") -> Path:
@@ -122,7 +126,7 @@ def test_transcribe_passes_verified_model_path_and_explicit_cpu_flags(tmp_path: 
         patch("local_ai_hub.services.shutil.which", return_value="fake-whisper"),
         patch("local_ai_hub.process_utils.run_hidden", side_effect=fake_run_hidden),
     ):
-        result = service.transcribe({"audio": str(audio)})
+        result = _run_whisper_flow_unit_only(service, {"audio": str(audio)})
 
     assert result["success"] is True
     assert result["text"] == "hello"
@@ -142,7 +146,7 @@ def test_transcribe_does_not_invoke_cli_for_missing_model_without_opt_in(tmp_pat
         patch("local_ai_hub.services.shutil.which", return_value="fake-whisper"),
         patch("local_ai_hub.process_utils.run_hidden") as run_hidden,
     ):
-        result = service.transcribe({"audio": str(audio)})
+        result = _run_whisper_flow_unit_only(service, {"audio": str(audio)})
     assert result["reason"] == "model_missing"
     assert result["terminal"] is True
     assert result["retryable"] is False
@@ -163,3 +167,50 @@ def test_transcribe_disabled_by_config_never_checks_cli_or_audio(tmp_path: Path)
     assert result["request_not_sent"] is True
     which.assert_not_called()
     run_hidden.assert_not_called()
+
+
+def test_public_transcribe_fails_closed_before_audio_cli_or_download_even_with_opt_in(
+    tmp_path: Path,
+) -> None:
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = {"transcription": {
+        "enabled": True,
+        "cache_dir": str(tmp_path / "cache"),
+        "device": "cpu",
+        "allow_model_downloads": True,
+        "qualification_artifact_id": "claimed-receipt",
+        "model_digest": whisper_policy.MODEL_SHA256["base"],
+        "host_fingerprint": "claimed-host",
+    }}
+    with (
+        patch.object(Path, "stat", side_effect=AssertionError("audio must not be inspected")),
+        patch(
+            "local_ai_hub.service_transcription._get_shutil",
+            side_effect=AssertionError("CLI must not be looked up"),
+        ) as cli_lookup,
+        patch(
+            "local_ai_hub.service_transcription.prepare_whisper_model",
+            side_effect=AssertionError("model must not be prepared"),
+        ) as model_prepare,
+        patch(
+            "local_ai_hub.process_utils.run_hidden",
+            side_effect=AssertionError("Whisper must not run"),
+        ) as run_whisper,
+    ):
+        result = service.transcribe({
+            "audio": str(tmp_path / "missing.wav"),
+            "model": "base",
+            "language": "cs",
+            "task": "transcription",
+            "qualified": True,
+        })
+
+    assert result["success"] is False
+    assert result["reason"] == "transcription_not_qualified"
+    assert result["unavailable_reason"] == "task_language_model_host_evidence_unavailable"
+    assert result["request_not_sent"] is True
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    cli_lookup.assert_not_called()
+    model_prepare.assert_not_called()
+    run_whisper.assert_not_called()

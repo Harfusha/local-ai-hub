@@ -31,6 +31,9 @@ def test_generated_guidance_preserves_qualified_bounded_handoff():
         assert "not a terminal result" in guidance
         assert "max_response_tokens >= 512" in guidance
         assert "output_truncated=true" in guidance
+    assert "local_exploration` stage remains unavailable" in workflow
+    assert "current tag digest do not authorize a queued model call" in workflow
+    assert "Deterministic work operations remain available" in workflow
     assert 'receipt_status="recorded_unmapped"' in workflow
     assert 'stale_verification_receipts' in workflow
     assert 'uncertain_verification_receipts' in workflow

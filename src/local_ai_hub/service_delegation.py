@@ -369,6 +369,16 @@ class ServiceDelegationMixin:
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
+        # Profile tools can execute through a separate tool-agent path that
+        # does not pass ServiceGenerationMixin's cache/inference gate.
+        from .model_capability_matrix import _SERVING_BACKEND_DIGEST_PIN_SUPPORTED
+        if not _SERVING_BACKEND_DIGEST_PIN_SUPPORTED:
+            return {
+                "success": False, "error_code": "backend_digest_pin_unavailable",
+                "error": "semantic model route is unavailable because serving cannot pin the evaluated model digest",
+                "status_code": 503, "terminal": True, "retryable": False,
+                "request_sent": False,
+            }
         profile_name = str(args.get("profile", "")).strip()
         if not self.profile_catalog.enabled:
             return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
@@ -592,6 +602,7 @@ class ServiceDelegationMixin:
     def speculative_draft(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Return a bounded advisory draft with accurately scoped verification."""
         from .execution_admission import capability_rejection, installed_policy
+        from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS
 
         reject_retired_tenancy_fields(args)
         installed = installed_policy(self.config)
@@ -628,7 +639,23 @@ class ServiceDelegationMixin:
         models_cfg = self.config.get("models", {}) if isinstance(self.config.get("models"), dict) else {}
         fast_model = str(models_cfg.get("fast_code", "qwen2.5-coder:3b"))
         draft_model = str(args.get("draft_model") or models_cfg.get("draft_code", "")).strip()
-        use_cascade = args.get("use_cascade", bool(not installed and draft_model and draft_model != fast_model))
+        use_cascade_default = bool(not installed and draft_model and draft_model != fast_model)
+        if installed and draft_model and draft_model != fast_model:
+            from .model_capability_matrix import current_code_generation_route
+
+            use_cascade_default = bool(
+                current_code_generation_route(
+                    self.config, self.runtime, "speculative_draft", model=draft_model,
+                    input_tokens=0, output_tokens=1,
+                    prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier1"],
+                )
+                and current_code_generation_route(
+                    self.config, self.runtime, "speculative_draft", model=fast_model,
+                    input_tokens=0, output_tokens=1,
+                    prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier3"],
+                )
+            )
+        use_cascade = bool(args.get("use_cascade", use_cascade_default))
         cascade_layers: list[str] = []
         laya_model_route = None
         if not installed and not use_cascade and not str(args.get("draft_model", "")).strip() and root.strip():
@@ -643,7 +670,15 @@ class ServiceDelegationMixin:
                     context,
                 )
                 if laya_model_route is not None:
-                    fast_model = str(route["model"])
+                    suggested_model = str(route["model"])
+                    if suggested_model == fast_model or current_code_generation_route(
+                        self.config, self.runtime, "speculative_draft", model=suggested_model,
+                        input_tokens=0, output_tokens=1,
+                        prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft"],
+                    ):
+                        fast_model = suggested_model
+                    else:
+                        laya_model_route = None
             except Exception:
                 laya_model_route = None
 
@@ -666,6 +701,7 @@ class ServiceDelegationMixin:
                 float(args.get("temperature", 0.1)),
                 source="speculative-draft:tier1",
                 priority=5,
+                code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier1"],
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
             if unresolved(draft_res):
@@ -688,6 +724,7 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft:tier3",
                     priority=5,
+                    code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft_tier3"],
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
                 cascade_layers.append(fast_model)
@@ -709,6 +746,7 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft",
                     priority=5,
+                    code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft"],
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
         else:
@@ -730,6 +768,7 @@ class ServiceDelegationMixin:
                 source="speculative-draft",
                 priority=5,
                 **direct_options,
+                code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["speculative_draft"],
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
         if unresolved(gen_result):
@@ -944,6 +983,8 @@ class ServiceDelegationMixin:
 
     def task_scaffold(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Generate boilerplate code, DTOs, interfaces, or unit test scaffolds using local model."""
+        from .model_capability_matrix import CODE_GENERATION_PROMPT_CONTRACTS
+
         reject_retired_tenancy_fields(args)
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
@@ -960,7 +1001,12 @@ class ServiceDelegationMixin:
         if not spec:
             return {"success": False, "error": "prompt is required"}
 
-        fast_model = str(args.get("model") or self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
+        fast_model = str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
+        requested_model = args.get("model")
+        if requested_model not in (None, "", fast_model):
+            return {"success": False, "status_code": 403, "error_code": "code_generation_model_mismatch",
+                    "error": "scaffold may use only its qualified configured fast-code model",
+                    "terminal": True, "retryable": False, "validated": False}
         prompt = (
             f"You are a fast code scaffolder. Generate clean, idiomatic {language} code implementing the following specification:\n\n"
             f"SPECIFICATION:\n{spec}\n\n"
@@ -982,6 +1028,7 @@ class ServiceDelegationMixin:
             source="scaffold",
             priority=5,
             route={"model_override": bool(args.get("model"))},
+            code_generation_prompt_contract_id=CODE_GENERATION_PROMPT_CONTRACTS["scaffold"],
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if cancel_event is not None and cancel_event.is_set():

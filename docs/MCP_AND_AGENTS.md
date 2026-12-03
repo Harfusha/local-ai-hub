@@ -94,6 +94,11 @@ exclusions through [project configuration](PROJECT_CONFIGURATION.md).
 registered roots when available. Specify `limit` and `offset` to navigate
 pages. The first page defaults to 20 workspaces.
 
+For `local_ai_rag(action="search")`, `language` may identify the query language
+when it is known. The Hub does not infer it; an absent or unqualified language
+cannot admit a model route. The current embedding retrieval capability remains
+unavailable until its qualification and document-indexing requirements are met.
+
 Register an unindexed stable root with one exposed `preprocess` call and continue
 independent work; do not poll, force-refresh or restart preprocessing as a retry.
 Local reasoning/review actions are used only when their actual action is exposed

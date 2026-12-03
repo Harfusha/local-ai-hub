@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import concurrent.futures
+import contextvars
 import threading
 from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT
 from contextlib import contextmanager, nullcontext
@@ -382,6 +384,74 @@ def test_stream_retry_is_blocked_by_shared_work_call_budget(monkeypatch: pytest.
     assert result["error_code"] == "work_model_call_budget_exhausted"
     assert result["terminal"] is True and result["retryable"] is False
     assert shared.used == 1
+
+
+def test_direct_first_attempt_claims_base_before_retry(monkeypatch: pytest.MonkeyPatch):
+    calls = 0
+
+    @contextmanager
+    def fail_before_output(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise URLError("connection reset")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(ollama_module, "_open_interruptible_response", fail_before_output)
+    monkeypatch.setattr(ollama_module, "_cancel_response_on_stop", lambda *_args, **_kwargs: nullcontext())
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()  # call_model's reserved first provider attempt
+    token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": True, "lock": threading.Lock()})
+    try:
+        result = _runtime(attempts=3).request_stream(
+            "/api/generate", {"model": "test"}, lambda _text: None, timeout=2
+        )
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert calls == 1
+    assert result["error_code"] == "work_model_call_budget_exhausted"
+    assert shared.used == 1
+
+
+def test_concurrent_tool_agent_attempts_and_retries_preserve_final_call(monkeypatch: pytest.MonkeyPatch):
+    calls = 0
+    calls_lock = threading.Lock()
+    first_attempts = threading.Barrier(2)
+
+    @contextmanager
+    def fail_before_output(*_args, **_kwargs):
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+            number = calls
+        if number <= 2:
+            first_attempts.wait(timeout=3)
+        raise URLError("connection reset")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(ollama_module, "_open_interruptible_response", fail_before_output)
+    monkeypatch.setattr(ollama_module, "_cancel_response_on_stop", lambda *_args, **_kwargs: nullcontext())
+    shared = WorkModelCallBudget(4)
+    assert shared.reserve(2)  # two tool-agent first calls were reserved up front
+    token = _WORK_MODEL_ATTEMPT.set({
+        "budget": shared, "base_pending": False, "first_attempt_pending": 2,
+        "reserve_floor": 1, "lock": threading.Lock(),
+    })
+    try:
+        contexts = [contextvars.copy_context() for _ in range(2)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(ctx.run, lambda: _runtime(attempts=4).request_stream(
+                "/api/chat", {"model": "test"}, lambda _text: None, timeout=2
+            )) for ctx in contexts]
+            results = [future.result(timeout=5) for future in futures]
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+    assert calls == 3  # two reserved first attempts plus one budgeted retry
+    assert all(result.get("error") for result in results)
+    assert shared.used == 3
+    assert shared.reserve()  # the protected slot remains available for final synthesis
+    assert shared.used == 4
 
 
 def test_json_metadata_retry_does_not_consume_model_call_budget():

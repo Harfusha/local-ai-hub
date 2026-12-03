@@ -9,6 +9,24 @@ from .scheduler import SchedulerCancelledError, SchedulerTimeoutError
 
 logger = logging.getLogger(__name__)
 
+_GENERATION_PROXY_ENDPOINTS = frozenset({
+    "/api/chat", "/api/generate", "/api/chat/completions",
+    "/v1/chat/completions", "/v1/completions",
+})
+
+
+def generation_proxy_unavailable(endpoint: str) -> dict[str, Any] | None:
+    if endpoint not in _GENERATION_PROXY_ENDPOINTS:
+        return None
+    return {
+        "success": False,
+        "error": "raw model generation is unavailable without an enforceable task and immutable digest route",
+        "error_code": "backend_digest_pin_unavailable",
+        "request_not_sent": True,
+        "terminal": True,
+        "retryable": False,
+    }
+
 from .services import (
     Any as Any,
     Path as Path,
@@ -479,6 +497,9 @@ class ServiceCommandMixin:
                     "operation_not_started": True}
         if payload.get("stream") is True:
             return {"success": False, "error": "streaming is intentionally disabled through the affinity queue"}
+        unavailable = generation_proxy_unavailable(endpoint)
+        if unavailable is not None:
+            return unavailable
         explicit_model = str(payload.get("model") or "").strip()
         model = explicit_model or str(self.config.get("models", {}).get("general", "qwen2.5-coder:7b"))
         clean = dict(payload)

@@ -225,3 +225,75 @@ def test_repository_search_uses_wildcard_language_and_exact_prompt_contract():
         "language": "*", "text": "text", "max_tokens": 128,
     })["error_code"] == "assist_not_qualified"
     assert rejected.calls == []
+
+def test_qualified_assist_requires_digest_pinned_generation_before_cache_or_inference():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    identity_reads = []
+    service.runtime.model_digest = lambda *args, **kwargs: identity_reads.append((args, kwargs)) or "a" * 64
+
+    result = service.assist(request())
+
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert result["operation_not_started"] is True
+    assert "model_digest" not in result
+    assert service.calls == []
+    assert identity_reads == []
+
+
+def test_qualified_assist_does_not_execute_on_mutable_tag_backend():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert result["operation_not_started"] is True
+    assert "model_digest" not in result
+    assert service.calls == []
+
+
+def test_mutable_tag_digest_snapshot_never_authorizes_assist():
+    for digest in ("b" * 64, None):
+        service = Fake(manifest=MANIFEST)
+        service.runtime.model_digest = lambda _model, **_kwargs: digest
+        result = service.assist(request())
+        assert result["error_code"] == "backend_digest_pin_unavailable"
+        assert "model_digest" not in result
+        assert service.calls == []
+
+
+def test_qualified_assist_never_uses_unqualified_fallback_without_digest_pin():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert service.calls == []
+
+
+def test_digest_pin_gate_precedes_execution_policy_and_inference():
+    from types import SimpleNamespace
+    service = Fake(manifest=MANIFEST)
+    policy_calls = []
+    service.model_policy = SimpleNamespace(
+        profile=lambda *_args, **_kwargs: policy_calls.append(True) or SimpleNamespace(prompt_budget=0)
+    )
+    result = service.assist(request())
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert policy_calls == []
+    assert service.calls == []
+
+
+def test_no_assist_cache_or_inference_runs_without_digest_pin():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["error_code"] == "backend_digest_pin_unavailable"
+    assert "model_digest" not in result
+    assert service.calls == []
+
+
+def test_host_and_output_qualification_do_not_authorize_unpinned_inference():
+    import copy
+    first = copy.deepcopy(MANIFEST)
+    first["tasks"]["classify"]["routes"][0].update(host_fingerprint="host-a", output_schema_id="schema-a")
+    second = copy.deepcopy(first)
+    second["tasks"]["classify"]["routes"][0].update(host_fingerprint="host-b", output_schema_id="schema-b")
+    services = [Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=m) for m in (first, second)]
+    for service in services:
+        assert service.assist(request())["error_code"] == "backend_digest_pin_unavailable"
+        assert service.calls == []
