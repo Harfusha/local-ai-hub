@@ -70,7 +70,7 @@ def local_ai_rag(
     if action == "search":
         # Send operator opt-in only. The Hub API revalidates the live exact
         # model/host/retrieval receipt and supplies its digest to the runtime.
-        use_reranker = getattr(services_module.FEATURES, "local_reranking_opt_in", False) is True
+        use_reranker = getattr(services_module.FEATURES, "local_reranking_qualified", False) is True
         return services_module._compact(services_module.CLIENT.post("/api/rag/search", {
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,
