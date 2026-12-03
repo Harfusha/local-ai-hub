@@ -97,6 +97,11 @@ def test_large_file_edit_line_shift_rename_delete_and_clean_rebuild_reuse_chunks
     assert cold["embedded_chunks"] == 20, cold
     assert embeddings.embedded_items == 20
 
+    warm = index(rag, "incremental", ["module.py"])
+    assert warm["success"] is True
+    assert warm["embedded_chunks"] == 0
+    assert embeddings.embedded_items == 20
+
     edited = source.read_text(encoding="utf-8").replace("return 10", "return 100", 1)
     source.write_text(edited, encoding="utf-8")
     changed = index(rag, "incremental", ["module.py"])
