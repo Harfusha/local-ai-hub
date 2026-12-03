@@ -594,6 +594,9 @@ class ServiceDelegationMixin:
         from .execution_admission import capability_rejection, installed_policy
 
         reject_retired_tenancy_fields(args)
+        aliases = {"prompt", "path", "cwd"} & args.keys()
+        if aliases:
+            return {"success": False, "error": "speculative_draft rejects aliases: " + ", ".join(sorted(aliases))}
         installed = installed_policy(self.config)
         for flag in ("use_cascade", "smart_review", "verify_tests"):
             if flag in args and type(args[flag]) is not bool:
@@ -611,9 +614,6 @@ class ServiceDelegationMixin:
             "language": "en", "domain": "code", "recipe_version": "direct-v1"}} if installed else {}
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
-        aliases = {"prompt", "path", "cwd"} & args.keys()
-        if aliases:
-            return {"success": False, "error": "speculative_draft rejects aliases: " + ", ".join(sorted(aliases))}
         task = args.get("task", "")
         file_path = args.get("file", "")
         context = args.get("context", "")
