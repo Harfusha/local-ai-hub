@@ -32,7 +32,9 @@ def test_status_uses_adapter_capabilities_when_server_config_differs(monkeypatch
     monkeypatch.setattr(mcp_server, "FEATURES", adapter)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *args, **kwargs: {
         "hub_online": True,
-        "capabilities": {"search_summaries": {"available": True, "state": "enabled_by_operator"}},
+        "capabilities": {"search_summaries": {
+            "available": True, "state": "green", "operational_state": "available",
+        }},
     })
     result = mcp_server.local_ai_status()
     assert result["capabilities"]["search_summaries"]["available"] is False

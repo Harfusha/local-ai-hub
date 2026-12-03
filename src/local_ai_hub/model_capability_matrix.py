@@ -480,8 +480,10 @@ def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
         return "task_quality_failed"
     if execution_identity(receipt) is None or any(not _text(receipt.get(k)) for k in _RECEIPT_FIELDS):
         return "qualification_identity_incomplete"
+    if not _text(receipt.get("output_schema_id")):
+        return "output_schema_missing"
     expected_schema = ASSIST_OUTPUT_SCHEMAS.get(str(receipt.get("task_kind")))
-    if "output_schema_id" in receipt and expected_schema and receipt.get("output_schema_id") != expected_schema:
+    if expected_schema and receipt.get("output_schema_id") != expected_schema:
         return "output_schema_mismatch"
     if not _not_expired(receipt):
         return "qualification_expired"
@@ -656,6 +658,12 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
     return None
 
 
+def _host_task_matches(host: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+    return all(host.get(key) == receipt.get(key) for key in (
+        "task_kind", "purpose", "language", "output_schema_id", "receipt_id",
+    ))
+
+
 def _embedding_retrieval_cell(config: Mapping[str, Any]) -> dict[str, Any]:
     """Keep vector retrieval unavailable until its own task/backend evidence exists."""
     features = config.get("features", {})
@@ -733,7 +741,8 @@ def resolve_execution_manifest(
                 continue
             candidates = [host for host in measurements if host.get("model") == model.get("model")]
             matching = [host for host in candidates
-                        if _host_reason(host, model, host_id, hardware_fingerprint, hardware_fingerprint_id) is None]
+                        if _host_task_matches(host, record)
+                        and _host_reason(host, model, host_id, hardware_fingerprint, hardware_fingerprint_id) is None]
             admitted = False
             for host in matching:
                 limits = effective_context_envelope(cfg, model, record, host)

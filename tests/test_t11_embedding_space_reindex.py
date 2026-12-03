@@ -27,8 +27,31 @@ class SpaceEmbedder:
             "success": True,
             "embeddings": [[float(len(text)), 1.0] for text in texts],
             "embedding_space_id": self.space_id,
-            "backend": "test",
+            **getattr(self, "route_identity", {
+                "model": "same-configured-model", "backend": "test", "device": "cpu",
+                "model_digest": self.space_id,
+            }),
         }
+
+
+@pytest.fixture(autouse=True)
+def _qualified_space_embedder_routes(monkeypatch):
+    original = RAGStore._embedding_retrieval_route
+
+    def route(store, operation, *, language=None):
+        if isinstance(store.services, SpaceEmbedder):
+            identity = {"model": "same-configured-model", "backend": "test", "device": "cpu",
+                        "model_digest": store.services.space_id}
+        elif store.services.__class__.__name__ == "ConfigIdentityEmbedder":
+            identity = {"model": store.config["models"]["embedding"],
+                        "backend": store.config["models"]["embedding_backend"], "device": "cpu",
+                        "model_digest": store.config["models"]["embedding_digest"]}
+        else:
+            return original(store, operation, language=language)
+        store.services.route_identity = identity
+        return {"language": language, **identity}
+
+    monkeypatch.setattr(RAGStore, "_embedding_retrieval_route", route)
 
 
 def _config(state_dir: Path) -> dict:
@@ -37,6 +60,10 @@ def _config(state_dir: Path) -> dict:
         "rag": {"extensions": [".py"], "max_file_bytes": 1_000_000},
         "models": {"embedding": "same-configured-model", "embedding_backend": "test"},
     }
+
+
+def _document_languages(root: Path) -> dict[str, str]:
+    return {path.relative_to(root).as_posix(): "en" for path in root.rglob("*.py")}
 
 
 def test_hub_release_does_not_invalidate_rag_index_fingerprint(
@@ -61,6 +88,7 @@ def test_full_index_honors_cooperative_yield(tmp_path: Path):
     result = store.index(
         root=str(root),
         workspace=RAGStore.workspace_id(str(root)),
+        document_languages=_document_languages(root),
         should_yield=lambda: True,
     )
 
@@ -77,12 +105,13 @@ def test_full_index_reembeds_unchanged_files_when_embedding_space_changes(tmp_pa
 
     first_embedder = SpaceEmbedder("space-a")
     first = RAGStore(config, services=first_embedder)
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    languages = {"stable.py": "en"}
+    assert first.index(root=str(root), workspace=workspace, document_languages=languages)["success"] is True
     assert first_embedder.calls == 1
 
     second_embedder = SpaceEmbedder("space-b")
     second = RAGStore(config, services=second_embedder)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=languages)
 
     assert result["success"] is True
     assert result["changed_files"] == 1
@@ -97,7 +126,7 @@ def test_full_index_reembeds_unchanged_files_when_embedding_space_changes(tmp_pa
         }
     assert spaces == {"space-b"}
 
-    repeated = second.index(root=str(root),  workspace=workspace)
+    repeated = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
     assert repeated["success"] is True
     assert repeated["changed_files"] == 0
     assert second_embedder.calls == 1
@@ -112,13 +141,14 @@ def test_incremental_reindex_keeps_target_until_all_paths_use_new_space(tmp_path
     workspace = RAGStore.workspace_id(str(root))
 
     original = RAGStore(config, services=SpaceEmbedder("space-a"))
-    indexed = original.index(root=str(root),  workspace=workspace)
+    indexed = original.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
     assert indexed["success"] is True, indexed
 
     reindex = RAGStore(config, services=SpaceEmbedder("space-b"))
     reindex._request_workspace_reindex(workspace, "space-b")
     assert original.paths_needing_reindex(str(root), workspace=workspace) == ["first.py", "second.py"]
-    result = reindex.index_paths_step(str(root), workspace=workspace, paths=["first.py"])
+    result = reindex.index_paths_step(str(root), workspace=workspace, paths=["first.py"],
+                                      document_languages=_document_languages(root))
 
     assert result["success"] is True
     with closing(reindex._connect()) as con:
@@ -135,7 +165,8 @@ def test_incremental_reindex_keeps_target_until_all_paths_use_new_space(tmp_path
 
     stale_paths = reindex.paths_needing_reindex(str(root), workspace=workspace, limit=8)
     assert stale_paths == ["second.py"]
-    result = reindex.index_paths_step(str(root), workspace=workspace, paths=stale_paths)
+    result = reindex.index_paths_step(str(root), workspace=workspace, paths=stale_paths,
+                                      document_languages=_document_languages(root))
     assert result["success"] is True
     with closing(reindex._connect()) as con:
         assert reindex._stored_workspace_reindex_target(con, workspace) is None
@@ -182,7 +213,7 @@ def test_due_preprocessor_reindexes_unchanged_project(tmp_path: Path, monkeypatc
         project = preprocessor._project_row(str(root))
         workspace = project["workspace"]
         assert preprocessor._step_inventory(dict(project))
-        assert rag.index(str(root), workspace=workspace)["success"]
+        assert rag.index(str(root), workspace=workspace, document_languages=_document_languages(root))["success"]
         with closing(preprocessor._connect()) as con, con:
             con.execute(
                 "UPDATE file_refs SET content_hash=?,rag_hash=?,needs_hash=0,card_key='complete-card' WHERE root=?",
@@ -213,7 +244,7 @@ def test_cold_embedder_uses_persisted_reindex_target_instead_of_configured_finge
     config["models"]["embedding_revision"] = "a" * 40
     workspace = RAGStore.workspace_id(str(root))
     indexed = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert indexed.index(str(root), workspace=workspace)["success"]
+    assert indexed.index(str(root), workspace=workspace, document_languages=_document_languages(root))["success"]
 
     def unresolved_fingerprint():
         pytest.fail("reindex selection should not use an unloaded embedder's fingerprint")
@@ -235,7 +266,12 @@ def test_embedding_space_rebuild_read_error_preserves_previous_index(
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    languages = {"stable.py": "en"}
+    monkeypatch.setattr(first, "_embedding_retrieval_route", lambda _op, *, language=None: {
+        "language": language, "model": "same-configured-model", "backend": "test",
+        "device": "cpu", "model_digest": first.services.space_id,
+    })
+    assert first.index(root=str(root), workspace=workspace, document_languages=languages)["success"] is True
     with closing(first._connect()) as con:
         old_rows = con.execute(
             "SELECT path,chunk_no,content_hash,embedding,embedding_space "
@@ -252,6 +288,10 @@ def test_embedding_space_rebuild_read_error_preserves_previous_index(
         ).fetchall()
 
     second = RAGStore(config, services=SpaceEmbedder("space-b"))
+    monkeypatch.setattr(second, "_embedding_retrieval_route", lambda _op, *, language=None: {
+        "language": language, "model": "same-configured-model", "backend": "test",
+        "device": "cpu", "model_digest": second.services.space_id,
+    })
     # Rebuild reads use the nofollow os.open path, not pathlib.Path.open.
     original_open = os.open
 
@@ -261,7 +301,7 @@ def test_embedding_space_rebuild_read_error_preserves_previous_index(
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr("local_ai_hub.rag.os.open", fail_indexed_file)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=languages)
 
     assert result["success"] is False
     assert result["retryable"] is True
@@ -294,7 +334,7 @@ def test_embedding_space_rebuild_root_access_error_is_retryable_and_preserves_in
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     with closing(first._connect()) as con:
         old_rows = con.execute(
             "SELECT path,chunk_no,content_hash,embedding,embedding_space "
@@ -319,7 +359,7 @@ def test_embedding_space_rebuild_root_access_error_is_retryable_and_preserves_in
         return original_access(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, access_method, deny_root_access)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert result["success"] is False
     assert result["retryable"] is True
@@ -352,7 +392,7 @@ def test_embedding_space_rebuild_stat_error_preserves_previous_index(
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     with closing(first._connect()) as con:
         old_rows = con.execute(
             "SELECT path,chunk_no,content_hash,embedding,embedding_space "
@@ -380,7 +420,7 @@ def test_embedding_space_rebuild_stat_error_preserves_previous_index(
         return original_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", fail_indexed_file_stat)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert result["success"] is False
     assert result["retryable"] is True
@@ -415,7 +455,7 @@ def test_embedding_space_rebuild_direntry_stat_error_preserves_previous_index(
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     with closing(first._connect()) as con:
         old_rows = con.execute(
             "SELECT path,chunk_no,content_hash,embedding,embedding_space "
@@ -458,7 +498,7 @@ def test_embedding_space_rebuild_direntry_stat_error_preserves_previous_index(
         return entries
 
     monkeypatch.setattr(rag_module.os, "scandir", failing_scandir)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert stat_failed is True
     assert result["success"] is False
@@ -495,7 +535,7 @@ def test_embedding_space_rebuild_scandir_error_preserves_previous_index(
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     with closing(first._connect()) as con:
         old_rows = con.execute(
             "SELECT path,chunk_no,content_hash,embedding,embedding_space "
@@ -523,7 +563,7 @@ def test_embedding_space_rebuild_scandir_error_preserves_previous_index(
         return original_scandir(path)
 
     monkeypatch.setattr(rag_module.os, "scandir", failing_scandir)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert scan_failed is True
     assert result["success"] is False
@@ -560,7 +600,7 @@ def test_embedding_space_rebuild_direntry_probe_error_preserves_previous_index(
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     with closing(first._connect()) as con:
         old_rows = con.execute(
             "SELECT path,chunk_no,content_hash,embedding,embedding_space "
@@ -610,7 +650,7 @@ def test_embedding_space_rebuild_direntry_probe_error_preserves_previous_index(
         return entries
 
     monkeypatch.setattr(rag_module.os, "scandir", wrapped_scandir)
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert probe_failed is True
     assert result["success"] is False
@@ -643,12 +683,12 @@ def test_embedding_space_rebuild_prunes_newly_excluded_file_and_fts(tmp_path: Pa
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
 
     excluded_config = _config(tmp_path / "state")
     excluded_config["rag"]["ignore_dirs"] = ["excluded"]
     second = RAGStore(excluded_config, services=SpaceEmbedder("space-b"))
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert result["success"] is True
     assert result["deleted_files"] == 1
@@ -669,11 +709,11 @@ def test_embedding_space_rebuild_prunes_genuinely_deleted_file_and_fts(tmp_path:
     config = _config(tmp_path / "state")
     workspace = RAGStore.workspace_id(str(root))
     first = RAGStore(config, services=SpaceEmbedder("space-a"))
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     source.unlink()
 
     second = RAGStore(config, services=SpaceEmbedder("space-b"))
-    result = second.index(root=str(root),  workspace=workspace)
+    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
 
     assert result["success"] is True
     assert result["deleted_files"] == 1
@@ -694,7 +734,7 @@ class ConfigIdentityEmbedder:
         return {
             "success": True,
             "embeddings": [[float(len(text)), 1.0] for text in texts],
-            "backend": "test",
+            **getattr(self, "route_identity", {}),
         }
 
 
@@ -708,7 +748,7 @@ def test_embedding_fingerprint_change_is_degraded_and_preserves_rows(tmp_path: P
     first_config["models"]["embedding_digest"] = "sha256:first"
     embedder = ConfigIdentityEmbedder()
     first = RAGStore(first_config, services=embedder)
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    assert first.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
     with closing(first._connect()) as con:
         before_rows = con.execute(
             "SELECT path,content_hash,text,embedding,embedding_space FROM chunks WHERE workspace=?",
@@ -739,7 +779,7 @@ def test_missing_embedding_space_is_rejected_without_reading_old_vectors(
     workspace = RAGStore.workspace_id(str(root))
     embedder = SpaceEmbedder("space-a")
     store = RAGStore(_config(tmp_path / "state"), services=embedder)
-    assert store.index(root=str(root),  workspace=workspace)["success"] is True
+    assert store.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
 
     with closing(store._connect()) as con:
         con.execute(
@@ -758,7 +798,8 @@ def test_missing_embedding_space_is_rejected_without_reading_old_vectors(
 
     monkeypatch.setattr(store, "_connect", traced_connect)
     result = store.index_paths_step(
-        str(root), workspace=workspace, paths=["stable.py"]
+        str(root), workspace=workspace, paths=["stable.py"],
+        document_languages=_document_languages(root),
     )
 
     assert result["success"] is False
@@ -786,7 +827,7 @@ def test_vectors_without_space_require_explicit_rebuild_and_preserve_rows(
     (root / "stable.py").write_text("stable project knowledge\n", encoding="utf-8")
     workspace = RAGStore.workspace_id(str(root))
     store = RAGStore(_config(tmp_path / "state"), services=SpaceEmbedder("space-a"))
-    assert store.index(root=str(root),  workspace=workspace)["success"] is True
+    assert store.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
 
     with closing(store._connect()) as con:
         con.execute(
@@ -804,7 +845,8 @@ def test_vectors_without_space_require_explicit_rebuild_and_preserve_rows(
         ).fetchall()
 
     result = store.index_paths_step(
-        str(root), workspace=workspace, paths=["stable.py"]
+        str(root), workspace=workspace, paths=["stable.py"],
+        document_languages=_document_languages(root),
     )
 
     assert result["success"] is False
@@ -826,7 +868,7 @@ def test_cleared_empty_vector_placeholders_are_reembedded_after_reset(tmp_path: 
     workspace = RAGStore.workspace_id(str(root))
     embedder = SpaceEmbedder("space-a")
     store = RAGStore(_config(tmp_path / "state"), services=embedder)
-    assert store.index(root=str(root), workspace=workspace)["success"] is True
+    assert store.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))["success"] is True
 
     with closing(store._connect()) as con:
         con.execute(
@@ -839,7 +881,8 @@ def test_cleared_empty_vector_placeholders_are_reembedded_after_reset(tmp_path: 
         )
         con.commit()
 
-    result = store.index_paths_step(str(root), workspace=workspace, paths=["stable.py"])
+    result = store.index_paths_step(str(root), workspace=workspace, paths=["stable.py"],
+                                    document_languages=_document_languages(root))
 
     assert result["success"] is True, result
     assert embedder.calls == 2

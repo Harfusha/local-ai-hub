@@ -189,12 +189,14 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
 
     effective = deep_merge(defaults, config)
     setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, effective)
-    expected_schemas = generate_mcp_tool_schemas(effective)
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+    generated_config = {**effective, "_execution_manifest": load_execution_manifest(effective)}
+    expected_schemas = generate_mcp_tool_schemas(generated_config)
     schema_dir = install_dir / "generated" / "schemas"
     actual_schema_names = {path.stem for path in schema_dir.glob("*.json")}
     assert actual_schema_names == set(expected_schemas)
     assert len(list(schema_dir.glob("*.json"))) == len(expected_schemas)
-    features = FeatureSet.from_config(effective)
+    features = FeatureSet.from_config(generated_config)
     expected_actions = {
         "local_ai_repo": features.supported_repo_actions(),
         "local_ai_task": features.supported_task_actions(),
@@ -212,11 +214,12 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         serialized_expected["x-capability-generation"] = features.capability_generation
         assert json.loads((schema_dir / f"{name}.json").read_text(encoding="utf-8")) == serialized_expected
     policy = (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8")
-    assert policy == generate_global_policy(effective) + "\n"
+    assert policy == generate_global_policy(generated_config) + "\n"
 
 
-def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_path):
+def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_path, monkeypatch):
     from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
 
     defaults = tomllib.loads((ROOT / "src" / "local_ai_hub" / "defaults.toml").read_text(encoding="utf-8"))
     base = deep_merge(defaults, {})
@@ -225,6 +228,9 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
     base["work_orchestrator"]["enabled"] = True
 
     manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
+    load_manifest = model_capability_matrix.load_execution_manifest
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest",
+                        lambda cfg: cfg.get("_execution_manifest") or load_manifest(cfg))
     profile_configs = [
         (profile, {**base, "_hardware": {"profile": profile}, "_execution_manifest": manifest})
         for profile in ("high", "max")

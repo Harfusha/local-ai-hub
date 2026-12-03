@@ -25,7 +25,7 @@ from .budget import estimate_tokens
 from .execution_admission import admit_transport, qualification_boundary
 from .file_locks import exclusive_file_update, replace_with_windows_retry
 from .model_capability_matrix import (
-    ASSIST_KINDS, SCHEMA_VERSION, capability_evidence_path, current_hardware_fingerprint, current_host_identity,
+    ASSIST_KINDS, ASSIST_OUTPUT_SCHEMAS, SCHEMA_VERSION, capability_evidence_path, current_hardware_fingerprint, current_host_identity,
     execution_identity, execution_settings_identity, execution_settings_parameters, load_execution_manifest,
 )
 from .model_quality import aggregate_metrics, evaluate_case, quality_floor_failures
@@ -49,6 +49,8 @@ def _validated_suite(suite: Any, max_calls: int) -> tuple[dict[str, Any], list[d
     if not isinstance(scope, dict) or scope.get("task_kind") not in ASSIST_KINDS:
         raise ValueError("the live adapter supports exact bounded assist tasks")
     scope = dict(scope)
+    if scope.get("output_schema_id") != ASSIST_OUTPUT_SCHEMAS[scope["task_kind"]]:
+        raise ValueError("the exact bounded-assist output schema is required")
     for key in ("purpose", "language", "domain"):
         if type(scope.get(key)) is not str or not scope[key].strip() or scope[key] == "*":
             raise ValueError(f"explicit {key} required")
@@ -182,6 +184,7 @@ class BackendMemorySampler:
 
 
 def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
+                       scope: Mapping[str, Any], receipt_id: str,
                        latency_budget_ms: float | None = None,
                        hardware_fingerprint: str | None = None) -> list[dict[str, Any]]:
     buckets: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
@@ -223,6 +226,9 @@ def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
                           for row in members) if vram else 0
         observed.append({
             "model": inventory["model"], **execution_identity(inventory),
+            "task_kind": scope["task_kind"], "purpose": scope["purpose"],
+            "language": scope["language"], "output_schema_id": scope["output_schema_id"],
+            "receipt_id": receipt_id, "qualification_receipt_id": receipt_id,
             "host_id": inventory["host_id"], "device": device,
             "hardware_fingerprint": hardware_fingerprint,
             "device_kind": "gpu" if vram else "cpu", "runtime_version": inventory["runtime_version"],
@@ -549,13 +555,16 @@ def run_task_cases(
             break
     hardware, physical_profile = _observed_hardware(runner.config)
     hardware_fingerprint = current_hardware_fingerprint(runner.config) if physical_profile else None
+    run_id = uuid.uuid4().hex
+    receipt_id = "task-eval-" + run_id
     host_records = (
-        _host_observations(rows, execution, latency_budget_ms=scope.get("latency_budget_ms"),
+        _host_observations(rows, execution, scope=scope, receipt_id=receipt_id,
+                           latency_budget_ms=scope.get("latency_budget_ms"),
                            hardware_fingerprint=hardware_fingerprint)
         if execution else []
     )
     return {
-        "schema": "task_qualification_run.v1", "run_id": uuid.uuid4().hex,
+        "schema": "task_qualification_run.v1", "run_id": run_id,
         "suite_version": str(suite.get("suite_version", "1")), "scope": scope,
         "inventory": execution or {}, "cases": rows,
         "requested_case_count": len(cases), "complete": len(rows) == len(cases),
@@ -619,7 +628,7 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         "critical_failures": critical_failures, "case_count": len(rows),
         "case_ids": sorted(ids), "group_count": len(groups), "metrics": metrics,
         **{key: scope.get(key, "text" if key == "modality" else "general" if key == "domain" else "")
-           for key in ("task_kind", "purpose", "language", "domain", "modality")},
+           for key in ("task_kind", "purpose", "language", "domain", "modality", "output_schema_id")},
         "max_input_tokens": input_limit, "max_output_tokens": scope.get("max_output_tokens", 0),
         "max_context_tokens": context_limit,
     }

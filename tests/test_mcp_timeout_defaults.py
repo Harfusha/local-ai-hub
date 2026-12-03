@@ -219,7 +219,12 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
     env.update(LOCAL_AI_CONFIG=str(config),
                PYTHONPATH=os.pathsep.join((str(tmp_path), str(Path(__file__).resolve().parents[1] / "src"))),
                PYTHONDONTWRITEBYTECODE="1")
-    params = StdioServerParameters(command=sys.executable, args=["-B", "-m", "local_ai_hub.mcp_server"],
+    runner = (
+        "import runpy; import local_ai_hub.config as config; "
+        "config.load_mcp_config = config.load_config; "
+        "runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')"
+    )
+    params = StdioServerParameters(command=sys.executable, args=["-B", "-c", runner],
                                    env=env, cwd=str(tmp_path))
 
     async def call():

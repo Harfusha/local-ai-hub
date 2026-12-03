@@ -14,14 +14,15 @@ from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.task_qualification import (
-    BackendMemorySampler, evaluate_task_qualification, persist_task_qualification,
+    BackendMemorySampler, _validated_suite, evaluate_task_qualification, persist_task_qualification,
     profile_evidence_rows, run_task_cases,
 )
 
 
 def suite(count=20, *, latency_budget_ms=30_000):
     scope = {"task_kind": "classify", "purpose": "log_level", "language": "en",
-             "domain": "general", "modality": "text", "max_output_tokens": 128}
+             "domain": "general", "modality": "text", "output_schema_id": "bounded_assist.classify.v1",
+             "max_output_tokens": 128}
     if latency_budget_ms is not None:
         scope["latency_budget_ms"] = latency_budget_ms
     return {
@@ -90,7 +91,8 @@ def recorded_run(count=40):
     return {
         "schema": "task_qualification_run.v1", "run_id": "recorded-test", "suite_version": "1",
         "inventory": model(), "scope": {"task_kind": "classify", "purpose": "log_level",
-            "language": "en", "domain": "general", "modality": "text", "max_output_tokens": 128,
+            "language": "en", "domain": "general", "modality": "text",
+            "output_schema_id": "bounded_assist.classify.v1", "max_output_tokens": 128,
             "latency_budget_ms": 1800},
         "requested_case_count": count, "complete": True, "profile": "cpu", "host_id": "test-host",
         "measurement_mode": "live", "observed_hardware_profile": "cpu",
@@ -101,7 +103,11 @@ def recorded_run(count=40):
                    "source_shape_valid": True, "executed_tools": [], "input_tokens": 256,
                    "output_limit": 128, "num_ctx": 4096, "label_count": 2}
                   for i in range(count)],
-        "host_measurements": [{**perf(), "latency_budget_ms": 1800}],
+        "host_measurements": [{**perf(), "latency_budget_ms": 1800,
+            "task_kind": "classify", "purpose": "log_level", "language": "en",
+            "output_schema_id": "bounded_assist.classify.v1",
+            "receipt_id": "task-eval-recorded-test",
+            "qualification_receipt_id": "task-eval-recorded-test"}],
     }
 
 
@@ -145,6 +151,14 @@ def test_invalid_suite_latency_budget_is_rejected_before_inference(tmp_path, val
     with pytest.raises(ValueError, match="latency_budget_ms"):
         run_task_cases(engine, request, model="small:1.5b", timeout_seconds=30, max_calls=1)
     assert engine.runtime.calls == []
+
+
+@pytest.mark.parametrize("schema", [None, "bounded_assist.extract.v1"])
+def test_suite_requires_the_exact_task_output_schema(schema):
+    request = suite(1)
+    request["scope"]["output_schema_id"] = schema
+    with pytest.raises(ValueError, match="output schema"):
+        _validated_suite(request, 1)
 
 
 @pytest.mark.parametrize("count", [2, 40])

@@ -160,7 +160,8 @@ def test_file_card_cache_hits_share_one_writer_transaction(tmp_path: Path, monke
                 )
                 con.execute(
                     "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,0)",
-                    (f"card-{name}", digest, "deterministic", preprocess_module.PREPROCESS_ANALYZER_VERSION, "{}", now, now),
+                    (pre._path_file_card_key(digest, "deterministic", str(root), name), digest,
+                     "deterministic", preprocess_module.PREPROCESS_ANALYZER_VERSION, "{}", now, now),
                 )
             items = con.execute("SELECT * FROM file_refs WHERE root=? ORDER BY path", (str(root),)).fetchall()
             con.commit()
@@ -196,7 +197,8 @@ def test_file_card_cache_hits_share_one_writer_transaction(tmp_path: Path, monke
                 (str(root),),
             ).fetchall()
         assert [(row["path"], row["card_key"]) for row in cards] == [
-            ("a.py", "card-a.py"), ("b.py", "card-b.py")
+            (name, pre._path_file_card_key(f"hash-{name[0]}", "deterministic", str(root), name))
+            for name in ("a.py", "b.py")
         ]
     finally:
         pre.close()
@@ -257,6 +259,31 @@ def _insert_project_for_inventory(pre: ProjectPreprocessor, root: Path):
             (str(root), "w", "running", "inventory", 0, 0, now, now, 0, 0, now, "test"),
         )
         con.commit()
+
+
+def test_worktree_discovery_preserves_a_manual_pause(tmp_path: Path):
+    config = _config(tmp_path)
+    parent, sibling = tmp_path / "repo", tmp_path / "repo-wt"
+    parent.mkdir()
+    sibling.mkdir()
+    pre = ProjectPreprocessor(config, _Noop(), _Rag(), _Noop(), _Noop(), RepositoryTools(config))
+    try:
+        now = time.time()
+        with closing(pre._connect()) as con:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(sibling), "w", "paused", "inventory", 0, 0, now, now, 0, 1, now, "agent"),
+            )
+            con.commit()
+        pre._related_worktrees = lambda _root: [str(sibling)]
+
+        pre._register_discovered_worktrees(str(parent))
+
+        with closing(pre._connect()) as con:
+            row = con.execute("SELECT status,paused FROM projects WHERE root=?", (str(sibling),)).fetchone()
+        assert tuple(row) == ("paused", 1)
+    finally:
+        pre.close()
 
 
 def test_major_inventory_change_preserves_derived_cache_rows(tmp_path: Path):
@@ -389,16 +416,23 @@ def test_rag_reuses_source_text_without_read(tmp_path: Path, monkeypatch):
     text = path.read_text(encoding="utf-8")
     fragment = _fragment_hash(text)
     embedding_space = "test-embedding-space"
+    route = {"language": "en", "model": "fixture", "backend": "fixture", "device": "cpu",
+             "model_digest": "verified-fixture-digest"}
+    from local_ai_hub.cache import stable_hash
+    chunk_hash = stable_hash({"chunk_hash": fragment, "language": "en",
+                              "route_id": store._document_route_id(route)})
     with closing(store._connect()) as con:
         con.execute(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
-            ("old", "old.py", 0, fragment, text, "[1,0]", embedding_space),
+                ("old", "old.py", 0, chunk_hash, text, "[1,0]", embedding_space),
         )
         con.commit()
     monkeypatch.setattr(Path, "read_bytes", lambda _self: (_ for _ in ()).throw(AssertionError("source text override must avoid read")))
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: route)
+    monkeypatch.setattr(store, "_embedding_space_id", lambda *_args, **_kwargs: embedding_space)
     result = store.index_paths_step(
         str(root), workspace="new", paths=["app.py"], content_overrides={"app.py": text},
-        _space_override=embedding_space,
+        document_languages={"app.py": "en"},
     )
     assert result["success"] is True
     assert result["reused_chunks"] == 1

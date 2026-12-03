@@ -491,7 +491,9 @@ def test_incremental_index_rejects_symlink_swap_during_embedding(tmp_path):
         services=MutatingEmbedding(),
     )
     workspace = store.workspace_id(str(root))
-    rejected = store.index_paths_step(str(root), workspace=workspace, paths=["guide.md"])
+    rejected = store.index_paths_step(
+        str(root), workspace=workspace, paths=["guide.md"], document_languages={"guide.md": "en"},
+    )
     assert rejected["success"] is False
     assert rejected["error"] == "source_changed_before_publish"
     assert rejected["retryable"] is True

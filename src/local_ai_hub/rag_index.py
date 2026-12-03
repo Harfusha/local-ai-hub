@@ -1194,7 +1194,7 @@ class RAGIndexMixin:
                 "error": "embedding index rebuild could not read previously indexed files",
             }
 
-        if changed_indices and embedding_space:
+        if embedding_space and any(record["embedding"] is None for record in changed_records):
             indices_by_file: dict[str, list[int]] = {}
             for idx, record in enumerate(changed_records):
                 indices_by_file.setdefault(str(record["file_content_hash"]), []).append(idx)
@@ -1288,8 +1288,9 @@ class RAGIndexMixin:
         if lexical_only:
             changed_indices = []
             for record in changed_records:
-                record["embedding"] = ""
-                record["embedding_space"] = ""
+                if record["embedding_space"] != embedding_space:
+                    record["embedding"] = ""
+                    record["embedding_space"] = ""
 
         if changed_indices:
             observed_embedding_space: str | None = None

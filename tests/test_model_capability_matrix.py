@@ -25,11 +25,17 @@ def perf(**changes):
 
 
 def resolve(*, cfg=None, models=None, receipts=None, measurements=None):
+    qualifications = [receipt()] if receipts is None else receipts
+    hosts = measurements
+    if hosts is None:
+        hosts = [{**perf(), **{key: row.get(key) for key in (
+            "task_kind", "purpose", "language", "output_schema_id", "receipt_id",
+        )}} for row in qualifications]
     return resolve_execution_manifest(
         config() if cfg is None else cfg,
         installed=[model()] if models is None else models,
-        qualifications=[receipt()] if receipts is None else receipts,
-        host_results=[perf()] if measurements is None else measurements,
+        qualifications=qualifications,
+        host_results=hosts,
     )
 
 
@@ -346,6 +352,7 @@ def test_high_and_max_offer_same_qualified_families():
     maximum = resolve(cfg=config("max"), receipts=[qualifier])
     assert high["available_kinds"] == maximum["available_kinds"] == ["cross_file_design"]
     assert high["generation_id"] != maximum["generation_id"]
+    assert high["tasks"]["cross_file_design"]["routes"] == maximum["tasks"]["cross_file_design"]["routes"]
     assert select_task_route(high, "cross_file_design", purpose="local_ai_repo.solve",
                              domain="code", input_tokens=100, output_tokens=64) is not None
     assert select_task_route(high, "cross_file_design", purpose="local_ai_repo.solve",
@@ -471,11 +478,19 @@ def test_execution_identity_and_language_are_not_wildcards():
                              execution={**identity(), "template_digest": "wrong"}) is None
 
 
-def test_current_full_identity_does_not_require_retired_output_schema_field():
+def test_missing_output_schema_cannot_qualify_generic_task():
     qualification = receipt()
-    assert "output_schema_id" not in qualification
+    qualification.pop("output_schema_id")
     assert all(qualification.get(key) for key in EXECUTION_IDENTITY_FIELDS)
-    assert choose(resolve(receipts=[qualification])) is not None
+    assert choose(resolve(receipts=[qualification])) is None
+
+
+def test_generic_host_evidence_must_match_task_schema_and_receipt():
+    qualification = receipt()
+    for changed in ({"output_schema_id": "other-schema.v1"},
+                    {"task_kind": "extract"}, {"purpose": "other"},
+                    {"language": "cs"}, {"receipt_id": "other-receipt"}):
+        assert choose(resolve(receipts=[qualification], measurements=[{**perf(), **changed}])) is None
 
 
 def test_assist_schema_and_host_fingerprint_bind_routes_fail_closed():
@@ -525,9 +540,13 @@ def test_only_assist_projection_uses_assist_kinds_but_preserves_shared_generatio
 
 
 def test_order_of_evidence_does_not_change_effective_generation():
-    second = {**receipt(), "task_kind": "extract", "purpose": "key_value", "max_fields": 4}
-    first = resolve(receipts=[receipt(), second], measurements=[perf(), {**perf(), "p95_total_ms": 1900}])
-    other = resolve(receipts=[second, receipt()], measurements=[{**perf(), "p95_total_ms": 1900}, perf()])
+    second = {**receipt(), "task_kind": "extract", "purpose": "key_value",
+              "output_schema_id": ASSIST_OUTPUT_SCHEMAS["extract"], "max_fields": 4}
+    first_hosts = [perf(), {**perf(), "task_kind": "extract", "purpose": "key_value",
+                            "output_schema_id": ASSIST_OUTPUT_SCHEMAS["extract"], "p95_total_ms": 1900}]
+    other_hosts = [dict(first_hosts[1]), dict(first_hosts[0])]
+    first = resolve(receipts=[receipt(), second], measurements=first_hosts)
+    other = resolve(receipts=[second, receipt()], measurements=other_hosts)
     assert first["generation_id"] == other["generation_id"]
     assert first["tasks"] == other["tasks"]
     changed = deepcopy(second)
@@ -543,9 +562,10 @@ def test_order_of_evidence_does_not_change_effective_generation():
 def test_auxiliary_routes_use_measured_zero_generation_input_and_resource_bounds(kind, modality, purpose, domain, count):
     qualification = {**receipt(), "task_kind": kind, "modality": modality, "purpose": purpose,
                      "domain": domain, "max_output_tokens": 0, "max_context_tokens": 512,
-                     "max_input_tokens": 512, "max_" + count: 8}
+                     "max_input_tokens": 512, "max_" + count: 8, "output_schema_id": f"test.{kind}.v1"}
     measured = {**perf(), "max_output_tokens": 0, "max_context_tokens": 512,
-                "max_input_tokens": 512, "max_" + count: 4}
+                "max_input_tokens": 512, "max_" + count: 4, "task_kind": kind, "purpose": purpose,
+                "output_schema_id": f"test.{kind}.v1"}
     result = resolve(receipts=[qualification], measurements=[measured],
                      models=[{**model(), "max_context_tokens": 512, "provider_max_context_tokens": 512}])
     kwargs = {"purpose": purpose, "domain": domain, "modality": modality,
@@ -609,9 +629,10 @@ def test_execution_identity_binds_tool_and_response_contracts(field, before, aft
 def test_transcription_uses_observed_decoder_context_and_measured_audio_duration():
     qualification = {**receipt(), "task_kind": "transcription", "purpose": "transcribe", "modality": "audio",
                      "max_context_tokens": 448, "max_input_tokens": 224, "max_output_tokens": 224,
-                     "max_audio_seconds": 30}
+                     "max_audio_seconds": 30, "output_schema_id": "test.transcription.v1"}
     measurement = {**perf(), "max_context_tokens": 448, "max_input_tokens": 224,
-                   "max_output_tokens": 224, "max_audio_seconds": 15}
+                   "max_output_tokens": 224, "max_audio_seconds": 15, "task_kind": "transcription",
+                   "purpose": "transcribe", "output_schema_id": "test.transcription.v1"}
     installed = {**model(), "max_context_tokens": 448, "provider_max_context_tokens": 448,
                  "context_reserve_tokens": 0}
     result = resolve(receipts=[qualification], measurements=[measurement], models=[installed])

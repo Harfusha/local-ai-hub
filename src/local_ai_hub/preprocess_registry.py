@@ -607,7 +607,7 @@ class PreprocessRegistryMixin:
                     )
                 else:
                     con.execute(
-                        "UPDATE projects SET workspace=?,paused=0,status='waiting',registration_source='worktree-discovery' WHERE root=?",
+                        "UPDATE projects SET workspace=?,registration_source='worktree-discovery' WHERE root=?",
                         (workspace, sibling),
                     )
 

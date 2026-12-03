@@ -6536,6 +6536,7 @@
           "terminal"
         ],
         "response_producers": [
+          "APP.artifacts.list_review_bundles",
           "self._handle_post_artifact_list"
         ],
         "action_literals": []
@@ -8402,6 +8403,7 @@
           "error",
           "laya_retrieval_fallback",
           "reason",
+          "semantic_fallback",
           "semantic_fallback_error",
           "semantic_fallback_reason",
           "semantic_fallback_used",

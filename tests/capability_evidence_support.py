@@ -36,7 +36,7 @@ def receipt():
         "suite_version": "1", "dataset_hash": "dataset-1", "run_id": "eval-1",
         "evaluator_id": "test-reviewer", "evidence_artifact_id": "test-only-artifact",
         "task_kind": "classify", "purpose": "log_level", "language": "en",
-        "domain": "general", "modality": "text", "passed": True,
+        "domain": "general", "modality": "text", "output_schema_id": "bounded_assist.classify.v1", "passed": True,
         "critical_failures": 0, "case_count": 40, "group_count": 4,
         "case_ids": [f"heldout-{i}" for i in range(40)],
         "evaluation_kind": "held_out", "operator_reviewed": True,
@@ -59,6 +59,8 @@ def perf(*, hardware_config=None):
         "concurrency": 1, "max_input_tokens": 2048, "max_output_tokens": 256,
         "max_context_tokens": 8192, "p95_total_ms": 1800, "latency_budget_ms": 2400,
         "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
+        "task_kind": "classify", "purpose": "log_level", "language": "en",
+        "output_schema_id": "bounded_assist.classify.v1", "receipt_id": "reviewed-case-set",
     }
 
 
@@ -68,7 +70,7 @@ def evidence(*, hardware_config=None):
 
 
 def execution_manifest_for_operations(operations):
-    from local_ai_hub.model_capability_matrix import TASK_ACTIONS, resolve_execution_manifest
+    from local_ai_hub.model_capability_matrix import ASSIST_OUTPUT_SCHEMAS, TASK_ACTIONS, resolve_execution_manifest
 
     operations = tuple(dict.fromkeys(operations))
     qualifications = []
@@ -78,6 +80,7 @@ def execution_manifest_for_operations(operations):
         modality = {"vision": "vision", "transcription": "audio"}.get(kind, "text")
         qualification = receipt() | {
             "task_kind": kind, "purpose": f"{tool}.{action}", "modality": modality,
+            "output_schema_id": ASSIST_OUTPUT_SCHEMAS.get(kind, f"test.{kind}.v1"),
         }
         if kind == "vision":
             qualification["max_images"] = 1
@@ -85,9 +88,13 @@ def execution_manifest_for_operations(operations):
             qualification["max_audio_seconds"] = 1
         qualifications.append(qualification)
 
-    host = perf() | {"max_images": 1, "max_audio_seconds": 1}
+    hosts = [perf() | {
+        "task_kind": row["task_kind"], "purpose": row["purpose"],
+        "language": row["language"], "output_schema_id": row["output_schema_id"],
+        "receipt_id": row["receipt_id"], "max_images": 1, "max_audio_seconds": 1,
+    } for row in qualifications]
     manifest = resolve_execution_manifest(
-        config(), installed=[model()], qualifications=qualifications, host_results=[host],
+        config(), installed=[model()], qualifications=qualifications, host_results=hosts,
     )
     missing = [
         (tool, action) for tool, action in operations

@@ -17,6 +17,12 @@ profiles are estimates only; they never promote a route to green. Qualification
 is scoped to model artifact and variant, task, language, context, backend,
 output schema, budgets and host evidence.
 
+Each general task qualification and host measurement must carry the same
+nonempty output-schema ID, task, purpose, language and qualification receipt ID.
+The bounded-assist evaluator accepts only its task's registered schema ID.
+Missing or mismatched fields leave the route unavailable until fresh evidence is
+recorded; old evidence is not upgraded by a matching model name.
+
 `operational_state` is separate: it reports whether a qualified capability is
 currently available, blocked by profile/configuration, unqualified, or waiting
 for its verified runtime to become ready. A busy queue is temporary admission
