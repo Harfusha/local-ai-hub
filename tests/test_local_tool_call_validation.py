@@ -167,8 +167,11 @@ def test_tool_loop_uses_bootstrap_snapshot_without_generation_cache(tmp_path):
         if endpoint == "/api/show":
             return {"capabilities": ["tools"]}
         prompts.append(payload["messages"])
-        supplied["facts"].append("LATE_MUTATION")
         return {"message": {"role": "assistant", "content": "done"}}
+
+    def compact_context(*args):
+        supplied["facts"].append("LATE_MUTATION")
+        return ""
 
     services = SimpleNamespace(
         config={}, model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
@@ -178,7 +181,7 @@ def test_tool_loop_uses_bootstrap_snapshot_without_generation_cache(tmp_path):
         generation_cache=SimpleNamespace(get_or_compute=lambda *a, **k: pytest.fail("tool loop must bypass generation cache")),
     )
     preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same",
-                                   compact_context=lambda *args: "")
+                                   compact_context=compact_context)
     agent = ToolAwareLocalAgent({}, services, preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
     result = agent.run("model", "worker", "task", str(tmp_path), 128, 5, bootstrap=supplied)
     assert result["success"] is True
