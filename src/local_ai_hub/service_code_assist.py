@@ -324,8 +324,12 @@ def complete_code(
             if result.get("_lah_partial_response") is True:
                 failure["partial"] = True
             if result.get("_lah_repetition_loop_detected") is True:
-                failure.update(error_code="model_repetition_loop", repetition_loop_detected=True,
-                               terminal=True, retryable=False)
+                failure.setdefault("error_code", "model_repetition_loop")
+                failure["repetition_loop_detected"] = True
+                failure.setdefault("terminal", True)
+                failure.setdefault("retryable", False)
+            if any(failure.get(flag) is True for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
+                failure["retryable"] = False
             return failure
         if cancel_event is not None and cancel_event.is_set():
             return {**result, "success": False, "cancelled": True, "reason": "cancelled", "validated": False}

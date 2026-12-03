@@ -737,6 +737,7 @@ class ServiceGenerationMixin:
                             "error_code": response.get("error_code") or "model_request_timeout",
                             **{key: response[key] for key in (
                                 "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response",
+                                "_lah_repetition_loop_detected",
                             ) if type(response.get(key)) is bool},
                         }
                     if "error" in response:
@@ -1022,13 +1023,15 @@ class ServiceGenerationMixin:
                     "retry_after_seconds": max(1.0, float(self.breakers.cooldown_seconds)),
                 })
             if timeout_error:
-                failure["error_code"] = "model_request_timeout"
+                failure.setdefault("error_code", "model_request_timeout")
             if preempted_error:
                 failure.update({"terminal": True, "retryable": False, "preempted": True, "error_code": "model_request_cancelled"})
             if cancel_requested:
                 failure["cancel_requested"] = True
             if scheduler_state:
                 failure["scheduler_state"] = scheduler_state
+            if any(failure.get(key) is True for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
+                failure["retryable"] = False
             return failure
 
         def compute() -> dict[str, Any]:
