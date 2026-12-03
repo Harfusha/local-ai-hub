@@ -1754,6 +1754,10 @@ fn render_token_efficiency(
             if measured.iter().any(|(_, value)| *value < 0.0) {
                 ui.small("Values left of zero represent a negative estimated token delta.");
             }
+            ui.collapsing("How token savings are estimated", |ui| {
+                ui.label("Gross savings estimate the cloud tokens avoided by recorded local work. Net savings subtract the estimated tool request and response tokens.");
+                ui.label("The realistic estimate also includes discovery turns the local work may have avoided. Dollar estimates use the selected pricing profile and are not billing data.");
+            });
         },
     );
 }
@@ -2497,6 +2501,27 @@ mod tests {
             metric_group_label("Model statistics", &json!({"model":"qwen"}), "model"),
             Some("qwen".into())
         );
+    }
+
+    #[test]
+    fn current_token_efficiency_exposes_estimation_method() {
+        let snapshot = json!({"observability": {"data_available": true}});
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_token_efficiency(ui, &snapshot, &mut String::new());
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"How token savings are estimated"));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("Net savings subtract")));
     }
 
     #[test]

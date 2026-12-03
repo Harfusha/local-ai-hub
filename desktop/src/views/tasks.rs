@@ -917,7 +917,7 @@ impl Desktop {
             .auto_shrink([false, false])
             .show(ui, |ui| match kind {
                 TaskResultKind::Contract => {
-                    Self::render_task_contract_result(ui, &snapshot["task"])
+                    Self::render_task_contract_result(ui, &snapshot["task"], &self.entity)
                 }
                 TaskResultKind::Events => self.render_run_events(ui, ctx),
                 TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
@@ -925,11 +925,16 @@ impl Desktop {
         true
     }
 
-    fn render_task_contract_result(ui: &mut egui::Ui, task: &Value) {
+    fn render_task_contract_result(ui: &mut egui::Ui, task: &Value, task_id: &str) {
         let task = inspector::sanitized_record(task);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::title("Next step", 17.0));
+            ui.horizontal(|ui| {
+                ui.label(theme::title("Next step", 17.0));
+                if ui.small_button("Copy task ID").clicked() {
+                    ui.ctx().copy_text(task_id.to_owned());
+                }
+            });
             ui.add(
                 egui::Label::new(
                     task_text(&task["checkpoint"]["next_action"], 4_000)
@@ -3233,6 +3238,7 @@ mod tests {
         for required in [
             "Finish the project workspace",
             "Reported status: completed",
+            "Copy task ID",
             "Next step",
             "Review the current evidence",
             "Missing installation evidence",
