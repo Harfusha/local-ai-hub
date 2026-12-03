@@ -238,3 +238,23 @@ def test_incomplete_or_forged_snapshot_never_gets_a_new_deadline():
     snapshot["usage"]["model_calls"] = True
     with pytest.raises(ValueError):
         ExecutionBudget.from_snapshot(snapshot)
+
+
+def test_nested_child_reserves_only_remaining_parent_allowance_and_rolls_back_on_failed_handoff():
+    parent = budget(max_model_calls=3, max_input_tokens=100, max_output_tokens=60)
+    parent.reserve("model-a", 10, 5)
+    before = parent.snapshot()["usage"]
+    child_request = budget(max_model_calls=3, max_input_tokens=100, max_output_tokens=60)
+
+    with pytest.raises(RuntimeError, match="handoff failed"):
+        with parent.reserve_child(child_request.limits) as child:
+            assert child.limits["max_model_calls"] == 2
+            assert child.limits["max_input_tokens"] == 90
+            assert child.limits["max_output_tokens"] == 55
+            raise RuntimeError("handoff failed")
+    assert parent.snapshot()["usage"] == before
+
+    with parent.reserve_child(child_request.limits) as child:
+        assert child.limits["max_model_calls"] == 2
+    assert parent.snapshot()["usage"]["model_calls"] == 3
+    assert parent.snapshot()["usage"]["input_tokens"] == 100

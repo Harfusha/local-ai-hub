@@ -54,6 +54,15 @@ def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
     )
 
 
+@pytest.mark.parametrize("action", [[], {}])
+def test_http_bounded_work_capability_gate_handles_non_string_action(action):
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    assert _http_hardware_capability_error(
+        "/api/work-orders", {"action": action}, {"hardware": {"profile": "high"}},
+    ) is None
+
+
 @pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
 def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, scenario):
     import asyncio
@@ -688,7 +697,7 @@ def test_isolated_app_bounded_work_uses_real_service_and_broker(tmp_path, monkey
         finalized = threading.Event()
         if task_bound:
             from local_ai_hub.agent_identity import ScopeContext
-            from local_ai_hub.agent_tasks import GoalContract, TaskStatus
+            from local_ai_hub.agent_tasks import TaskStatus
             store = app.work_orchestrator.verification_store.task_store
             task = store.create(_contract("bounded task", "a.txt contains new"), ScopeContext(task_id="bounded-task"),
                                 task_id="bounded-task", actor="owner", repo_root=str(root))
@@ -817,7 +826,7 @@ def test_isolated_app_rejects_patch_outside_allowed_files(tmp_path, monkeypatch)
 
 def test_task_bound_rollback_conflict_preserves_foreign_change_and_barrier(tmp_path, monkeypatch):
     from local_ai_hub.agent_identity import ScopeContext
-    from local_ai_hub.agent_tasks import GoalContract, TaskStatus
+    from local_ai_hub.agent_tasks import TaskStatus
     root = init_repo(tmp_path)
     config = tmp_path / "isolated.toml"
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = " + json.dumps(str(tmp_path / "state"))
@@ -881,7 +890,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
         task_id = ""
         if task_bound:
             from local_ai_hub.agent_identity import ScopeContext
-            from local_ai_hub.agent_tasks import GoalContract, TaskStatus
+            from local_ai_hub.agent_tasks import TaskStatus
             store = app.work_orchestrator.verification_store.task_store
             task = store.create(_contract("bounded task", "a.txt updated"), ScopeContext(task_id="bounded-task"),
                                 task_id="bounded-task", actor="owner", repo_root=str(root))

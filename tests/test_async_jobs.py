@@ -325,6 +325,38 @@ def test_close_handles_running_pooled_dispatcher_without_losing_cleanup_state(tm
             pool.future.set_result(None)
 
 
+def test_nested_async_handoff_persists_remaining_child_allowance(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.config["hardware"] = {"profile": "high"}
+    manager.max_attempts = 1
+    observed = {}
+
+    def execute(_action, payload):
+        assert AsyncJobManager.PARENT_BUDGET_ID not in payload
+        parent = current_execution_budget()
+        parent.reserve("model-a", 1, 1)
+        child = manager.submit("reason", {"task": "nested", "max_tokens": 256}, dispatch_delay_seconds=30)
+        assert child["success"] is True, child
+        observed["child_id"] = child["job_id"]
+        observed["parent_id"] = parent.budget_id
+        return {"success": True}
+
+    manager.executor = execute
+    try:
+        parent_job = manager.submit("reason", {"task": "parent " * 4000}, dispatch_delay_seconds=30)
+        execution = manager._execute(parent_job["job_id"])
+        assert execution["success"] is True, execution
+        parent_state = json.loads(manager._row(parent_job["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        child_payload = json.loads(manager._row(observed["child_id"])["payload_json"])
+        child_state = child_payload[AsyncJobManager.EXECUTION_BUDGET_STATE]
+
+        assert parent_state["usage"]["model_calls"] == 3
+        assert child_state["limits"]["max_model_calls"] == 2
+        assert child_payload[AsyncJobManager.PARENT_BUDGET_ID] == observed["parent_id"]
+    finally:
+        manager.close()
+
+
 def test_nested_async_submissions_reserve_against_the_parent_execution_budget(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     parent = ExecutionBudget.from_request(manager.config, {"execution_budget": {"max_model_calls": 1}})
@@ -2265,11 +2297,14 @@ def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
     try:
         submitted = manager.submit("reason", {
             "task": "forged", AsyncJobManager.EXECUTION_BUDGET_STATE: forged,
+            AsyncJobManager.PARENT_BUDGET_ID: "caller-forged-parent",
         }, dispatch_delay_seconds=30)
-        saved = json.loads(manager._row(submitted["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        stored = json.loads(manager._row(submitted["job_id"])["payload_json"])
+        saved = stored[AsyncJobManager.EXECUTION_BUDGET_STATE]
         assert saved["budget_id"] != forged["budget_id"]
         assert saved["limits"]["max_model_calls"] == 1
         assert saved["limits"]["timeout_seconds"] == 15
+        assert AsyncJobManager.PARENT_BUDGET_ID not in stored
     finally:
         manager.close()
 
