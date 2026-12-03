@@ -35,8 +35,11 @@ def local_ai_status(
                 continue
             is_avail = bool(item.get("available", False))
             cap: dict[str, Any] = {"available": is_avail}
+            for k in ("state", "operational_state"):
+                if isinstance(item.get(k), str):
+                    cap[k] = item[k]
             if not is_avail:
-                for k in ("state", "reason", "minimum_profile"):
+                for k in ("reason", "minimum_profile"):
                     if k in item and item[k] is not None:
                         cap[k] = item[k]
             capabilities[str(name)] = cap
@@ -44,7 +47,12 @@ def local_ai_status(
         capabilities = {
             str(name): {
                 key: item[key]
-                for key in ("available", "state", "minimum_profile", "reason", "feature_gate", "provider_readiness")
+                for key in (
+                    "available", "qualified", "state", "operational_state", "minimum_profile",
+                    "reason", "backend", "feature_gate", "provider_readiness", "authority",
+                    "quality_gate", "eligible_actions", "eligible_kinds", "qualification_state",
+                    "model_digest", "receipt_id", "host_fingerprint",
+                )
                 if key in item
             }
             for name, item in raw_capabilities.items()

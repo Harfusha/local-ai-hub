@@ -194,6 +194,14 @@ The configured aggregate MCP response budget defaults to 8192 tokens, with per-t
 
 Model-backed endpoints `/api/delegate`, `/api/reason`, `/api/review`, `/api/second-opinion`, `/api/compress`, `/api/route`, and `/api/delegate/batch` accept optional `delivery` (`sync`, `async`, `auto`) and `latency_budget_ms`. `sync` remains the default. `async` immediately returns the existing durable async-job response. `auto` defers only when fresh endpoint p95 history has at least ten observations and exceeds a positive budget; otherwise it remains synchronous and reports the decision in `delivery`. Generation responses may include rounded `latency.queue_wait_ms` and `latency.service_ms` metadata for tail-latency diagnosis. A body `request_id` is the job idempotency key; `X-LocalAI-Request-ID` is separate journal correlation. Retryable async queue rejection returns HTTP 429 and echoes `status_code` in the JSON body.
 
+Each accepted async job persists a server-owned deadline and token/call reservations
+through queue wait, task-context compilation, nested provider calls and safe
+retries. Client-supplied budget state is not trusted. Token usage is reserved
+from input estimates and requested output caps. Adaptive context retrieval cannot
+be interrupted mid-call, so the worker enforces its completion-safe deadline
+before and after retrieval; this boundary does not claim hard cancellation of an
+active retrieval operation.
+
 `POST /api/rag/index` defaults to `delivery=auto` with a 30-second latency budget. It returns a durable async-job response when fresh history is sparse or p95 exceeds that budget; set `delivery=sync` to request inline indexing. Poll or wait on the returned `job_id`.
 
 `POST /api/review/diff` defaults to `delivery=auto` with a 20-second latency budget; explicit `delivery=sync` remains synchronous. Auto delivery submits a durable async job when telemetry history is sparse or p95 exceeds the budget. A positive `review.max_queue_age_ms` exceeded by the request's queue age takes precedence and returns a terminal 503 bypass. Fewer than five telemetry samples select async with reason `cold_start_review_diff`. Conversations reject `async` and `auto` and require `delivery="sync"`.

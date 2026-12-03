@@ -109,6 +109,7 @@ class ServiceGenerationMixin:
             if rejection is not None:
                 return rejection
         trace_system = system if trace_system_override is None else str(trace_system_override)
+        from .request_budget import current_request_budget, remaining_request_seconds, reserve_request_call
         mode_pause_result: dict[str, Any] | None = None
         effective_route = dict(route) if isinstance(route, Mapping) else {}
         if cancel_event is None:
@@ -151,6 +152,16 @@ class ServiceGenerationMixin:
             if not math.isfinite(timeout_override) or timeout_override <= 0:
                 raise ValueError("request_timeout_seconds must be finite and positive")
             request_timeout = min(request_timeout, max(0.05, timeout_override))
+        request_budget_remaining = remaining_request_seconds()
+        if request_budget_remaining is not None:
+            if request_budget_remaining <= 0:
+                return {
+                    "success": False, "error": "async request completion reserve exhausted",
+                    "error_code": "deadline_completion_reserve_exhausted",
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False,
+                }
+            request_timeout = min(request_timeout, request_budget_remaining)
         request_deadline = time.monotonic() + request_timeout
         if parent_deadline is not None:
             request_deadline = min(request_deadline, parent_deadline.deadline)
@@ -541,6 +552,18 @@ class ServiceGenerationMixin:
                         return {"success": False, "complete": False, "error_code": "model_task_not_qualified",
                                 "error": "The complete evidence does not fit the candidate context.",
                                 "terminal": True, "retryable": False, "operation_not_started": True}
+                    budget_call = reserve_request_call(
+                        candidate_prepared.estimated_tokens + fixed_input_tokens,
+                        max_tokens,
+                    )
+                    if budget_call.get("accepted") is not True:
+                        return {
+                            "success": False,
+                            "error": "async request provider-call budget exhausted",
+                            "error_code": str(budget_call.get("reason") or "provider_call_budget_exhausted"),
+                            "request_not_sent": True, "operation_not_started": True,
+                            "terminal": True, "retryable": False,
+                        }
                     payload, candidate_profile = self.model_policy.apply_payload(
                         candidate_model,
                         {"model": candidate_model, "prompt": candidate_prepared.text, "system": system, "stream": False,
@@ -1096,7 +1119,8 @@ class ServiceGenerationMixin:
         shared_cache = getattr(self.generation_cache, "get_or_compute_shared", None)
         independent = bool(execution_scope["independent_assessment"])
         logical_ticket = None
-        if callable(shared_cache) and use_cache and not independent and observer() is None:
+        if (callable(shared_cache) and use_cache and not independent and observer() is None
+                and current_request_budget() is None):
             # Physical lifetime belongs to the admitted computation, not the first
             # subscriber's cancellation event or remaining wait time. A detached
             # worker receives a fresh Context and one bounded physical attempt.

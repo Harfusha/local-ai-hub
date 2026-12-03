@@ -1095,7 +1095,11 @@ def _select_bounded_assist_route(manifest: Mapping[str, Any], kind: str, *, purp
             continue
         if variant and route.get("model") != variant:
             continue
-        if input_tokens > _positive_int(limits.get("max_input_tokens")) or output_tokens > _positive_int(limits.get("max_output_tokens")):
+        if (
+            input_tokens > _positive_int(limits.get("max_input_tokens"))
+            or output_tokens > _positive_int(limits.get("max_output_tokens"))
+            or input_tokens + output_tokens > _positive_int(limits.get("max_context_tokens"))
+        ):
             continue
         if kind == "classify" and (type(label_count) is not int or label_count < 1
                                     or label_count > _positive_int(limits.get("max_labels"))):

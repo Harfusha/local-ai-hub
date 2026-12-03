@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import hashlib
 import sys
 import sysconfig
 import subprocess
@@ -181,6 +182,21 @@ def test_laya_leaves_other_runtime_installation_paths_unchanged(
 
     assert setup.install_laya_requirements(python, tmp_path, laya_windows_cuda, allow_cpu=True) == (True, None)
     assert calls == [((python, tmp_path / "requirements-laya-runtime.txt"), {"optional": True})]
+def _write_capability_generation(plugin_root, generation):
+    plugin_root.mkdir(parents=True, exist_ok=True)
+    asset = plugin_root / "capability.txt"
+    asset.write_text(generation, encoding="utf-8")
+    files = {"capability.txt": hashlib.sha256(generation.encode()).hexdigest()}
+    marker = {
+        "schema_version": 1,
+        "capability_generation": generation * 64,
+        "generator_contract": 2,
+        "files": files,
+    }
+    marker["content_id"] = hashlib.sha256(
+        json.dumps(marker, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    (plugin_root / "capability-generation.json").write_text(json.dumps(marker), encoding="utf-8")
 
 
 def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_path, monkeypatch):
@@ -1165,6 +1181,7 @@ def test_gemini_cli_extension_install_uses_scoped_source_directory(tmp_path, mon
     (source / "gemini-extension.json").write_text(
         json.dumps({"name": "local-ai-hub", "version": "8.1.0"}), encoding="utf-8",
     )
+    _write_capability_generation(source, "1")
     gemini = tmp_path / "home" / ".gemini"
     calls = []
     actions = []
@@ -1194,6 +1211,7 @@ def test_gemini_cli_extension_noninteractive_reports_trust_command(tmp_path, mon
     (source / "gemini-extension.json").write_text(
         json.dumps({"name": "local-ai-hub", "version": "8.1.0"}), encoding="utf-8",
     )
+    _write_capability_generation(source, "1")
     actions = []
     monkeypatch.setattr(setup, "SOURCE_ROOT", install)
     monkeypatch.setattr(setup.shutil, "which", lambda _name: "gemini.cmd")
@@ -1213,6 +1231,7 @@ def test_gemini_cli_extension_updates_stale_local_install(tmp_path, monkeypatch)
     source.mkdir(parents=True)
     current_manifest = {"name": "local-ai-hub", "version": "8.1.0"}
     (source / "gemini-extension.json").write_text(json.dumps(current_manifest), encoding="utf-8")
+    _write_capability_generation(source, "1")
     gemini = tmp_path / "home" / ".gemini"
     installed = gemini / "extensions" / "local-ai-hub"
     installed.mkdir(parents=True)
@@ -1229,6 +1248,9 @@ def test_gemini_cli_extension_updates_stale_local_install(tmp_path, monkeypatch)
         if args[1:3] == ["extensions", "list"]:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr=f"Source: {source} (Type: local)")
         (installed / "gemini-extension.json").write_text(json.dumps(current_manifest), encoding="utf-8")
+        (installed / "capability-generation.json").write_bytes(
+            (source / "capability-generation.json").read_bytes()
+        )
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(setup.subprocess, "run", fake_run)
@@ -1243,13 +1265,14 @@ def test_gemini_cli_extension_updates_stale_local_install(tmp_path, monkeypatch)
     assert actions == []
 
 
-def test_gemini_cli_extension_does_not_accept_same_version_with_stale_files(tmp_path, monkeypatch):
+def test_gemini_cli_extension_reports_same_version_stale_capability_marker(tmp_path, monkeypatch):
     install = tmp_path / "hub"
     source = install / "plugins" / "gemini" / "local-ai-hub"
     source.mkdir(parents=True)
     (source / "gemini-extension.json").write_text(
         json.dumps({"name": "local-ai-hub", "version": "8.2.1"}), encoding="utf-8",
     )
+    _write_capability_generation(source, "1")
     (source / "GEMINI.md").write_text("current instructions\n", encoding="utf-8")
     gemini = tmp_path / "home" / ".gemini"
     installed = gemini / "extensions" / "local-ai-hub"
@@ -1257,10 +1280,11 @@ def test_gemini_cli_extension_does_not_accept_same_version_with_stale_files(tmp_
     (installed / "gemini-extension.json").write_text(
         json.dumps({"name": "local-ai-hub", "version": "8.2.1"}), encoding="utf-8",
     )
+    _write_capability_generation(installed, "2")
     (installed / ".gemini-extension-install.json").write_text(
         json.dumps({"source": str(source), "type": "local"}), encoding="utf-8",
     )
-    (installed / "GEMINI.md").write_text("stale instructions\n", encoding="utf-8")
+    (installed / "GEMINI.md").write_text("current instructions\n", encoding="utf-8")
     actions = []
     monkeypatch.setattr(setup, "SOURCE_ROOT", install)
     monkeypatch.setattr(setup.shutil, "which", lambda _name: pytest.fail("must not run a CLI update at equal version"))
@@ -1270,6 +1294,7 @@ def test_gemini_cli_extension_does_not_accept_same_version_with_stale_files(tmp_
     ) is False
     assert len(actions) == 1
     assert "same version" in actions[0]
+    assert "capability-generation.json" in actions[0]
     assert "increase the source version" in actions[0]
 
 
@@ -2449,6 +2474,62 @@ def test_codex_hub_plugin_refresh_does_not_reinstall_an_already_current_version(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("readback", [False, True])
+def test_codex_same_version_stale_capability_generation_refreshes_and_reads_back(tmp_path, monkeypatch, readback):
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    config = codex_home / "config.toml"
+    config.write_text('[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n', encoding="utf-8")
+    source_plugin = tmp_path / "plugins" / "codex" / "local-ai-hub"
+    manifest = source_plugin / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    _write_capability_generation(source_plugin, "1")
+    cache_plugin = codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.1.0"
+    (cache_plugin / "plugin.json").parent.mkdir(parents=True)
+    (cache_plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    _write_capability_generation(cache_plugin, "2")
+    calls = []
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "codex.exe" if name == "codex" else None)
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command[1:4] == ["plugin", "marketplace", "list"]:
+            return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+                {"name": "local-ai-hub", "root": str(tmp_path)},
+            ]}), "")
+        if command[1:3] == ["plugin", "add"]:
+            if readback:
+                _write_capability_generation(cache_plugin, "1")
+            return subprocess.CompletedProcess(command, 0, json.dumps({"version": "8.1.0"}), "")
+        raise AssertionError(command)
+
+    monkeypatch.setattr(setup, "run", fake_run)
+
+    success, detail = setup.refresh_codex_hub_plugin_cache(config, tmp_path)
+
+    assert success is readback
+    assert ("refreshed" in detail.lower()) is readback
+    assert calls[1][1:] == ["plugin", "add", "local-ai-hub@local-ai-hub", "--json"]
+
+
+def test_provider_capability_identity_rejects_marker_with_stale_asset_hash(tmp_path):
+    plugin = tmp_path / "plugin"
+    _write_capability_generation(plugin, "1")
+    assert setup._provider_capability_identity(plugin) is not None
+
+    marker_path = plugin / "capability-generation.json"
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    marker["content_id"] = "0" * 64
+    marker_path.write_text(json.dumps(marker), encoding="utf-8")
+    assert setup._provider_capability_identity(plugin) is None
+
+    _write_capability_generation(plugin, "1")
+    (plugin / "capability.txt").write_text("stale", encoding="utf-8")
+    assert setup._provider_capability_identity(plugin) is None
+
+
 def test_codex_hub_plugin_refresh_does_not_downgrade_newer_cache(tmp_path, monkeypatch):
     codex_home = tmp_path / ".codex"
     codex_home.mkdir()
@@ -2457,9 +2538,11 @@ def test_codex_hub_plugin_refresh_does_not_downgrade_newer_cache(tmp_path, monke
     manifest = tmp_path / "plugins" / "codex" / "local-ai-hub" / "plugin.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(manifest.parent, "1")
     cached_manifest = codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.2.1" / "plugin.json"
     cached_manifest.parent.mkdir(parents=True)
     cached_manifest.write_text('{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8")
+    _write_capability_generation(cached_manifest.parent, "1")
     calls = []
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr(setup.shutil, "which", lambda name: "codex.exe" if name == "codex" else None)
@@ -2490,6 +2573,7 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
     source_manifest = source_marketplace / "local-ai-hub" / ".claude-plugin" / "plugin.json"
     source_manifest.parent.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source_manifest.parent.parent, "1")
     known = claude_home / "plugins" / "known_marketplaces.json"
     known.parent.mkdir(parents=True)
     known.write_text(json.dumps({"local-ai-hub": {"source": {
@@ -2528,6 +2612,53 @@ def test_claude_hub_plugin_refresh_updates_only_the_enabled_local_marketplace(tm
     assert calls == [["claude.exe", "plugin", "update", "local-ai-hub@local-ai-hub", "--scope", "user"]]
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_claude_same_version_cache_uses_capability_generation_readback(tmp_path, monkeypatch, stale):
+    claude_home = tmp_path / ".claude"
+    settings = claude_home / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"enabledPlugins": {"local-ai-hub@local-ai-hub": True}}), encoding="utf-8")
+    source_plugin = tmp_path / "hub" / "plugins" / "claude" / "local-ai-hub"
+    source_manifest = source_plugin / ".claude-plugin" / "plugin.json"
+    source_manifest.parent.mkdir(parents=True)
+    source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source_manifest.parent.parent, "1")
+    _write_capability_generation(source_plugin, "1")
+    known = claude_home / "plugins" / "known_marketplaces.json"
+    known.parent.mkdir(parents=True)
+    known.write_text(json.dumps({"local-ai-hub": {"source": {
+        "source": "directory", "path": str(source_plugin.parent),
+    }}}), encoding="utf-8")
+    cache_plugin = claude_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub" / "8.2.0"
+    (cache_plugin / ".claude-plugin").mkdir(parents=True)
+    (cache_plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8",
+    )
+    _write_capability_generation(cache_plugin, "2" if stale else "1")
+    installed = claude_home / "plugins" / "installed_plugins.json"
+    installed.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
+        "scope": "user", "installPath": str(cache_plugin), "version": "8.2.0",
+    }]}}), encoding="utf-8")
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        (cache_plugin / "capability.txt").write_text("1", encoding="utf-8")
+        (cache_plugin / "capability-generation.json").write_bytes(
+            (source_plugin / "capability-generation.json").read_bytes()
+        )
+        return subprocess.CompletedProcess(command, 0, "updated", "")
+
+    monkeypatch.setattr(setup.shutil, "which", lambda _name: "claude.exe" if stale else None)
+    monkeypatch.setattr(setup, "run", fake_run)
+
+    success, detail = setup.refresh_claude_hub_plugin_cache(settings, tmp_path / "hub")
+
+    assert success is True
+    assert bool(calls) is stale
+    assert ("already current" in detail.lower()) is (not stale)
+
+
 def test_claude_hub_plugin_refresh_preserves_newer_cache(tmp_path, monkeypatch):
     claude_home = tmp_path / ".claude"
     settings = claude_home / "settings.json"
@@ -2537,6 +2668,7 @@ def test_claude_hub_plugin_refresh_preserves_newer_cache(tmp_path, monkeypatch):
     source_manifest = marketplace / "local-ai-hub" / ".claude-plugin" / "plugin.json"
     source_manifest.parent.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source_manifest.parent.parent, "1")
     known = claude_home / "plugins" / "known_marketplaces.json"
     known.parent.mkdir(parents=True)
     known.write_text(json.dumps({"local-ai-hub": {"source": {"source": "directory", "path": str(marketplace)}}}), encoding="utf-8")
@@ -2544,6 +2676,7 @@ def test_claude_hub_plugin_refresh_preserves_newer_cache(tmp_path, monkeypatch):
     cached_manifest = new_install / ".claude-plugin" / "plugin.json"
     cached_manifest.parent.mkdir(parents=True)
     cached_manifest.write_text('{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8")
+    _write_capability_generation(new_install, "1")
     installed = claude_home / "plugins" / "installed_plugins.json"
     installed.write_text(json.dumps({"plugins": {"local-ai-hub@local-ai-hub": [{
         "scope": "user", "installPath": str(new_install), "version": "8.2.1",
@@ -2564,17 +2697,41 @@ def test_cursor_bundle_sync_preserves_newer_installed_plugin(tmp_path, monkeypat
     source_manifest = source / ".cursor-plugin" / "plugin.json"
     source_manifest.parent.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source, "1")
     (source / "README.md").write_text("source bundle", encoding="utf-8")
     target = target_root / "plugins" / "local" / "local-ai-hub"
     target_manifest = target / ".cursor-plugin" / "plugin.json"
     target_manifest.parent.mkdir(parents=True)
     target_manifest.write_text('{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8")
+    _write_capability_generation(target, "1")
     (target / "README.md").write_text("installed newer bundle", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
     assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=False) is True
     assert json.loads(target_manifest.read_text(encoding="utf-8"))["version"] == "8.2.1"
     assert (target / "README.md").read_text(encoding="utf-8") == "installed newer bundle"
+
+
+def test_cursor_bundle_sync_refreshes_same_version_stale_capability_generation(tmp_path, monkeypatch):
+    source_root = tmp_path / "source"
+    target_root = tmp_path / "home" / ".cursor"
+    source = source_root / "plugins" / "cursor" / "local-ai-hub"
+    source_manifest = source / ".cursor-plugin" / "plugin.json"
+    source_manifest.parent.mkdir(parents=True)
+    source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source, "1")
+    (source / "README.md").write_text("current bundle", encoding="utf-8")
+    target = target_root / "plugins" / "local" / "local-ai-hub"
+    target_manifest = target / ".cursor-plugin" / "plugin.json"
+    target_manifest.parent.mkdir(parents=True)
+    target_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(target, "2")
+    (target / "README.md").write_text("stale bundle", encoding="utf-8")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+
+    assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=True) is True
+    assert setup._provider_capability_identity(target) == setup._provider_capability_identity(source)
+    assert (target / "README.md").read_text(encoding="utf-8") == "current bundle"
 
 
 def test_antigravity_bundle_sync_preserves_newer_installed_plugin(tmp_path, monkeypatch):
@@ -2584,17 +2741,39 @@ def test_antigravity_bundle_sync_preserves_newer_installed_plugin(tmp_path, monk
     source_manifest = source / "plugin.json"
     source.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source, "1")
     (source / "README.md").write_text("source bundle", encoding="utf-8")
     target = target_root / "config" / "plugins" / "local-ai-hub"
     target.mkdir(parents=True)
     target_manifest = target / "plugin.json"
     target_manifest.write_text('{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8")
+    _write_capability_generation(target, "1")
     (target / "README.md").write_text("installed newer bundle", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
     assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=False) is True
     assert json.loads(target_manifest.read_text(encoding="utf-8"))["version"] == "8.2.1"
     assert (target / "README.md").read_text(encoding="utf-8") == "installed newer bundle"
+
+
+def test_antigravity_bundle_sync_refreshes_same_version_stale_capability_generation(tmp_path, monkeypatch):
+    source_root = tmp_path / "source"
+    target_root = tmp_path / "home" / ".gemini"
+    source = source_root / "plugins" / "antigravity" / "local-ai-hub"
+    source.mkdir(parents=True)
+    (source / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(source, "1")
+    (source / "README.md").write_text("current bundle", encoding="utf-8")
+    target = target_root / "config" / "plugins" / "local-ai-hub"
+    target.mkdir(parents=True)
+    (target / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
+    _write_capability_generation(target, "2")
+    (target / "README.md").write_text("stale bundle", encoding="utf-8")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+
+    assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=True) is True
+    assert setup._provider_capability_identity(target) == setup._provider_capability_identity(source)
+    assert (target / "README.md").read_text(encoding="utf-8") == "current bundle"
 
 
 def test_codex_unowned_files_do_not_block_other_profile_setup(tmp_path: Path, monkeypatch):

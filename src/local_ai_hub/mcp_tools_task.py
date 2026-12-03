@@ -338,19 +338,25 @@ def local_ai_task(
             _post("/api/assist", payload, timeout=services_module._timeout("model")),
             "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "receipt_id", "model_digest", "qualification_scope"],
         )
-    context, task_context_meta = services_module._load_task_context(
-        task_id=task_id,
-        root=root,
-        context=context,
-        phase=phase,
-        focus=focus,
-        preload_profile=preload_profile,
-        changed_paths=changed_paths,
-        repository_revision=repository_revision,
-        token_budget=max_tokens,
-    )
-    if task_id.strip() and not task_context_meta.get("success", False):
-        return task_context_meta
+    # Async task context must be compiled by the server worker after it binds
+    # the durable request budget. Do not spend untracked preprocessing time in
+    # the submitting MCP process.
+    if action == "submit":
+        task_context_meta: dict[str, Any] = {}
+    else:
+        context, task_context_meta = services_module._load_task_context(
+            task_id=task_id,
+            root=root,
+            context=context,
+            phase=phase,
+            focus=focus,
+            preload_profile=preload_profile,
+            changed_paths=changed_paths,
+            repository_revision=repository_revision,
+            token_budget=max_tokens,
+        )
+        if task_id.strip() and not task_context_meta.get("success", False):
+            return task_context_meta
     context_evidence_ids = list(task_context_meta.get("evidence_ids") or [])
     if profile:
         if not services_module.PROFILE_CATALOG.enabled:
@@ -372,6 +378,9 @@ def local_ai_task(
             "action": action, "job_action": job_action, "job_id": job_id, "timeout_seconds": timeout_seconds,
             "task": task, "context": context, "candidate": candidate, "complexity": complexity,
             "max_tokens": max_tokens, "tasks": tasks or [], "profile": profile, "root": root, "workspace": workspace,
+            "task_id": task_id, "phase": phase, "focus": list(focus or []),
+            "preload_profile": preload_profile, "changed_paths": list(changed_paths or []),
+            "repository_revision": repository_revision,
         }
         if request_id:
             submit_payload["request_id"] = request_id

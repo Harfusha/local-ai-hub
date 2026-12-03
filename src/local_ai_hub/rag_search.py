@@ -418,6 +418,13 @@ class RAGSearchMixin:
                       "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision}}
             result.pop("_cacheable", None)
             return result
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "success": False, "cancelled": True, "terminal": True, "retryable": False,
+                "error": "search cancelled", "results": [],
+                "index_revision": revision,
+                "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision},
+            }
         if embedding_unqualified and isinstance(raw, dict):
             raw = {
                 **raw, "degraded": True,

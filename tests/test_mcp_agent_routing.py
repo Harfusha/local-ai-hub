@@ -27,6 +27,24 @@ def _assist_summary(summary: str, spans: list[str] | None = None, **extra):
     }
 
 
+def _call_task_with_qualified_action(monkeypatch, action: str, **payload):
+    import asyncio
+    from capability_evidence_support import execution_manifest_for_task_actions
+
+    features = FeatureSet({
+        "hardware": {"profile": "high"},
+        "features": {"tasks": True, "local_semantic_analysis": True},
+        "server": {"auto_start_ollama": True},
+        "models": {"fast_code": "test-model"},
+        "_execution_manifest": execution_manifest_for_task_actions((action,)),
+    })
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", features)
+    monkeypatch.setattr(local_ai_mcp, "_refresh_assist_capability_projection", lambda: False)
+    return asyncio.run(local_ai_mcp.mcp.call_tool(
+        "local_ai_task", {"action": action, **payload},
+    ))[1]
+
+
 @pytest.fixture(autouse=True)
 def isolated_profile_catalog(monkeypatch):
     from local_ai_hub.operational_mode import OperationalModeSnapshot
@@ -813,7 +831,8 @@ print(json.dumps({
     review = catalog["repository_review"]
     assert ("review_diff" in schema["action"].get("enum", [])) is review["available"]
     if enabled:
-        assert review["state"] == "unqualified"
+        assert review["state"] == "grey"
+        assert review["operational_state"] == "unqualified"
         assert review["reason"] == "no_qualified_installed_route"
         assert review["provider_readiness"] == "not_checked"
     else:
@@ -1048,48 +1067,42 @@ def test_mcp_claim_missing_identity_reports_unknown_outcome(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("limit", [64, 128, 160])
 def test_mcp_preserves_explicit_local_output_limit(monkeypatch, limit):
-    import asyncio
     calls = []
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
     def post(path, payload, **kwargs):
         calls.append((path, payload))
         return {"success": True, "text": "Synthetic response."}
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", post)
     monkeypatch.setattr(local_ai_mcp, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(local_ai_mcp, "_record_tool_accounting", lambda **_kw: None)
-    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_task", {"action": "delegate",
-        "task": "Inspect this code", "max_tokens": limit, "max_response_tokens": 1200}))[1]
-    assert result["success"] is True, result
+    result = _call_task_with_qualified_action(
+        monkeypatch, "delegate", task="Inspect this code", max_tokens=limit, max_response_tokens=1200,
+    )
+    assert result["success"] is True, result.get("error", result)
     assert calls[0][1]["max_tokens"] == limit
 
 
 @pytest.mark.parametrize("limit", [-1, 32, 63])
 def test_mcp_rejects_subminimum_local_output_limit_before_inference(monkeypatch, limit):
-    import asyncio
     calls = []
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(local_ai_mcp, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(local_ai_mcp, "_record_tool_accounting", lambda **_kw: None)
-    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_task", {"action": "delegate",
-        "task": "Inspect this code", "max_tokens": limit, "max_response_tokens": 1200}))[1]
-    assert result["success"] is False and result["operation_not_started"] is True, result
+    result = _call_task_with_qualified_action(
+        monkeypatch, "delegate", task="Inspect this code", max_tokens=limit, max_response_tokens=1200,
+    )
+    assert result["success"] is False and result.get("operation_not_started") is True, result.get("error", result)
     assert calls == []
 
 
 def test_mcp_rejects_subminimum_compression_target(monkeypatch):
-    import asyncio
     calls = []
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(local_ai_mcp, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(local_ai_mcp, "_record_tool_accounting", lambda **_kw: None)
-    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_task", {"action": "compress",
-        "text": "Some narrative", "max_tokens": 64, "max_response_tokens": 1200}))[1]
-    assert result["success"] is False and result["operation_not_started"] is True, result
+    result = _call_task_with_qualified_action(
+        monkeypatch, "compress", text="Some narrative", max_tokens=64, max_response_tokens=1200,
+    )
+    assert result["success"] is False and result.get("operation_not_started") is True, result.get("error", result)
     assert calls == []
 
 
@@ -1841,15 +1854,25 @@ def test_async_job_submit_forwards_body_request_id(monkeypatch):
                 {"tasks": True, "status": True, "async_jobs": True, "hardware_profile": "high", "local_semantic_analysis": True, "has_any_model": lambda self: True},
         )(),
     )
-    monkeypatch.setattr(local_ai_mcp, "_load_task_context", lambda **_kwargs: ("", {"success": True}))
+    monkeypatch.setattr(
+        local_ai_mcp, "_load_task_context",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("submit must defer task context to the budgeted worker")),
+    )
     monkeypatch.setattr(local_ai_mcp, "_compact", lambda value, _kind: value)
     result = local_ai_mcp.local_ai_task(
         action="submit", job_action="review", request_id="stable-submit-1", task="review this",
+        task_id="task-42", root="C:/repo", phase="implementation", focus=["async budget"],
+        preload_profile="focused", changed_paths=["src/file.py"], repository_revision="abc123",
     )
     assert result["success"] is True
     assert captured["path"] == "/api/async-jobs"
     assert captured["payload"]["request_id"] == "stable-submit-1"
     assert captured["payload"]["job_action"] == "review"
+    assert captured["payload"]["task_id"] == "task-42"
+    assert captured["payload"]["phase"] == "implementation"
+    assert captured["payload"]["focus"] == ["async budget"]
+    assert captured["payload"]["changed_paths"] == ["src/file.py"]
+    assert captured["payload"]["repository_revision"] == "abc123"
     assert captured["request_id"] == "stable-submit-1"
 
 

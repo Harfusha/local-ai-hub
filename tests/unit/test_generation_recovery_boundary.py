@@ -145,6 +145,42 @@ def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path, monkey
     service.stale_generation_cache.get.assert_not_called()
 
 
+def test_async_request_budget_caps_generation_deadline_and_reserves_provider_call(tmp_path):
+    from local_ai_hub.request_budget import RequestBudget, bind_request_budget
+
+    service, _runtime = _service(tmp_path, {"done": True, "response": "bounded"})
+    budget = RequestBudget.create(
+        "delegate", {"task": "prompt", "max_tokens": 64}, max_attempts=1,
+        deadline_seconds=2.0, completion_reserve_seconds=1.5,
+    )
+    assert budget.reserve_attempt()["accepted"] is True
+    reservations = []
+    scheduler_timeouts = []
+
+    def reserve(input_tokens, output_tokens):
+        result = budget.reserve_provider_call(input_tokens, output_tokens)
+        reservations.append((input_tokens, output_tokens, result))
+        return {**result, "snapshot": budget.snapshot()}
+
+    def submit(_model, *, execute, wait_timeout, **_kwargs):
+        scheduler_timeouts.append(wait_timeout)
+        return execute()
+
+    service.scheduler.submit = submit
+    with bind_request_budget(budget.snapshot(), reserve):
+        result = service._generate(
+            "requested", "prompt", "system", 64, 0.0,
+            source="delegate:test", priority=5,
+        )
+
+    assert result["success"] is True
+    assert 0 < scheduler_timeouts[0] <= 0.5
+    assert reservations[0][1] == 64
+    assert reservations[0][2]["accepted"] is True
+    assert budget.provider_calls_reserved == 1
+    assert budget.provider_output_reserved == 64
+
+
 def test_candidate_grant_is_claimed_once_and_uncertain_result_is_not_refunded():
     shared = WorkModelCallBudget(1)
     assert shared.reserve()

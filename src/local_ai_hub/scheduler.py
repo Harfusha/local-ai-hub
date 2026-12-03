@@ -1222,6 +1222,12 @@ class AffinityScheduler:
             if wait_timeout is None
             else min(wait_timeout, self.max_caller_wait_timeout)
         )
+        from .request_budget import remaining_request_seconds
+        request_budget_remaining = remaining_request_seconds()
+        if request_budget_remaining is not None:
+            if request_budget_remaining <= 0:
+                raise TimeoutError("async request completion reserve exhausted before scheduler admission")
+            effective_wait_timeout = min(effective_wait_timeout, request_budget_remaining)
         request_deadline = time.monotonic() + effective_wait_timeout
         if background:
             # Background work cannot smuggle itself above foreground work through a

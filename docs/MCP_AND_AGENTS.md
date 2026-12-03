@@ -230,6 +230,15 @@ and job lifecycle inputs instead of assuming `submit` exists on every profile.
 Use a known job ID for `status`, bounded `wait`, `result` or `cancel`; readiness
 comes from `local_ai_status`. Do not poll in loops.
 
+Accepted async jobs retain one server-owned execution budget across queue wait,
+task-context compilation, provider calls and safe retries. Nested model calls
+reserve against that same ledger; client-supplied budget snapshots are ignored.
+Provider usage is bounded from token estimates and configured output caps, not
+post-hoc billing. A cancelled waiter does not refund work already reserved.
+Adaptive context retrieval has no mid-call cancellation API, so the worker
+checks the completion-safe deadline around it; retrieval already in progress
+may finish after that deadline.
+
 ## Keep instructions synchronized
 
 The canonical sources are `generator.py` for model/tool instructions and

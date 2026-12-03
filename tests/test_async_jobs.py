@@ -1237,6 +1237,35 @@ def test_recovery_requeues_interrupted_idempotent_rag_index(tmp_path):
         manager.close()
 
 
+def test_recovery_does_not_requeue_rag_index_after_provider_usage(tmp_path):
+    manager, scheduler = _manager(tmp_path)
+    executed = []
+    manager.executor = lambda action, _payload: executed.append(action) or {"success": True}
+    budget = ExecutionBudget.from_request(manager.config)
+    budget.reserve("embedding-model", 8, 0, kind="embedding")
+    now = time.time()
+    payload = json.dumps({
+        "root": str(tmp_path.resolve()), "workspace": "root-recovery",
+        AsyncJobManager.EXECUTION_BUDGET_STATE: budget.snapshot(),
+    })
+    with closing(manager._connect()) as con:
+        con.execute(
+            "INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,attempts,created_at,updated_at,expires_at) VALUES(?,?,?,?, 'running',1,?,?,?)",
+            ("rag-index-used-budget", "rag_index", "rag-index-used-budget-hash", payload, now, now, now + 600),
+        )
+        con.commit()
+
+    try:
+        assert manager.recover() == 0
+        status = manager.status("rag-index-used-budget")
+        assert status["state"] == "outcome_unknown"
+        assert status["outcome_unknown"] is True
+        assert executed == []
+        assert scheduler.calls == []
+    finally:
+        manager.close()
+
+
 def test_recovery_does_not_requeue_rag_index_without_absolute_root(tmp_path):
     manager, scheduler = _manager(tmp_path)
     dispatched = []

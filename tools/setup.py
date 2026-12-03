@@ -136,7 +136,10 @@ from tools.embedding_reset import (  # noqa: E402
     apply_embedding_reset, discard_embedding_reset_backup, restore_embedding_reset_backup,
 )
 from tools.prepare_release import version_parts  # noqa: E402
-from tools.sync_provider_docs import portable_provider_skills  # noqa: E402
+from tools.sync_provider_docs import (  # noqa: E402
+    portable_provider_skills,
+    write_provider_capability_manifests,
+)
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected  # noqa: E402
 from local_ai_hub.generator import (
     AUTOSETUP_POLICY_BEGIN as AUTOSETUP_BEGIN,
@@ -1927,9 +1930,14 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
         return True, "Claude Hub plugin is not enabled; cache refresh is not applicable"
     claude_home = settings_path.parent.resolve()
     source_manifest = install_dir / "plugins" / "claude" / "local-ai-hub" / ".claude-plugin" / "plugin.json"
+    source_plugin = source_manifest.parent.parent
     source_version = _provider_manifest_version(source_manifest)
     if source_version is None:
         return False, "Claude Hub plugin source manifest is missing a comparable version"
+    marker, marker_error = verified_plugin_generation(source_plugin)
+    if marker is None:
+        return False, f"Claude source {marker_error}; regenerate installed provider instructions"
+    source_capability = (marker["capability_generation"], marker["content_id"])
 
     known_path = claude_home / "plugins" / "known_marketplaces.json"
     try:
@@ -1951,14 +1959,16 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
         same_source = False
     if not same_source:
         return False, "Claude local-ai-hub marketplace does not uniquely point to this install; cache was not changed"
+    if source_capability is None:
+        return False, "Claude source capability-generation marker is missing or invalid; cache was not changed"
 
     installed_path = claude_home / "plugins" / "installed_plugins.json"
 
-    def installed_user_version() -> tuple[str | None, str | None, Path | None]:
+    def installed_user_version() -> tuple[str | None, tuple[str, str] | None, str | None, Path | None]:
         try:
             installed = json.loads(installed_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
-            return None, "Claude installed plugin registry is unavailable or invalid", None
+            return None, None, "Claude installed plugin registry is unavailable or invalid", None
         plugins = installed.get("plugins") if isinstance(installed, dict) else None
         records = plugins.get("local-ai-hub@local-ai-hub") if isinstance(plugins, dict) else None
         user_records = [
@@ -1966,41 +1976,43 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
             if isinstance(item, dict) and str(item.get("scope") or "").casefold() == "user"
         ] if isinstance(records, list) else []
         if len(user_records) != 1:
-            return None, "Claude user-scope Hub plugin install is missing or ambiguous", None
+            return None, None, "Claude user-scope Hub plugin install is missing or ambiguous", None
         record = user_records[0]
         version = record.get("version")
         install_path = record.get("installPath")
         if not isinstance(version, str) or not version.strip() or not isinstance(install_path, str) or not install_path.strip():
-            return None, "Claude Hub plugin install record lacks its version or path", None
+            return None, None, "Claude Hub plugin install record lacks its version or path", None
+        cached_root = Path(install_path).expanduser()
         try:
             cached_manifest = json.loads(
-                (Path(install_path).expanduser() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+                (cached_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
             )
         except (OSError, UnicodeError, json.JSONDecodeError):
-            return None, "Claude Hub plugin cache manifest is unavailable or invalid", None
+            return None, None, "Claude Hub plugin cache manifest is unavailable or invalid", None
         cached_version = cached_manifest.get("version") if isinstance(cached_manifest, dict) else None
         cached_name = cached_manifest.get("name") if isinstance(cached_manifest, dict) else None
         if cached_name != "local-ai-hub" or cached_version != version:
-            return None, "Claude plugin registry and cached manifest disagree", None
-        return version.strip(), None, Path(install_path).expanduser()
+            return None, None, "Claude plugin registry and cached manifest disagree", None
+        cached_marker, _ = verified_plugin_generation(cached_root)
+        cached_capability = ((cached_marker["capability_generation"], cached_marker["content_id"])
+                             if cached_marker is not None else None)
+        return version.strip(), cached_capability, None, cached_root
 
-    installed_version, installed_error, cache_dir = installed_user_version()
+    installed_version, installed_capability, installed_error, cache_dir = installed_user_version()
     if installed_error:
         return False, f"{installed_error}; cache was not changed"
     relation = _release_version_relation(installed_version, source_version)
     if relation is None:
         return False, "Claude plugin versions cannot be compared safely; cache was not changed"
     if relation > 0:
-        return True, f"Claude plugin cache already has newer version {installed_version}; preserving cache, capability generation unverified"
+        if installed_capability != source_capability:
+            return False, f"Claude plugin cache is newer ({installed_version}) but its capability generation differs; preserving cache"
+        return True, f"Claude plugin cache already has newer version {installed_version}; preserving cache"
 
     source_plugin = source_manifest.parent.parent
-    marker, marker_error = verified_plugin_generation(source_plugin)
-    if marker is None:
-        return False, f"Claude source {marker_error}; regenerate installed provider instructions"
-    if relation == 0 and cache_dir is not None:
-        cache_status, detail = check_plugin_generation(cache_dir, source_plugin)
-        if cache_status == "PLUGIN_CACHE_CURRENT":
-            return True, f"Claude plugin cache already current ({installed_version}); {detail}"
+    cache_status, detail = check_plugin_generation(cache_dir, source_plugin)
+    if relation == 0 and cache_status == "PLUGIN_CACHE_CURRENT":
+        return True, f"Claude plugin cache already current ({installed_version}); {detail}"
 
     claude = shutil.which("claude.cmd") or shutil.which("claude")
     if not claude:
@@ -2014,14 +2026,16 @@ def refresh_claude_hub_plugin_cache(settings_path: Path, install_dir: Path) -> t
         return False, f"Claude Hub plugin refresh failed: {type(exc).__name__}"
     if result.returncode != 0:
         return False, "Claude Hub plugin refresh failed; inspect Claude CLI output"
-    refreshed_version, refreshed_error, refreshed_dir = installed_user_version()
+    refreshed_version, refreshed_capability, refreshed_error, refreshed_dir = installed_user_version()
     if refreshed_error:
         return False, f"Claude plugin refresh could not be verified: {refreshed_error}"
     refreshed_relation = _release_version_relation(refreshed_version, source_version)
     if refreshed_relation is None or refreshed_relation < 0:
         return False, f"Claude plugin refresh left installed version {refreshed_version!r} below source {source_version}"
     if refreshed_relation > 0:
-        return True, f"Claude plugin cache has newer release {refreshed_version}; preserved, capability generation unverified"
+        if refreshed_capability != source_capability:
+            return False, f"Claude plugin cache has newer release {refreshed_version} with a different capability generation; preserved"
+        return True, f"Claude plugin cache has newer release {refreshed_version}; preserved"
     if refreshed_dir is None:
         return False, "Claude plugin cache path is unverified after refresh"
     cache_status, detail = check_plugin_generation(refreshed_dir, source_plugin)
@@ -2254,6 +2268,13 @@ def ensure_gemini_cli_extension(
                 manual_actions.append(action)
             log(f"Manual agent setup required: {action}")
             return False
+        source_capability = _provider_capability_identity(source)
+        if source_capability is None:
+            action = f"Gemini CLI extension source capability-generation marker is missing or invalid: {source}"
+            if manual_actions is not None:
+                manual_actions.append(action)
+            log(f"Manual agent setup required: {action}")
+            return False
         installed_manifest_path = gemini_dir / "extensions" / "local-ai-hub" / "gemini-extension.json"
         try:
             installed_manifest = json.loads(installed_manifest_path.read_text(encoding="utf-8"))
@@ -2277,6 +2298,8 @@ def ensure_gemini_cli_extension(
             )
             if same_local_source:
                 stale_files = []
+                if _provider_capability_identity(installed_dir) != source_capability:
+                    stale_files.append("capability-generation.json")
                 for source_file in sorted(source.rglob("*")):
                     if not source_file.is_file() or "__pycache__" in source_file.parts:
                         continue
@@ -2340,6 +2363,12 @@ def ensure_gemini_cli_extension(
             except (OSError, UnicodeError, json.JSONDecodeError):
                 final_version = None
             if result is not None and result.returncode == 0 and final_version == source_version:
+                if _provider_capability_identity(installed_manifest_path.parent) != source_capability:
+                    action = "Gemini CLI extension refresh left a stale or unverifiable capability-generation cache"
+                    if manual_actions is not None:
+                        manual_actions.append(action)
+                    log(f"Manual agent setup required: {action}")
+                    return False
                 verb = "updated" if updating else "installed"
                 log(f"Gemini CLI Local AI Hub extension {verb} through Gemini CLI.")
                 return True
@@ -2370,6 +2399,10 @@ def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
     target_manifest = target / ".cursor-plugin" / "plugin.json"
     if not source.is_dir() or not _provider_manifest_named(source_manifest, "local-ai-hub"):
         raise RuntimeError(f"Canonical Cursor Hub plugin bundle is missing or invalid: {source}")
+    source_capability = _provider_capability_identity(source)
+    if source_capability is None:
+        log(f"WARNING: preserving Cursor plugin cache because its source capability marker is missing or invalid: {source}")
+        return False
     if target.is_symlink():
         log(f"WARNING: preserving linked Cursor plugin directory: {target}")
         return False
@@ -2385,6 +2418,9 @@ def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
         log(f"WARNING: preserving Cursor plugin with an uncomparable version: {target_version!r}")
         return False
     if relation > 0:
+        if _provider_capability_identity(target) != source_capability:
+            log(f"WARNING: preserving newer Cursor plugin with a different capability generation: {target}")
+            return False
         log(f"Cursor plugin {target_version} is newer than source {source_version}; preserving installed bundle")
         return True
 
@@ -2394,7 +2430,7 @@ def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
         relative = source_file.relative_to(source)
         if "__pycache__" in relative.parts or source_file.suffix in {".pyc", ".pyo"}:
             continue
-        if relative.parts[0] == "skills":
+        if relative.parts[0] == "skills" or relative.as_posix() == "capability-generation.json":
             continue
         target_file = target / relative
         if target_file.is_symlink():
@@ -2406,6 +2442,19 @@ def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
             continue
         backup(target_file, backup_enabled)
         shutil.copy2(source_file, target_file)
+    marker_source = source / "capability-generation.json"
+    marker_target = target / "capability-generation.json"
+    if marker_target.is_symlink():
+        log(f"WARNING: preserving linked Cursor capability marker: {marker_target}")
+        return False
+    if not marker_target.is_file() or marker_target.read_bytes() != marker_source.read_bytes():
+        if marker_target.exists():
+            backup(marker_target, backup_enabled)
+        marker_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(marker_source, marker_target)
+    if _provider_capability_identity(target) != source_capability:
+        log(f"WARNING: Cursor plugin cache capability marker did not read back after refresh: {target}")
+        return False
     log(f"Cursor plugin bundle refreshed from source: {target}")
     return True
 
@@ -2570,6 +2619,7 @@ def generate_provider_plugin_skills() -> None:
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+    write_provider_capability_manifests(SOURCE_ROOT)
     log(f"Generated shared provider plugin skills and synchronized manifest versions to {version}.")
 
 
@@ -2642,6 +2692,10 @@ def sync_antigravity_plugin_bundle(
     target = gemini_dir / "config" / "plugins" / "local-ai-hub"
     if not source.is_dir() or not _provider_manifest_named(source / "plugin.json", "local-ai-hub"):
         raise RuntimeError(f"Canonical Antigravity Hub plugin bundle is missing or invalid: {source}")
+    source_capability = _provider_capability_identity(source)
+    if source_capability is None:
+        log(f"WARNING: preserving Antigravity plugin cache because its source capability marker is missing or invalid: {source}")
+        return False
     if target.is_symlink():
         log(f"WARNING: preserving linked Antigravity plugin directory: {target}")
         return False
@@ -2657,6 +2711,9 @@ def sync_antigravity_plugin_bundle(
             log(f"WARNING: preserving Antigravity plugin with an uncomparable version: {target_version!r}")
             return False
         if relation > 0:
+            if _provider_capability_identity(target) != source_capability:
+                log(f"WARNING: preserving newer Antigravity plugin with a different capability generation: {target}")
+                return False
             log(f"Antigravity plugin {target_version} is newer than source {source_version}; preserving installed bundle")
             return True
     for source_file in sorted(source.rglob("*")):
@@ -2665,7 +2722,7 @@ def sync_antigravity_plugin_bundle(
         relative = source_file.relative_to(source)
         if "__pycache__" in relative.parts or source_file.suffix in {".pyc", ".pyo"}:
             continue
-        if relative.parts[0] in ("skills", "rules"):
+        if relative.parts[0] in ("skills", "rules") or relative.as_posix() == "capability-generation.json":
             continue
         target_file = target / relative
         if target_file.is_symlink():
@@ -2692,10 +2749,23 @@ def sync_antigravity_plugin_bundle(
             target_file.write_bytes(content)
         else:
             shutil.copy2(source_file, target_file)
+    marker_source = source / "capability-generation.json"
+    marker_target = target / "capability-generation.json"
+    if marker_target.is_symlink():
+        log(f"WARNING: preserving linked Antigravity capability marker: {marker_target}")
+        return False
+    if not marker_target.is_file() or marker_target.read_bytes() != marker_source.read_bytes():
+        if marker_target.exists():
+            backup(marker_target, backup_enabled)
+        marker_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(marker_source, marker_target)
     for prune_name in ("skills", "rules"):
         prune_dir = target / prune_name
         if prune_dir.exists() and not prune_dir.is_symlink():
             shutil.rmtree(prune_dir, ignore_errors=True)
+    if _provider_capability_identity(target) != source_capability:
+        log(f"WARNING: Antigravity plugin cache capability marker did not read back after refresh: {target}")
+        return False
     log(f"Antigravity plugin bundle {'installed' if not target_exists else 'refreshed'} from source: {target}")
     return True
 
@@ -2815,6 +2885,14 @@ def _provider_manifest_version(manifest_path: Path) -> str | None:
         return None
     version = data.get("version") if isinstance(data, dict) else None
     return version.strip() if isinstance(version, str) and version.strip() else None
+
+
+def _provider_capability_identity(plugin_root: Path) -> tuple[str, str] | None:
+    from tools.verify_agent_handshake import verified_plugin_generation
+
+    marker, _ = verified_plugin_generation(plugin_root)
+    return ((marker["capability_generation"], marker["content_id"])
+            if marker is not None else None)
 
 
 def _release_version_relation(installed: str | None, source: str | None) -> int | None:
@@ -3926,7 +4004,6 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
     expected_version = manifest.get("version") if isinstance(manifest, dict) else None
     if not isinstance(expected_version, str) or not expected_version.strip():
         return False, "Codex Hub plugin source manifest has no version"
-
     codex = shutil.which("codex")
     if not codex:
         return False, "Codex CLI is unavailable; plugin cache refresh requires `codex plugin add`"
@@ -3951,8 +4028,13 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
     if len(selected_roots) != 1 or os.path.normcase(os.path.normpath(str(Path(selected_roots[0]).resolve()))) != expected_root:
         return False, "Codex local-ai-hub marketplace does not uniquely point to this install; plugin cache was not changed"
 
+    marker, marker_error = verified_plugin_generation(manifest_path.parent)
+    if marker is None:
+        return False, f"Codex source {marker_error}; regenerate installed provider instructions"
+    source_capability = (marker["capability_generation"], marker["content_id"])
+
     cache_root = active_codex_home / "plugins" / "cache" / "local-ai-hub" / "local-ai-hub"
-    cached_versions: set[str] = set()
+    cached_versions: dict[str, list[tuple[Path, tuple[str, str] | None]]] = {}
     for cached_manifest_path in cache_root.glob("*/plugin.json"):
         try:
             cached_manifest = json.loads(cached_manifest_path.read_text(encoding="utf-8-sig"))
@@ -3962,7 +4044,10 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
             continue
         cached_version = cached_manifest.get("version")
         if isinstance(cached_version, str) and cached_version.strip():
-            cached_versions.add(cached_version.strip())
+            cached_versions.setdefault(cached_version.strip(), []).append((
+                cached_manifest_path.parent,
+                _provider_capability_identity(cached_manifest_path.parent),
+            ))
     cache_relations = {
         cached_version: _release_version_relation(cached_version, expected_version)
         for cached_version in cached_versions
@@ -3973,12 +4058,15 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
         version for version, relation in cache_relations.items() if relation is not None and relation > 0
     )
     if newer_versions:
-        return True, f"Codex plugin cache already has newer version(s) {', '.join(newer_versions)}; preserving cache, capability generation unverified"
+        if not any(
+            identity == source_capability
+            for version in newer_versions
+            for _path, identity in cached_versions[version]
+        ):
+            return False, f"Codex plugin cache has newer version(s) {', '.join(newer_versions)} with a different capability generation; preserving cache"
+        return True, f"Codex plugin cache already has newer version(s) {', '.join(newer_versions)}; preserving cache"
 
     source_plugin = manifest_path.parent
-    marker, marker_error = verified_plugin_generation(source_plugin)
-    if marker is None:
-        return False, f"Codex source {marker_error}; regenerate installed provider instructions"
     if expected_version in cached_versions:
         cache_status, detail = check_codex_plugin_cache(active_codex_home, expected_version, source_plugin=source_plugin)
         if cache_status == "PLUGIN_CACHE_CURRENT":

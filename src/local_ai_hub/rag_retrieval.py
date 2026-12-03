@@ -840,6 +840,8 @@ class RAGRetrievalMixin:
                         }
                         if cancel_event is not None:
                             rerank_options["cancel_event"] = cancel_event
+                        if deadline is not None:
+                            rerank_options["deadline"] = deadline
                         rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
                         if cancel_event is not None and cancel_event.is_set():
                             return {

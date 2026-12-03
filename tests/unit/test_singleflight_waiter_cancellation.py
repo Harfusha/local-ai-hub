@@ -92,17 +92,34 @@ def test_reranker_returns_cancelled_to_waiter_without_cancelling_owner(tmp_path)
     assert owner_result[0]["success"] is True
 
 
-def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path) -> None:
+def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path, monkeypatch) -> None:
     class Services:
-        space_id = "singleflight-cancel-test-space"
+        space_id = "space:" + "a" * 64
 
         def embed(self, texts, **_kwargs):
             return {
                 "success": True,
+                "model": "embedder-v1",
+                "backend": "sentence-transformers",
+                "device": "cpu",
+                "model_digest": "a" * 64,
                 "embedding_space_id": self.space_id,
-                "embeddings": [[1.0, float(index + 1)] for index, _ in enumerate(texts)],
+                "embeddings": [[1.0, 0.0] for _ in texts],
             }
 
+    def qualified_route(_config, *, operation, language=None, **_kwargs):
+        if language != "en":
+            return None
+        return {
+            "purpose": f"embedding_{operation}", "language": language,
+            "model": "embedder-v1", "backend": "sentence-transformers",
+            "device": "cpu", "model_digest": "a" * 64,
+        }
+
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        qualified_route,
+    )
     cancel_event = threading.Event()
     deadline = time.perf_counter() + 5
     observed_deadlines = []
@@ -132,17 +149,35 @@ def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path)
     root = tmp_path / "project"
     root.mkdir()
     (root / "module.py").write_text("def find_target():\n    return 'target result'\n", encoding="utf-8")
-    assert store.index_step(str(root), max_files=4)["success"] is True
+    assert store.index_step(
+        str(root), max_files=4, document_languages={"module.py": "en"},
+    )["success"] is True
 
     result = store.search(
         "find target", workspace=store.workspace_id(str(root)), use_reranker=True,
-        cancel_event=cancel_event, deadline=deadline,
+        cancel_event=cancel_event, deadline=deadline, language="en",
     )
 
-    assert result["cancelled"] is True
+    assert result.get("cancelled") is True, result
     assert result["terminal"] is True
     assert result["success"] is False
     assert observed_deadlines == [deadline]
+
+
+def test_rag_returns_cancelled_when_search_finishes_after_cancel(tmp_path) -> None:
+    cancel_event = threading.Event()
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}})
+
+    def finish_after_cancel(*_args, **kwargs):
+        kwargs["cancel_event"].set()
+        return {"success": True, "results": [{"path": "module.py"}]}
+
+    store._search_uncached = finish_after_cancel
+    result = store.search("find target", workspace="cancel-test", cancel_event=cancel_event)
+
+    assert result.get("cancelled") is True, result
+    assert result["terminal"] is True
+    assert result["success"] is False
 
 
 def test_reranker_request_cancellation_isolated_from_other_deadline_request(tmp_path):
