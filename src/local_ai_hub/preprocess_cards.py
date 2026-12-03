@@ -286,8 +286,8 @@ class PreprocessCardsMixin:
             now = services_module.time.time()
             pipeline_version = self._file_card_pipeline_version() if enrich_cards else ""
 
-            def update_cache(con: services_module.sqlite3.Connection) -> tuple[dict[str, str], int, bool]:
-                found: dict[str, str] = {}
+            def update_cache(con: services_module.sqlite3.Connection) -> tuple[dict[tuple[str, str], str], int, bool]:
+                found: dict[tuple[str, str], str] = {}
                 linked_keys: list[str] = []
                 stale_refs = False
                 for batch in services_module.sqlite_batches(cache_keys):
@@ -299,26 +299,32 @@ class PreprocessCardsMixin:
                         (services_module.PREPROCESS_ANALYZER_VERSION, *batch),
                     ).fetchall()
                     for cached_row in cached_rows:
-                        if not self._reusable_file_card(cached_row, accepted_models, allow_deterministic=not enrich_cards):
-                            continue
-                        if enrich_cards:
-                            con.execute(
-                                """INSERT INTO file_card_enrichment(
-                                       content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,last_error,updated_at
-                                   ) VALUES(?,?,?,'complete',0,0,0,NULL,?)
-                                   ON CONFLICT(content_hash,model,pipeline_version) DO UPDATE SET
-                                       status='complete',lease_until=0,last_error=NULL,updated_at=excluded.updated_at""",
-                                (str(cached_row["content_hash"]), background_model,
-                                 pipeline_version, now),
-                            )
-                        found.setdefault(str(cached_row["content_hash"]), str(cached_row["card_key"]))
+                        for item in items:
+                            content_hash = str(item["content_hash"] or "")
+                            path = str(item["path"])
+                            if str(cached_row["content_hash"]) != content_hash or not self._reusable_file_card(
+                                cached_row, accepted_models, allow_deterministic=not enrich_cards,
+                                root=root, path=path,
+                            ):
+                                continue
+                            if enrich_cards:
+                                con.execute(
+                                    """INSERT INTO file_card_enrichment(
+                                           content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,last_error,updated_at
+                                       ) VALUES(?,?,?,'complete',0,0,0,NULL,?)
+                                       ON CONFLICT(content_hash,model,pipeline_version) DO UPDATE SET
+                                           status='complete',lease_until=0,last_error=NULL,updated_at=excluded.updated_at""",
+                                    (content_hash, background_model, pipeline_version, now),
+                                )
+                            found.setdefault((content_hash, path), str(cached_row["card_key"]))
                 for item in items:
                     content_hash = str(item["content_hash"] or "")
-                    cached_key = found.get(content_hash)
+                    path = str(item["path"])
+                    cached_key = found.get((content_hash, path))
                     if cached_key:
                         linked = con.execute(
                             "UPDATE file_refs SET card_key=?,updated_at=? WHERE root=? AND path=? AND content_hash=?",
-                            (cached_key, now, root, item["path"], content_hash),
+                            (cached_key, now, root, path, content_hash),
                         )
                         if linked.rowcount:
                             linked_keys.append(cached_key)
@@ -341,17 +347,19 @@ class PreprocessCardsMixin:
             content_hash = str(item["content_hash"])
             provisional_data: dict[str, services_module.Any] | None = None
 
-            # 1. Instant global content-addressed cache hit across all branches & worktrees
-            if cached_cards.get(content_hash):
+            # 1. Cache hit for this content/path identity
+            if cached_cards.get((content_hash, str(item["path"]))):
                 continue
 
             if enrich_cards and item["card_key"] is not None:
                 with self._db_lock, services_module.closing(self._connect()) as con:
                     prior = con.execute(
-                        "SELECT model,card_json FROM content_cards WHERE card_key=?",
+                        "SELECT content_hash,card_key,model,card_json FROM content_cards WHERE card_key=?",
                         (str(item["card_key"]),),
                     ).fetchone()
-                if prior and prior["model"] in ENRICHABLE_DETERMINISTIC_MODELS:
+                if prior and prior["model"] in ENRICHABLE_DETERMINISTIC_MODELS and self._reusable_file_card(
+                    prior, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
+                ):
                     try:
                         parsed_prior = services_module.json.loads(str(prior["card_json"]))
                         provisional_data = parsed_prior if isinstance(parsed_prior, dict) else None
@@ -365,7 +373,7 @@ class PreprocessCardsMixin:
                 except Exception:
                     det = {"success": False}
                 if det.get("success"):
-                    card_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic"})
+                    card_key = self._path_file_card_key(content_hash, "deterministic", root, str(item["path"]))
                     det_card = det.get("card", {})
                     if not self._store_file_card(root, item, card_key, det_card, "deterministic", content_hash):
                         deferred_enrichment = True
@@ -403,7 +411,7 @@ class PreprocessCardsMixin:
             )
             if is_trivial_file:
                 data = services_module.derive_barrel_card_data(rel_name, file_text, str(item["path"]))
-                barrel_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic-barrel"})
+                barrel_key = self._path_file_card_key(content_hash, "deterministic-barrel", root, str(item["path"]))
                 self._store_file_card(root, item, barrel_key, data, "deterministic-barrel", content_hash)
                 progressed = True
                 continue
@@ -421,7 +429,7 @@ class PreprocessCardsMixin:
                     "epistemic_class": "deterministic_fact",
                     "confidence": 1.0,
                 }
-                stub_key = services_module.stable_hash({"app_version": services_module.PREPROCESS_ANALYZER_VERSION, "sha": content_hash, "source": "deterministic-stub"})
+                stub_key = self._path_file_card_key(content_hash, "deterministic-stub", root, str(item["path"]))
                 self._store_file_card(root, item, stub_key, data, "deterministic-stub", content_hash)
                 progressed = True
                 provisional_data = data
@@ -489,12 +497,15 @@ class PreprocessCardsMixin:
                 if old_src_row:
                     old_hash = str(old_src_row[0])
                     old_src_text = str(old_src_row[1])
-                    prev = con.execute(
-                        "SELECT card_key, card_json FROM content_cards WHERE content_hash=? AND analyzer_version=? LIMIT 1",
+                    prev_rows = con.execute(
+                        "SELECT content_hash,card_key,card_json,model FROM content_cards WHERE content_hash=? AND analyzer_version=?",
                         (old_hash, services_module.PREPROCESS_ANALYZER_VERSION),
-                    ).fetchone()
+                    ).fetchall()
+                    prev = next((candidate for candidate in prev_rows if self._reusable_file_card(
+                        candidate, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
+                    )), None)
                     if prev:
-                        old_card_text = str(prev[1])
+                        old_card_text = str(prev["card_json"])
                         import difflib
                         import re
                         old_lines = [re.sub(r"^\d+:\s*", "", l) for l in old_src_text.splitlines()]

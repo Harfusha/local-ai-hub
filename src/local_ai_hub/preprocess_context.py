@@ -34,6 +34,7 @@ def find_file_neighbors(
 ) -> list[NeighborSummary]:
     """Retrieve top neighboring files and their summarized purpose from cards."""
     norm_path = str(file_rel_path).replace("\\", "/").strip("/")
+    from .preprocess_card_store import path_file_card_identity_matches
     neighbors: list[NeighborSummary] = []
 
     try:
@@ -46,15 +47,19 @@ def find_file_neighbors(
         for r in imported_rows:
             imp_name = str(r[0]).strip()
             # Look up card for module
-            card_row = db_con.execute(
+            card_rows = db_con.execute(
                 """
-                SELECT c.card_json FROM content_cards c
+                SELECT f.path,f.content_hash,c.card_key,c.model,c.card_json FROM content_cards c
                 JOIN file_refs f ON c.card_key = f.card_key
                 WHERE f.root=? AND (f.path LIKE ? OR f.path LIKE ?)
-                LIMIT 1
+                LIMIT 32
                 """,
                 (root, f"%/{imp_name}.py", f"%/{imp_name}/__init__.py"),
-            ).fetchone()
+            ).fetchall()
+            card_row = next((candidate for candidate in card_rows if path_file_card_identity_matches(
+                str(candidate["card_key"]), str(candidate["content_hash"]), str(candidate["model"]),
+                root, str(candidate["path"]),
+            )), None)
 
             purpose = f"Module {imp_name}"
             syms: tuple[str, ...] = ()

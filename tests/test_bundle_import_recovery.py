@@ -15,6 +15,8 @@ import pytest
 from local_ai_hub import app as app_module
 from local_ai_hub.agent_memory import MemoryRecord
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.preprocess import PREPROCESS_ANALYZER_VERSION
+from local_ai_hub.preprocess_card_store import path_file_card_key
 
 
 class SimulatedProcessCrash(BaseException):
@@ -114,6 +116,83 @@ def _task_memory_context(record: MemoryRecord, root: str) -> dict[str, object]:
         "task_id": record.scope_id,
         "root": root,
     }
+
+
+def test_bundle_import_rekeys_path_bound_cards_for_target_root(tmp_path: Path) -> None:
+    source_root = tmp_path / "source-repo"
+    target_root = tmp_path / "target-repo"
+    source_root.mkdir()
+    target_root.mkdir()
+    source_app, _ = _app(tmp_path / "source-app")
+    target_app, _ = _app(tmp_path / "target-app")
+    source_path = source_root.as_posix()
+    target_path = target_root.as_posix()
+    content = b"const value = 1;\n"
+    content_hash = hashlib.sha256(content).hexdigest()
+    source_key = path_file_card_key(content_hash, "deterministic-stub", source_path, "alpha.ts")
+    (source_root / "alpha.ts").write_bytes(content)
+    (source_root / "beta.ts").write_bytes(content)
+    (source_root / "orphan.ts").write_bytes(content)
+    try:
+        with closing(source_app.preprocessor._connect()) as con:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) "
+                "VALUES(?,?,'complete','complete',0,0)",
+                (source_path, source_app.rag.workspace_id(source_path)),
+            )
+            con.execute(
+                "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                "VALUES(?,?,?,?,1,?,0)",
+                (source_path, "alpha.ts", content_hash, len(content), source_key),
+            )
+            con.executemany(
+                "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                "VALUES(?,?,?,?,1,?,0)",
+                [
+                    (source_path, "beta.ts", content_hash, len(content), source_key),
+                    (source_path, "orphan.ts", content_hash, len(content), "missing-card-key"),
+                ],
+            )
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) "
+                "VALUES(?,?,?,?,?,0,0,0)",
+                (source_key, content_hash, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                 '{"purpose":"source file (.ts)","symbols":[],"dependencies":[],"side_effects":[],"risks":[],"tests":[],"keywords":["alpha"]}'),
+            )
+            con.commit()
+
+        exported = source_app.export_bundle(source_path)
+        with zipfile.ZipFile(io.BytesIO(exported)) as archive:
+            bundle = json.loads(archive.read("bundle.json"))
+        alpha_ref = next(ref for ref in bundle["tables"]["file_refs"] if ref["path"] == "alpha.ts")
+        del alpha_ref["root"]
+        table_json = app_module.json_dumps(
+            bundle["tables"], ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+        bundle["tables_sha256"] = hashlib.sha256(table_json).hexdigest()
+        raw_bundle = app_module.json_dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        malformed = io.BytesIO()
+        with zipfile.ZipFile(malformed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("bundle.json", raw_bundle)
+        result = target_app.import_bundle(malformed.getvalue(), target_path)
+        assert result["success"] is True
+        target_key = path_file_card_key(content_hash, "deterministic-stub", target_path, "alpha.ts")
+        with closing(target_app.preprocessor._connect()) as con:
+            assert con.execute(
+                "SELECT card_key FROM file_refs WHERE root=? AND path='alpha.ts'", (target_path,),
+            ).fetchone()[0] == target_key
+            assert con.execute(
+                "SELECT card_key FROM file_refs WHERE root=? AND path IN ('beta.ts','orphan.ts') AND card_key IS NOT NULL",
+                (target_path,),
+            ).fetchall() == []
+            card = con.execute(
+                "SELECT card_json FROM content_cards WHERE card_key=?", (target_key,),
+            ).fetchone()
+        assert card is not None
+        assert json.loads(card[0])["keywords"] == ["alpha"]
+    finally:
+        source_app.close()
+        target_app.close()
 
 
 def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: Path) -> None:

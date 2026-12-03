@@ -39,6 +39,7 @@ class AppBundleMixin:
         """Export portable precomputed project state into a bounded ZIP bundle."""
         import hashlib
         from contextlib import closing
+        from .preprocess_card_store import path_file_card_identity_matches
 
         max_bundle, max_json, max_rows = self._bundle_limits()
 
@@ -154,13 +155,24 @@ class AppBundleMixin:
         with closing(self.preprocessor._connect()) as con:
             con.row_factory = sqlite3.Row
             tables["projects"] = checked("projects", [dict(r) for r in con.execute("SELECT * FROM projects WHERE root=?", (root_path,)).fetchall()])
-            tables["file_refs"] = checked("file_refs", [dict(r) for r in con.execute("SELECT * FROM file_refs WHERE root=?", (root_path,)).fetchall()])
-            tables["content_cards"] = checked("content_cards", [
-                dict(r) for r in con.execute(
-                    "SELECT * FROM content_cards WHERE card_key IN (SELECT card_key FROM file_refs WHERE root=? AND card_key IS NOT NULL)",
-                    (root_path,),
-                ).fetchall()
-            ])
+            file_refs = [dict(r) for r in con.execute("SELECT * FROM file_refs WHERE root=?", (root_path,)).fetchall()]
+            cards = [dict(r) for r in con.execute(
+                "SELECT * FROM content_cards WHERE card_key IN (SELECT card_key FROM file_refs WHERE root=? AND card_key IS NOT NULL)",
+                (root_path,),
+            ).fetchall()]
+            cards_by_key = {card["card_key"]: card for card in cards}
+            for ref in file_refs:
+                card = cards_by_key.get(ref["card_key"])
+                if ref["card_key"] is not None and (
+                    card is None or not path_file_card_identity_matches(
+                        str(card["card_key"]), str(card["content_hash"]), str(card["model"]),
+                        root_path, str(ref["path"]),
+                    )
+                ):
+                    ref["card_key"] = None
+            linked_keys = {ref["card_key"] for ref in file_refs if ref["card_key"] is not None}
+            tables["file_refs"] = checked("file_refs", file_refs)
+            tables["content_cards"] = checked("content_cards", [card for key, card in cards_by_key.items() if key in linked_keys])
             tables["module_cards"] = checked("module_cards", [dict(r) for r in con.execute("SELECT * FROM module_cards WHERE root=?", (root_path,)).fetchall()])
             tables["project_cards"] = checked("project_cards", [dict(r) for r in con.execute("SELECT * FROM project_cards WHERE root=?", (root_path,)).fetchall()])
             tables["external_index_state"] = checked("external_index_state", [dict(r) for r in con.execute("SELECT * FROM external_index_state WHERE root=?", (root_path,)).fetchall()])
@@ -757,6 +769,36 @@ class AppBundleMixin:
         except Exception as exc:
             return staging_failure(root_path, exc)
         phase_errors: list[Exception] = []
+        from .preprocess_card_store import (
+            PATH_SENSITIVE_FILE_CARD_SOURCES, path_file_card_identity_matches, path_file_card_key,
+        )
+        source_cards = {str(card.get("card_key", "")): dict(card) for card in rows("content_cards")}
+        imported_cards = {
+            key: card for key, card in source_cards.items()
+            if str(card.get("model", "")) not in PATH_SENSITIVE_FILE_CARD_SOURCES
+        }
+        imported_file_refs = [dict(ref) for ref in rows("file_refs")]
+        for ref in imported_file_refs:
+            old_key = str(ref.get("card_key") or "")
+            card = source_cards.get(old_key)
+            if not card:
+                ref["card_key"] = None
+                continue
+            source = PATH_SENSITIVE_FILE_CARD_SOURCES.get(str(card.get("model", "")))
+            if source is None:
+                continue
+            old_root = str(ref.get("root") or orig_root)
+            if not path_file_card_identity_matches(
+                old_key, str(card.get("content_hash", "")), str(card.get("model", "")),
+                old_root, str(ref.get("path", "")),
+            ):
+                ref["card_key"] = None
+                continue
+            new_key = path_file_card_key(
+                str(card.get("content_hash", "")), source, root_path, str(ref.get("path", "")),
+            )
+            imported_cards[new_key] = {**card, "card_key": new_key}
+            ref["card_key"] = new_key
 
         # Restore root-scoped preprocessor state transactionally. Derived content
         # cards are content-addressed and therefore safe to upsert globally.
@@ -775,14 +817,14 @@ class AppBundleMixin:
                  project.get("inventory_hash"), project.get("structural_hash"), now, now, now, 0, 0, None,
                  str(project.get("stats_json", "{}") or "{}"), 0, now, "bundle-import"),
             )
-            for f in rows("file_refs"):
+            for f in imported_file_refs:
                 con.execute(
                     """INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,rag_hash,last_accessed_at,generation,card_key,updated_at)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                     (root_path, str(f.get("path", "")), str(f.get("content_hash", "")), int(f.get("size", 0) or 0),
                      int(f.get("mtime_ns", 0) or 0), 0, f.get("rag_hash"), now, int(f.get("generation", 1) or 1), f.get("card_key"), now),
                 )
-            for c in rows("content_cards"):
+            for c in imported_cards.values():
                 con.execute(
                     """INSERT OR REPLACE INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits)
                        VALUES(?,?,?,?,?,?,?,?)""",
