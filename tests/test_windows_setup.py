@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -234,6 +235,42 @@ def paths(tmp_path, monkeypatch):
     return home, scratch
 
 
+def _mock_windows_setup_run(monkeypatch, run):
+    # windows_setup only needs a local subprocess facade. Patching the shared
+    # subprocess module would also replace host_identity's macOS ioreg probe.
+    isolated_subprocess = SimpleNamespace(**vars(subprocess))
+    isolated_subprocess.run = run
+    monkeypatch.setattr(windows_setup, "subprocess", isolated_subprocess)
+
+
+def test_setup_run_mock_does_not_intercept_macos_ioreg(monkeypatch):
+    from local_ai_hub import host_identity
+
+    ioreg_calls = []
+    setup_calls = []
+
+    def fake_ioreg(command, **kwargs):
+        ioreg_calls.append((command, kwargs))
+        return subprocess.CompletedProcess(
+            command, 0, stdout='"IOPlatformUUID" = "12345678-1234-1234-1234-123456789abc"', stderr="",
+        )
+
+    def fake_setup(command, **kwargs):
+        setup_calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(host_identity.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(host_identity.subprocess, "run", fake_ioreg)
+    _mock_windows_setup_run(monkeypatch, fake_setup)
+
+    assert host_identity._read_machine_id() == "12345678123412341234123456789abc"
+    assert len(ioreg_calls) == 1
+    assert ioreg_calls[0][0] == ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
+    assert setup_calls == []
+    assert windows_setup.subprocess.run is fake_setup
+    assert host_identity.subprocess.run is fake_ioreg
+
+
 def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(paths, monkeypatch):
     home, scratch = paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
@@ -335,7 +372,7 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
         }), encoding="utf-8")
         return argparse.Namespace(returncode=0)
 
-    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    _mock_windows_setup_run(monkeypatch, run_setup)
     monkeypatch.setattr(windows_setup, "_service_ready", lambda _port: False)
     result = windows_setup.install(request, scratch, "a" * 40)
     assert result["status"] == "failed"
@@ -400,7 +437,7 @@ def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths
         )
         return argparse.Namespace(returncode=code)
 
-    monkeypatch.setattr(windows_setup.subprocess, "run", launch_setup)
+    _mock_windows_setup_run(monkeypatch, launch_setup)
     result = windows_setup.install(request, scratch, "a" * 40)
     assert result["status"] == "completed"
     effective = captured["effective"]
@@ -461,7 +498,7 @@ def test_install_requires_a_successful_fresh_report(paths, monkeypatch, report_s
             (target / "setup-report.json").write_text(json.dumps({"status": report_status}), encoding="utf-8")
         return argparse.Namespace(returncode=0)
 
-    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    _mock_windows_setup_run(monkeypatch, run_setup)
     result = windows_setup.install(request, scratch, "a" * 40)
     assert result["exit_code"] != 0
     assert result["status"] in {"missing_report", "failed"}
@@ -630,7 +667,7 @@ def test_result_distinguishes_repairs_from_manual_client_activation(paths, monke
         }), encoding="utf-8")
         return argparse.Namespace(returncode=0)
 
-    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    _mock_windows_setup_run(monkeypatch, run_setup)
     result = windows_setup.install(request, scratch, "a" * 40)
     assert result["exit_code"] == 0
     assert result["needs_repair"] is needs_repair
@@ -649,7 +686,7 @@ def test_install_failure_reports_the_failed_stage_and_reason(paths, monkeypatch)
         }), encoding="utf-8")
         return argparse.Namespace(returncode=1)
 
-    monkeypatch.setattr(windows_setup.subprocess, "run", run_setup)
+    _mock_windows_setup_run(monkeypatch, run_setup)
     result = windows_setup.install(request, scratch, "a" * 40)
     assert result["exit_code"] != 0
     assert result["needs_repair"] is True
