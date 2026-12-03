@@ -1,10 +1,16 @@
 use super::super::*;
 
+#[path = "model_library.rs"]
+mod model_library;
+
 const WORKSPACE_REVIEW_LABEL: &str = "Review this page";
 
 fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
     match snapshot {
         None => "Model inventory has not been loaded. Refresh to check installed models.",
+        Some(data) if data["snapshot_stale"] == true => {
+            "Ollama inventory needs a refresh. The last observation is out of date."
+        }
         Some(data) if data["success"] != true => {
             "Model inventory is unavailable. Check the Hub and Ollama connection, then refresh."
         }
@@ -88,7 +94,7 @@ type ModelWorkspace = (
 const MODEL_WORKSPACES: &[ModelWorkspace] = &[
     (
         "Models",
-        "Inspect installed and resident models, then choose how work is routed.",
+        "Inspect installed and loaded models alongside the configured routes.",
         &[
             ("Installed models", "Model inventory"),
             ("Resident models", "Resident inventory"),
@@ -101,6 +107,7 @@ const MODEL_WORKSPACES: &[ModelWorkspace] = &[
         "Inspect repository indexes and the cache layers supporting search.",
         &[
             ("Search workspaces", "Search workspaces"),
+            ("Search runtimes", "Search runtimes"),
             ("Cache layers", "Cache layers"),
         ],
     ),
@@ -112,6 +119,7 @@ const MODEL_WORKSPACES: &[ModelWorkspace] = &[
             ("Model activity", "Model statistics"),
             ("Execution profiles", "Execution profiles"),
             ("Execution routes", "Execution routes"),
+            ("Optimization", "Optimization"),
         ],
     ),
     (
@@ -192,14 +200,7 @@ fn model_workspace_card(
 
 impl Desktop {
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.current() == "Ollama management" {
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.model_workspace(ui, ctx);
-            });
-        } else {
-            self.model_workspace(ui, ctx);
-        }
+        self.model_workspace(ui, ctx);
     }
 
     fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -234,7 +235,7 @@ impl Desktop {
                     for (label, path) in [
                         ("Active", "/observability/active_request_count"),
                         ("Queued", "/scheduler/pending_jobs_total"),
-                        ("Running", "/scheduler/inflight_jobs_total"),
+                        ("Running", "/scheduler/inflight"),
                     ] {
                         let value = model_overview_metric(snapshot, path);
                         let compact = if value == "Not reported" { "—" } else { &value };
@@ -264,6 +265,10 @@ impl Desktop {
     fn model_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Models & search" {
             self.model_overview(ui, ctx);
+            return;
+        }
+        if matches!(self.current(), "Model inventory" | "Resident inventory") {
+            self.model_library(ui, ctx);
             return;
         }
         if self.current() == "Search workspaces" {
@@ -517,77 +522,7 @@ impl Desktop {
             return;
         }
         if self.current() == "Ollama management" {
-            theme::section_heading(
-                ui,
-                "Ollama model management",
-                "Download a model or remove an installed model you no longer use.",
-            );
-            ui.small("Pull downloads a model through the configured backend and can take several minutes. Delete requires an exact installed model with verified non-resident status.");
-            let inventory = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Ollama management");
-            ui.label(ollama_inventory_status(inventory));
-            if inventory.is_some_and(|data| data["success"] == true) {
-                ui.label(
-                    if inventory.is_some_and(|data| data["running_status_available"] == true) {
-                        "Resident status is available."
-                    } else {
-                        "Resident status is unknown; deletion stays disabled."
-                    },
-                );
-            }
-            let label = ui.label("Exact model name (including tag)");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.entity)
-                    .hint_text("model:tag")
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-            let ready = !self.entity.trim().is_empty();
-            let deletable = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Ollama management")
-                .is_some_and(|data| {
-                    data["running_status_available"] == true
-                        && data["models"].as_array().is_some_and(|rows| {
-                            rows.iter()
-                                .filter(|row| row["name"].as_str() == Some(self.entity.as_str()))
-                                .count()
-                                == 1
-                                && rows.iter().any(|row| {
-                                    row["name"].as_str() == Some(self.entity.as_str())
-                                        && row["running"] == false
-                                })
-                        })
-                });
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(ready, egui::Button::new("Pull model"))
-                    .clicked()
-                {
-                    self.confirm(
-                        "Download Ollama model",
-                        request(
-                            "model_manage",
-                            json!({"action":"pull", "model":self.entity, "confirmed":true}),
-                        ),
-                    );
-                }
-                if ui
-                    .add_enabled(deletable, egui::Button::new("Delete installed model"))
-                    .clicked()
-                {
-                    self.confirm(
-                        "Delete Ollama model",
-                        request(
-                            "model_manage",
-                            json!({"action":"delete", "model":self.entity, "confirmed":true}),
-                        ),
-                    );
-                }
-            });
+            self.ollama_management(ui, ctx);
             return;
         }
         if self.current() != "Benchmark" {
@@ -598,45 +533,30 @@ impl Desktop {
             "Benchmarks and evaluations",
             "Measure speed, inspect quality and compare your model routes.",
         );
-        ui.small("Inference runs only after explicit confirmation. Prompts may reach the configured model provider.");
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::section(ui, "Operation");
-            ui.horizontal_wrapped(|ui| {
-                for operation in [
-                    "Hardware benchmark",
-                    "Evaluation suite",
-                    "Prompt evaluation",
-                    "Evaluation drift",
-                    "Compare model routes",
-                    "Evaluation report",
-                    "Record evaluation result",
-                ] {
-                    ui.selectable_value(&mut self.benchmark_operation, operation.into(), operation);
-                }
-            });
-        });
+        self.benchmark_operation_chooser(ui);
         theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(&self.benchmark_operation).size(18.0).strong());
+        ui.label(egui::RichText::new(super::benchmark_results::operation_title(&self.benchmark_operation)).size(18.0).strong());
         ui.add_space(6.0);
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
+                ui.small("The prompt is sent to the configured model provider after confirmation.");
                 let label = ui.label("Model (empty uses the configured default)");
-                ui.text_edit_singleline(&mut self.benchmark_model)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text("Configured default"))
                     .labelled_by(label.id);
                 let label = ui.label("Prompt sent to the benchmark model");
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.horizontal(|ui| {
-                    ui.label("Output tokens");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Output token limit");
                     ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000));
-                    ui.label("Context tokens");
+                    ui.label("Requested context tokens");
                     ui.add(
                         egui::DragValue::new(&mut self.benchmark_context_tokens)
                             .range(4096..=32768),
                     );
                 });
+                ui.small("The Hub checks the requested context against its current memory budget.");
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
                 if ui
                     .add_enabled(enabled, egui::Button::new("Run hardware benchmark"))
@@ -656,11 +576,12 @@ impl Desktop {
                 }
             }
             "Evaluation suite" => {
+                ui.small("Runs the built-in add and is-even completion cases. The result separates expected-text checks, style checks and execution failures.");
                 let label = ui.label("History label for the built-in evaluation suite");
-                ui.text_edit_singleline(&mut self.benchmark_suite_name)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_suite_name).char_limit(64).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 let label = ui.label("Model override (empty uses configured default)");
-                ui.text_edit_singleline(&mut self.benchmark_model)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text("Configured default"))
                     .labelled_by(label.id);
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
@@ -676,24 +597,24 @@ impl Desktop {
             }
             "Prompt evaluation" => {
                 let label = ui.label("Prompt template");
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                let label = ui.label("Variables (JSON object of scalar values)");
+                ui.small("Use {name} or {{name}} for a variable named name.");
+                let label = ui.label("Variables (JSON)");
                 ui.add(egui::TextEdit::multiline(&mut self.prompt_eval_variables).desired_rows(4).desired_width(f32::INFINITY).code_editor())
                     .labelled_by(label.id);
-                let variables_valid = serde_json::from_str::<Value>(&self.prompt_eval_variables)
-                    .is_ok_and(|value| value.as_object().is_some());
-                if !variables_valid {
+                let variables_error = super::benchmark_results::prompt_variables_error(&self.prompt_eval_variables);
+                if let Some(error) = variables_error {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "Variables must be a JSON object.",
+                        error,
                     );
                 }
                 let enabled = self.can_edit_context()
                     && !self.benchmark_prompt.trim().is_empty()
-                    && variables_valid;
+                    && variables_error.is_none();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Evaluate prompt template"))
+                    .add_enabled(enabled, egui::Button::new("Preview prompt template"))
                     .clicked()
                 {
                     self.confirm(
@@ -710,9 +631,9 @@ impl Desktop {
             }
             "Evaluation drift" => {
                 let label = ui.label("History label for the built-in evaluation suite");
-                ui.text_edit_singleline(&mut self.benchmark_suite_name)
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_suite_name).char_limit(64).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.small("Runs the suite and records its result in evaluation history.");
+                ui.small("Reuse the same label to compare with its previous saved run. The configured default model runs the two built-in cases.");
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
                 if ui
@@ -770,6 +691,7 @@ impl Desktop {
                 }
             }
             "Record evaluation result" => {
+                ui.small("Use the same task ID for Hub-on and Hub-off outcomes so the report can match them.");
                 let label = ui.label("Existing task ID");
                 ui.text_edit_singleline(&mut self.evaluation_task_id)
                     .labelled_by(label.id);
@@ -839,8 +761,8 @@ impl Desktop {
                             for (index, (label, key, unit)) in [
                                 ("First token", "ttft_ms", "ms"),
                                 ("Call latency", "call_latency_ms", "ms"),
-                                ("Generation speed", "tokens_per_second", "tok/s"),
-                                ("Hardware score", "hardware_score", ""),
+                                ("Reported output rate", "tokens_per_second", "units/s"),
+                                ("Composite speed score", "hardware_score", ""),
                             ]
                             .into_iter()
                             .enumerate()
@@ -848,13 +770,19 @@ impl Desktop {
                                 let ui = &mut columns[index % metric_columns];
                                 let value = match snapshot[key]
                                     .as_f64()
-                                    .filter(|value| value.is_finite())
+                                    .filter(|value| value.is_finite() && *value >= 0.0)
                                 {
                                     Some(value) => format!("{value:.1} {unit}").trim().to_owned(),
                                     None => "Not reported".into(),
                                 };
                                 let presentation_color = theme::accent(ui);
-                                theme::metric(ui, label, &value, key, presentation_color);
+                                let detail = match key {
+                                    "ttft_ms" => "Streamed first-token timing",
+                                    "call_latency_ms" => "Stored call measurement",
+                                    "tokens_per_second" => "Counting basis unavailable",
+                                    _ => "Speed index; task quality untested",
+                                };
+                                theme::metric(ui, label, &value, detail, presentation_color);
                             }
                         });
                         ui.horizontal_wrapped(|ui| {
@@ -867,6 +795,7 @@ impl Desktop {
                                 crate::records::display(&snapshot["timestamp"])
                             ));
                         });
+                        ui.small("This saved summary does not contain its token-count basis. A fresh measurement distinguishes backend token counts from estimates.");
                     });
                 } else {
                     theme::empty_state(
@@ -969,6 +898,34 @@ mod tests {
             ),
             "0"
         );
+    }
+
+    #[test]
+    fn model_overview_uses_scheduler_producer_totals_instead_of_job_row_counts() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        app.snapshot_view = "Models & search".into();
+        app.snapshot = Some(json!({"success":true,
+            "scheduler":{"inflight":7,"inflight_jobs":[{},{},{},{},{},{},{}],
+                "queued":11,"pending_jobs_total":11,"pending_jobs":[{}],"pending_jobs_truncated":true}
+        }));
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            app.model_overview(ui, &context)
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        for label in ["Running: 7", "Queued: 11"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label)),
+                "Missing observed scheduler total {label}"
+            );
+        }
+        assert!(app.operations.is_empty());
     }
 
     #[test]

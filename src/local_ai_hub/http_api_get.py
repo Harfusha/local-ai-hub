@@ -118,8 +118,9 @@ class HttpGetMixin:
         roots, registry_known = self._registered_rag_workspace_roots(workspaces)
         identified = []
         for item in workspaces:
-            workspace_id = str(item.get("workspace", ""))
             row = dict(item)
+            workspace_id = str(row.pop("workspace", ""))
+            row["workspace_id"] = workspace_id
             root = roots.get(workspace_id)
             if root:
                 row["root"] = root

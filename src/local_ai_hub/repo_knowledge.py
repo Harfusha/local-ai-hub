@@ -24,7 +24,7 @@ from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_r
 from .repo_plan.schema_validation import (
     MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError, parse_plan_json,
 )
-from .repo_plan.storage import RepoPlanStorage
+from .repo_plan.storage import RepoPlanStorage, _verify_git_head_ref
 from .secret_scan_config import _SECRET_SCAN_PATTERNS
 from .source_slice import read_source_slice
 
@@ -53,35 +53,24 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
     options = dict(capture_output=True, env=clean_git_env(), **hidden_run_kwargs(text=True))
     error = "Cannot verify repository checkout generation"
     try:
-        branch = subprocess.run(
-            [*base, "symbolic-ref", "--quiet", "HEAD"],
-            timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
-        )
-        ref = branch.stdout.strip()
-        if branch.returncode == 1 and not ref:
-            ref = "HEAD"
-        elif branch.returncode != 0 or not ref.startswith("refs/heads/") or ref == "refs/heads/":
-            raise RepoPlanValidationError(error)
         identity = subprocess.run(
             [*base, "rev-parse", "--revs-only", "--show-toplevel", "--git-common-dir",
-             ref, f"{ref}^{{commit}}"],
+             "--git-path", "HEAD", "HEAD", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
             timeout=GIT_METADATA_TIMEOUT_SECONDS, **options,
         )
         fields = identity.stdout.splitlines()
-        if identity.returncode != 0 or len(fields) not in {2, 4} or not all(fields):
+        if identity.returncode != 0 or len(fields) not in {3, 6} or not all(fields):
             raise RepoPlanValidationError(error)
-        top, common = fields[:2]
-        if len(fields) == 2:
-            if ref == "HEAD":
-                raise RepoPlanValidationError(error)
-            return top, common, "unborn", ref.removeprefix("refs/heads/")
+        if len(fields) == 6 and not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in fields[3:5]):
+            raise RepoPlanValidationError(error)
+        top, common, head_path = fields[:3]
+        result = _verify_git_head_ref(root, head_path, fields[5] if len(fields) == 6 else None)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RepoPlanValidationError(error) from exc
-    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in fields[2:4]):
+    if result is None:
         raise RepoPlanValidationError(error)
-    if ref == "HEAD":
-        return top, common, fields[3], ""
-    return top, common, fields[3], ref.removeprefix("refs/heads/")
+    ref, unborn = result
+    return top, common, "unborn" if unborn else fields[4], "" if ref == "HEAD" else ref.removeprefix("refs/heads/")
 
 
 def _invalid() -> RepoPlanValidationError:

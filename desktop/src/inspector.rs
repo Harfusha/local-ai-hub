@@ -313,10 +313,12 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
         "Activity" | "Agent event stream" | "Telemetry history" => "Event",
         _ => view,
     };
-    let trace_action = (view == "Trace index")
-        .then(|| first(&safe, &["/title", "/name", "/action"]))
-        .flatten();
-    let title = trace_action
+    let view_title = match view {
+        "Trace index" => first(&safe, &["/title", "/name", "/action"]),
+        "Model inventory" => first(&safe, &["/title", "/name", "/id"]),
+        _ => None,
+    };
+    let title = view_title
         .or_else(|| {
             first(
                 &safe,
@@ -809,6 +811,18 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn installed_model_details_use_the_exact_inventory_identifier() {
+        let model = projection(
+            "Model inventory",
+            &json!({"id":"library/qwen3:8b-q4_K_M", "object":"model", "owned_by":"ollama"}),
+        );
+        assert_eq!(model.title, "library/qwen3:8b-q4_K_M");
+
+        let request = projection("Requests", &json!({"id":"request-1"}));
+        assert_eq!(request.title, "Request details");
+    }
 
     #[test]
     fn task_activity_shows_redacted_input_and_output_before_technical_details() {

@@ -267,8 +267,11 @@ impl Desktop {
                 }
                 if matches!(
                     current_view.as_str(),
-                    "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
+                    "Requests" | "Active requests" | "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
                 ) {
+                    if current_view == "Active requests" {
+                        ui.add(egui::Label::new("Active requests are a current-process sample across all projects (up to 24). Age is elapsed time so far; a request trace shows its recorded input and live output.").wrap());
+                    }
                     if let Some(request_id) = records::recovery_request_id(record) {
                         if ui
                             .add_enabled(
@@ -335,7 +338,7 @@ impl Desktop {
             if !self.raw_view && self.render_insight(ui, ctx) {
                 return;
             }
-            let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration"
+            let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration" | "Model inventory" | "Resident inventory" | "Ollama management" | "Search runtimes" | "Optimization"
                 | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode"
                 | "Search workspaces" | "Project and diagnostics archives" | "Approved actions" | "Maintenance" | "Instruction compression" | "Updates" | "Async jobs" | "Work orders" | "Commands");
             let workspace_key = egui::Id::unique(("workspace_panel", self.scope_id, self.current()));
@@ -383,7 +386,7 @@ impl Desktop {
                 self.shell.open_plan_editor = false;
                 return;
             }
-            let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board");
+            let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board" | "Diagnostics");
             if !form_first && !self.is_task_result() && has_controls {
                 if self.current() == "Tasks" {
                     ui.add_enabled_ui(self.can_edit_context(), |ui| self.operations(ui, ctx));
@@ -441,6 +444,22 @@ impl Desktop {
             }
             egui::ScrollArea::vertical().id_salt(("results_content", self.page, self.view))
                 .auto_shrink([false, false]).show(ui, |ui| {
+            if self.render_diagnostic_result(ui, ctx) {
+                return;
+            }
+            if self.render_archive_result(ui, ctx) {
+                return;
+            }
+            if self.render_model_comparison(ui, ctx) {
+                return;
+            }
+            if self.render_benchmark_result(ui, ctx) {
+                return;
+            }
+            if self.render_model_evaluation(ui) {
+                return;
+            }
+            self.render_laya_capture_summary(ui);
             if self.snapshot_view == "Operator catalog" && !self.raw_view {
                 ui.small("Actions are ready. Choose an action above to view its result.");
                 return;
@@ -484,22 +503,6 @@ impl Desktop {
                     });
                 }
                 return;
-            }
-            if self.snapshot_view == "Export encrypted diagnostics" {
-                if let Some(receipt) = self.snapshot.as_ref() {
-                    ui.heading("Encrypted support archive");
-                    ui.label(format!("File: {}", records::display(&receipt["file"])));
-                    ui.label(format!("Size: {} bytes", records::display(&receipt["bytes"])));
-                    ui.small("Keep the password separately from the archive. It is available only until another response or navigation replaces this receipt.");
-                    if let Some(password) = receipt["archive_password"].as_str() {
-                        ui.checkbox(&mut self.reveal_trace, "Reveal archive password");
-                        if self.reveal_trace {
-                            ui.label(egui::RichText::new(password).monospace());
-                            if ui.button("Copy archive password").clicked() { ui.ctx().copy_text(password.to_owned()); }
-                        }
-                    } else { ui.colored_label(ui.visuals().warn_fg_color, "Archive password not supplied; do not assume the archive is recoverable."); }
-                    return;
-                }
             }
             if self.snapshot_view == "Trace content" {
                 if let Some(page) = self.snapshot.as_ref().and_then(|response| response.get("content_page")) {
@@ -1405,67 +1408,87 @@ mod event_follow_tests {
 
     #[test]
     fn overview_drilldowns_do_not_escape_pending_confirmation() {
-        let mut app = Desktop::new();
-        app.auto_probe = false;
-        app.busy = Some("Loading Overview".into());
-        app.pending = Some(Pending {
-            label: "Review write".into(),
-            payload: request("write", json!({})),
-        });
-        app.snapshot_view = "Overview".into();
-        app.snapshot = Some(serde_json::json!({"success": true}));
+        for (root, drilldown) in [
+            ("", "Active request sample"),
+            ("/repo", "Active API requests"),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = root.into();
+            app.busy = Some("Loading Overview".into());
+            let payload = request("write", json!({}));
+            app.pending = Some(Pending {
+                label: "Review write".into(),
+                payload: payload.clone(),
+            });
+            app.snapshot_view = "Overview".into();
+            app.snapshot = Some(serde_json::json!({"success": true}));
 
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1400.0, 1000.0),
-        ));
-        let output = crate::run_ui_frame(
-            &ctx,
-            egui::RawInput {
-                screen_rect,
-                ..Default::default()
-            },
-            |ui| app.render_ui(ui),
-        );
-        let bounds = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .iter()
-            .find_map(|(_, node)| {
-                (node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some("Active API requests"))
-                .then(|| node.bounds().unwrap())
-            })
-            .expect("Overview workload drilldown should be accessible");
-        let pos = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        );
-        for pressed in [true, false] {
-            let _ = crate::run_ui_frame(
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 1000.0),
+            ));
+            let output = crate::run_ui_frame(
                 &ctx,
                 egui::RawInput {
                     screen_rect,
-                    events: vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
                     ..Default::default()
                 },
                 |ui| app.render_ui(ui),
             );
+            let bounds = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(drilldown))
+                    .then(|| node.bounds().unwrap())
+                })
+                .unwrap_or_else(|| panic!("Overview drilldown {drilldown} should be accessible"));
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect,
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
+            }
+            assert_eq!(
+                app.current(),
+                "Overview",
+                "{drilldown} escaped confirmation"
+            );
+            assert_eq!(app.repo, root);
+            assert_eq!(app.busy.as_deref(), Some("Loading Overview"));
+            let pending = app.pending.as_ref().expect("Confirmation must remain open");
+            assert_eq!(pending.label, "Review write");
+            assert_eq!(pending.payload, payload);
+            assert!(
+                app.operations.is_empty(),
+                "{drilldown} dispatched an operation"
+            );
+            assert!(app.background_results.is_empty());
         }
-        assert_eq!(app.current(), "Overview");
-        assert_eq!(app.busy.as_deref(), Some("Loading Overview"));
     }
 
     #[test]

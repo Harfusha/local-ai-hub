@@ -1,0 +1,309 @@
+use super::*;
+
+fn fixture() -> Value {
+    json!({
+        "hub_online": true,
+        "embeddings": {
+            "enabled": true, "model": "embedding-model", "backend": "openvino",
+            "active_backend": "sentence_transformers", "device": "NPU", "active_device": "CPU",
+            "loaded": true, "fallback_reason": "NPU model is unavailable",
+            "cache_hits_runtime": 23, "computed_runtime": 12, "batch_size": 8,
+            "max_seq_length": 512, "cache_enabled": true, "batch_deduplicated_runtime": 3
+        },
+        "reranker": {
+            "enabled": false, "loaded": false, "model": "reranker-model", "backend": "sentence_transformers",
+            "device": "CPU", "cache_hits_runtime": 0, "computed_runtime": 0,
+            "batch_size": 4, "max_length": 256, "cache_enabled": false
+        },
+        "vram_balancer": {
+            "available": true, "telemetry_stale": false, "gpu_name": "Example accelerator",
+            "vram_used_pct": 25.0, "vram_used_mb": 4096, "vram_total_mb": 16384,
+            "vram_available_mb": 12288, "pressure_level": "nominal", "policy_headroom_mb": 11000,
+            "policy_measurement_basis": "dedicated_vram", "dynamic_context_tokens": 32768,
+            "throttle_background": false, "speculative_inference": {"recommended": true, "runtime_active": false}
+        },
+        "autotune": {"enabled": true, "min_samples": 2, "persistence_enabled": true,
+            "models": {"model-a": {"samples": 5, "latency_ms": 1234.5, "load_ms": 0, "tps": 25.3}}},
+        "learning": {"enabled": true, "healthy": true, "intents": 12, "projects": 3},
+        "evidence_store": {"healthy": true, "entries": 4, "hits": 10},
+        "lossless_router": {"enabled": true, "hits": 12, "misses": 3, "fallbacks": 1}
+    })
+}
+
+fn app(view: &str, snapshot: Value) -> Desktop {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.install.root = "/nonexistent-runtime-view-test-installation".into();
+    (app.page, app.view) = view_destination(view).unwrap();
+    app.snapshot_view = view.into();
+    app.snapshot = Some(snapshot);
+    app
+}
+
+fn render(app: &mut Desktop, width: f32) -> egui::FullOutput {
+    let context = egui::Context::default();
+    theme::install(&context);
+    context.enable_accesskit();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 2200.0),
+        )),
+        ..Default::default()
+    };
+    let _ = crate::run_ui_frame(&context, input.clone(), |ui| {
+        app.model_runtimes(ui, &context)
+    });
+    crate::run_ui_frame(&context, input, |ui| app.model_runtimes(ui, &context))
+}
+
+fn labels(output: &egui::FullOutput) -> String {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn runtime_signals_preserve_disabled_unknown_failed_stale_and_degraded_states() {
+    assert_eq!(source_signal(None, "embeddings"), Signal::NotLoaded);
+    for data in [
+        json!({}),
+        json!({"embeddings": {}}),
+        json!({"embeddings": []}),
+    ] {
+        assert_eq!(source_signal(Some(&data), "embeddings"), Signal::Unknown);
+    }
+    for (data, expected) in [
+        (
+            json!({"embeddings":{"enabled":false,"loaded":true}}),
+            Signal::Disabled,
+        ),
+        (
+            json!({"embeddings":{"enabled":true,"loaded":false}}),
+            Signal::Idle,
+        ),
+        (
+            json!({"embeddings":{"enabled":true,"loaded":true}}),
+            Signal::Loaded,
+        ),
+        (
+            json!({"embeddings":{"enabled":true,"loaded":false,"load_error":"No model"}}),
+            Signal::Failed,
+        ),
+        (
+            json!({"embeddings":{"enabled":true,"loaded":true},"snapshot_stale":true}),
+            Signal::Stale,
+        ),
+        (
+            json!({"embeddings":{"enabled":true},"dependency_status":{"embeddings":{"degraded":true}}}),
+            Signal::Unavailable,
+        ),
+        (json!({"snapshot_warming":true}), Signal::Warming),
+    ] {
+        assert_eq!(source_signal(Some(&data), "embeddings"), expected);
+    }
+}
+
+#[test]
+fn unhealthy_store_fallback_zeros_are_unavailable_while_observed_zero_is_preserved() {
+    for key in ["learning", "evidence_store"] {
+        let mut snapshot = json!({});
+        snapshot[key] = json!({"healthy": false, "entries": 0});
+        assert_eq!(store_count(&snapshot, key, "entries"), "Unavailable");
+        snapshot[key]["healthy"] = json!(true);
+        assert_eq!(store_count(&snapshot, key, "entries"), "0");
+        assert_eq!(store_count(&snapshot, key, "missing"), "Not reported");
+        snapshot["dependency_status"][key] = json!({"degraded": true});
+        assert_eq!(store_count(&snapshot, key, "entries"), "Unavailable");
+    }
+    assert_eq!(number(&json!(null), "tokens/s"), "Not reported");
+    assert_eq!(number(&json!(-5), "tokens/s"), "Not reported");
+    assert_eq!(number(&json!(false), ""), "Not reported");
+    assert_eq!(number(&json!(0), "ms"), "0 ms");
+}
+
+#[test]
+fn memory_gauge_requires_current_valid_measurements_and_never_uses_policy_pressure() {
+    let mut snapshot = fixture();
+    snapshot["vram_balancer"]["policy_pressure_pct"] = json!(85);
+    assert_eq!(measured_vram_percent(&snapshot), Some(25.0));
+    for value in [json!(-1), json!(101), json!(null), json!("25")] {
+        snapshot["vram_balancer"]["vram_used_pct"] = value;
+        assert_eq!(measured_vram_percent(&snapshot), None);
+    }
+    snapshot["vram_balancer"]["vram_used_pct"] = json!(0);
+    assert_eq!(measured_vram_percent(&snapshot), Some(0.0));
+    for flag in ["telemetry_stale", "available"] {
+        let mut snapshot = fixture();
+        snapshot["vram_balancer"][flag] = json!(flag == "telemetry_stale");
+        assert_eq!(measured_vram_percent(&snapshot), None);
+    }
+    let mut snapshot = fixture();
+    snapshot["snapshot_stale"] = json!(true);
+    assert_eq!(measured_vram_percent(&snapshot), None);
+}
+
+#[test]
+fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_writes() {
+    for width in [420.0, 960.0] {
+        let mut app = app("Search runtimes", fixture());
+        let output = render(&mut app, width);
+        let text = labels(&output);
+        for label in [
+            "Embeddings",
+            "Reranker",
+            "Active backend",
+            "sentence_transformers",
+            "Active device",
+            "CPU",
+            "NPU",
+            "Fallback: NPU model is unavailable",
+            "Disabled",
+            "25.0% measured GPU memory use",
+            "Background throttled",
+            "Actually active",
+        ] {
+            assert!(
+                text.contains(label),
+                "Missing runtime presentation: {label} at {width}"
+            );
+        }
+        for (_, node) in &output.platform_output.accesskit_update.unwrap().nodes {
+            if node.role() == egui::accesskit::Role::Button {
+                let bounds = node.bounds().unwrap();
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                    "Runtime navigation overflow: {bounds:?}"
+                );
+            }
+        }
+        assert!(app.operations.is_empty());
+        assert!(app.pending.is_none());
+    }
+}
+
+#[test]
+fn optimization_workspace_exposes_tuning_and_reuse_with_sample_and_quality_limits() {
+    for width in [420.0, 960.0] {
+        let mut app = app("Optimization", fixture());
+        let output = render(&mut app, width);
+        let text = labels(&output);
+        for label in [
+            "Runtime tuning",
+            "Adaptive learning",
+            "Evidence reuse",
+            "Lossless token routing",
+            "Model observations",
+            "model-a",
+            "Sample threshold reached",
+            "1234.5 ms",
+            "25.3 tokens/s",
+            "They do not establish task quality or model capability.",
+        ] {
+            assert!(
+                text.contains(label),
+                "Missing optimization presentation: {label} at {width}"
+            );
+        }
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn wrong_view_response_does_not_populate_runtime_cards() {
+    let mut app = app("Search runtimes", fixture());
+    app.snapshot_view = "Optimization".into();
+    let output = render(&mut app, 900.0);
+    let text = labels(&output);
+    assert!(text.contains("Runtime observations not loaded"));
+    assert!(!text.contains("embedding-model"));
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn observed_model_search_is_bounded_and_can_reach_rows_beyond_first_hundred() {
+    let context = egui::Context::default();
+    theme::install(&context);
+    let mut snapshot = json!({"autotune":{"min_samples":2,"models":{}}});
+    for index in 0..105 {
+        snapshot["autotune"]["models"][format!("observed-model-{index:03}")] =
+            json!({"samples": 1});
+    }
+    let mut query = "observed-model-104".into();
+    let output = crate::run_ui_frame(&context, egui::RawInput::default(), |ui| {
+        tuning_models(ui, &snapshot, &mut query)
+    });
+    let text = labels(&output);
+    assert!(text.contains("observed-model-104"));
+    assert!(text.contains("Collecting samples"));
+    assert!(text.contains("1 matching models · 105 reported"));
+    assert!(!text.contains("observed-model-000"));
+}
+
+#[test]
+fn managed_profiles_require_reported_ownership_and_verification_in_both_shapes() {
+    let single =
+        json!({"managed":true,"profile_verifiable":true,"managed_name":"primary","pid":123});
+    assert_eq!(managed_profiles(&single).len(), 1);
+    assert_eq!(managed_profile_label(&single, true), "Profile verified");
+    assert_eq!(
+        managed_profile_label(&single, false),
+        "Last reported verified"
+    );
+    assert_eq!(
+        managed_profile_label(&json!({"owned":true}), true),
+        "Ownership not reported"
+    );
+    assert_eq!(
+        managed_profile_label(&json!({"managed":false,"profile_verifiable":false}), true),
+        "No Hub-owned Ollama process"
+    );
+    assert_eq!(
+        managed_profile_label(&json!({"managed":true,"profile_verifiable":false}), true),
+        "Profile mismatch or unverified"
+    );
+    let tiered = json!({"fast":single,"smart":{"managed":false,"enabled":false}});
+    let profiles = managed_profiles(&tiered);
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(profiles[0].0, "Fast runtime");
+    assert_eq!(
+        managed_profile_label(profiles[1].1, true),
+        "Runtime disabled"
+    );
+}
+
+#[test]
+fn managed_profile_view_keeps_tiered_verification_and_handoff_failure_visible_without_writes() {
+    for width in [420.0, 960.0] {
+        let mut snapshot = fixture();
+        snapshot["ollama_profile"] = json!({
+            "fast":{"managed":true,"managed_name":"primary","profile_verifiable":true,"pid":42},
+            "smart":{"managed":true,"managed_name":"smart","profile_verifiable":false,"pid":84},
+            "handoff":{"count":3,"unload_failures":1,"active_endpoint":"smart","last_error":"Unload was not confirmed"}
+        });
+        let mut app = app("Search runtimes", snapshot);
+        let output = render(&mut app, width);
+        let text = labels(&output);
+        for label in [
+            "Managed Ollama profiles",
+            "Fast runtime",
+            "Smart runtime",
+            "Profile verified",
+            "Profile mismatch or unverified",
+            "Unload was not confirmed",
+        ] {
+            assert!(
+                text.contains(label),
+                "Missing managed profile {label} at {width}"
+            );
+        }
+        assert!(app.operations.is_empty());
+        assert!(app.pending.is_none());
+    }
+}

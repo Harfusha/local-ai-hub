@@ -280,6 +280,7 @@ def test_ci_separates_required_quality_and_release_gates() -> None:
         "platform-smoke",
         "integration",
         "package",
+        "windows-setup",
         "release",
     } <= jobs
 

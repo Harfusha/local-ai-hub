@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -12,6 +14,21 @@ from tools import setup_wizard, windows_setup
 
 def test_windows_options_cover_the_console_wizard():
     assert set(windows_setup.option_labels()) == set(setup_wizard.BOOLEAN_CHOICES)
+
+
+def test_fresh_projection_migration_runs_before_runtime_dependencies(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    script = (
+        "import sys; sys.path[:0] = ['.', 'src']; "
+        "from tools.agent_state_migration import migrate_project_projection_ownership_on_update; "
+        "print(migrate_project_projection_ownership_on_update(sys.argv[1])['status'])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(tmp_path)],
+        cwd=root, capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "no_legacy_state"
 
 
 def test_custom_agent_paths_are_reviewed_and_persisted(paths):

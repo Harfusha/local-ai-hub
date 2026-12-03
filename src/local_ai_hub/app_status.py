@@ -222,7 +222,7 @@ class AppStatusMixin:
                     # project stats or lists of paths, in the frequent response.
                     for key in (
                         "status", "phase", "overall_progress_pct",
-                        "git_common_dir", "is_worktree", "paused", "waiting",
+                        "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
                         "last_error_short", "waiting_reason", "active_detail",
                         "phase_index", "total_phases", "phase_progress_pct", "phase_progress_measured",
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",
