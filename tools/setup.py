@@ -124,6 +124,8 @@ if str(SOURCE_ROOT) not in sys.path:
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from tools.opencode_policy import OPENCODE_OUTPUT_TOKEN_LIMIT  # noqa: E402
+
 from local_ai_hub.config import load_config as load_hub_config  # noqa: E402
 from local_ai_hub import __version__  # noqa: E402
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
@@ -1049,7 +1051,9 @@ def sync_opencode_plugin_config(
     }
     desired = [
         {"package": str(plugin_root), "options": {
-            "server": server, "hubURL": f"http://127.0.0.1:{hub_port}",
+            "server": server,
+            "hubURL": f"http://127.0.0.1:{hub_port}",
+            "modelEndpoint": f"http://127.0.0.1:{hub_port}/api/chat/completions",
         }},
         {"package": str(goal_root), "options": {
             "hubURL": f"http://127.0.0.1:{hub_port}", "actor": "opencode-local",
@@ -1079,13 +1083,13 @@ def sync_opencode_plugin_config(
             "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
             # Advertise the configured policy ceiling. Hub inference admission
             # still lowers the effective context when live VRAM is unknown/low.
-            "limit": {"context": _opencode_model_context_limit(model_id, models_cfg, execution_cfg), "output": 2048},
+            "limit": {"context": _opencode_model_context_limit(model_id, models_cfg, execution_cfg), "output": OPENCODE_OUTPUT_TOKEN_LIMIT},
         }
     provider_models["auto"] = {
         "name": "Local AI Hub / Auto",
         "modelID": "auto",
         "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-        "limit": {"context": _opencode_model_context_limit(preferred_model, models_cfg, execution_cfg), "output": 2048},
+        "limit": {"context": _opencode_model_context_limit(preferred_model, models_cfg, execution_cfg), "output": OPENCODE_OUTPUT_TOKEN_LIMIT},
     }
     desired_provider = {
         "name": "Local AI Hub",
