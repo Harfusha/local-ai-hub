@@ -14,6 +14,12 @@ from local_ai_hub.repo_tools import RepositoryTools
 
 @pytest.fixture(autouse=True)
 def isolated_review_diff_environment(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
+
+    # Use explicit test-only qualified routes; never inherit host qualification state.
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_operations((
+        ("local_ai_repo", "review_diff"),
+    )))
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
 

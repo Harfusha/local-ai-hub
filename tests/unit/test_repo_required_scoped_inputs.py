@@ -9,6 +9,12 @@ from local_ai_hub import mcp_server
 def _activate_repo(monkeypatch):
     from local_ai_hub.operational_mode import OperationalModeSnapshot
 
+    from capability_evidence_support import execution_manifest_for_operations
+
+    # Use explicit test-only qualified routes; never inherit host qualification state.
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_operations((
+        ("local_ai_repo", "solve"), ("local_ai_repo", "review_diff"),
+    )))
     monkeypatch.setattr(mcp_server.FEATURES, "repo", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
