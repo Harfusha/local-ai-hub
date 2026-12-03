@@ -554,6 +554,44 @@ mod tests {
     use super::*;
     use std::time::SystemTime;
 
+    struct LiveFailureDiagnostics<'a> {
+        reason: &'a str,
+        status: &'a str,
+        elapsed: Duration,
+        prefetch_wait: Duration,
+        prefetch_in_flight: Option<Duration>,
+        first_display: Option<Duration>,
+        cpu_time: Duration,
+        max_render_frame: Duration,
+        current_rss: u64,
+        peak_rss: u64,
+        background_requests: usize,
+        first_navigation_requests: Option<u64>,
+    }
+
+    fn format_live_failure_diagnostics(d: LiveFailureDiagnostics<'_>) -> String {
+        format!(
+            "desktop run history measurement failed: {}; Hub status: {}; elapsed {:?}; prefetch-start wait {:?}; prefetch in-flight {}; first display {}; test-process CPU {:?}; maximum render-frame duration {:?}; current sampled test-process RSS {} bytes; peak sampled test-process RSS {} bytes; {} background inventory requests; {}",
+            d.reason,
+            d.status,
+            d.elapsed,
+            d.prefetch_wait,
+            d.prefetch_in_flight
+                .map_or_else(|| "not started".to_owned(), |duration| format!("{duration:?}")),
+            d.first_display
+                .map_or_else(|| "not reached".to_owned(), |duration| format!("{duration:?}")),
+            d.cpu_time,
+            d.max_render_frame,
+            d.current_rss,
+            d.peak_rss,
+            d.background_requests,
+            d.first_navigation_requests.map_or_else(
+                || "first navigation not reached".to_owned(),
+                |count| format!("{count} first-navigation requests"),
+            ),
+        )
+    }
+
     #[test]
     fn process_resource_metrics_return_samples() {
         let cpu_before = process_cpu_time();
@@ -842,6 +880,35 @@ mod tests {
     }
 
     #[test]
+    fn live_failure_diagnostics_include_partial_measurements_and_hub_status() {
+        let report = format_live_failure_diagnostics(LiveFailureDiagnostics {
+            reason: "history rows missing",
+            status: "HTTP 500 from inventory read",
+            elapsed: Duration::from_millis(1250),
+            prefetch_wait: Duration::from_millis(400),
+            prefetch_in_flight: Some(Duration::from_millis(850)),
+            first_display: Some(Duration::from_millis(850)),
+            cpu_time: Duration::from_millis(72),
+            max_render_frame: Duration::from_millis(18),
+            current_rss: 10_000,
+            peak_rss: 12_000,
+            background_requests: 4,
+            first_navigation_requests: Some(0),
+        });
+
+        assert!(report.contains("history rows missing"));
+        assert!(report.contains("Hub status: HTTP 500 from inventory read"));
+        assert!(report.contains("elapsed 1.25s"));
+        assert!(report.contains("prefetch in-flight 850ms"));
+        assert!(report.contains("test-process CPU 72ms"));
+        assert!(report.contains("maximum render-frame duration 18ms"));
+        assert!(report.contains("current sampled test-process RSS 10000 bytes"));
+        assert!(report.contains("peak sampled test-process RSS 12000 bytes"));
+        assert!(report.contains("4 background inventory requests"));
+        assert!(report.contains("0 first-navigation requests"));
+    }
+
+    #[test]
     fn a_changed_database_invalidates_only_its_inventories() {
         let mut app = Desktop::new();
         app.observe_inventory_changes(InventoryStamps {
@@ -915,12 +982,13 @@ mod tests {
         app.auto_probe = false;
         app.repo = std::env::var("LOCAL_AI_DESKTOP_MEASURE_ROOT").expect("set the repository root");
         (app.page, app.view) = view_destination("Projects").unwrap();
-        let mut max_render_frame = Duration::ZERO;
+        let measurement_started = Instant::now();
+        let max_render_frame = std::cell::Cell::new(Duration::ZERO);
         let cpu_started = process_cpu_time();
         let peak_sampled_rss = std::cell::Cell::new(0);
         let current_rss = std::cell::Cell::new(0);
         let measure_render_frames = std::cell::Cell::new(true);
-        let mut frame = |app: &mut Desktop| {
+        let frame = |app: &mut Desktop| {
             let rss = resident_memory_bytes();
             current_rss.set(rss);
             peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
@@ -937,12 +1005,13 @@ mod tests {
                 |ui| app.render_ui(ui),
             );
             if measure_render_frames.get() {
-                max_render_frame = max_render_frame.max(started.elapsed());
+                max_render_frame.set(max_render_frame.get().max(started.elapsed()));
             }
             output
         };
         let (page, view) = view_destination("Run history").unwrap();
         let history_request = app.inventory_request("Run history", true);
+        let prefetch_wait_started = Instant::now();
         let prefetch_deadline = Instant::now() + Duration::from_secs(30);
         while !app.inventory_prefetch.attempted.contains(&"Run history")
             && Instant::now() < prefetch_deadline
@@ -950,14 +1019,35 @@ mod tests {
             frame(&mut app);
             thread::sleep(Duration::from_millis(8));
         }
-        assert!(
-            app.inventory_prefetch
-                .running
-                .as_ref()
-                .is_some_and(|running| { running.request == history_request }),
-            "Run history prefetch did not start: {}",
-            app.inventory_prefetch.attempted.join(", ")
-        );
+        let prefetch_running = app
+            .inventory_prefetch
+            .running
+            .as_ref()
+            .is_some_and(|running| running.request == history_request);
+        if !prefetch_running {
+            measure_render_frames.set(false);
+            let rss = resident_memory_bytes();
+            current_rss.set(rss);
+            peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
+            eprintln!(
+                "{}",
+                format_live_failure_diagnostics(LiveFailureDiagnostics {
+                    reason: "Run history prefetch did not start",
+                    status: &app.status,
+                    elapsed: measurement_started.elapsed(),
+                    prefetch_wait: prefetch_wait_started.elapsed(),
+                    prefetch_in_flight: None,
+                    first_display: None,
+                    cpu_time: process_cpu_time().saturating_sub(cpu_started),
+                    max_render_frame: max_render_frame.get(),
+                    current_rss: current_rss.get(),
+                    peak_rss: peak_sampled_rss.get(),
+                    background_requests: app.inventory_prefetch.attempted.len(),
+                    first_navigation_requests: None,
+                })
+            );
+            assert!(prefetch_running, "Run history prefetch did not start");
+        }
         let history_prefetch_started = app
             .inventory_prefetch
             .running
@@ -988,9 +1078,28 @@ mod tests {
         let rows = app
             .snapshot
             .as_ref()
-            .and_then(|value| value["tasks"].as_array())
-            .expect(&app.status);
-        assert!(!rows.is_empty());
+            .and_then(|value| value["tasks"].as_array());
+        if rows.is_none_or(|rows| rows.is_empty()) {
+            eprintln!(
+                "{}",
+                format_live_failure_diagnostics(LiveFailureDiagnostics {
+                    reason: "Run history rows are missing",
+                    status: &app.status,
+                    elapsed: measurement_started.elapsed(),
+                    prefetch_wait: prefetch_wait_started.elapsed(),
+                    prefetch_in_flight: Some(history_prefetch_started.elapsed()),
+                    first_display: Some(cold.elapsed()),
+                    cpu_time,
+                    max_render_frame: max_render_frame.get(),
+                    current_rss: current_rss.get(),
+                    peak_rss: peak_sampled_rss.get(),
+                    background_requests: prefetch_requests,
+                    first_navigation_requests: Some(first_navigation_requests),
+                })
+            );
+        }
+        let rows = rows.expect(&app.status);
+        assert!(!rows.is_empty(), "Run history rows are missing");
         let count = rows.len();
         assert!(first.platform_output.accesskit_update.is_some());
         assert!(app.navigate(0, 0));
@@ -1004,9 +1113,10 @@ mod tests {
             "warm visit must reuse cached data"
         );
         println!(
-            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, test-process CPU time during prefetch/first display {cpu_time:?}, current sampled test-process RSS {} bytes, peak sampled test-process RSS {} bytes, maximum render-frame duration while waiting {max_render_frame:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
+            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, test-process CPU time during prefetch/first display {cpu_time:?}, current sampled test-process RSS {} bytes, peak sampled test-process RSS {} bytes, maximum render-frame duration while waiting {:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
             current_rss.get(),
             peak_sampled_rss.get(),
+            max_render_frame.get(),
             warm.elapsed().as_millis()
         );
         assert!(
