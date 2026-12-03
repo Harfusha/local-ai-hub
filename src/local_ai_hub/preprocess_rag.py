@@ -401,6 +401,14 @@ class PreprocessRAGMixin:
         if result.get("skipped") is True and result.get("reason") == "project phase disabled":
             self._set_project(root, phase="files")
             return True
+        try:
+            embedded_chunks = max(0, int(result.get("embedded_chunks", 0)))
+            reused_chunks = max(0, int(result.get("reused_chunks", 0)))
+        except (TypeError, ValueError):
+            embedded_chunks = reused_chunks = 0
+        with self._stats_lock:
+            self._stats["rag_embedded_chunks"] = self._stats.get("rag_embedded_chunks", 0) + embedded_chunks
+            self._stats["rag_reused_chunks"] = self._stats.get("rag_reused_chunks", 0) + reused_chunks
         processed = set(str(x) for x in result.get("processed_paths", []))
         policy_deleted_paths = result.get("policy_deleted_paths", [])
         if (

@@ -240,6 +240,52 @@ def test_rag_does_not_publish_cached_text_after_unwatched_edit(tmp_path: Path) -
     assert tuple(persisted) == (current_hash, current_text.rstrip())
 
 
+def test_rag_phase_accumulates_embedding_reuse_counts(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "example.py"
+    source.write_text("value = 2\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+
+    class CountingRag:
+        def workspace_id(self, _root):
+            return "workspace"
+
+        def indexed_paths(self, *, workspace, paths):
+            return set()
+
+        def indexed_lexical_paths(self, *, workspace, paths):
+            return set()
+
+        def index_paths_step(self, _root, *, workspace, paths, should_yield, content_overrides):
+            return {"success": True, "processed_paths": paths, "embedded_chunks": 2, "reused_chunks": 3}
+
+        def remove_paths(self, *, workspace, paths):
+            return None
+
+    repo_tools = RepositoryTools(config)
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=CountingRag(), scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo_tools)
+    prep.enabled = True
+    prep.register(str(root))
+    prep._yield = lambda: False
+    resolved = str(root.resolve())
+    stat = source.stat()
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    with closing(prep._connect()) as con:
+        con.execute(
+            "INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,rag_hash,generation,updated_at) VALUES(?,?,?,?,?,0,'',1,0)",
+            (resolved, "example.py", digest, stat.st_size, stat.st_mtime_ns),
+        )
+        con.commit()
+
+    try:
+        assert prep._step_rag({"root": resolved, "workspace": "workspace", "generation": 1})
+        assert prep._stats["rag_embedded_chunks"] == 2
+        assert prep._stats["rag_reused_chunks"] == 3
+    finally:
+        prep.close()
+
+
 def test_same_relative_path_keeps_root_scoped_current_search_content(tmp_path: Path) -> None:
     roots = (tmp_path / "root-a", tmp_path / "root-b")
     texts = ("ROOT_A_MARKER = 'alpha'\n", "ROOT_B_MARKER = 'beta'\n")
