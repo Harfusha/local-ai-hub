@@ -99,6 +99,9 @@ def test_shared_vision_service_compares_owner_global_artifacts(tmp_path):
 
 def test_mcp_adapter_routes_comparison_and_preserves_result(tmp_path, monkeypatch):
     calls = []
+    # Exercise the adapter's source-catalog dispatch only; the intercepted
+    # client call never reaches a model, and does not stand in for qualification.
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     monkeypatch.setattr(mcp_server, 'CFG', {
         **mcp_server.CFG,
         'server': {**mcp_server.CFG.get('server', {}), 'state_dir': str(tmp_path / 'state')},
