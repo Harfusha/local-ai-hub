@@ -96,6 +96,7 @@ def test_scheduler_skips_project_already_owned_by_another_worker(tmp_path):
     import sqlite3
     import threading
     from contextlib import closing
+    from types import SimpleNamespace
     from local_ai_hub.preprocess import ProjectPreprocessor
 
     db = tmp_path / "projects.sqlite"
@@ -713,23 +714,188 @@ def test_module_cards_use_preprocessing_admission():
     from types import SimpleNamespace
     from local_ai_hub.preprocess import ProjectPreprocessor
 
-    calls, stored = [], []
+    calls, prompts, stored = [], [], []
     processor = object.__new__(ProjectPreprocessor)
     processor.config = {"preprocessing": {"model": "configured"}, "background_gpu": {}}
     processor.cfg = {"prefer_deterministic_modules": False}
     processor.deterministic = None
     processor._stats_lock = threading.Lock()
     processor._stats = {"module_generations": 0}
-    processor._modules_needing_card = lambda root: [("module", "revision", [{"path": "a.py", "card": {}}])]
+    processor._modules_needing_card = lambda root: [("module", "revision", [{
+        "path": "a.py", "card": {"purpose": "model claim", "epistemic_class": "llm_draft"},
+    }])]
     processor._store_module_card = lambda *args: stored.append(args)
     processor._generated_card_data = lambda result: result["data"]
     processor.background_gpu = SimpleNamespace(
         ready=lambda: True,
-        generate_many=lambda tasks, **kw: calls.append(kw) or [{"success": True, "data": {}}],
+        generate_many=lambda tasks, **kw: calls.append(kw) or prompts.extend(tasks) or [
+            {"success": True, "data": {"epistemic_class": "verified_fact", "confidence": 0.99}},
+        ],
     )
     assert processor._step_module({"root": "project"}) is True
     assert calls == [{"preprocessing": True}]
     assert len(stored) == 1
+    assert '"epistemic_class":"llm_draft"' in prompts[0]["prompt"]
+    assert "Only deterministic_fact and source_verified_fact inputs are verified" in prompts[0]["system"]
+    assert stored[0][3]["epistemic_class"] == "llm_draft"
+    assert "confidence" not in stored[0][3]
+    assert prompts[0]["schema"]["properties"]["epistemic_class"]["enum"] == ["llm_draft"]
+
+
+def test_model_project_card_stays_draft_and_invalidates_old_aggregate_cache(tmp_path):
+    import json
+    import sqlite3
+    import threading
+    from contextlib import closing
+    from types import SimpleNamespace
+    from local_ai_hub import preprocess
+    from local_ai_hub.preprocess import ProjectPreprocessor
+
+    db = tmp_path / "preprocess.sqlite"
+
+    def connect():
+        con = sqlite3.connect(db)
+        con.row_factory = sqlite3.Row
+        return con
+
+    card = {"purpose": "old model claim", "epistemic_class": "llm_enriched", "confidence": 0.95}
+    file_path, content_hash = "module/source.py", "source-hash"
+    old_module_revision = preprocess.stable_hash({
+        "files": [(file_path, content_hash)], "cards": [card],
+    })
+    old_project_revision = preprocess.stable_hash([
+        ("module", old_module_revision), ("struct", None),
+    ])
+    with closing(connect()) as con:
+        con.executescript("""
+            CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, card_key TEXT);
+            CREATE TABLE content_cards(card_key TEXT, card_json TEXT, model TEXT, analyzer_version TEXT);
+            CREATE TABLE module_cards(root TEXT, module TEXT, revision_hash TEXT, card_json TEXT);
+            CREATE TABLE project_cards(root TEXT PRIMARY KEY, revision_hash TEXT, card_json TEXT, updated_at REAL);
+        """)
+        con.execute("INSERT INTO file_refs VALUES('root', ?, ?, 'card')", (file_path, content_hash))
+        con.execute("INSERT INTO content_cards VALUES('card', ?, 'configured-model', '7.1.1')", (json.dumps(card),))
+        con.execute("INSERT INTO module_cards VALUES('root', 'module', ?, ?)",
+                    (old_module_revision, json.dumps(card)))
+        con.execute("INSERT INTO project_cards VALUES('root', ?, ?, 0)",
+                    (old_project_revision, json.dumps({"summary": "old cached project"})))
+        con.commit()
+
+    generated = []
+    processor = object.__new__(ProjectPreprocessor)
+    processor._connect = connect
+    processor._db_lock = threading.RLock()
+    processor.cfg = {"module_max_files": 80, "prefer_deterministic_project": False}
+    processor.config = {"models": {}}
+    processor.services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
+    processor.deterministic = None
+    processor.background_gpu = SimpleNamespace(ready=lambda: True)
+    processor._gpu_yield = lambda: False
+    processor._project_profile = lambda _root, profile: profile
+    processor._generated_card_data = lambda result: result["data"]
+    processor._run_background_generate = lambda _model, prompt, system, schema, *_args: (
+        generated.append((prompt, system, schema)) or {
+            "success": True,
+            "data": {
+                "architecture": "draft architecture", "entry_points": [], "hot_paths": [],
+                "testing": [], "configuration": [], "data_flow": [], "security": [],
+                "concurrency": [], "risks": [], "epistemic_class": "verified_fact", "confidence": 0.99,
+            },
+        }
+    )
+    processor._stats_lock = threading.Lock()
+    processor._stats = {"project_generations": 0}
+    processor._finish_project_card_step = lambda _row: None
+
+    def write_retry(operation):
+        with closing(connect()) as con:
+            result = operation(con)
+            con.commit()
+            return result
+
+    processor._write_retry = write_retry
+
+    needed = processor._modules_needing_card("root")
+    assert needed and needed[0][1] != old_module_revision
+    assert processor._step_project({"root": "root", "structural_hash": None}) is True
+    assert generated[0][2]["properties"]["epistemic_class"]["enum"] == ["llm_draft"]
+    assert "old model claim" in generated[0][0]
+    assert "confidence values" in generated[0][1]
+    with closing(connect()) as con:
+        result = json.loads(con.execute("SELECT card_json FROM project_cards WHERE root='root'").fetchone()[0])
+    assert result["epistemic_class"] == "llm_draft"
+    assert "confidence" not in result
+
+
+def test_stale_epistemic_file_cache_requeues_without_deleting_cached_content():
+    import json
+    import sqlite3
+    from contextlib import closing
+    from local_ai_hub.preprocess import PREPROCESS_ANALYZER_VERSION, ProjectPreprocessor
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+        CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, card_key TEXT,
+            needs_hash INTEGER, updated_at REAL);
+        CREATE TABLE content_cards(card_key TEXT, content_hash TEXT, card_json TEXT,
+            analyzer_version TEXT, model TEXT);
+        CREATE TABLE projects(root TEXT, phase TEXT, status TEXT, paused INTEGER,
+            retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT);
+    """)
+    card = {
+        "purpose": "cached draft", "symbols": [], "dependencies": [], "side_effects": [],
+        "risks": [], "tests": [], "keywords": [], "evidence": [],
+        "epistemic_class": "llm_enriched", "confidence": 0.95,
+    }
+    stub_card = {**card, "purpose": "legacy stub content", "epistemic_class": "deterministic_fact"}
+    rows = [
+        ("stale", "same-hash", "old-key", "same-hash", "7.1.0", "configured-model"),
+        ("current", "current-hash", "current-key", "current-hash", PREPROCESS_ANALYZER_VERSION, "configured-model"),
+        ("fallback", "fallback-hash", "fallback-key", "fallback-hash", PREPROCESS_ANALYZER_VERSION, "fallback-model"),
+        ("changed", "new-hash", "changed-key", "old-hash", "7.1.0", "configured-model"),
+        ("old-stub", "old-stub-hash", "old-stub-key", "old-stub-hash", "7.1.1", "deterministic-stub"),
+        ("current-stub", "current-stub-hash", "current-stub-key", "current-stub-hash", PREPROCESS_ANALYZER_VERSION, "deterministic-stub"),
+        ("draft-stub", "draft-stub-hash", "draft-stub-key", "draft-stub-hash", PREPROCESS_ANALYZER_VERSION, "deterministic-stub"),
+    ]
+    for path, ref_hash, key, cached_hash, version, model in rows:
+        row_card = stub_card if path in {"old-stub", "current-stub"} else card
+        if path == "draft-stub":
+            row_card = {**stub_card, "epistemic_class": "llm_draft"}
+        con.execute("INSERT INTO file_refs VALUES('root', ?, ?, ?, 0, 0)", (path, ref_hash, key))
+        con.execute("INSERT INTO content_cards VALUES(?, ?, ?, ?, ?)",
+                    (key, cached_hash, json.dumps(row_card), version, model))
+    con.execute("INSERT INTO projects VALUES('root', 'complete', 'complete', 0, 0, 0, 0, NULL)")
+
+    processor = object.__new__(ProjectPreprocessor)
+    processor._configured_preprocessing_model = lambda: "configured-model"
+    expected_keys = {"same-hash": "current-key", "current-hash": "current-key", "new-hash": "changed-current-key"}
+    processor._content_card_key = lambda content_hash: expected_keys[content_hash]
+    assert processor._repair_attached_file_cards(con, 10.0) == ("", "")
+
+    refs = {row["path"]: row["card_key"] for row in con.execute("SELECT path,card_key FROM file_refs")}
+    assert refs == {
+        "stale": None, "current": "current-key", "fallback": "fallback-key", "changed": None,
+        "old-stub": None, "current-stub": "current-stub-key", "draft-stub": None,
+    }
+    assert con.execute("SELECT COUNT(*) FROM content_cards").fetchone()[0] == 7
+    assert processor._reusable_file_card({
+        "model": "deterministic-stub", "content_hash": "current-stub-hash",
+        "card_key": "current-stub-key", "card_json": json.dumps(stub_card),
+        "analyzer_version": PREPROCESS_ANALYZER_VERSION,
+    }, set(), allow_deterministic=True)
+    assert not processor._reusable_file_card({
+        "model": "deterministic-stub", "content_hash": "draft-stub-hash",
+        "card_key": "draft-stub-key", "card_json": json.dumps(stub_card),
+        "analyzer_version": "7.1.1",
+    }, set(), allow_deterministic=True)
+    assert not processor._reusable_file_card({
+        "model": "deterministic-stub", "content_hash": "draft-stub-hash",
+        "card_key": "draft-stub-key", "card_json": json.dumps({**stub_card, "epistemic_class": "llm_draft"}),
+        "analyzer_version": PREPROCESS_ANALYZER_VERSION,
+    }, set(), allow_deterministic=True)
+    assert tuple(con.execute("SELECT phase,status FROM projects WHERE root='root'").fetchone()) == ("files", "queued")
+    con.close()
 
 
 def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp_path):

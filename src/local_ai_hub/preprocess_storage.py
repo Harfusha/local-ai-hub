@@ -625,12 +625,12 @@ class PreprocessStorageMixin:
                     params.extend([needle, needle])
                 params.append(max(40, min(160, int(self.cfg.get("lookup_candidate_cards", 120)))))
                 file_rows = con.execute(
-                    "SELECT f.path,c.card_json,c.card_key FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND (" + " OR ".join(clauses) + ") ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
+                    "SELECT f.path,c.card_json,c.card_key,c.model,c.analyzer_version FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND (" + " OR ".join(clauses) + ") ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
                     tuple(params),
                 ).fetchall()
             else:
                 file_rows = con.execute(
-                    "SELECT f.path,c.card_json,c.card_key FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
+                    "SELECT f.path,c.card_json,c.card_key,c.model,c.analyzer_version FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
                     (resolved, max(20, min(80, int(self.cfg.get("lookup_candidate_cards", 80))))),
                 ).fetchall()
             capsule_rows = con.execute("SELECT query,capsule_json FROM task_capsules WHERE root=? ORDER BY updated_at DESC LIMIT 32", (resolved,)).fetchall()
@@ -687,6 +687,9 @@ class PreprocessStorageMixin:
                     type(card).__name__,
                 )
                 continue
+            if (row["model"] == "deterministic-stub"
+                    and row["analyzer_version"] != services_module.PREPROCESS_ANALYZER_VERSION):
+                card["epistemic_class"] = "unknown"
             blob = (str(row["path"]) + " " + services_module.json_dumps(card, ensure_ascii=False)).lower()
             score = sum(3 for t in terms if t in str(row["path"]).lower()) + sum(1 for t in terms if t in blob)
             if score or not terms:
