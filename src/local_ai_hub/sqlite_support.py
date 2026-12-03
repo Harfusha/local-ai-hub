@@ -775,32 +775,69 @@ def incremental_vacuum(
     if not p.exists():
         return {"success": False, "error": "file_not_found", "path": str(p)}
     timeout = max(0.1, float(timeout_seconds))
+    deadline = time.monotonic() + timeout
     try:
         con = connect_sqlite(p, timeout_seconds=timeout)
         try:
-            con.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
+            def set_remaining_busy_timeout() -> None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise sqlite3.OperationalError("interrupted")
+                con.execute(f"PRAGMA busy_timeout={max(1, int(remaining * 1000))}")
+
+            set_remaining_busy_timeout()
             freelist_row = con.execute("PRAGMA freelist_count").fetchone()
             freelist_count = int(freelist_row[0]) if freelist_row else 0
+            freelist_count_after = freelist_count
             auto_vac_row = con.execute("PRAGMA auto_vacuum").fetchone()
             auto_vac = int(auto_vac_row[0]) if auto_vac_row else 0
             pages_freed = 0
             if freelist_count >= freelist_threshold:
-                if auto_vac == 2:  # 2 == INCREMENTAL
-                    deadline = time.monotonic() + timeout
-                    con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-                    try:
-                        con.execute(f"PRAGMA incremental_vacuum({max(1, int(pages))})").fetchall()
-                    finally:
-                        con.set_progress_handler(None, 0)
-                    after_row = con.execute("PRAGMA freelist_count").fetchone()
-                    after_count = int(after_row[0]) if after_row else 0
-                    pages_freed = max(0, freelist_count - after_count)
-                else:
-                    con.execute("PRAGMA optimize")
+                set_remaining_busy_timeout()
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    # Measure only after reserving the writer lock so another
+                    # connection cannot change the freelist during reclamation.
+                    set_remaining_busy_timeout()
+                    freelist_row = con.execute("PRAGMA freelist_count").fetchone()
+                    freelist_count = int(freelist_row[0]) if freelist_row else 0
+                    freelist_count_after = freelist_count
+                    auto_vac_row = con.execute("PRAGMA auto_vacuum").fetchone()
+                    auto_vac = int(auto_vac_row[0]) if auto_vac_row else 0
+                    if freelist_count >= freelist_threshold and auto_vac == 2:
+                        page_budget = max(1, int(pages))
+                        con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+                        try:
+                            while pages_freed < page_budget:
+                                set_remaining_busy_timeout()
+                                remaining = page_budget - pages_freed
+                                con.execute(f"PRAGMA incremental_vacuum({remaining})").fetchall()
+                                set_remaining_busy_timeout()
+                                after_row = con.execute("PRAGMA freelist_count").fetchone()
+                                freelist_count_after = int(after_row[0]) if after_row else 0
+                                reclaimed = max(0, freelist_count - freelist_count_after)
+                                if reclaimed <= pages_freed:
+                                    break
+                                pages_freed = reclaimed
+                                if pages_freed > page_budget:
+                                    raise sqlite3.DatabaseError("incremental vacuum exceeded page budget")
+                        finally:
+                            con.set_progress_handler(None, 0)
+                    elif freelist_count >= freelist_threshold:
+                        set_remaining_busy_timeout()
+                        con.execute("PRAGMA optimize")
+                        set_remaining_busy_timeout()
+                        after_row = con.execute("PRAGMA freelist_count").fetchone()
+                        freelist_count_after = int(after_row[0]) if after_row else 0
+                    con.commit()
+                except BaseException:
+                    con.rollback()
+                    raise
             return {
                 "success": True,
                 "path": str(p),
                 "freelist_count": freelist_count,
+                "freelist_count_after": freelist_count_after,
                 "auto_vacuum": auto_vac,
                 "pages_freed": pages_freed,
                 "vacuumed": pages_freed > 0,

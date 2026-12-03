@@ -1757,9 +1757,10 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         session.launch_bridge(node, ["-e", _BRIDGE_READY_SCRIPT], environment)
         ready = workspace / "ready.txt"
         script = (
+            "[IO.File]::WriteAllText('continue.txt','waiting'); "
             "[IO.File]::WriteAllText('existing.txt','opencode'); "
             "[IO.File]::WriteAllText('ready.txt','ready'); "
-            "while (-not [IO.File]::Exists('continue.txt')) { Start-Sleep -Milliseconds 50 }"
+            "while ([IO.File]::ReadAllText('continue.txt') -ne 'continue') { Start-Sleep -Milliseconds 50 }"
         )
         pid = session.launch(
             powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], environment
@@ -1768,8 +1769,10 @@ def test_managed_workspace_conflict_preserves_recovery_and_fails_closed(tmp_path
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ready.exists(), "AppContainer did not write the staged readiness marker"
+        assert ready.read_text(encoding="utf-8") == "ready"
         source_file.write_text("user-edit", encoding="utf-8")
         (workspace / "continue.txt").write_text("continue", encoding="utf-8")
+        assert (workspace / "continue.txt").read_text(encoding="utf-8") == "continue"
 
         assert session.wait_child(pid, 20_000) == 0
 

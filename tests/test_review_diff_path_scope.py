@@ -7,6 +7,7 @@ import mcp.types as mcp_types
 import pytest
 
 from local_ai_hub import mcp_server
+from local_ai_hub import mcp_instrumentation
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.repo_tools import RepositoryTools
@@ -14,16 +15,21 @@ from local_ai_hub.repo_tools import RepositoryTools
 
 @pytest.fixture(autouse=True)
 def isolated_review_diff_environment(monkeypatch):
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", {
+    services_module = mcp_instrumentation._get_services_module()
+    features = {id(module.FEATURES): module.FEATURES
+                for module in (mcp_server, services_module)}
+    manifest = {
         "schema_version": 2,
         "generation_id": "review-diff-test",
         "tasks": {"repository_review": {
             "state": "green",
             "routes": [{"purpose": "local_ai_repo.review_diff"}],
         }},
-    })
+    }
+    for feature_set in features.values():
+        monkeypatch.setattr(feature_set, "hardware_profile", "balanced")
+        monkeypatch.setattr(feature_set, "local_semantic_analysis", True)
+        monkeypatch.setattr(feature_set, "execution_manifest", manifest)
 
 
 def test_review_diff_mcp_forwards_explicit_path(monkeypatch, tmp_path):
@@ -251,22 +257,23 @@ def test_mcp_failure_preserves_incomplete_scope_at_small_budget(monkeypatch, tmp
 
 @pytest.mark.parametrize('budget', [128, 256])
 def test_mcp_wire_failure_preserves_incomplete_scope_at_small_budget(monkeypatch, tmp_path, budget):
-    client = mcp_server.HubClient(auto_start=False)
+    services_module = mcp_instrumentation._get_services_module()
+    client = services_module.HubClient(auto_start=False)
     result = {'success': False, 'error': 'No tracked diff to review; untracked files are excluded or their inventory is incomplete.',
               'request_id': 'req_f6d82576cec5', 'review_scope_complete': False, 'untracked_inventory_complete': True, 'untracked_files_excluded': ['new_test.py']}
     monkeypatch.setattr(client, 'post', lambda endpoint, payload, **kw: result)
-    monkeypatch.setattr(mcp_server, 'CLIENT', client)
-    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, 'record', lambda event: None)
+    monkeypatch.setattr(services_module, 'CLIENT', client)
+    monkeypatch.setattr(services_module._ACCOUNTING_REPORTER, 'record', lambda event: None)
     captured = []
-    original_compact = mcp_server._compact
+    original_compact = services_module._compact
     def capture(*args, **kwargs):
         value = original_compact(*args, **kwargs)
         captured.append(value)
         return value
-    monkeypatch.setattr(mcp_server, '_compact', capture)
+    monkeypatch.setattr(services_module, '_compact', capture)
     request = mcp_types.CallToolRequest(method='tools/call', params=mcp_types.CallToolRequestParams(
         name='local_ai_repo', arguments={'action': 'review_diff', 'root': str(tmp_path), 'path': 'new_test.py', 'max_response_tokens': budget}))
-    response = asyncio.run(mcp_server.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)).root
+    response = asyncio.run(services_module.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)).root
     assert captured, response.model_dump()
     assert captured[0].get('review_scope_complete') is False, captured
     assert response.structuredContent['success'] is False
