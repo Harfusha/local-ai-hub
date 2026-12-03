@@ -18,6 +18,8 @@ def qualified_review_backend(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis_qualified", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "semantic_qualified_actions", ("local_ai_task:review",))
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
 

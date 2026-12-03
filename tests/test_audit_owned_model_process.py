@@ -95,6 +95,15 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
     owner._encoder_lock = threading.Lock()
     owner._predict_lock = threading.Lock()
     owner.model_name = "fake"
+    if kind == "embedding":
+        owner._snapshot_pin = None
+    else:
+        owner._release_state_lock = threading.Lock()
+        owner._release_pending = False
+        owner._deferred_cleanup_state = "idle"
+        owner._prewarm_request_lock = threading.Lock()
+        owner._prewarm_waiting_release = None
+        owner._prewarm_request_thread = None
     model = Model()
     owner._model = model_lifecycle.load_model(owner, uses_cuda=True, factory=lambda: model)
     owner.active_backend, owner.active_device = "torch", "cuda"
@@ -190,6 +199,8 @@ def test_cuda_nlp_candidate_uses_worker_without_importing_models_in_parent(monke
     owner._candidate_specs = lambda **_kwargs: [("torch", "cuda")]
     owner.model_name, owner.config = "example", {"models": {"allow_hf_downloads": False}}
     owner.trust_remote_code, owner.max_seq_length, owner.max_length = False, 512, 512
+    if kind == "reranker":
+        owner.batch_size = 16
     owner._record_model_provenance = lambda *args, **kwargs: None
     try:
         assert owner._load_candidate(0) is True

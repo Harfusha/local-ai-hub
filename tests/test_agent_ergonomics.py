@@ -42,8 +42,21 @@ def _qualified_local_capability_profile(monkeypatch):
         "hardware_profile": "high",
         "bounded_work_tier": True,
         "local_semantic_analysis": True,
+        "local_semantic_analysis_qualified": True,
+        "semantic_qualified_actions": (
+            "local_ai_task:delegate_general",
+            "local_ai_task:explore",
+            "local_ai_task:reason",
+            "local_ai_task:review",
+            "local_ai_task:second_opinion",
+            "local_ai_repo:repo_delegate",
+            "local_ai_repo:repo_solve",
+            "local_ai_repo:review_diff",
+        ),
         "local_vision_qualified": True,
         "local_code_generation_qualified": True,
+        "code_generation_qualified_actions": ("complete_code",),
+        "transcription_action_exposed": True,
         "local_automation_qualified": True,
         "bounded_work_qualified": True,
     }.items():
@@ -1563,7 +1576,8 @@ def test_task_reason_uses_canonical_action():
 # ---------------------------------------------------------------------------
 
 def test_coord_record_native_receipt_rejects_untrusted_summary():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
+         patch("local_ai_hub.mcp_server._record_tool_accounting"):
         mc.post.return_value = {"success": True, "verified": True}
         res = local_ai_coord(
             action="record_native_receipt",

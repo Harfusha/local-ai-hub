@@ -321,7 +321,11 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis_qualified", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "semantic_qualified_actions", ("local_ai_task:second_opinion",))
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    assert "second_opinion" in mcp_server.operation_actions("local_ai_task", mcp_server.FEATURES)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
     complexities = []

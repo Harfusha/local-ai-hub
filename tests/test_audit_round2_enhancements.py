@@ -74,6 +74,7 @@ def test_features_coord_and_task_actions_include_new():
         "ollama": {"enabled": True},
         "hardware": {"profile": "high"},
         "features": {"tasks": True, "coord": True, "agent_os": True, "repo": True, "local_code_generation": True},
+        "_assist_manifest": {"capabilities": {"code_generation": {"routes": [{"action": "complete_code"}]}}},
     })
     coord_acts = features.supported_coord_actions()
     assert "task_sync" in coord_acts

@@ -56,7 +56,8 @@ def _make_services(tmp_path):
     return services
 
 
-def test_semantic_scope_differs_by_repository_revision_without_digests(tmp_path):
+def test_semantic_scope_differs_by_repository_revision_without_digests(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     services = _make_services(tmp_path)
     
     captured_scopes = []
@@ -167,7 +168,8 @@ def test_compress_task_does_not_use_semantic_cache(tmp_path):
     assert services.semantic_cache.set.call_count == 0
 
 
-def test_llm_generation_continues_when_semantic_cache_has_no_embedding_route(tmp_path):
+def test_llm_generation_continues_when_semantic_cache_has_no_embedding_route(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     class ForbiddenEmbeddings:
         model_name = "semantic-test-model"
 

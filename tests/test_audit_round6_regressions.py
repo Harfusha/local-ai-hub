@@ -138,9 +138,10 @@ def test_t6_05_execution_record_hash_immutability(tmp_path: Path):
 # ==============================================================================
 # T6-02: Pipeline Critic Failure Halts Quality Mode
 # ==============================================================================
-def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
+def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path, monkeypatch):
     """C02: If critic fails in quality mode, pipeline must report failure /
     verification_incomplete, never degraded=False success."""
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     services = SimpleNamespace(
         config={"server": {"state_dir": str(tmp_path)}},
         router=SimpleNamespace(classify=lambda *a, **kw: {"complexity": "heavy", "complexity_score": 3, "task_type": "review"}),
@@ -172,9 +173,10 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
 # ==============================================================================
 # T6-03: Explorer Self-Confidence Cannot Skip Worker Without Evidence
 # ==============================================================================
-def test_t6_03_explorer_high_confidence_without_evidence_cannot_skip_worker(tmp_path: Path):
+def test_t6_03_explorer_high_confidence_without_evidence_cannot_skip_worker(tmp_path: Path, monkeypatch):
     """C03: Self-reported confidence=1.0 and missing_evidence=[] without grounded
     evidence IDs must NOT skip the worker stage."""
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     services = SimpleNamespace(
         config={"server": {"state_dir": str(tmp_path)}},
         router=SimpleNamespace(classify=lambda *a, **kw: {"complexity": "fast", "complexity_score": 1, "task_type": "explain"}),
@@ -338,6 +340,7 @@ def test_t6_08_autotuner_observation_is_success_guarded():
 
 def test_t6_08_autotuner_observation_runtime_tracks_only_success(monkeypatch):
     """C08 runtime: failed backend output skips tuner; successful output is observed."""
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix._SERVING_BACKEND_DIGEST_PIN_SUPPORTED", True)
     from local_ai_hub import services as services_module
     from local_ai_hub.services import LocalAIServices
 
