@@ -126,12 +126,73 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
 
 
 def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live_api, monkeypatch, tmp_path):
+    import hashlib
+    import json
+
+    from capability_evidence_support import config as evidence_config, identity, model as installed_model
+    from capability_evidence_support import perf as host_result, receipt as qualification
+    from local_ai_hub.budget import estimate_tokens
+    from local_ai_hub.execution_admission import model_input_tokens
+    from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest, select_task_route
+
     app, client = live_api
     model = "gemma4:12b-128k"
     app.config.setdefault("models", {})["opencode"] = model
+    messages = [{"role": "user", "content": "Use Hub scheduling."}]
+    raw_payload = {
+        "model": model, "messages": messages, "stream": False,
+        "keep_alive": app.config.get("ollama", {}).get("keep_alive", "-1"),
+        "options": {"num_predict": 256},
+    }
+    input_tokens = estimate_tokens(json.dumps(messages, ensure_ascii=False, default=str))
+    admitted_payload, _ = app.services.model_policy.apply_payload(
+        model, raw_payload, role="opencode", input_tokens=input_tokens, output_tokens=256,
+        preserve_explicit_think=True, vram_free_mb=None,
+    )
+    execution = identity() | {
+        "prompt_contract": hashlib.sha256(b"").hexdigest(),
+        "recipe_version": "direct-v1",
+        "execution_settings_hash": execution_settings_identity(admitted_payload),
+    }
+    app.config["_capability_host_id"] = "test-host"
+    app.config["_hardware"] = evidence_config()["_hardware"]
+    installed = installed_model() | execution | {
+        "model": model, "installed": True, "identity_verified": True,
+        "backend_compatible": True, "backend_ready": True,
+        "max_context_tokens": 131072, "provider_max_context_tokens": 131072,
+        "context_reserve_tokens": 256, "host_id": "test-host",
+    }
+    qualified = qualification() | execution | {
+        "model": model, "task_kind": "semantic_analysis", "purpose": "local_ai_task.delegate",
+        "domain": "general", "modality": "text", "language": "en",
+        "max_input_tokens": 8192, "max_output_tokens": 2048, "max_context_tokens": 131072,
+        "context_reserve_tokens": 256,
+    }
+    measured = host_result() | execution | {
+        "model": model, "host_id": "test-host", "device": "cpu", "device_kind": "cpu",
+        "max_input_tokens": 8192, "max_output_tokens": 2048, "max_context_tokens": 131072,
+    }
+    (tmp_path / "state" / "model-capability-evidence.json").write_text(json.dumps({
+        "schema_version": 2, "installed": [installed], "qualifications": [qualified],
+        "host_results": [measured],
+    }), encoding="utf-8")
+    manifest = load_execution_manifest(app.config)
+    assert manifest["tasks"]["semantic_analysis"]["routes"], manifest["tasks"]["semantic_analysis"]
+    qualified_route = select_task_route(
+        manifest, "semantic_analysis", purpose="local_ai_task.delegate", variant=model,
+        input_tokens=model_input_tokens(admitted_payload), output_tokens=256,
+    )
+    assert qualified_route, manifest["tasks"]["semantic_analysis"]["routes"][0]["limits"]
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
+    monkeypatch.setattr(app.runtime, "model_digest", lambda _model: installed["model_digest"])
+    monkeypatch.setattr(app.runtime, "execution_identity", lambda _model, **_kwargs: {
+        key: qualified_route[key] for key in (
+            "model_digest", "provider", "quantization", "tokenizer_digest", "template_digest",
+            "runtime_version", "device", "device_kind",
+        )
+    })
     monkeypatch.setattr(app.services, "_available_vram_mb", lambda: None)
-    monkeypatch.setattr(app.runtime, "request", lambda endpoint, payload, **_kwargs: {
+    monkeypatch.setattr(app.runtime, "request_interruptible", lambda endpoint, payload, should_stop, **_kwargs: {
         "done": True, "model": model,
         "message": {"role": "assistant", "content": "scheduled"},
         "prompt_eval_count": 1, "eval_count": 1,
@@ -146,7 +207,7 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
 
     result = client.post("/api/chat/completions", {
         "model": "auto", "root": str(tmp_path),
-        "messages": [{"role": "user", "content": "Use Hub scheduling."}],
+        "messages": messages, "max_tokens": 256,
     })
 
     assert "choices" in result, result
