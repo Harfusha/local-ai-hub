@@ -59,8 +59,20 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     }
 }
 
+fn project_path_preview(root: &str) -> String {
+    let mut parts = root
+        .rsplit(|character| matches!(character, '/' | '\\'))
+        .filter(|part| !part.is_empty());
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(parent)) if !parent.ends_with(':') => {
+            format!("…\\{parent}\\{name}")
+        }
+        _ => root.to_owned(),
+    }
+}
+
 fn project_status(project: &Value) -> (&'static str, &'static str) {
-    if project["root_available"] == false {
+    if project["root_available"] == false || project["status"] == "missing" {
         return ("Folder unavailable", "error");
     }
     if matches!(project["status"].as_str(), Some("error" | "failed")) {
@@ -149,8 +161,12 @@ fn project_cards(
                 ui.add(egui::Label::new(theme::title(name, 16.0)).truncate())
                     .on_hover_text(name);
                 ui.add(
-                    egui::Label::new(egui::RichText::new(root).size(11.0).color(theme::muted(ui)))
-                        .truncate(),
+                    egui::Label::new(
+                        egui::RichText::new(project_path_preview(root))
+                            .size(11.0)
+                            .color(theme::muted(ui)),
+                    )
+                    .truncate(),
                 )
                 .on_hover_text(root);
                 let (label, state) = project_status(project);

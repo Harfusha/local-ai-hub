@@ -216,6 +216,60 @@ fn both_home_branches_display_scheduler_producer_totals_without_counting_job_row
 }
 
 #[test]
+fn global_home_labels_missing_status_without_root_availability() {
+    let mut snapshot = observed();
+    let projects = snapshot["preprocessing"]["projects"]
+        .as_array_mut()
+        .unwrap();
+    projects[0] = json!({"root":"/projects/gone", "project":"Gone", "status":"missing"});
+    projects[1] = json!({"root":"/projects/unknown", "project":"Unknown", "status":"future"});
+    let mut app = app(snapshot);
+    let ctx = context();
+
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+
+    let text = labels(&output);
+    assert!(text.contains(&"Folder unavailable"));
+    assert!(text.contains(&"Indexing state unreported"));
+}
+
+#[test]
+fn global_home_shows_distinguishing_project_path_tails() {
+    let mut snapshot = observed();
+    let projects = snapshot["preprocessing"]["projects"]
+        .as_array_mut()
+        .unwrap();
+    projects[0] = json!({
+        "root":"C:\\very-long-common-prefix\\another-long-common-directory\\lab-alpha\\shared",
+        "project":"Shared"
+    });
+    projects[1] = json!({
+        "root":"C:\\very-long-common-prefix\\another-long-common-directory\\lab-beta\\shared",
+        "project":"Shared"
+    });
+    let mut app = app(snapshot);
+    let ctx = context();
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+
+    for (tail, root) in [
+        (
+            "…\\lab-alpha\\shared",
+            "C:\\very-long-common-prefix\\another-long-common-directory\\lab-alpha\\shared",
+        ),
+        (
+            "…\\lab-beta\\shared",
+            "C:\\very-long-common-prefix\\another-long-common-directory\\lab-beta\\shared",
+        ),
+    ] {
+        assert!(output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Text(text) if text.galley.job.text == tail
+        )));
+        assert!(labels(&output).contains(&format!("Open project · {root}").as_str()));
+    }
+}
+
+#[test]
 fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
     for (value, expected) in [
         (

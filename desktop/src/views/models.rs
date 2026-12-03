@@ -472,7 +472,19 @@ impl Desktop {
             {
                 let entries = crate::records::model_configuration_entries(snapshot);
                 if entries.is_empty() {
-                    ui.label("Model configuration is unavailable.");
+                    if snapshot["success"] == true && snapshot["config"].is_object() {
+                        theme::empty_state(
+                            ui,
+                            "No model configuration values reported",
+                            "The Hub returned configuration, but no displayable model settings were present.",
+                        );
+                    } else {
+                        theme::empty_state(
+                            ui,
+                            "Model configuration unavailable",
+                            "Refresh to try loading the current configuration.",
+                        );
+                    }
                 } else {
                     let mut groups =
                         std::collections::BTreeMap::<String, Vec<(String, String)>>::new();
@@ -941,6 +953,45 @@ mod tests {
         ))
         .contains("do not confirm availability"));
         assert!(ollama_inventory_status(Some(&json!({"success": true}))).contains("unknown"));
+    }
+
+    #[test]
+    fn model_configuration_failed_observation_explains_refresh_recovery() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        app.page = 4;
+        app.view = 3;
+        app.snapshot = Some(json!({"success": false, "error": "unavailable"}));
+        app.snapshot_view = "Model configuration".into();
+
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.model_workspace(ui, &context),
+        );
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            text.contains("Refresh"),
+            "An unavailable configuration needs visible recovery guidance: {text}"
+        );
+        assert!(app.operations.is_empty());
     }
 
     #[test]

@@ -903,6 +903,8 @@ fn render_events<'a>(
         return None;
     }
     for event in filtered {
+        let sanitized = trace::sanitize(event);
+        let event = &sanitized;
         ui.push_id(event["seq"].as_i64().unwrap_or_default(), |ui| {
             theme::card(ui).inner_margin(12).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1622,7 +1624,8 @@ impl Desktop {
                             .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
                     }
                     Tab::Raw => {
-                        content_panel(ui, "Recorded response", Some(snapshot), "No response was recorded.", false, 30);
+                        let safe_snapshot = trace::sanitize(snapshot);
+                        content_panel(ui, "Recorded response", Some(&safe_snapshot), "No response was recorded.", false, 30);
                         ui.small("This is the latest recorded response page. The Events tab also contains earlier pages retained in this window.");
                         if trace::capture_state(session.get("response"), "") == "Produced" {
                             content_action = read_content_button(ui, "Read captured response", "response", idle).or(content_action.take());

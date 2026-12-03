@@ -558,7 +558,9 @@ impl Desktop {
             ui.small("Enter the base ref to compare with Head.");
         }
         ui.separator();
-        ui.collapsing("Stage and commit reviewed changes", |ui| {
+        egui::CollapsingHeader::new("Stage and commit reviewed changes")
+            .default_open(true)
+            .show(ui, |ui| {
             ui.small("Local only. No push. Confirm the exact paths, revision and tree; a successful transaction is not proof of verification.");
             ui.label("Select observed repository paths");
             if self.changes.change_path_catalog.is_empty() {
@@ -643,7 +645,7 @@ impl Desktop {
                 }
             });
             ui.small("After staging, refresh the plan and use the new observed revision and staged tree ID. Publish only through the verified sequence panel below.");
-        });
+            });
         ui.collapsing("Review and assign observed atoms", |ui| {
             ui.small("Local declarations only; not authenticated ownership or verification. Use the observed revision above.");
             labelled_input(ui, "Actor", &mut self.changes.change_annotation_actor);
@@ -990,6 +992,64 @@ mod integration_tests {
             &json!({"success":false,"preview_digest":"c".repeat(64)}),
         );
         assert_eq!(state.change_preview_digest, "a".repeat(64));
+    }
+
+    #[test]
+    fn stage_review_controls_are_discoverable_on_first_render() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = crate::navigation::view_destination("Changes & commits").unwrap();
+        app.repo = "/repo".into();
+        app.changes.change_mode = "details".into();
+        let snapshot = json!({
+            "observed_change_set_id": "a".repeat(64),
+            "prospective_index_tree_oid": "b".repeat(40),
+            "clusters": [{"changes": [{
+                "path": "src/lib.rs",
+                "status": "modified",
+                "atoms": [{
+                    "atom_id": "atom-1",
+                    "scope": "unstaged",
+                    "content_kind": "text",
+                    "hunks_truncated": false,
+                    "hunk_count": 1,
+                    "hunks": [{"hunk_id": "c".repeat(64)}]
+                }]
+            }]}]
+        });
+        app.snapshot = Some(snapshot.clone());
+        app.changes.observe("Changes & commits", &snapshot);
+        app.changes
+            .selected_change_paths
+            .insert("src/lib.rs".into());
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.operations(ui, &ctx),
+        );
+        let controls = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| node.label().map(|label| (label.to_owned(), node.bounds())))
+            .collect::<Vec<_>>();
+        assert!(
+            controls.iter().any(|(label, bounds)| {
+                label == "Preview staging"
+                    && bounds.is_some_and(|bounds| bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0)
+            }),
+            "{controls:?}"
+        );
     }
 
     #[test]
