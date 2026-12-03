@@ -1,6 +1,7 @@
 import sys
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -95,6 +96,9 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
     owner._encoder_lock = threading.Lock()
     owner._predict_lock = threading.Lock()
     owner.model_name = "fake"
+    pin = Mock() if kind == "embedding" else None
+    if pin is not None:
+        owner._snapshot_pin = pin
     if kind == "reranker":
         # This test deliberately bypasses __init__ to control the model state.
         # Seed the release coordination state used by the real Reranker.release().
@@ -111,7 +115,13 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
             owner.release()
         assert owner._model is model
         assert owner.active_device == "cuda"
+        if pin is not None:
+            assert owner._snapshot_pin is pin
+            pin.close.assert_not_called()
         assert owner.release() is True
+        if pin is not None:
+            assert owner._snapshot_pin is None
+            pin.close.assert_called_once_with()
     finally:
         model_lifecycle.release_model(owner, used_cuda=True)
 

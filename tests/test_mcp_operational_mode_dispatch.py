@@ -21,9 +21,16 @@ def _mode(monkeypatch, name: str) -> None:
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    # Mode gating is tested before any request reaches a model. Use the
-    # portable source catalog rather than inheriting host qualification state.
-    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
+    # Keep request-time refresh from replacing this test-only qualification.
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", {
+        "tasks": {
+            "semantic_analysis": {
+                "state": "green",
+                "routes": [{"purpose": "local_ai_task.delegate"}],
+            },
+        },
+    })
 
 
 def _dispatch(name: str, arguments: dict[str, object]):

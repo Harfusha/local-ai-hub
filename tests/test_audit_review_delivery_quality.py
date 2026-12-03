@@ -84,6 +84,7 @@ def test_actual_mcp_review_wire_preserves_rejected_quality(monkeypatch, budget, 
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
     response = deliver(CONTRADICTORY)
     # Independent server rejection: the MCP boundary must never recompute it away.
     response["semantic_quality"].update(usable=False, reason="verdict_contradiction")

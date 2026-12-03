@@ -209,10 +209,15 @@ def test_mcp_delegate_autostarts_owned_daemon_and_preserves_http_payload(tmp_pat
     import threading
     from local_ai_hub.external_tools import ExternalCodeIntelligence
     from local_ai_hub.operational_mode import operational_mode_gate_error as mode_gate_error
+    from local_ai_hub import model_capability_matrix
+    from capability_evidence_support import execution_manifest_for_task_actions
 
     # This is a transport-only test with a temporary server and fake generator.
-    # Use the portable source catalog; no installed qualification is asserted.
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
+    # Use a scoped synthetic delegate route; no installed qualification is asserted.
+    manifest = execution_manifest_for_task_actions(("delegate",))
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", manifest)
+    monkeypatch.setattr(local_ai_mcp, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
 
     if simulate_posix:
         monkeypatch.setattr(client_module, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
