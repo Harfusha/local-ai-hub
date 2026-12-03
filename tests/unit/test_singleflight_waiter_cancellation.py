@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -103,6 +104,8 @@ def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path)
             }
 
     cancel_event = threading.Event()
+    deadline = time.perf_counter() + 5
+    observed_deadlines = []
 
     class CancelDuringRerank:
         device = "cpu"
@@ -110,6 +113,7 @@ def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path)
 
         def rerank(self, query, documents, **kwargs):
             kwargs["cancel_event"].set()
+            observed_deadlines.append(kwargs.get("deadline"))
             return {
                 "success": True,
                 "results": [{"index": index, "score": 1.0} for index, _ in enumerate(documents)],
@@ -132,9 +136,59 @@ def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path)
 
     result = store.search(
         "find target", workspace=store.workspace_id(str(root)), use_reranker=True,
-        cancel_event=cancel_event,
+        cancel_event=cancel_event, deadline=deadline,
     )
 
     assert result["cancelled"] is True
     assert result["terminal"] is True
     assert result["success"] is False
+    assert observed_deadlines == [deadline]
+
+
+def test_reranker_request_cancellation_isolated_from_other_deadline_request(tmp_path):
+    reranker = Reranker({
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"reranker_device": "cpu", "reranker_backend": "torch"},
+        "features": {"reranker": True},
+    })
+    reranker._qualification_required = lambda: False
+    reranker._ensure_model = lambda **_kwargs: True
+    reranker.active_device = "cpu"
+    both_started, finish = threading.Event(), threading.Event()
+    lock, calls = threading.Lock(), 0
+
+    def blocked_rerank(*_args, **_kwargs):
+        nonlocal calls
+        with lock:
+            calls += 1
+            if calls == 2:
+                both_started.set()
+        assert finish.wait(2)
+        return {"success": True, "results": []}
+
+    reranker._rerank_uncached = blocked_rerank
+    owner_cancel = threading.Event()
+    results = {}
+    owner = threading.Thread(target=lambda: results.setdefault("owner", reranker.rerank(
+        "same", ["document"], cancel_event=owner_cancel, deadline=time.perf_counter() + 2,
+    )))
+    waiter = threading.Thread(target=lambda: results.setdefault("waiter", reranker.rerank(
+        "same", ["document"], deadline=time.perf_counter() + 2,
+    )))
+    owner.start()
+    waiter.start()
+    try:
+        assert both_started.wait(1)
+        owner_cancel.set()
+        owner.join(1)
+        assert not owner.is_alive()
+        assert results["owner"]["cancelled"] is True
+        assert waiter.is_alive()
+    finally:
+        finish.set()
+        owner.join(2)
+        waiter.join(2)
+
+    assert not owner.is_alive() and not waiter.is_alive()
+    assert calls == 2
+    assert results["waiter"]["success"] is True

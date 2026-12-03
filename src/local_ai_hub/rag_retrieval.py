@@ -661,6 +661,8 @@ class RAGRetrievalMixin:
                         }
                         if cancel_event is not None:
                             rerank_options["cancel_event"] = cancel_event
+                        if deadline is not None:
+                            rerank_options["deadline"] = deadline
                         rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
                         if cancel_event is not None and cancel_event.is_set():
                             return {
@@ -674,6 +676,8 @@ class RAGRetrievalMixin:
                                 "retryable": False, "error": rr.get("error") or "search cancelled",
                                 "results": [], "reranked": False,
                             }
+                        if rr.get("error_code") == "deadline_exceeded" or _search_limit_reached(deadline, cancel_event):
+                            return deadline_result(fallbacks + ["deadline_exceeded"])
                         if rr.get("success"):
                             ordered: list[dict[str, Any]] = []
                             for item in rr["results"]:
