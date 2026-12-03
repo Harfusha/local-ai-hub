@@ -1041,7 +1041,10 @@ fn all_native_views_render_offline_without_spawning_adapter() {
                     ..Default::default()
                 };
                 let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
-                assert!(!output.shapes.is_empty(), "No {layout} rendering for {name}");
+                assert!(
+                    !output.shapes.is_empty(),
+                    "No {layout} rendering for {name}"
+                );
                 assert!(
                     output.platform_output.accesskit_update.is_some(),
                     "No {layout} accessibility tree for {name}"

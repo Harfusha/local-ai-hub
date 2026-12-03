@@ -1009,7 +1009,10 @@ mod plan_navigation_tests {
         click_plan_link(&mut app, &ctx, "Next plans", false);
 
         assert_eq!(app.plan_offset, 13);
-        assert!(app.operations.iter().any(|operation| operation.label == "Plans"));
+        assert!(app
+            .operations
+            .iter()
+            .any(|operation| operation.label == "Plans"));
         assert_eq!(app.entity, "selected_plan");
         assert_eq!(
             app.plan_draft.as_ref().unwrap().edited["title"],

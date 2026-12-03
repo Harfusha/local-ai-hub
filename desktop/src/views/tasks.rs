@@ -64,8 +64,10 @@ fn review_bundle_id(value: &Value) -> Option<&str> {
     (value["kind"] == "frontend-review-bundle"
         && id.len() == 28
         && id.starts_with("art_")
-        && id[4..].bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-        .then_some(id)
+        && id[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then_some(id)
 }
 
 fn review_bundle_ready(value: &Value) -> bool {
@@ -1811,9 +1813,15 @@ impl Desktop {
                 self.vision_cursor_back.clear();
                 self.clear_response();
                 self.snapshot_view = "Vision captures".into();
-                self.submit(ctx, "Vision captures".into(), vision_artifact_list_request(None));
+                self.submit(
+                    ctx,
+                    "Vision captures".into(),
+                    vision_artifact_list_request(None),
+                );
             }
-            let page = self.snapshot.as_ref()
+            let page = self
+                .snapshot
+                .as_ref()
                 .filter(|value| self.snapshot_view == "Vision captures" && value["success"] == true)
                 .cloned();
             if let Some(page) = page {
@@ -1824,44 +1832,85 @@ impl Desktop {
                 for artifact in artifacts {
                     let id = review_bundle_id(&artifact).map(str::to_owned);
                     let ready = review_bundle_ready(&artifact);
-                    let title = artifact["title"].as_str().filter(|title| !title.trim().is_empty())
+                    let title = artifact["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
                         .unwrap_or("Untitled capture");
                     ui.horizontal_wrapped(|ui| {
-                        let label = format!("{title} · {}", id.as_deref().unwrap_or("invalid artifact ID"));
+                        let label = format!(
+                            "{title} · {}",
+                            id.as_deref().unwrap_or("invalid artifact ID")
+                        );
                         let selected = id.as_deref().is_some_and(|id| {
-                            self.vision_selected_bundle.as_ref().and_then(review_bundle_id) == Some(id)
+                            self.vision_selected_bundle
+                                .as_ref()
+                                .and_then(review_bundle_id)
+                                == Some(id)
                         });
-                        if ui.add_enabled_ui(ready, |ui| ui.selectable_label(selected, label)).inner.clicked() {
+                        if ui
+                            .add_enabled_ui(ready, |ui| ui.selectable_label(selected, label))
+                            .inner
+                            .clicked()
+                        {
                             self.vision_selected_bundle = Some(artifact.clone());
                         }
                         ui.label(if ready { "Ready" } else { "Not ready" });
                         ui.label(format!("Captured: {}", artifact["captured_at"]));
                         ui.label(format!("Completeness: {}", artifact["review_completeness"]));
                         ui.label(format!("Privacy: {}", artifact["privacy_mode"]));
-                        ui.label(format!("{} bytes · {}", artifact["size_bytes"], artifact["mime_type"]));
+                        ui.label(format!(
+                            "{} bytes · {}",
+                            artifact["size_bytes"], artifact["mime_type"]
+                        ));
                     });
                 }
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.vision_cursor_back.is_empty(), egui::Button::new("Previous page")).clicked() {
+                    if ui
+                        .add_enabled(
+                            !self.vision_cursor_back.is_empty(),
+                            egui::Button::new("Previous page"),
+                        )
+                        .clicked()
+                    {
                         self.vision_page_cursor = self.vision_cursor_back.pop().flatten();
                         self.clear_response();
                         self.snapshot_view = "Vision captures".into();
-                        self.submit(ctx, "Vision captures".into(), vision_artifact_list_request(self.vision_page_cursor.clone()));
+                        self.submit(
+                            ctx,
+                            "Vision captures".into(),
+                            vision_artifact_list_request(self.vision_page_cursor.clone()),
+                        );
                     }
-                    if let Some(cursor) = page.get("next_cursor").filter(|cursor| !cursor.is_null()).cloned() {
+                    if let Some(cursor) = page
+                        .get("next_cursor")
+                        .filter(|cursor| !cursor.is_null())
+                        .cloned()
+                    {
                         if ui.button("Next page").clicked() {
-                            self.vision_cursor_back.push(self.vision_page_cursor.clone());
+                            self.vision_cursor_back
+                                .push(self.vision_page_cursor.clone());
                             self.vision_page_cursor = Some(cursor);
                             self.clear_response();
                             self.snapshot_view = "Vision captures".into();
-                            self.submit(ctx, "Vision captures".into(), vision_artifact_list_request(self.vision_page_cursor.clone()));
+                            self.submit(
+                                ctx,
+                                "Vision captures".into(),
+                                vision_artifact_list_request(self.vision_page_cursor.clone()),
+                            );
                         }
                     }
                 });
             }
-            if let Some(bundle) = self.vision_selected_bundle.as_ref().filter(|bundle| review_bundle_ready(bundle)) {
+            if let Some(bundle) = self
+                .vision_selected_bundle
+                .as_ref()
+                .filter(|bundle| review_bundle_ready(bundle))
+            {
                 let id = review_bundle_id(bundle).expect("ready review bundle has a valid ID");
-                let title = bundle["title"].as_str().filter(|title| !title.trim().is_empty()).unwrap_or("Untitled capture");
+                let title = bundle["title"]
+                    .as_str()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or("Untitled capture");
                 ui.label(format!("Selected saved capture: {title} ({id})"));
             } else {
                 ui.label("Select a server-listed capture marked Ready.");
@@ -1869,12 +1918,23 @@ impl Desktop {
             let label = ui.label("Review prompt");
             ui.text_edit_multiline(&mut self.prompt)
                 .labelled_by(label.id);
-            let selected_bundle = self.vision_selected_bundle.clone().filter(|bundle| review_bundle_ready(bundle));
-            if ui.add_enabled(selected_bundle.is_some() && !self.prompt.trim().is_empty(),
-                egui::Button::new("Review saved capture" )).clicked() {
+            let selected_bundle = self
+                .vision_selected_bundle
+                .clone()
+                .filter(review_bundle_ready);
+            if ui
+                .add_enabled(
+                    selected_bundle.is_some() && !self.prompt.trim().is_empty(),
+                    egui::Button::new("Review saved capture"),
+                )
+                .clicked()
+            {
                 if let Some(bundle) = selected_bundle {
                     let id = review_bundle_id(&bundle).expect("ready review bundle has a valid ID");
-                    let title = bundle["title"].as_str().filter(|title| !title.trim().is_empty()).unwrap_or("Untitled capture");
+                    let title = bundle["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or("Untitled capture");
                     self.confirm(
                         &format!("Send saved capture {title} ({id}) with prompt:\n{}", self.prompt),
                         request("vision_bundle_review", json!({
@@ -1921,7 +1981,16 @@ impl Desktop {
                 if let Some(result) = self.snapshot.as_ref() {
                     ui.separator();
                     ui.heading("Vision review outcome");
-                    for field in ["success", "request_id", "model", "review", "result", "output", "text", "answer"] {
+                    for field in [
+                        "success",
+                        "request_id",
+                        "model",
+                        "review",
+                        "result",
+                        "output",
+                        "text",
+                        "answer",
+                    ] {
                         if let Some(value) = result.get(field).filter(|value| !value.is_null()) {
                             ui.label(format!("{field}: {value}"));
                         }
@@ -4326,9 +4395,18 @@ mod tests {
 
     #[test]
     fn saved_vision_listing_is_read_only_and_result_labels_match_the_view() {
-        let listing = crate::request("vision_artifact_list", json!({"kind":"frontend-review-bundle"}));
+        let listing = crate::request(
+            "vision_artifact_list",
+            json!({"kind":"frontend-review-bundle"}),
+        );
         assert!(!crate::request_operation_key(&listing).1);
-        assert_eq!(crate::operation_result_label(Some("vision_artifact_list"), "Vision review".into()), "Vision captures");
-        assert_eq!(crate::operation_result_label(Some("vision_bundle_review"), "Send bundle".into()), "Vision review");
+        assert_eq!(
+            crate::operation_result_label(Some("vision_artifact_list"), "Vision review".into()),
+            "Vision captures"
+        );
+        assert_eq!(
+            crate::operation_result_label(Some("vision_bundle_review"), "Send bundle".into()),
+            "Vision review"
+        );
     }
 }

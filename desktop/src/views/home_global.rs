@@ -60,9 +60,7 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
 }
 
 fn project_path_preview(root: &str) -> String {
-    let mut parts = root
-        .rsplit(|character| matches!(character, '/' | '\\'))
-        .filter(|part| !part.is_empty());
+    let mut parts = root.rsplit(['/', '\\']).filter(|part| !part.is_empty());
     match (parts.next(), parts.next()) {
         (Some(name), Some(parent)) if !parent.ends_with(':') => {
             format!("…\\{parent}\\{name}")
