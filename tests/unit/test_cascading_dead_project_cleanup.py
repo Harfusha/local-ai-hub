@@ -5,6 +5,7 @@ import shutil
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +27,14 @@ class _StubEmbeddings:
         }
 
 
+def _idle_scheduler():
+    return SimpleNamespace(
+        background_allowed=lambda: True,
+        foreground_busy=lambda: False,
+        note_background_yield=lambda: None,
+    )
+
+
 @pytest.mark.parametrize("failure_site", ["code_index", "deterministic", "rag"])
 def test_deleted_project_cleanup_prunes_only_its_rag_paths(
     tmp_path: Path, monkeypatch, failure_site: str
@@ -36,7 +45,7 @@ def test_deleted_project_cleanup_prunes_only_its_rag_paths(
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
-        config, None, rag, None, None, None,
+        config, None, rag, _idle_scheduler(), None, None,
         code_index=code_index, deterministic=deterministic,
     )
 
@@ -234,7 +243,7 @@ def test_startup_repair_keeps_failed_cleanup_discoverable_after_restart(
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
-        config, None, rag, None, None, None,
+        config, None, rag, _idle_scheduler(), None, None,
         code_index=code_index, deterministic=deterministic,
     )
     dead_root = tmp_path / "restart-removed-project"
@@ -306,7 +315,7 @@ def test_startup_repair_keeps_failed_cleanup_discoverable_after_restart(
 
     monkeypatch.undo()
     restarted = ProjectPreprocessor(
-        config, None, rag, None, None, None,
+        config, None, rag, _idle_scheduler(), None, None,
         code_index=code_index, deterministic=deterministic,
     )
     with closing(sqlite3.connect(restarted.db_path)) as con:
@@ -481,7 +490,11 @@ def test_watcher_ignores_paths_under_missing_cleanup_root(tmp_path: Path) -> Non
 
 def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_paths(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
-    config = {"server": {"state_dir": str(state_dir)}, "rag": {}}
+    config = {
+        "server": {"state_dir": str(state_dir)},
+        "preprocessing": {"enabled": False},
+        "rag": {},
+    }
     rag = RAGStore(config, _StubEmbeddings())
     preprocessor = ProjectPreprocessor(config, None, rag, None, None, None)
     dead_root = tmp_path / "removed-project"
