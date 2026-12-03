@@ -276,8 +276,9 @@ class AdaptivePlanner:
         # Evidence quantity is diagnostic only. It never certifies that a
         # semantic output is complete, and fast mode cannot lower task demands.
         needs_worker = heavy or risk_int >= self.critic_risk_score
+        needs_critic = mode_str == "quality" and task_type == "review" and needs_worker
         return {"confidence": round(confidence, 4), "confidence_components": components,
-                "explorer": not needs_worker, "worker": needs_worker, "critic": False,
+                "explorer": not needs_worker, "worker": needs_worker, "critic": needs_critic,
                 "reason": "direct-qualified-heavy" if needs_worker else "bounded-semantic-pass",
                 "coverage_complete": False, "preference": mode_str,
                 "task_type": task_type}
