@@ -958,7 +958,10 @@ class HTTPPostRoutesMixin:
                 )); return
             if 'post_rag_index_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                result = services_module.APP.rag.index(root, workspace=payload.get("workspace"))
+                result = services_module.APP.rag.index(
+                    root, workspace=payload.get("workspace"),
+                    document_languages=payload.get("document_languages"),
+                )
                 if isinstance(result, dict) and result.get("success") is True:
                     services_module.APP.services._touch_project(root)
                 status, result = services_module._api_result_http_response(result)

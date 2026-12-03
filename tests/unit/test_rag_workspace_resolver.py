@@ -160,6 +160,34 @@ def test_public_rag_index_then_search_share_workspace_for_root_aliases(
     assert search_payload["workspace"] == expected_workspace
 
 
+def test_public_rag_index_dispatches_explicit_document_languages(monkeypatch, tmp_path):
+    from local_ai_hub.operation_contracts import operation_parameters_schema
+
+    schema = operation_parameters_schema("local_ai_rag", None)
+    assert schema["properties"]["document_languages"]["maxProperties"] == 4096
+    monkeypatch.setitem(sys.modules, "local_ai_hub.rag", None)
+    client = _enable_rag(monkeypatch)
+    mapping = {"src/guide.md": "en", "src/legacy.md": None}
+    result = _call_rag({
+        "action": "index", "root": str(tmp_path), "document_languages": mapping,
+    })
+    assert result["success"] is True
+    assert client.posts[0][0] == "/api/rag/index"
+    assert client.posts[0][1]["document_languages"] == mapping
+
+
+def test_public_rag_index_rejects_oversized_language_map_before_dispatch(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "local_ai_hub.rag", None)
+    client = _enable_rag(monkeypatch)
+    mapping = {f"src/{index}.md": "en" for index in range(4097)}
+    result = _call_rag({
+        "action": "index", "root": str(tmp_path), "document_languages": mapping,
+    })
+    assert result["success"] is False
+    assert "at most 4096" in result["error"]
+    assert client.posts == []
+
+
 def test_public_rag_index_then_search_preserve_opaque_workspace_id(
     monkeypatch, tmp_path
 ):

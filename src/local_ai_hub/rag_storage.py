@@ -56,7 +56,7 @@ class RAGStorageMixin:
         self._workspace_repository_ids: dict[str, str] = {}
         self._index_lock = threading.RLock()
         self._index_flights_lock = threading.Lock()
-        self._index_flights: dict[tuple[str, str], dict[str, Any]] = {}
+        self._index_flights: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._index_wait_timeout_seconds = float(
             config.get("resilience", {}).get("singleflight_wait_timeout_seconds", 240)
         )
@@ -119,9 +119,9 @@ class RAGStorageMixin:
         uri = db_path.resolve().as_uri() + "?mode=ro"
         try:
             with closing(connect_sqlite(uri, uri=True, timeout_seconds=1.0, read_only=True)) as con:
-                known_tables = ("chunks", "files", "project_file_owners", "rag_meta", "chunk_fts")
+                known_tables = ("chunks", "files", "project_file_owners", "rag_meta", "chunk_fts", "rag_documents")
                 tables = {str(row[0]) for row in con.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,?,?,?,?)",
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,?,?,?,?,?)",
                     known_tables,
                 )}
                 canonical = {"chunks", "files", "project_file_owners", "rag_meta"}
@@ -137,7 +137,6 @@ class RAGStorageMixin:
                     )
                 expected = {
                     "chunks": {"workspace", "path", "chunk_no", "content_hash", "text", "embedding", "embedding_space"},
-                    "files": {"workspace", "path", "mtime_ns", "size", "content_hash"},
                     "project_file_owners": {"workspace", "root", "path"},
                     "rag_meta": {"key", "value"},
                 }
@@ -148,6 +147,26 @@ class RAGStorageMixin:
                             "RAG database has tenant-shaped durable schema; explicit offline conversion required"
                         )
                     if columns != required:
+                        raise RuntimeError(
+                            "RAG database has an incompatible durable schema; "
+                            "explicit offline conversion required"
+                        )
+                file_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(files)")}
+                if file_columns not in (
+                    {"workspace", "path", "mtime_ns", "size", "content_hash"},
+                    {"workspace", "path", "mtime_ns", "size", "content_hash", "source_hash", "language", "route_id"},
+                    {"workspace", "path", "mtime_ns", "size", "content_hash", "source_hash", "language", "route_id", "chunk_count"},
+                ):
+                    raise RuntimeError(
+                        "RAG database has an incompatible durable schema; "
+                        "explicit offline conversion required"
+                    )
+                if "rag_documents" in tables:
+                    document_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(rag_documents)")}
+                    if document_columns not in (
+                        {"workspace", "path", "language", "route_id"},
+                        {"workspace", "path", "language", "route_id", "content_hash"},
+                    ):
                         raise RuntimeError(
                             "RAG database has an incompatible durable schema; "
                             "explicit offline conversion required"
@@ -203,6 +222,9 @@ class RAGStorageMixin:
         fingerprint_mismatch = self._validate_existing_database(self.db_path, self.index_fingerprint)
         with closing(self._connect(wal=False)) as con:
             initialize_index_database(con)
+            # Serialize schema inspection plus additive migration across Hub
+            # processes; otherwise two cold starts can both decide to ALTER.
+            con.execute("BEGIN IMMEDIATE")
             con.execute(
                 """CREATE TABLE IF NOT EXISTS chunks (
                     workspace TEXT NOT NULL,
@@ -222,9 +244,23 @@ class RAGStorageMixin:
                     mtime_ns INTEGER NOT NULL,
                     size INTEGER NOT NULL,
                     content_hash TEXT NOT NULL,
+                    source_hash TEXT,
+                    language TEXT,
+                    route_id TEXT,
+                    chunk_count INTEGER NOT NULL DEFAULT -1,
                     PRIMARY KEY (workspace, path)
                 )"""
             )
+            file_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(files)")}
+            if "source_hash" not in file_columns:
+                con.execute("ALTER TABLE files ADD COLUMN source_hash TEXT")
+                con.execute("UPDATE files SET source_hash=content_hash WHERE source_hash IS NULL")
+            if "language" not in file_columns:
+                con.execute("ALTER TABLE files ADD COLUMN language TEXT")
+            if "route_id" not in file_columns:
+                con.execute("ALTER TABLE files ADD COLUMN route_id TEXT")
+            if "chunk_count" not in file_columns:
+                con.execute("ALTER TABLE files ADD COLUMN chunk_count INTEGER NOT NULL DEFAULT -1")
             con.execute(
                 """CREATE TABLE IF NOT EXISTS content_rag_chunks (
                     content_hash TEXT NOT NULL,
@@ -236,6 +272,19 @@ class RAGStorageMixin:
                     PRIMARY KEY (content_hash, embedding_space, chunk_index)
                 )"""
             )
+            con.execute(
+                """CREATE TABLE IF NOT EXISTS rag_documents (
+                    workspace TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    language TEXT,
+                    route_id TEXT,
+                    content_hash TEXT,
+                    PRIMARY KEY (workspace, path)
+                )"""
+            )
+            document_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(rag_documents)")}
+            if "content_hash" not in document_columns:
+                con.execute("ALTER TABLE rag_documents ADD COLUMN content_hash TEXT")
             con.execute(
                 "CREATE INDEX IF NOT EXISTS idx_content_rag_lookup "
                 "ON content_rag_chunks(content_hash, embedding_space)"
@@ -279,6 +328,10 @@ class RAGStorageMixin:
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_embedding_space ON chunks(workspace, embedding_space, path, chunk_no)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_content_hash ON chunks(content_hash)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_files_workspace ON files(workspace)")
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_files_document_route "
+                "ON files(workspace,language,route_id)"
+            )
             con.commit()
 
     @staticmethod
@@ -328,11 +381,61 @@ class RAGStorageMixin:
                     params = (*params, embedding_space)
                 space_filter += "))"
                 rows = con.execute(
-                    f"SELECT f.path FROM files f WHERE f.workspace=? "
-                    f"AND f.path IN ({placeholders}){space_filter}",
+                    f"SELECT f.path,f.language,f.route_id FROM files f WHERE f.workspace=? "
+                    f"AND f.path IN ({placeholders}) AND f.chunk_count>0 "
+                    "AND (SELECT COUNT(*) FROM chunks c WHERE c.workspace=f.workspace AND c.path=f.path)=f.chunk_count "
+                    f"{space_filter}",
                     params,
                 ).fetchall()
-                found.update(str(row[0]) for row in rows)
+                route_cache: dict[tuple[str | None, str | None], bool] = {}
+                for row in rows:
+                    path, language, route_id = str(row[0]), row[1], row[2]
+                    if not isinstance(language, str) or not language or not isinstance(route_id, str):
+                        continue
+                    identity = (language, route_id)
+                    if identity not in route_cache:
+                        route = self._embedding_retrieval_route("document", language=language)
+                        route_cache[identity] = (
+                            route is not None and self._document_route_id(route) == route_id
+                        )
+                    if route_cache[identity]:
+                        found.add(path)
+        return found
+
+    def indexed_lexical_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
+        """Return paths with current lexical chunks, including vectorless/degraded rows."""
+        if type(workspace) is not str or not workspace:
+            raise ValueError("RAG workspace must be a non-empty string")
+        if not isinstance(paths, list):
+            raise TypeError("RAG lexical indexed-path check must be a list")
+        normalized = list(dict.fromkeys(paths))
+        if any(type(path) is not str or not path for path in normalized):
+            raise ValueError("RAG lexical indexed paths must be non-empty strings")
+        found: set[str] = set()
+        with closing(self._connect()) as con:
+            for offset in range(0, len(normalized), 900):
+                batch = normalized[offset:offset + 900]
+                placeholders = ",".join("?" for _ in batch)
+                rows = con.execute(
+                    f"SELECT f.path,f.language,f.chunk_count, "
+                    "(SELECT COUNT(*) FROM chunks c WHERE c.workspace=f.workspace AND c.path=f.path) "
+                    f"FROM files f WHERE f.workspace=? AND f.path IN ({placeholders})",
+                    (workspace, *batch),
+                ).fetchall()
+                for row in rows:
+                    path, language = str(row[0]), row[1]
+                    chunk_count, actual_count = int(row[2]), int(row[3])
+                    if chunk_count < 0 or actual_count != chunk_count:
+                        continue
+                    if chunk_count == 0:
+                        found.add(path)
+                        continue
+                    if not isinstance(language, str) or not language:
+                        found.add(path)
+                        continue
+                    route = self._embedding_retrieval_route("document", language=language)
+                    if route is None:
+                        found.add(path)
         return found
 
     def paths_needing_reindex(

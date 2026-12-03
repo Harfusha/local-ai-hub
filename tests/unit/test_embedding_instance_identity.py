@@ -166,7 +166,7 @@ def test_space_id_does_not_mix_generation_during_resolution(tmp_path, monkeypatc
     assert current == calls[1]
 
 
-def test_rag_reports_partial_rebuild_for_new_unresolved_model_instance(tmp_path):
+def test_rag_reports_partial_rebuild_for_new_unresolved_model_instance(tmp_path, monkeypatch):
     from local_ai_hub.rag import RAGStore
 
     root = tmp_path / 'project'
@@ -177,19 +177,32 @@ def test_rag_reports_partial_rebuild_for_new_unresolved_model_instance(tmp_path)
         space_id = None
         def __init__(self, model): self.embeddings = model
         def embed(self, texts, **kwargs):
-            return self.embeddings.encode(texts, query=kwargs.get('query', False))
+            result = self.embeddings.encode(texts, query=kwargs.get('query', False))
+            result.update(model='unit-model', backend='sentence-transformers', device='cpu', model_digest='a' * 64)
+            return result
+    monkeypatch.setattr(
+        'local_ai_hub.model_capability_matrix.current_embedding_retrieval_route',
+        lambda _config, *, operation, language=None: {
+            'purpose': 'embedding_document' if operation == 'document' else 'embedding_query',
+            'language': language, 'model': 'unit-model', 'backend': 'sentence-transformers',
+            'device': 'cpu', 'model_digest': 'a' * 64,
+        } if language == 'en' else None,
+    )
     service = Services(model_for(tmp_path / 'embed', 1.0))
     store = RAGStore({'server': {'state_dir': str(tmp_path / 'rag-state')},
                       'models': {}, 'cpu_retrieval': {}, 'workspace_cache': {},
                       'rag': {'extensions': ['.py'], 'ignore_dirs': [], 'chunk_chars': 4096, 'chunk_overlap_chars': 0},
                       'resilience': {'singleflight_wait_timeout_seconds': 2}}, service, object())
-    first = store.index_paths_step(str(root), workspace='test', paths=['one.py', 'two.py'])
+    first = store.index_paths_step(
+        str(root), workspace='test', paths=['one.py', 'two.py'],
+        document_languages={'one.py': 'en', 'two.py': 'en'},
+    )
     assert first['success'] is True, first
     service.embeddings = model_for(tmp_path / 'embed', 2.0)
     service.embeddings._active_cache_identity = 'sentence-transformers:cpu:unit-model'
     second = store.index_paths_step(str(root), workspace='test', paths=['one.py'])
     assert second['success'] is True and second['reused_chunks'] == 0, second
-    search = store.search('unmatched query', workspace='test', use_reranker=False)
+    search = store.search('unmatched query', workspace='test', use_reranker=False, language='en')
     assert search['reindex_required'] is True and search['degraded'] is True, search
     assert search['fallback'] == 'embedding_space_rebuild_pending'
     final = store.index_step(str(root), workspace='test', max_files=1)

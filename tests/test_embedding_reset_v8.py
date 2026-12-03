@@ -248,7 +248,10 @@ def test_indexed_paths_marks_vectorless_files_as_missing_after_embedding_reset(t
     }
     rag = RAGStore(config)
     with closing(rag._connect()) as con:
-        con.execute("INSERT INTO files VALUES('w','a.py',1,14,'h')")
+        con.execute(
+            "INSERT INTO files (workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
+            ("w", "a.py", 1, 14, "h"),
+        )
         con.execute("INSERT INTO chunks VALUES('w','a.py',0,'h','source','[]','')")
         con.commit()
 

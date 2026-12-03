@@ -762,7 +762,10 @@ class AppRuntimeMixin:
                     "retryable": False,
                     "operation_not_started": True,
                 }
-            return self.rag.index(str(root), workspace=workspace)
+            return self.rag.index(
+                str(root), workspace=workspace,
+                document_languages=payload.get("document_languages"),
+            )
         if action == "delegate":
             return self.services.delegate(async_payload)
         if action == "reason":

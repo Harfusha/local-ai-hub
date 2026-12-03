@@ -167,6 +167,128 @@ def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: 
         target_app.close()
 
 
+@pytest.mark.parametrize("bad_record", ["language", "path"])
+def test_bundle_rejects_bad_rag_record_before_any_store_changes(tmp_path: Path, bad_record: str) -> None:
+    source_root = tmp_path / "source-repo"
+    target_root = tmp_path / "target-repo"
+    source_root.mkdir()
+    target_root.mkdir()
+    source_bundle = _source_bundle(tmp_path, source_root)
+    with zipfile.ZipFile(io.BytesIO(source_bundle)) as source_archive:
+        bundle_data = json.loads(source_archive.read("bundle.json"))
+    file_record = bundle_data["tables"]["rag_files"][0]
+    if bad_record == "language":
+        file_record["language"] = "*"
+        file_record["route_id"] = "a" * 64
+    else:
+        file_record["path"] = "../outside.py"
+    table_json = app_module.json_dumps(
+        bundle_data["tables"], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    bundle_data["tables_sha256"] = hashlib.sha256(table_json).hexdigest()
+    raw_json = app_module.json_dumps(bundle_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    malformed = io.BytesIO()
+    with zipfile.ZipFile(malformed, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("bundle.json", raw_json)
+
+    target_app, _config_path = _app(tmp_path / "target-app")
+    root_path = target_root.as_posix()
+    workspace = target_app.rag.workspace_id(root_path)
+    try:
+        with closing(target_app.rag._connect()) as con:
+            con.execute(
+                "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (workspace, "kept.py", 1, 4, "kept-cache", "kept-source", "en", "b" * 64),
+            )
+            con.execute(
+                "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (workspace, "kept.py", 0, "kept-cache", "keep me", "[1]", "space"),
+            )
+            con.commit()
+        with closing(target_app.deterministic._connect()) as con:
+            con.execute(
+                "INSERT INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)",
+                (root_path, "kept.py", "kept-source", "python", 0, time.time()),
+            )
+            con.commit()
+
+        result = target_app.import_bundle(malformed.getvalue(), root_path)
+        assert result["success"] is False
+        assert ("language provenance" if bad_record == "language" else "unsafe RAG path") in result["error"]
+        with closing(target_app.rag._connect()) as con:
+            assert con.execute("SELECT path,content_hash FROM files WHERE workspace=?", (workspace,)).fetchall() == [
+                ("kept.py", "kept-cache")
+            ]
+            assert con.execute("SELECT text,embedding FROM chunks WHERE workspace=?", (workspace,)).fetchall() == [
+                ("keep me", "[1]")
+            ]
+        with closing(target_app.deterministic._connect()) as con:
+            assert [tuple(row) for row in con.execute(
+                "SELECT path FROM files WHERE root=?", (root_path,)
+            ).fetchall()] == [("kept.py",)]
+        journal_dir = Path(target_app.config["server"]["state_dir"]) / "bundle-imports"
+        assert not journal_dir.exists() or not list(journal_dir.glob("*.json"))
+    finally:
+        target_app.close()
+
+
+@pytest.mark.parametrize("legacy_schema", [True, False])
+def test_unqualified_rag_bundle_imports_lexical_only_and_requests_reindex(
+    tmp_path: Path, legacy_schema: bool
+) -> None:
+    source_root = tmp_path / "source-repo"
+    target_root = tmp_path / "target-repo"
+    source_root.mkdir()
+    target_root.mkdir()
+    source_bundle = _source_bundle(tmp_path, source_root)
+    with zipfile.ZipFile(io.BytesIO(source_bundle)) as source_archive:
+        bundle_data = json.loads(source_archive.read("bundle.json"))
+    if legacy_schema:
+        bundle_data["tables"]["rag_files"] = [
+            {key: row[key] for key in ("workspace", "path", "mtime_ns", "size", "content_hash")}
+            for row in bundle_data["tables"]["rag_files"]
+        ]
+    orphan = dict(bundle_data["tables"]["rag_chunks"][0])
+    orphan.update(path="orphan.py", text="orphan vector", embedding="[0.5]", embedding_space="space")
+    bundle_data["tables"]["rag_chunks"].append(orphan)
+    table_json = app_module.json_dumps(
+        bundle_data["tables"], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    bundle_data["tables_sha256"] = hashlib.sha256(table_json).hexdigest()
+    raw_json = app_module.json_dumps(bundle_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    legacy_bundle = io.BytesIO()
+    with zipfile.ZipFile(legacy_bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("bundle.json", raw_json)
+
+    target_app, _config_path = _app(tmp_path / "target-app")
+    root_path = target_root.as_posix()
+    workspace = target_app.rag.workspace_id(root_path)
+    try:
+        result = target_app.import_bundle(legacy_bundle.getvalue(), root_path)
+        assert result["success"] is True
+        assert result["status"] == "degraded"
+        assert result["semantic_degraded"] is True
+        assert result["reindex_required_paths"] == ["new.py", "orphan.py"]
+        with closing(target_app.rag._connect()) as con:
+            file_row = con.execute(
+                "SELECT language,route_id,chunk_count FROM files WHERE workspace=? AND path='new.py'", (workspace,)
+            ).fetchone()
+            chunk_row = con.execute(
+                "SELECT text,embedding,embedding_space FROM chunks WHERE workspace=? AND path='new.py'", (workspace,)
+            ).fetchone()
+            orphan_row = con.execute(
+                "SELECT text,embedding,embedding_space FROM chunks WHERE workspace=? AND path='orphan.py'", (workspace,)
+            ).fetchone()
+        assert tuple(file_row) == (None, None, -1)
+        assert target_app.rag.indexed_lexical_paths(workspace=workspace, paths=["new.py"]) == set()
+        assert tuple(chunk_row) == ("new bundle text", "", "")
+        assert tuple(orphan_row) == ("orphan vector", "", "")
+    finally:
+        target_app.close()
+
+
 def test_bundle_import_rejects_retired_tenant_fields_before_staging(tmp_path: Path) -> None:
     source_root = tmp_path / "source-repo"
     target_root = tmp_path / "target-repo"

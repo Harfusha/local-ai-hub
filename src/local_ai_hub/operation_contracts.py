@@ -974,6 +974,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         required={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         non_empty={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
         allowed={
+            "index": ("root", "workspace", "document_languages"),
             "docset_index": ("workspace", "root"), "docset_search": ("workspace", "query", "top_k"),
             "list": (),
         },
@@ -981,6 +982,11 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "action": {"type": "string"},
             "query": {"type": "string", "default": ""},
             "language": {"type": "string", "description": "Optional explicit language identifier for search only; never inferred."},
+            "document_languages": {
+                "type": "object", "maxProperties": 4096,
+                "additionalProperties": {"type": ["string", "null"], "maxLength": 64},
+                "description": "Optional explicit root-relative path-to-language provenance for indexing; null removes provenance. Paths are validated against the repository root.",
+            },
             "root": {"type": "string", "description": "Explicit absolute authorized repository root required for index, search, docset_index, ingest_document and ingest_diagram; never inferred from adapter cwd."},
             "top_k": {"type": "integer", "default": 6},
             "workspace": {"type": "string", "default": ""},
@@ -2819,6 +2825,8 @@ def _validate_nested_schema(value: Any, schema: dict[str, Any], path: str, actio
                 if error:
                     return error
     if isinstance(value, dict):
+        if "maxProperties" in schema and len(value) > int(schema["maxProperties"]):
+            return f"{path} must have at most {schema['maxProperties']} properties for action='{action}'"
         for field in schema.get("required", ()):
             if field not in value:
                 return f"{path}.{field} is required for action='{action}'"
@@ -2831,6 +2839,15 @@ def _validate_nested_schema(value: Any, schema: dict[str, Any], path: str, actio
                 error = _validate_nested_schema(value[field], field_schema, f"{path}.{field}", action)
                 if error:
                     return error
+        additional_schema = schema.get("additionalProperties")
+        if isinstance(additional_schema, dict):
+            for field, field_value in value.items():
+                if field not in schema.get("properties", {}):
+                    error = _validate_nested_schema(
+                        field_value, additional_schema, f"{path}.{field}", action
+                    )
+                    if error:
+                        return error
     return None
 
 
@@ -2866,6 +2883,15 @@ def validate_operation_arguments(
             if tool == "local_ai_task" and action == "compress" and unknown[0] == "input":
                 return "unexpected argument for local_ai_task: input; use text for source and task for instructions"
             return f"unexpected argument for {tool}: {unknown[0]}"
+
+    if tool == "local_ai_rag" and action == "index" and "document_languages" in arguments:
+        language_schema = properties.get("document_languages")
+        if isinstance(language_schema, dict):
+            error = _validate_nested_schema(
+                arguments["document_languages"], language_schema, "document_languages", action
+            )
+            if error:
+                return error
 
     action_contract = contract["actions"][action]
     allowed = action_contract.get("allowed")

@@ -332,6 +332,29 @@ def test_artifact_registry_drives_feature_actions_and_generated_schema():
     assert schema["properties"]["binary"] == {"type": "boolean", "default": False}
 
 
+def test_rag_document_language_map_is_generated_and_bounded():
+    config = _config()
+    config["features"]["rag"] = True
+    schema = generate_mcp_tool_schemas(config)["local_ai_rag"]["parameters"]
+    language_map = schema["properties"]["document_languages"]
+    assert language_map["type"] == "object"
+    assert language_map["maxProperties"] == 4096
+    assert language_map["additionalProperties"]["type"] == ["string", "null"]
+    feature_set = FeatureSet.from_config(config)
+    assert validate_operation_arguments(
+        "local_ai_rag", "index", {
+            "action": "index", "root": "C:/repo", "document_languages": {"a.md": None},
+        }, features=feature_set,
+    ) is None
+    error = validate_operation_arguments(
+        "local_ai_rag", "index", {
+            "action": "index", "root": "C:/repo",
+            "document_languages": {f"{index}.md": "en" for index in range(4097)},
+        }, features=feature_set,
+    )
+    assert error and "at most 4096" in error
+
+
 def test_artifact_runtime_validation_matches_action_contract():
     assert validate_operation_arguments(TOOL, "get", {"artifact_id": ""}) == "artifact_id is required for action='get'"
     assert validate_operation_arguments(TOOL, "slice", {"artifact_id": ""}) == "artifact_id is required for action='slice'"
@@ -682,7 +705,6 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
     assert set(OPERATION_CONTRACTS) == set(expected_selectors)
     assert set(schemas) == set(expected_selectors)
     for tool, selector in expected_selectors.items():
-        contract = OPERATION_CONTRACTS[tool]
         schema = schemas[tool]
         available = operation_actions(tool, FeatureSet(config))
         assert set(schema["x-operation-contract"]["actions"]) == set(available)

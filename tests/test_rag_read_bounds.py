@@ -19,6 +19,10 @@ class _VectorServices:
         return {
             "success": True,
             "embedding_space_id": "shared-test-space",
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embeddings": [[1.0, 0.0] for _ in texts],
         }
 
@@ -50,7 +54,14 @@ def _store(
 def _qualified_embedding_route(monkeypatch):
     monkeypatch.setattr(
         "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
-        lambda _config, *, operation: {"operation": operation},
+        lambda _config, *, operation, language=None: {
+            "operation": operation,
+            "language": language,
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        },
     )
 
 
@@ -127,7 +138,10 @@ def test_read_uncertainty_published_before_mixed_embed_failure(
     unreadable.write_text("private_old_marker = 1\n", encoding="utf-8")
     changed.write_text("changed_old_marker = 1\n", encoding="utf-8")
     workspace = "workspace"
-    assert store.index(str(root), workspace=workspace)["success"]
+    languages = {"unreadable.py": "en", "changed.py": "en"}
+    assert store.index(
+        str(root), workspace=workspace, document_languages=languages
+    )["success"]
     unreadable.write_text("private_new_marker = 2\n", encoding="utf-8")
     changed.write_text("changed_new_marker = 2\n", encoding="utf-8")
     original_open = os.open
@@ -147,9 +161,14 @@ def test_read_uncertainty_published_before_mixed_embed_failure(
 
     monkeypatch.setattr(store.services, "embed", fail_document_embedding)
     if entrypoint == "index":
-        result = store.index(str(root), workspace=workspace)
+        result = store.index(
+            str(root), workspace=workspace, document_languages=languages
+        )
     else:
-        result = store.index_paths_step(str(root), workspace=workspace, paths=["unreadable.py", "changed.py"])
+        result = store.index_paths_step(
+            str(root), workspace=workspace, paths=["unreadable.py", "changed.py"],
+            document_languages=languages,
+        )
 
     assert result["success"] is False
     exposed = store.search("private_old_marker", use_reranker=False, workspace=workspace)

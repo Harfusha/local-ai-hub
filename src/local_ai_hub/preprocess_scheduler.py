@@ -162,6 +162,11 @@ class PreprocessSchedulerMixin:
             indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
             if not isinstance(indexed_paths, set):
                 raise RuntimeError("RAG indexed-path check returned an invalid result")
+            lexical_paths = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+                workspace=workspace, paths=semantic_paths,
+            )
+            if not isinstance(lexical_paths, set):
+                raise RuntimeError("RAG lexical indexed-path check returned an invalid result")
             indexed_file_paths = indexed_paths.intersection(semantic_paths)
             indexed_chunk_paths = self.rag.indexed_chunk_paths(
                 workspace=workspace, paths=sorted(indexed_file_paths),
@@ -173,7 +178,10 @@ class PreprocessSchedulerMixin:
             indexed_file_paths = set()
             indexed_chunk_paths = set()
         hashes = {str(item["path"]): str(item["content_hash"]) for item in semantic_rows}
-        missing_paths = [path for path in semantic_paths if path not in indexed_paths]
+        missing_paths = [
+            path for path in semantic_paths
+            if path not in indexed_paths and path not in lexical_paths
+        ]
         missing_paths.extend(
             path for path in sorted(indexed_file_paths - indexed_chunk_paths)
             if self._completed_rag_path_has_content(root, path)

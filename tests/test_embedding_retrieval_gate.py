@@ -240,7 +240,7 @@ def test_full_index_and_async_step_preserve_existing_vectors_without_embedding(t
         str(root), workspace=workspace, paths=["guide.md"],
     )
     assert step["success"] is False
-    assert step["index_preserved"] is True
+    assert step["index_preserved"] is True, step
     assert _index_snapshot(store, workspace) == before
     assert embedder.calls == []
 
@@ -463,23 +463,27 @@ def test_internal_qualified_embedding_callers_use_explicit_query_or_document_pur
     (root / "guide.md").write_text("A qualified test document for vector search.", encoding="utf-8")
     embedder = _CapturingEmbedder()
     store = RAGStore(_config(tmp_path / "state"), services=embedder)
-    store._embedding_retrieval_route = lambda operation: {
-        "purpose": f"embedding_retrieval.{operation}.v1", "model": "test-embedding",
+    store._embedding_retrieval_route = lambda operation, *, language=None: {
+        "purpose": f"embedding_{operation}", "model": "test-embedding",
         "model_digest": "a" * 64, "backend": "sentence-transformers", "device": "cpu",
-        "language": "*", "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
+        "language": language, "receipt_id": "test-only-route", "host_fingerprint": "h" * 64,
         "runtime_fingerprint": "r" * 64,
-    }
+    } if language == "en" else None
     workspace = store.workspace_id(str(root))
 
-    assert store.index(str(root), workspace=workspace)["success"] is True
+    assert store.index(
+        str(root), workspace=workspace, document_languages={"guide.md": "en"}
+    )["success"] is True
     assert store.index_paths_step(
         str(root), workspace=workspace, paths=["guide.md"],
         content_overrides={"guide.md": "Changed via the incremental test path."},
+        document_languages={"guide.md": "en"},
     )["success"] is True
     assert store.ingest_document(
         root=str(root), workspace=workspace, content="Ingested test document.", title="fixture",
+        metadata={"language": "en"},
     )["success"] is True
-    searched = store.search("qualified test document", workspace=workspace, use_reranker=False)
+    searched = store.search("qualified test document", workspace=workspace, use_reranker=False, language="en")
     assert searched["success"] is True
     assert embedder.calls[-1] == ("query", True), embedder.calls
     assert all(operation == ("query" if query else "document") for operation, query in embedder.calls)

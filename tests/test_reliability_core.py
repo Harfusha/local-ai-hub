@@ -213,8 +213,15 @@ def test_bundle_roundtrip_current_schema_and_binary_embedding(tmp_path: Path):
             con.commit()
         blob = sqlite3.Binary(b"\x00\x00\x80?\x00\x00\x00@")
         with closing(app.rag._connect()) as con:
-            con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)", (workspace,"a.py",1,10,"h"))
+            con.execute(
+                "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id) VALUES(?,?,?,?,?,?,?,?)",
+                (workspace,"a.py",1,10,"cache-hash","source-hash","en","a" * 64),
+            )
             con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding) VALUES(?,?,?,?,?,?)", (workspace,"a.py",0,"h","hello",blob))
+            con.execute(
+                "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                (workspace,"doc:guide","cs","b" * 64,"document-hash"),
+            )
             con.commit()
         archive = app.export_bundle(root)
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
@@ -228,12 +235,21 @@ def test_bundle_roundtrip_current_schema_and_binary_embedding(tmp_path: Path):
             con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,)); con.commit()
         restored = app.import_bundle(archive, root)
         assert restored["success"] is True and restored["version"] == __version__
+        assert restored["status"] == "degraded" and restored["semantic_degraded"] is True
+        assert restored["reindex_required_paths"] == ["a.py", "doc:guide"]
         with closing(app.deterministic._connect()) as con:
             assert con.execute("SELECT COUNT(*) FROM facts WHERE root=?", (root,)).fetchone()[0] == 1
         with closing(app.rag._connect()) as con:
             raw = con.execute("SELECT embedding FROM chunks WHERE workspace=?", (workspace,)).fetchone()[0]
-        assert isinstance(raw, (bytes, bytearray, memoryview))
-        assert bytes(raw) == bytes(blob)
+            file_provenance = con.execute(
+                "SELECT source_hash,language,route_id FROM files WHERE workspace=? AND path='a.py'", (workspace,)
+            ).fetchone()
+            document_provenance = con.execute(
+                "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path='doc:guide'", (workspace,)
+            ).fetchone()
+        assert raw == ""
+        assert tuple(file_provenance) == ("source-hash", "en", "a" * 64)
+        assert tuple(document_provenance) == ("cs", "b" * 64, "document-hash")
     finally:
         app.close()
 

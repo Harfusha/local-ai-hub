@@ -178,6 +178,7 @@ class AppBundleMixin:
                 con.row_factory = sqlite3.Row
                 tables["rag_files"] = checked("rag_files", [dict(r) for r in con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall()])
                 tables["rag_chunks"] = checked("rag_chunks", [dict(r) for r in con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall()])
+                tables["rag_documents"] = checked("rag_documents", [dict(r) for r in con.execute("SELECT * FROM rag_documents WHERE workspace=?", (workspace,)).fetchall()])
                 tables["rag_project_file_owners"] = checked(
                     "rag_project_file_owners",
                     [dict(r) for r in con.execute(
@@ -591,7 +592,7 @@ class AppBundleMixin:
         allowed_tables = {
             "projects", "file_refs", "content_cards", "module_cards", "project_cards", "external_index_state",
             "deterministic_files", "deterministic_facts", "dependencies", "scripts", "rag_files", "rag_chunks",
-            "rag_project_file_owners",
+            "rag_project_file_owners", "rag_documents",
         }
         for name, tbl_rows in tables.items():
             if name not in allowed_tables:
@@ -606,19 +607,24 @@ class AppBundleMixin:
         ):
             return {"success": False, "error": "invalid RAG chunk embedding"}
 
-        rag_file_fields = {"workspace", "path", "mtime_ns", "size", "content_hash"}
+        legacy_rag_file_fields = {"workspace", "path", "mtime_ns", "size", "content_hash"}
+        rag_file_fields = legacy_rag_file_fields | {"source_hash", "language", "route_id"}
+        rag_file_fields_current = rag_file_fields | {"chunk_count"}
         rag_chunk_fields = {
             "workspace", "path", "chunk_no", "content_hash", "text", "embedding", "embedding_space",
         }
         rag_owner_fields = {"workspace", "root", "path"}
         if self.rag is not None and not {"rag_files", "rag_chunks", "rag_project_file_owners"} <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
-        if any(set(row) != rag_file_fields for row in tables.get("rag_files", [])):
+        if any(set(row) not in (legacy_rag_file_fields, rag_file_fields, rag_file_fields_current) for row in tables.get("rag_files", [])):
             return {"success": False, "error": "incompatible RAG file schema; offline conversion required"}
         if any(set(row) != rag_chunk_fields for row in tables.get("rag_chunks", [])):
             return {"success": False, "error": "incompatible RAG chunk schema; offline conversion required"}
         if any(set(row) != rag_owner_fields for row in tables.get("rag_project_file_owners", [])):
             return {"success": False, "error": "incompatible RAG project ownership schema; offline conversion required"}
+        rag_document_fields = {"workspace", "path", "language", "route_id", "content_hash"}
+        if any(set(row) != rag_document_fields for row in tables.get("rag_documents", [])):
+            return {"success": False, "error": "incompatible RAG document provenance schema"}
 
         orig_root = str(data.get("root", ""))
         source_workspace = str(data.get("workspace", ""))
@@ -630,6 +636,7 @@ class AppBundleMixin:
                 *tables.get("rag_files", []),
                 *tables.get("rag_chunks", []),
                 *tables.get("rag_project_file_owners", []),
+                *tables.get("rag_documents", []),
             )
         ):
             return {"success": False, "error": "RAG rows do not match the bundle workspace"}
@@ -644,6 +651,83 @@ class AppBundleMixin:
             return {"success": False, "error": "target repository root does not exist"}
         root_path = str(root_obj).replace("\\", "/")
         workspace = self.rag.workspace_id(root_path)
+        imported_rag_paths = {
+            str(row.get("path", ""))
+            for name in ("rag_files", "rag_documents", "rag_chunks")
+            for row in tables.get(name, [])
+        }
+        # Portable bundles do not authenticate the embedding model/digest or
+        # vector-space identity. Keep lexical content and require local reindex.
+        unqualified_rag_paths = imported_rag_paths
+
+        def validate_bundle_rag_paths() -> str | None:
+            """Reject unsafe path records before any store is mutated."""
+            if self.rag is None:
+                return None
+            for table in ("rag_files", "rag_chunks", "rag_project_file_owners", "rag_documents"):
+                seen: set[str] = set()
+                for row in tables.get(table, []):
+                    raw = row.get("path")
+                    if not isinstance(raw, str) or not raw or "\x00" in raw:
+                        return f"invalid RAG path in {table}"
+                    normalized = raw.replace("\\", "/")
+                    parts = normalized.split("/")
+                    synthetic_document = normalized.startswith("doc:") and len(parts) == 1
+                    if (normalized.startswith("/") or (":" in parts[0] and not synthetic_document)
+                            or any(part in ("", ".", "..") for part in parts)):
+                        return f"unsafe RAG path in {table}"
+                    canonical = os.path.normcase(normalized)
+                    if table != "rag_chunks" and canonical in seen:
+                        return f"colliding RAG paths in {table}"
+                    seen.add(canonical)
+                    if not synthetic_document:
+                        resolved = (root_obj / Path(*parts)).resolve(strict=False)
+                        try:
+                            resolved.relative_to(root_obj)
+                        except ValueError:
+                            return f"RAG path escapes target root in {table}"
+            for row in tables.get("rag_files", []):
+                legacy = set(row) == legacy_rag_file_fields
+                language = None if legacy else row.get("language")
+                route_id = None if legacy else row.get("route_id")
+                if language is not None:
+                    try:
+                        self.rag._document_language(language)
+                    except ValueError:
+                        return "invalid RAG file language provenance"
+                if route_id is not None and (
+                    language is None or not isinstance(route_id, str) or len(route_id) != 64
+                    or any(char not in "0123456789abcdef" for char in route_id)
+                ):
+                    return "invalid RAG file route provenance"
+            for row in tables.get("rag_documents", []):
+                language, route_id = row.get("language"), row.get("route_id")
+                if language is not None:
+                    try:
+                        self.rag._document_language(language)
+                    except ValueError:
+                        return "invalid RAG document language provenance"
+                if route_id is not None and (
+                    language is None or not isinstance(route_id, str) or len(route_id) != 64
+                    or any(char not in "0123456789abcdef" for char in route_id)
+                ):
+                    return "invalid RAG document route provenance"
+            return None
+
+        path_validation_error = validate_bundle_rag_paths()
+        if path_validation_error:
+            return {"success": False, "error": path_validation_error}
+        bundle_chunk_counts: dict[str, int] = {}
+        for chunk in tables.get("rag_chunks", []):
+            path = str(chunk.get("path", ""))
+            bundle_chunk_counts[path] = bundle_chunk_counts.get(path, 0) + 1
+        for row in tables.get("rag_files", []):
+            declared_count = row.get("chunk_count")
+            actual_count = bundle_chunk_counts.get(str(row.get("path", "")), 0)
+            if declared_count is not None and (type(declared_count) is not int or declared_count < -1):
+                return {"success": False, "error": "invalid RAG file chunk count"}
+            if declared_count is not None and int(declared_count) >= 0 and int(declared_count) != actual_count:
+                return {"success": False, "error": "RAG file chunk count does not match bundle chunks"}
         prepared_project_agent_records: list[MemoryRecord] = []
         if has_agent_records:
             prepared, error = prepare_agent_memory_records(
@@ -761,16 +845,29 @@ class AppBundleMixin:
                     con.execute("DELETE FROM chunk_fts WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM files WHERE workspace=?", (workspace,))
+                con.execute("DELETE FROM rag_documents WHERE workspace=?", (workspace,))
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND root=?",
                     (workspace, root_path),
                 )
                 for f in rows("rag_files"):
-                    con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-                                (workspace, str(f.get("path", "")), int(f.get("mtime_ns", 0) or 0), int(f.get("size", 0) or 0), str(f.get("content_hash", ""))))
+                    legacy = set(f) == legacy_rag_file_fields
+                    content_hash = str(f.get("content_hash", ""))
+                    language = None if legacy else f.get("language")
+                    route_id = None if legacy else f.get("route_id")
+                    source_hash = content_hash if legacy or not f.get("source_hash") else str(f["source_hash"])
+                    # Bundle counts describe the portable payload, not the
+                    # target filesystem/source state. Require a local reindex.
+                    chunk_count = -1
+                    con.execute(
+                        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (workspace, str(f.get("path", "")), int(f.get("mtime_ns", 0) or 0),
+                         int(f.get("size", 0) or 0), content_hash,
+                         source_hash, language, route_id, chunk_count),
+                    )
                 for c in rows("rag_chunks"):
                     con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
-                                (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("content_hash", "")), str(c.get("text", "")), c.get("embedding", ""), str(c.get("embedding_space", ""))))
+                                (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("content_hash", "")), str(c.get("text", "")), "", ""))
                     if has_fts:
                         con.execute(
                             "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
@@ -780,6 +877,14 @@ class AppBundleMixin:
                     con.execute(
                         "INSERT INTO project_file_owners(workspace,root,path) VALUES(?,?,?)",
                         (workspace, root_path, str(owner.get("path", ""))),
+                    )
+                for document in rows("rag_documents"):
+                    language = document.get("language")
+                    route_id = document.get("route_id")
+                    con.execute(
+                        "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                        (workspace, str(document.get("path", "")), language, route_id,
+                         str(document.get("content_hash", ""))),
                     )
                 self.rag._bump_workspace_index_generation(con, workspace)
             if phase_errors:
@@ -805,7 +910,7 @@ class AppBundleMixin:
 
         return {
             "success": True,
-            "status": "complete",
+            "status": "degraded" if unqualified_rag_paths else "complete",
             "recovery_pending": False,
             "cleanup_pending": cleanup_pending,
             "import_id": manifest["import_id"],
@@ -815,6 +920,8 @@ class AppBundleMixin:
             "files_imported": len(rows("file_refs")),
             "cards_imported": len(rows("content_cards")),
             "rag_chunks_imported": len(rows("rag_chunks")),
+            "semantic_degraded": bool(unqualified_rag_paths),
+            "reindex_required_paths": sorted(unqualified_rag_paths),
             "agent_state_records_imported": restored_agent_records,
         }
 

@@ -98,6 +98,13 @@ For `local_ai_rag(action="search")`, `language` may identify the query language
 when it is known. The Hub does not infer it; an absent or unqualified language
 cannot admit a model route. The current embedding retrieval capability remains
 unavailable until its qualification and document-indexing requirements are met.
+For `local_ai_rag(action="index")`, `document_languages` can supply explicit
+root-relative path-to-language provenance. Omitted paths retain their recorded
+language; a `null` value removes it. Unqualified paths retain lexical indexing
+and require reindexing before semantic use. Bundle imports preserve indexed text
+but discard unauthenticated vectors; reindex the target to rebuild them.
+Imported `doc:<title>` entries require a new `ingest_document` call with the
+original content and language; filesystem indexing cannot rebuild them.
 
 Register an unindexed stable root with one exposed `preprocess` call and continue
 independent work; do not poll, force-refresh or restart preprocessing as a retry.

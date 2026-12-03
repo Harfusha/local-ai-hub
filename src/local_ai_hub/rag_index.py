@@ -37,7 +37,67 @@ from .sqlite_support import is_busy_error, retry_busy, write_transaction
 RAGStore = None
 
 
+class _RAGIndexLanguageProvenanceChanged(RuntimeError):
+    pass
+
+
+class _RAGIndexDeletedPathChanged(RuntimeError):
+    pass
+
+
 class RAGIndexMixin:
+    @staticmethod
+    def _document_language(value: Any) -> str | None:
+        if value is None:
+            return None
+        if (type(value) is not str or value != value.strip()
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", value)
+                or value.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
+            raise ValueError("document language must be an explicit, qualified language identifier")
+        return value
+
+    @classmethod
+    def _document_languages(cls, root: str | Path, values: Any) -> dict[str, str | None]:
+        if values is None:
+            return {}
+        if not isinstance(values, dict) or len(values) > 4096:
+            raise ValueError("document_languages must be a mapping with at most 4096 paths")
+        root_path = Path(root).resolve()
+        result: dict[str, str | None] = {}
+        normalized_keys: set[str] = set()
+        for raw_path, raw_language in values.items():
+            if type(raw_path) is not str or not raw_path.strip() or "\0" in raw_path:
+                raise ValueError("document_languages keys must be non-empty root-relative paths")
+            relative = raw_path.replace("\\", "/")
+            parts = relative.split("/")
+            if (relative.startswith("/") or re.match(r"^[A-Za-z]:", relative)
+                    or any(part in {"", ".", ".."} for part in parts)):
+                raise ValueError("document_languages paths must be normalized root-relative paths without traversal")
+            normalized = "/".join(parts)
+            collision_key = os.path.normcase(normalized)
+            if collision_key in normalized_keys:
+                raise ValueError("document_languages contains colliding normalized paths")
+            try:
+                (root_path / Path(*parts)).resolve(strict=False).relative_to(root_path)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError("document_languages path escapes the authorized root") from exc
+            result[normalized] = cls._document_language(raw_language)
+            normalized_keys.add(collision_key)
+        return result
+
+    @staticmethod
+    def _document_route_id(route: dict[str, Any] | None) -> str | None:
+        if route is None:
+            return None
+        from .cache import stable_hash
+        return stable_hash({key: route.get(key) for key in ("language", "model", "backend", "device", "model_digest")})
+
+    @staticmethod
+    def _document_vector_identity(route: dict[str, Any] | None) -> tuple[Any, ...] | None:
+        if route is None:
+            return None
+        return tuple(route.get(key) for key in ("model", "backend", "device", "model_digest"))
+
     def _embedding_retrieval_route(
         self, operation: str, *, language: str | None = None,
     ) -> dict[str, Any] | None:
@@ -469,6 +529,9 @@ class RAGIndexMixin:
                     con.executemany(
                         "DELETE FROM files WHERE workspace=? AND path=?", pairs
                     )
+                    con.executemany(
+                        "DELETE FROM rag_documents WHERE workspace=? AND path=?", pairs
+                    )
                     fts_exists = con.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
                     ).fetchone() is not None
@@ -670,10 +733,16 @@ class RAGIndexMixin:
         *,
         workspace: str | None = None,
         should_yield: Any | None = None,
+        document_languages: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
         resolved_root = str(Path(root).resolve())
         resolved_workspace = workspace or self.workspace_id(resolved_root)
-        flight_key = (resolved_root, resolved_workspace)
+        try:
+            normalized_languages = self._document_languages(resolved_root, document_languages)
+        except ValueError as exc:
+            return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
+        from .cache import stable_hash
+        flight_key = (resolved_root, resolved_workspace, stable_hash(normalized_languages))
         with self._index_flights_lock:
             flight = self._index_flights.get(flight_key)
             if flight is None:
@@ -712,6 +781,7 @@ class RAGIndexMixin:
             with self._get_workspace_lock(resolved_workspace):
                 result = self._index_locked(
                     resolved_root, resolved_workspace, should_yield=should_yield,
+                    document_languages=normalized_languages,
                 )
         except Exception as exc:
             result = {
@@ -728,6 +798,7 @@ class RAGIndexMixin:
     def _index_locked(
         self, root: str, workspace: str | None = None, *,
         should_yield: Any | None = None,
+        document_languages: dict[str, str | None] | None = None,
         _space_override: str | None = None, _identity_retry: bool = False,
     ) -> dict[str, Any]:
         try:
@@ -755,30 +826,17 @@ class RAGIndexMixin:
                 "removed_paths": removed, "processed_paths": [],
             }
         self._sync_workspace_project_policy_identity(root_path, workspace, project_context)
-        embedding_route = self._embedding_retrieval_route("document")
-        lexical_only = embedding_route is None
-        if lexical_only:
-            with closing(self._connect()) as con:
-                existing_vectors = con.execute(
-                    """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
-                       AND length(trim(CAST(embedding AS TEXT)))>0
-                       AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
-                    (workspace,),
-                ).fetchone()
-            if existing_vectors is not None:
-                return {
-                    "success": False, "workspace": workspace, "degraded": True,
-                    "error_code": "embedding_retrieval_unavailable_index_preserved",
-                    "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
-                    "index_preserved": True, "request_not_sent": True,
-                    "retryable": False, "fallback": "embedding_qualification_unavailable",
-                }
-        embedding_space = "" if lexical_only else (_space_override or self._embedding_space_id())
+        document_languages = document_languages or {}
+        embedding_route = None
+        lexical_only = True
+        embedding_space = _space_override or self._embedding_space_id()
 
         with closing(self._connect()) as con:
             uncertain_retry_paths = self._workspace_read_uncertain_paths(con, workspace)
             old_files_rows = con.execute(
-                "SELECT path,mtime_ns,size,content_hash FROM files WHERE workspace=?",
+                "SELECT f.path,f.mtime_ns,f.size,f.content_hash,f.source_hash,f.language,f.route_id "
+                "FROM files f WHERE f.workspace=? AND NOT EXISTS ("
+                "SELECT 1 FROM rag_documents d WHERE d.workspace=f.workspace AND d.path=f.path)",
                 (workspace,),
             ).fetchall()
             old_chunk_rows = con.execute(
@@ -787,7 +845,10 @@ class RAGIndexMixin:
             ).fetchall()
             stored_chunker_version = self._stored_workspace_chunker_version(con, workspace)
         chunker_version_changed = stored_chunker_version != RAG_CHUNKER_VERSION
-        old_files = {r[0]: {"mtime_ns": int(r[1]), "size": int(r[2]), "content_hash": r[3]} for r in old_files_rows}
+        old_files = {r[0]: {
+            "mtime_ns": int(r[1]), "size": int(r[2]), "content_hash": r[3],
+            "source_hash": r[4] or r[3], "language": r[5], "route_id": r[6],
+        } for r in old_files_rows}
         # A surviving files row does not prove its searchable chunks survived.
         # Missing chunks must be repaired even when size, mtime and hash match.
         paths_with_chunks = {str(row[0]) for row in old_chunk_rows}
@@ -796,15 +857,10 @@ class RAGIndexMixin:
             for r in old_chunk_rows
             if r[3] and str(r[3]).strip()
         }
-        if _space_override is None and len(persisted_spaces) == 1 and (
-            not getattr(self.services, "space_id", None)
-            and not self.config.get("models", {}).get("embedding_digest")
-            and not self.config.get("models", {}).get("embedding_revision")
-        ):
-            embedding_space = next(iter(persisted_spaces))
-        embedding_space_changed = any(
-            str(row[3] or "") != embedding_space for row in old_chunk_rows
-        )
+        stored_embedding_space = None
+        with closing(self._connect()) as con:
+            stored_embedding_space = self._stored_workspace_embedding_space(con, workspace)
+        embedding_space_changed = False
 
         current_meta: dict[str, tuple[Path, int, int]] = {}
         metadata_scanned = 0
@@ -823,7 +879,7 @@ class RAGIndexMixin:
         report_progress(5.0, "scanning files")
         for path in self._iter_files(
             root_path, project_context,
-            discovery_errors if embedding_space_changed else None,
+            discovery_errors,
         ):
             metadata_scanned += 1
             if metadata_scanned == 1 or metadata_scanned % 25 == 0:
@@ -841,6 +897,62 @@ class RAGIndexMixin:
         report_progress(15.0, f"file discovery complete ({metadata_scanned} found)")
         current_paths = set(current_meta)
         old_paths = set(old_files)
+        language_by_path: dict[str, str | None] = {}
+        route_by_path: dict[str, dict[str, Any] | None] = {}
+        route_id_by_path: dict[str, str | None] = {}
+        provenance_changed_paths: set[str] = set()
+        routes_by_language: dict[str, dict[str, Any]] = {}
+        for rel in current_paths:
+            old = old_files.get(rel, {})
+            language = document_languages[rel] if rel in document_languages else old.get("language")
+            language_by_path[rel] = language
+            route = self._embedding_retrieval_route("document", language=language) if language else None
+            route_by_path[rel] = route
+            route_id = self._document_route_id(route)
+            route_id_by_path[rel] = route_id
+            if language != old.get("language") or route_id != old.get("route_id"):
+                provenance_changed_paths.add(rel)
+            if route is not None:
+                routes_by_language[str(language)] = route
+        vector_identities = {self._document_vector_identity(route) for route in routes_by_language.values()}
+        if len(vector_identities) > 1:
+            return {
+                "success": False, "workspace": workspace, "degraded": True,
+                "error_code": "mixed_embedding_route_identity",
+                "error": "language routes do not share one model, backend, device, digest, and vector identity",
+                "request_not_sent": True, "terminal": True, "retryable": False,
+            }
+        embedding_route = next(iter(routes_by_language.values()), None)
+        lexical_only = embedding_route is None
+        existing_vectors = None
+        if lexical_only:
+            with closing(self._connect()) as con:
+                existing_vectors = con.execute(
+                    """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
+                       AND length(trim(CAST(embedding AS TEXT)))>0
+                       AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
+                    (workspace,),
+                ).fetchone()
+            if existing_vectors is not None and not provenance_changed_paths:
+                return {
+                    "success": False, "workspace": workspace, "degraded": True,
+                    "error_code": "embedding_retrieval_unavailable_index_preserved",
+                    "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
+                    "index_preserved": True, "request_not_sent": True,
+                    "retryable": False, "fallback": "embedding_qualification_unavailable",
+                }
+            embedding_space = stored_embedding_space or ""
+        else:
+            embedding_space = _space_override or self._embedding_space_id()
+            if _space_override is None and len(persisted_spaces) == 1 and (
+                not getattr(self.services, "space_id", None)
+                and not self.config.get("models", {}).get("embedding_digest")
+                and not self.config.get("models", {}).get("embedding_revision")
+            ):
+                embedding_space = next(iter(persisted_spaces))
+        embedding_space_changed = any(
+            str(row[3] or "").strip() and str(row[3]) != embedding_space for row in old_chunk_rows
+        )
         discovery_error_hides_old_file = any(
             not failed_path
             or rel == failed_path
@@ -884,6 +996,7 @@ class RAGIndexMixin:
             if (
                 old and old["mtime_ns"] == mtime_ns and old["size"] == size
                 and rel not in uncertain_retry_paths and not embedding_space_changed
+                and rel not in provenance_changed_paths
             ):
                 # Stat metadata can be preserved across edits. Verify the
                 # persisted content digest before trusting an indexed file.
@@ -901,7 +1014,7 @@ class RAGIndexMixin:
                     read_uncertain_paths.add(rel)
                     unchanged_paths.append(rel)
                     continue
-                if file_hash == old.get("content_hash"):
+                if file_hash == old.get("source_hash"):
                     if rel not in paths_with_chunks and self._chunks(
                         raw.decode("utf-8", errors="replace").replace("\r\n", "\n"),
                         path=rel,
@@ -924,6 +1037,10 @@ class RAGIndexMixin:
         elif chunker_version_changed:
             unchanged_paths = []
             changed_paths = sorted(current_meta)
+        deferred_paths: list[str] = []
+        if lexical_only and provenance_changed_paths and existing_vectors is not None:
+            deferred_paths = sorted(set(changed_paths) - provenance_changed_paths)
+            changed_paths = sorted(set(changed_paths) & provenance_changed_paths)
 
         # Preserve vectors only for changed files whose chunk hashes may be
         # reused. Reading every embedding blob for an unchanged workspace made
@@ -944,7 +1061,7 @@ class RAGIndexMixin:
                             old_chunks[(str(row[0]), int(row[1]), str(row[2]))] = row[3]
 
         changed_records: list[dict[str, Any]] = []
-        file_rows: list[tuple[str, int, int, str]] = []
+        file_rows: list[tuple[Any, ...]] = []
         reused_chunks = 0
         changed_indices: list[int] = []
         dedup_near_duplicates = bool(rag_cfg.get("dedup_near_duplicates", True))
@@ -973,7 +1090,10 @@ class RAGIndexMixin:
                 skipped += 1
                 read_uncertain_paths.add(rel)
                 continue
-            file_rows.append((rel, mtime_ns, size, file_hash))
+            language = language_by_path[rel]
+            route = route_by_path[rel]
+            route_id = route_id_by_path[rel]
+            cache_hash = stable_hash({"content_hash": file_hash, "language": language, "route_id": route_id})
             file_chunks = self._chunks(text, path=rel)
             seen_simhashes: list[int] = []
             chunk_seq = 0
@@ -986,23 +1106,31 @@ class RAGIndexMixin:
                     if fp != 0:
                         seen_simhashes.append(fp)
 
-                chunk_hash = _fragment_hash(chunk)
+                source_chunk_hash = _fragment_hash(chunk)
+                chunk_hash = (
+                    stable_hash({"chunk_hash": source_chunk_hash, "language": language, "route_id": route_id})
+                    if language is not None or route_id is not None else source_chunk_hash
+                )
                 record = {
                     "path": rel,
                     "chunk_no": chunk_seq,
-                    "file_content_hash": file_hash,
+                    "file_content_hash": cache_hash,
                     "text": chunk,
                     "hash": chunk_hash,
                     "embedding": old_chunks.get((rel, chunk_seq, chunk_hash)),
+                    "language": language,
                 }
                 record["embedding_space"] = embedding_space if record["embedding"] is not None else ""
                 chunk_seq += 1
                 idx = len(changed_records)
                 changed_records.append(record)
-                if record["embedding"] is None:
+                if record["embedding"] is None and route is not None:
                     changed_indices.append(idx)
+                elif record["embedding"] is None:
+                    record["embedding"] = ""
                 else:
                     reused_chunks += 1
+            file_rows.append((rel, mtime_ns, size, cache_hash, file_hash, language, route_id, chunk_seq))
 
         report_progress(50.0, f"changed-file chunks prepared ({len(changed_paths)} files)")
         self._publish_workspace_read_uncertainty(workspace, read_uncertain_paths)
@@ -1108,11 +1236,19 @@ class RAGIndexMixin:
             observed_embedding_space: str | None = None
             total_embedding_chunks = len(changed_indices)
             completed_embeddings = 0
-            for offset in range(0, len(changed_indices), _INDEX_EMBED_BATCH_SIZE):
-                batch_indices = changed_indices[offset:offset + _INDEX_EMBED_BATCH_SIZE]
+            grouped_indices: dict[str, list[int]] = {}
+            for idx in changed_indices:
+                grouped_indices.setdefault(str(changed_records[idx]["language"]), []).append(idx)
+            batches = [
+                (language, indices[offset:offset + _INDEX_EMBED_BATCH_SIZE])
+                for language, indices in grouped_indices.items()
+                for offset in range(0, len(indices), _INDEX_EMBED_BATCH_SIZE)
+            ]
+            for offset, (language, batch_indices) in enumerate(batches):
+                route = routes_by_language[language]
                 report_progress(
-                    55.0 + 30.0 * offset / total_embedding_chunks,
-                    f"embedding chunks ({offset}/{total_embedding_chunks})",
+                    55.0 + 30.0 * completed_embeddings / total_embedding_chunks,
+                    f"embedding chunks ({completed_embeddings}/{total_embedding_chunks})",
                 )
                 if callable(should_yield) and should_yield():
                     self._publish_workspace_read_uncertainty(workspace, read_uncertain_paths)
@@ -1125,7 +1261,7 @@ class RAGIndexMixin:
                 try:
                     vectors_result = self.services.embed(
                         batch_texts, priority=2, query=False,
-                        _embedding_operation="document",
+                        _embedding_operation="document", language=language,
                     )
                 except (TimeoutError, QueueFullError) as exc:
                     return {"success": False, "retryable": True, "error": f"embedder busy or timed out: {exc}"}
@@ -1133,6 +1269,9 @@ class RAGIndexMixin:
                     return {"success": False, "retryable": False, "error": f"embedder failed: {exc}"}
                 if not isinstance(vectors_result, dict) or not vectors_result.get("success"):
                     return vectors_result if isinstance(vectors_result, dict) else {"success": False, "error": "embed failed"}
+                if any(vectors_result.get(key) != route.get(key) for key in ("model", "backend", "device", "model_digest")):
+                    return {"success": False, "degraded": True, "error_code": "embedding_route_identity_changed",
+                            "request_not_sent": False, "terminal": True, "retryable": False}
                 vectors = vectors_result.get("embeddings", [])
                 if len(vectors) != len(batch_indices):
                     return {"success": False, "error": f"embedding count mismatch: {len(vectors)} != {len(batch_indices)}"}
@@ -1146,6 +1285,7 @@ class RAGIndexMixin:
                     if old_chunk_rows or reused_chunks:
                         return self._index_locked(
                             str(root_path), workspace, should_yield=should_yield,
+                            document_languages=document_languages,
                             _space_override=batch_space, _identity_retry=True,
                         )
                     embedding_space = batch_space
@@ -1156,7 +1296,7 @@ class RAGIndexMixin:
                     for duplicate_idx in pending_by_hash[str(changed_records[idx]["hash"])]:
                         changed_records[duplicate_idx]["embedding"] = embedding
                         changed_records[duplicate_idx]["embedding_space"] = batch_space
-                completed_embeddings = offset + len(batch_indices)
+                completed_embeddings += len(batch_indices)
                 report_progress(
                     55.0 + 30.0 * completed_embeddings / total_embedding_chunks,
                     f"embedding chunks ({completed_embeddings}/{total_embedding_chunks})",
@@ -1176,7 +1316,7 @@ class RAGIndexMixin:
         # retries: source bytes can change while waiting for the writer lock.
         def assert_current_sources() -> None:
             stale_sources = [
-                rel for rel, mtime_ns, size, file_hash in file_rows
+                rel for rel, mtime_ns, size, _cache_hash, file_hash, _language, _route_id, _chunk_count in file_rows
                 if not _rag_source_still_current(
                     root_path, rel, expected_hash=file_hash,
                     expected_size=size, expected_mtime_ns=mtime_ns,
@@ -1214,6 +1354,51 @@ class RAGIndexMixin:
                 con, max_duration_seconds=publish_budget_seconds, rollback_label="RAG index publish"
             ):
                 publish_started = time.monotonic()
+                for rel in deleted_paths:
+                    current = con.execute(
+                        "SELECT language,route_id,source_hash FROM files WHERE workspace=? AND path=?",
+                        (workspace, rel),
+                    ).fetchone()
+                    current_identity = (
+                        str(current[0]) if current[0] is not None else None,
+                        str(current[1]) if current[1] is not None else None,
+                        str(current[2]) if current[2] is not None else None,
+                    ) if current else None
+                    old = old_files.get(rel)
+                    expected_identity = (
+                        str(old["language"]) if old.get("language") is not None else None,
+                        str(old["route_id"]) if old.get("route_id") is not None else None,
+                        str(old["source_hash"]) if old.get("source_hash") is not None else None,
+                    ) if old else None
+                    if current_identity != expected_identity:
+                        raise _RAGIndexDeletedPathChanged(f"indexed path changed before deletion: {rel}")
+                    if rel in physically_absent_deletions:
+                        try:
+                            (root_path / rel).lstat()
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            raise _RAGIndexDeletedPathChanged(f"deleted path state became uncertain: {rel}") from exc
+                        else:
+                            raise _RAGIndexDeletedPathChanged(f"deleted path reappeared before publish: {rel}")
+                for rel in {str(row[0]) for row in file_rows}:
+                    current = con.execute(
+                        "SELECT language,route_id,source_hash FROM files WHERE workspace=? AND path=?",
+                        (workspace, rel),
+                    ).fetchone()
+                    current_identity = (
+                        str(current[0]) if current[0] is not None else None,
+                        str(current[1]) if current[1] is not None else None,
+                        str(current[2]) if current[2] is not None else None,
+                    ) if current else None
+                    old = old_files.get(rel)
+                    expected_identity = (
+                        str(old["language"]) if old.get("language") is not None else None,
+                        str(old["route_id"]) if old.get("route_id") is not None else None,
+                        str(old["source_hash"]) if old.get("source_hash") is not None else None,
+                    ) if old else None
+                    if current_identity != expected_identity:
+                        raise _RAGIndexLanguageProvenanceChanged(rel)
                 fts_exists = con.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
                 ).fetchone()
@@ -1226,6 +1411,7 @@ class RAGIndexMixin:
                 if del_paths:
                     con.executemany("DELETE FROM chunks WHERE workspace=? AND path=?", del_paths)
                     con.executemany("DELETE FROM files WHERE workspace=? AND path=?", del_paths)
+                    con.executemany("DELETE FROM rag_documents WHERE workspace=? AND path=?", del_paths)
                     if fts_exists:
                         con.execute("CREATE TEMP TABLE rag_publish_paths(path TEXT PRIMARY KEY)")
                         con.executemany(
@@ -1272,8 +1458,8 @@ class RAGIndexMixin:
                     started_at=publish_started, stage="insert_fts", budget_seconds=publish_budget_seconds,
                 )
                 con.executemany(
-                    "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-                    [(workspace, rel, mtime_ns, size, file_hash) for rel, mtime_ns, size, file_hash in file_rows],
+                    "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) VALUES(?,?,?,?,?,?,?,?,?)",
+                    [(workspace, *row) for row in file_rows],
                 )
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="insert_files", budget_seconds=publish_budget_seconds,
@@ -1297,7 +1483,7 @@ class RAGIndexMixin:
                     "INSERT OR IGNORE INTO project_file_owners(workspace,root,path) VALUES(?,?,?)",
                     [
                         (workspace, owner_root, rel)
-                        for rel, _mtime_ns, _size, _file_hash in file_rows
+                        for rel, _mtime_ns, _size, _cache_hash, _source_hash, _language, _route_id, _chunk_count in file_rows
                     ],
                 )
                 _check_rag_publish_budget(
@@ -1333,6 +1519,19 @@ class RAGIndexMixin:
                 "stale_source_paths": exc.paths,
                 "read_uncertain_paths": sorted(set(read_uncertain_paths) | set(exc.paths)),
             }
+        except _RAGIndexLanguageProvenanceChanged as exc:
+            return {
+                "success": False, "workspace": workspace,
+                "error_code": "language_provenance_changed_before_publish",
+                "error": str(exc), "stale_language_paths": [str(exc)],
+                "retryable": True, "terminal": False,
+            }
+        except _RAGIndexDeletedPathChanged as exc:
+            return {
+                "success": False, "workspace": workspace,
+                "error_code": "deleted_path_changed_before_publish",
+                "error": str(exc), "retryable": True, "terminal": False,
+            }
 
         with closing(self._connect()) as con:
             chunk_count = con.execute(
@@ -1343,6 +1542,13 @@ class RAGIndexMixin:
             ).fetchone()[0]
 
         report_progress(95.0, "index published")
+        language_reindex_required = sorted(
+            rel for rel in changed_paths if rel in provenance_changed_paths and route_by_path[rel] is None
+        )
+        unqualified_paths = sorted({
+            str(record["path"]) for record in changed_records
+            if route_by_path.get(str(record["path"])) is None and not record["embedding"]
+        })
         return {
             "success": True,
             "workspace": workspace,
@@ -1360,9 +1566,12 @@ class RAGIndexMixin:
             "read_uncertain_paths": sorted(read_uncertain_paths),
             "near_duplicates_skipped": near_duplicates_skipped,
             "embedding_space_id": embedding_space,
-            "degraded": lexical_only,
+            "degraded": lexical_only or bool(language_reindex_required) or bool(unqualified_paths),
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
-            "fallback": "embedding_qualification_unavailable" if lexical_only else None,
+            "fallback": "embedding_qualification_unavailable" if lexical_only or language_reindex_required or unqualified_paths else None,
+            "language_reindex_required": language_reindex_required,
+            "unqualified_paths": unqualified_paths,
+            "remaining_changed_paths": deferred_paths,
             "reindex_required": bool(chunker_version_changed and not chunker_version_publishable),
         }
 

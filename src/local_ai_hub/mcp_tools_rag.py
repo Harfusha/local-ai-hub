@@ -22,12 +22,13 @@ def local_ai_rag(
     content: str = "",
     title: str = "",
     metadata: dict[str, Any] | None = None,
+    document_languages: dict[str, str | None] | None = None,
     image_path: str = "",
     caption: str = "",
     limit: int = RAG_WORKSPACE_DEFAULT_LIMIT,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """MCP public tool entrypoint. Fallback semantic retrieval after deterministic and indexed repository evidence. Search defaults workspace to the explicit repository root. RAG index submits through the durable job queue on cold start or when measured latency exceeds its 30-second budget; use local_ai_task status/wait/result with its returned job_id. Reranking is an operator opt-in and runs only with exact reviewed evidence and a verified loaded model; otherwise retrieval keeps its deterministic ranking. CUDA is preferred on NVIDIA, with CPU fallback within the qualified route. Document ingestion requires non-empty content; title and metadata are optional. Diagram ingestion requires image_path; caption and metadata are optional. Raster diagrams are indexed as metadata-only; SVG text nodes are indexed with their extraction provenance. Use when: cheaper indexed paths are insufficient. Skip when: deterministic or indexed evidence already answers the question."""
+    """MCP public tool entrypoint. Fallback semantic retrieval after deterministic and indexed repository evidence. Search defaults workspace to the explicit repository root. RAG index submits through the durable job queue on cold start or when measured latency exceeds its 30-second budget; use local_ai_task status/wait/result with its returned job_id. For indexing, pass document_languages as explicit root-relative path-to-language provenance; omitted paths keep their persisted language and file extensions never supply one. Mixed language batches are embedded separately and must share one qualified vector identity. Reranking is an operator opt-in and runs only with exact reviewed evidence and a verified loaded model; otherwise retrieval keeps its deterministic ranking. CUDA is preferred on NVIDIA, with CPU fallback within the qualified route. Document ingestion requires non-empty content; title and metadata are optional. Diagram ingestion requires image_path; caption and metadata are optional. Raster diagrams are indexed as metadata-only; SVG text nodes are indexed with their extraction provenance. Use when: cheaper indexed paths are insufficient. Skip when: deterministic or indexed evidence already answers the question."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.rag:
         return {"success": False, "unsupported": True, "error": "RAG backend is disabled (features.rag=false in config.toml)"}
@@ -62,12 +63,17 @@ def local_ai_rag(
     ):
         effective_workspace = services_module.canonical_workspace_id(root)
     if action == "index":
-        return services_module._compact(services_module.CLIENT.post("/api/rag/index", {
+        payload = {
             "root": root,
             "workspace": effective_workspace,
             "delivery": "auto",
             "latency_budget_ms": 30_000,
-        }, timeout=services_module._timeout("long")))
+        }
+        if document_languages is not None:
+            payload["document_languages"] = document_languages
+        return services_module._compact(services_module.CLIENT.post(
+            "/api/rag/index", payload, timeout=services_module._timeout("long")
+        ))
     if action == "search":
         # Send operator opt-in only. The Hub API revalidates the live exact
         # model/host/retrieval receipt and supplies its digest to the runtime.

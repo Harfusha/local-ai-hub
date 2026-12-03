@@ -9,6 +9,7 @@ import stat
 import time
 from typing import Any
 
+from .cache import stable_hash
 from .json_utils import dumps as json_dumps
 from .rag_chunking import _fragment_hash, _serialize_embedding
 from .rag_constants import _INDEX_EMBED_BATCH_SIZE
@@ -16,6 +17,10 @@ from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
 
 RAGStore = None
+
+
+class _RAGDocumentProvenanceChanged(RuntimeError):
+    pass
 
 
 class RAGWorkspaceMixin:
@@ -264,6 +269,10 @@ class RAGWorkspaceMixin:
             return {"success": False, "error": "content is required"}
 
         doc_metadata = metadata if isinstance(metadata, dict) else {}
+        try:
+            document_language = self._document_language(doc_metadata.get("language"))
+        except ValueError as exc:
+            return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
         doc_title = str(title or "").strip() or str(doc_metadata.get("title") or "").strip() or f"doc_{_fragment_hash(clean_text)[:8]}"
         doc_path = f"doc:{doc_title}"
 
@@ -280,6 +289,22 @@ class RAGWorkspaceMixin:
                 "max_file_bytes": max_bytes,
             }
         indexed_text = "\n".join(index_parts)
+        document_content_hash = _fragment_hash(indexed_text)
+        embedding_route = self._embedding_retrieval_route("document", language=document_language) if document_language else None
+        route_id = self._document_route_id(embedding_route)
+        with closing(self._connect()) as con:
+            old_provenance = con.execute(
+                "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path=?",
+                (clean_ws, doc_path),
+            ).fetchone()
+        stored_language = str(old_provenance[0]) if old_provenance and old_provenance[0] is not None else None
+        stored_route_id = str(old_provenance[1]) if old_provenance and old_provenance[1] is not None else None
+        stored_content_hash = str(old_provenance[2]) if old_provenance and old_provenance[2] is not None else None
+        expected_provenance = (stored_language, stored_route_id, stored_content_hash) if old_provenance else None
+        provenance_changed = (
+            document_language != stored_language or route_id != stored_route_id
+            or document_content_hash != stored_content_hash
+        )
 
         raw_chunks = self._text_chunks(indexed_text, size=1000, overlap=100)
         if not raw_chunks:
@@ -295,8 +320,12 @@ class RAGWorkspaceMixin:
                 "embedding_space": "",
             })
 
-        embedding_route = self._embedding_retrieval_route("document")
         lexical_only = embedding_route is None
+        observed_embedding_space = ""
+        if embedding_route is not None and self.services is None:
+            return {"success": False, "error_code": "embedding_backend_unavailable",
+                    "error": "qualified document route has no embedding service", "request_not_sent": True,
+                    "terminal": True, "retryable": False}
 
         if self.services is not None and not lexical_only:
             for offset in range(0, len(records), _INDEX_EMBED_BATCH_SIZE):
@@ -307,22 +336,40 @@ class RAGWorkspaceMixin:
                         priority=2,
                         query=False,
                         _embedding_operation="document",
+                        language=document_language,
                     )
-                    if not isinstance(vec_res, dict) or not vec_res.get("success"):
-                        break
-                    vectors = vec_res.get("embeddings", [])
-                    if len(vectors) > len(batch_records):
-                        break
-                    embedding_space = self._embedding_space_id(vec_res)
-                    for record, vector in zip(batch_records, vectors):
-                        embedding = _serialize_embedding(vector)
-                        if embedding is not None:
-                            record["embedding"] = embedding
-                            record["embedding_space"] = embedding_space
-                    if len(vectors) < len(batch_records):
-                        break
-                except Exception:
-                    break
+                except Exception as exc:
+                    return {"success": False, "error_code": "qualified_embedding_failed",
+                            "error": f"document embedding failed: {type(exc).__name__}",
+                            "request_not_sent": False, "terminal": False, "retryable": True}
+                if not isinstance(vec_res, dict) or not vec_res.get("success"):
+                    return vec_res if isinstance(vec_res, dict) else {
+                        "success": False, "error_code": "qualified_embedding_failed",
+                        "error": "document embedding returned no result", "terminal": False, "retryable": True,
+                    }
+                if any(vec_res.get(key) != embedding_route.get(key) for key in ("model", "backend", "device", "model_digest")):
+                    return {"success": False, "error_code": "embedding_route_identity_changed",
+                            "error": "document embedding runtime differs from its qualified route",
+                            "request_not_sent": False, "terminal": True, "retryable": False}
+                vectors = vec_res.get("embeddings", [])
+                if len(vectors) != len(batch_records):
+                    return {"success": False, "error_code": "embedding_count_mismatch",
+                            "error": "document embedding count does not match the requested batch",
+                            "request_not_sent": False, "terminal": False, "retryable": True}
+                embedding_space = self._embedding_space_id(vec_res)
+                if observed_embedding_space and observed_embedding_space != embedding_space:
+                    return {"success": False, "error_code": "embedding_identity_changed",
+                            "error": "document batches returned different embedding spaces",
+                            "terminal": True, "retryable": False}
+                observed_embedding_space = embedding_space
+                for record, vector in zip(batch_records, vectors):
+                    embedding = _serialize_embedding(vector)
+                    if embedding is None:
+                        return {"success": False, "error_code": "invalid_embedding_vector",
+                                "error": "embedding backend returned an invalid vector",
+                                "terminal": True, "retryable": False}
+                    record["embedding"] = embedding
+                    record["embedding_space"] = embedding_space
 
         for r in records:
             if r["embedding"] is None:
@@ -342,12 +389,23 @@ class RAGWorkspaceMixin:
                                AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
                             (clean_ws, doc_path),
                         ).fetchone()
-                    if existing_vectors is not None:
+                    if existing_vectors is not None and not provenance_changed:
                         preserved_existing_vectors = True
                         return
                 with closing(self._connect()) as con, write_transaction(
                     con, max_duration_seconds=5.0, rollback_label="RAG document publish"
                 ):
+                    current = con.execute(
+                        "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path=?",
+                        (clean_ws, doc_path),
+                    ).fetchone()
+                    current_provenance = (
+                        str(current[0]) if current[0] is not None else None,
+                        str(current[1]) if current[1] is not None else None,
+                        str(current[2]) if current[2] is not None else None,
+                    ) if current else None
+                    if current_provenance != expected_provenance:
+                        raise _RAGDocumentProvenanceChanged("document language provenance changed before publish")
                     if lexical_only:
                         existing_vectors = con.execute(
                             """SELECT 1 FROM chunks WHERE workspace=? AND path=?
@@ -355,7 +413,7 @@ class RAGWorkspaceMixin:
                                AND trim(CAST(embedding AS TEXT))<>'[]' LIMIT 1""",
                             (clean_ws, doc_path),
                         ).fetchone()
-                        if existing_vectors is not None:
+                        if existing_vectors is not None and not provenance_changed:
                             preserved_existing_vectors = True
                             return
                     con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (clean_ws, doc_path))
@@ -368,8 +426,14 @@ class RAGWorkspaceMixin:
 
                     now_ns = time.time_ns()
                     con.execute(
-                        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-                        (clean_ws, doc_path, now_ns, len(indexed_text.encode("utf-8")), _fragment_hash(indexed_text)),
+                        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (clean_ws, doc_path, now_ns, len(indexed_text.encode("utf-8")),
+                         stable_hash({"content_hash": document_content_hash, "language": document_language, "route_id": route_id}),
+                         document_content_hash, document_language, route_id, len(records)),
+                    )
+                    con.execute(
+                        "INSERT OR REPLACE INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                        (clean_ws, doc_path, document_language, route_id, document_content_hash),
                     )
                     con.executemany(
                         "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
@@ -380,6 +444,7 @@ class RAGWorkspaceMixin:
                             "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
                             [(clean_ws, doc_path, r["chunk_no"], r["text"]) for r in records],
                         )
+                    self._bump_workspace_index_generation(con, clean_ws)
 
         try:
             retry_busy(
@@ -394,7 +459,8 @@ class RAGWorkspaceMixin:
                 "document_title": doc_title,
                 "error": "ingest_publish_failed",
                 "detail": str(exc),
-                "retryable": is_busy_error(exc),
+                "error_code": "language_provenance_changed_before_publish" if isinstance(exc, _RAGDocumentProvenanceChanged) else "ingest_publish_failed",
+                "retryable": isinstance(exc, _RAGDocumentProvenanceChanged) or is_busy_error(exc),
             }
 
         if preserved_existing_vectors:
@@ -420,6 +486,7 @@ class RAGWorkspaceMixin:
             "degraded": not embedded,
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
             "fallback": "embedding_qualification_unavailable" if lexical_only else None,
+            "language_reindex_required": bool(old_provenance) and provenance_changed and lexical_only,
         }
 
     def ingest_diagram(
