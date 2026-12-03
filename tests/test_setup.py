@@ -636,6 +636,7 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
     by_package = {entry["package"]: entry for entry in plugins if isinstance(entry, dict)}
     assert by_package[str(mcp_plugin.resolve())]["options"]["server"]["environment"]["OPENCODE_SESSION"] == "1"
     assert by_package[str(mcp_plugin.resolve())]["options"]["hubURL"] == "http://127.0.0.1:11435"
+    assert by_package[str(mcp_plugin.resolve())]["options"]["modelEndpoint"] == "http://127.0.0.1:11435/api/chat/completions"
     assert by_package[str(goal_plugin.resolve())]["options"] == {
         "hubURL": "http://127.0.0.1:11435", "actor": "opencode-local",
     }
@@ -648,12 +649,12 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
             "auto": {
                 "name": "Local AI Hub / Auto", "modelID": "auto",
                 "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                "limit": {"context": 16384, "output": 2048},
+                "limit": {"context": 16384, "output": setup.OPENCODE_OUTPUT_TOKEN_LIMIT},
             },
             "gemma4:12b-128k": {
                 "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
                 "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                "limit": {"context": 16384, "output": 2048},
+                "limit": {"context": 16384, "output": setup.OPENCODE_OUTPUT_TOKEN_LIMIT},
             },
         },
     }
