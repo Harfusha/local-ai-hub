@@ -19,6 +19,7 @@ from local_ai_hub import rag as rag_module
 from local_ai_hub.operational_mode import OperationalModeSnapshot
 from local_ai_hub.rag import RAGStore
 from local_ai_hub import reranker as reranker_module
+from local_ai_hub.model_capability_matrix import RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint
 from local_ai_hub.reranker import Reranker
 
 
@@ -1088,6 +1089,36 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
         app.close()
 
 
+def test_unqualified_reranker_fails_closed_before_offline_weight_load(tmp_path, monkeypatch):
+    loader_attempts = []
+
+    def forbidden_load(*_args, **_kwargs):
+        loader_attempts.append(True)
+        raise AssertionError("unqualified reranker must not load weights")
+
+    monkeypatch.setattr(reranker_module, "load_model", forbidden_load)
+    reranker = Reranker({
+        "server": {"state_dir": str(tmp_path / "state")},
+        "models": {
+            "reranker": "BAAI/bge-reranker-base",
+            "reranker_backend": "torch",
+            "reranker_device": "cpu",
+        },
+        "features": {"reranker": True, "rag": True, "local_reranking": True},
+    })
+
+    result = reranker.rerank(
+        "authenticate token", ["def authenticate_token(token): return token"],
+        allow_cpu_fallback=True,
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "reranker_unqualified"
+    assert result["results"] == []
+    assert loader_attempts == []
+    assert reranker.status()["loaded"] is False
+
+
 def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
@@ -1105,7 +1136,78 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
         raise OSError("offline reranker weights missing from cache")
 
     monkeypatch.setattr(reranker_module, "load_model", missing_offline_weights)
+    snapshot = tmp_path / "reranker-snapshot"
+    snapshot.mkdir()
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    model_name = str(snapshot)
+    model_digest = reranker_module._snapshot_digest(snapshot)
+    assert model_digest is not None
+    hardware = {
+        "platform": "TestOS", "os": "test", "arch": "x86_64",
+        "cpu": {"name": "Test CPU", "logical_cores": 4},
+        "ram": {"total_gb": 16}, "gpus": [], "npus": [], "profile": "cpu",
+    }
     store = _store(tmp_path)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(exist_ok=True)
+    store.config["models"].update({
+        "reranker": model_name, "reranker_backend": "torch", "reranker_device": "cpu",
+    })
+    store.config["cpu_retrieval"]["reranker_max_length"] = 128
+    store.config["rag"]["rerank_candidates"] = 16
+    store.config["features"].update({"rag": True, "local_models": True, "local_reranking": True})
+    store.config["_hardware"] = hardware
+
+    from local_ai_hub.model_capability_matrix import capability_evidence_path
+
+    receipt = {
+        "model": model_name, "model_digest": model_digest,
+        "receipt_id": "t11-offline-reranker-receipt", "suite_version": "source-anchored-v1",
+        "dataset_hash": "d" * 64, "run_id": "t11-offline-reranker-run", "evaluator_id": "t11-test",
+        "task_kind": "rerank", "purpose": RERANKER_PURPOSE,
+        "evaluation_id": RERANKER_EVALUATION_ID, "runtime_fingerprint": "f" * 64,
+        "language": "*", "language_coverage": ["en"],
+        "operator_reviewed": True, "reviewer_id": "t11-test-reviewer",
+        "passed": True, "critical_failures": 0, "case_count": 24,
+        "max_candidates": 16, "max_length": 128,
+        "retrieval_metrics": {
+            "status": "measured", "k": 8,
+            "baseline": {"ndcg_at_k": .5, "reciprocal_rank": .4, "recall_at_k": .7},
+            "candidate": {"ndcg_at_k": .6, "reciprocal_rank": .5, "recall_at_k": .7},
+        },
+        "valid_until": "2099-01-01T00:00:00Z",
+    }
+    host_result = {
+        "model": model_name, "model_digest": model_digest,
+        "qualification_receipt_id": receipt["receipt_id"],
+        "task_kind": "rerank", "purpose": RERANKER_PURPOSE,
+        "evaluation_id": RERANKER_EVALUATION_ID, "dataset_hash": receipt["dataset_hash"],
+        "runtime_fingerprint": receipt["runtime_fingerprint"],
+        "max_candidates": 16, "max_length": 128,
+        "host_fingerprint": host_fingerprint(hardware),
+        "measured": True, "backend": "torch", "device": "cpu",
+        "p95_total_ms": 600, "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
+        "valid_until": "2099-01-01T00:00:00Z",
+    }
+    evidence_path = capability_evidence_path(store.config)
+    assert evidence_path is not None
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    # Test-only evidence unlocks the qualified load path inside this temporary state directory.
+    evidence_path.write_text(json.dumps({
+        "schema_version": 2,
+        "installed": [{
+            "model": model_name, "model_digest": model_digest,
+            "installed": True, "backend_ready": True,
+        }],
+        "qualifications": [], "host_results": [],
+        "reranker_qualifications": [receipt], "reranker_host_results": [host_result],
+    }), encoding="utf-8")
+
+    reranker = Reranker(store.config)
+    store.reranker = reranker
+    qualification = reranker._configured_qualification()
+    assert qualification is not None
+    assert qualification["model_digest"] == model_digest
 
     def deterministic_embed(texts, **_kwargs):
         batch = list(texts)
@@ -1116,28 +1218,7 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
         }
 
     store.services = SimpleNamespace(embed=deterministic_embed)
-    reranker = Reranker({
-        "server": {"state_dir": str(tmp_path / "state")},
-        "models": {
-            "reranker": "BAAI/bge-reranker-base",
-            "reranker_backend": "torch",
-            "reranker_device": "cpu",
-        },
-        "cpu_retrieval": {"reranker_batch_size": 4},
-        "features": {"reranker": True},
-        "cache": {"reranker": False},
-    })
-    store.reranker = reranker
-
-    # Direct Reranker use permits CPU loading; foreground RAG intentionally
-    # bypasses CPU rerankers and must not be forced to load weights for this test.
-    direct = reranker.rerank(
-        "authenticate token", ["def authenticate_token(token): return token"],
-        allow_cpu_fallback=True,
-    )
-    assert direct["success"] is False
-    assert direct["results"] == []
-    assert "offline reranker weights missing from cache" in direct["error"]
+    assert reranker.prewarm(qualification) is False
     assert loader_attempts == [True]
     root = tmp_path / "offline-reranker-project"
     root.mkdir()
@@ -1146,7 +1227,10 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
     )
     assert store.index_step(root=str(root),  max_files=8)["success"] is True
 
-    result = store.search("authenticate token", use_reranker=True, workspace=store.workspace_id(str(root)))
+    result = store.search(
+        "authenticate token", use_reranker=True, workspace=store.workspace_id(str(root)),
+        reranker_qualification=qualification,
+    )
 
     assert loader_attempts == [True]
     assert result["success"] is True
