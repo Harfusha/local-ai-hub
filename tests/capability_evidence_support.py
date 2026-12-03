@@ -48,9 +48,12 @@ def receipt():
     }
 
 
-def perf():
+def perf(*, hardware_config=None):
+    from local_ai_hub.model_capability_matrix import current_hardware_fingerprint
+
     return {
         "model": "small:1.5b", **identity(), "host_id": "test-host", "device": "cpu",
+        "hardware_fingerprint": current_hardware_fingerprint(config() if hardware_config is None else hardware_config),
         "device_kind": "cpu", "runtime_version": "test-runtime.1", "measured": True,
         "measurement_kind": "live", "sample_count": 40, "load_state": "cold",
         "concurrency": 1, "max_input_tokens": 2048, "max_output_tokens": 256,
@@ -59,9 +62,9 @@ def perf():
     }
 
 
-def evidence():
+def evidence(*, hardware_config=None):
     return {"schema_version": 2, "installed": [model()],
-            "qualifications": [receipt()], "host_results": [perf()]}
+            "qualifications": [receipt()], "host_results": [perf(hardware_config=hardware_config)]}
 
 
 def execution_manifest_for_operations(operations):

@@ -183,7 +183,8 @@ def test_async_rag_index_revalidates_root_and_workspace_binding(monkeypatch):
         def require_workspace_root(self, *, workspace, root):
             indexed.append(("validate", workspace, root))
 
-        def index(self, root, *, workspace):
+        def index(self, root, *, workspace, document_languages=None):
+            assert document_languages is None
             indexed.append(("index", root, workspace))
             return {"success": True, "workspace": workspace}
 
@@ -297,7 +298,7 @@ def test_async_reason_review_batch_use_current_project_config_for_generation(tmp
     qualified_generation_routes = service_generation.qualified_generation_routes
 
     def write_synthetic_evidence(cfg, *, model, system, source, route, settings):
-        records = evidence()
+        records = evidence(hardware_config=cfg)
         task = generation_task(source, route)
         prompt_contract = (route or {}).get("prompt_contract") or hashlib.sha256(
             system.encode("utf-8")

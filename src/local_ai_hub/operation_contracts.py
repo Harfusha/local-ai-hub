@@ -2171,25 +2171,6 @@ def operation_tool_input_schema(
                 },
                 "then": {"properties": {"purpose": {"enum": sorted(routes_by_purpose)}}},
             })
-            for purpose, languages in routes_by_purpose.items():
-                if "*" in languages:
-                    continue
-                conditions.append({
-                    "if": {
-                        "properties": {
-                            selector: {"const": "assist"}, "task_kind": {"const": kind},
-                            "purpose": {"const": purpose},
-                        },
-                        "required": [selector, "task_kind", "purpose"],
-                    },
-                    "then": {
-                        "required": ["language"],
-                        "properties": {"language": {
-                            "enum": sorted(languages),
-                            **({"default": next(iter(languages))} if len(languages) == 1 else {}),
-                        }},
-                    },
-                })
     existing_all_of = list(schema.get("allOf", []))
     combined_all_of = [*existing_all_of, *conditions]
     if combined_all_of:

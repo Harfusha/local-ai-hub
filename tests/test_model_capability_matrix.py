@@ -307,6 +307,23 @@ def test_narrow_measured_bucket_is_usable_without_promoting_larger_envelope():
     assert choose(result, output_tokens=65) is None
 
 
+def test_hardware_change_or_legacy_measurement_cannot_remain_green():
+    cfg = config()
+    measurement = perf()
+    legacy = {key: value for key, value in measurement.items() if key != "hardware_fingerprint"}
+    changed = deepcopy(cfg)
+    changed["_hardware"]["cpu"]["logical_cores"] += 1
+    for host_config, host_measurement in ((changed, measurement), (cfg, legacy)):
+        result = resolve(cfg=host_config, measurements=[host_measurement])
+        assert result["available_kinds"] == []
+        assert result["tasks"]["classify"]["state"] == "amber"
+
+    cfg["_hardware"]["ram"]["available_gb"] = 2
+    result = resolve(cfg=cfg, measurements=[measurement])
+    assert result["tasks"]["classify"]["state"] == "green"
+    assert result["tasks"]["classify"]["routes"][0]["hardware_fingerprint"] == measurement["hardware_fingerprint"]
+
+
 def test_effective_context_intersects_actual_model_provider_host_and_policy():
     cfg = {**config(), "_hardware": {"profile": "high"}, "models": {"reasoning": "qwen2.5-coder:14b"},
            "model_execution": {"smart": {"context_tokens": 131072, "max_context_tokens": 131072}}}
@@ -325,8 +342,8 @@ def test_effective_context_intersects_actual_model_provider_host_and_policy():
 
 def test_high_and_max_offer_same_qualified_families():
     qualifier = {**receipt(), "task_kind": "cross_file_design", "purpose": "local_ai_repo.solve", "domain": "code"}
-    high = resolve(cfg={**config(), "_hardware": {"profile": "high"}}, receipts=[qualifier])
-    maximum = resolve(cfg={**config(), "_hardware": {"profile": "max"}}, receipts=[qualifier])
+    high = resolve(cfg=config("high"), receipts=[qualifier])
+    maximum = resolve(cfg=config("max"), receipts=[qualifier])
     assert high["available_kinds"] == maximum["available_kinds"] == ["cross_file_design"]
     assert high["generation_id"] != maximum["generation_id"]
     assert select_task_route(high, "cross_file_design", purpose="local_ai_repo.solve",

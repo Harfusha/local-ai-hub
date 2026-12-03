@@ -436,6 +436,7 @@ def test_initial_cpu_calibration_produces_actual_measured_host_bucket(tmp_path, 
     assert measured["sample_count"] == 20
     assert measured["peak_ram_bytes"] == 600_000_000
     assert measured["device_kind"] == "cpu"
+    assert measured["hardware_fingerprint"] == report["hardware_fingerprint"]
     assert measured["latency_budget_ms"] == report["scope"]["latency_budget_ms"]
     assert measured["p95_total_ms"] <= measured["latency_budget_ms"]
     assert report["inventory"]["device"] == measured["device"]

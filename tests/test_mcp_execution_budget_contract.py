@@ -92,6 +92,7 @@ def test_assist_schema_and_metadata_bind_exact_routes_and_envelopes(compact):
     czech = {**request(), "purpose": "incident_label", "language": "cs", "model": "other:3b"}
     assert validate(czech)
     assert validate({key: value for key, value in request().items() if key not in {"language", "model"}})
+    assert validate({**request(), "language": "auto"})
     for changed in (
         {"model": "small:1.5b"}, {"language": "en"}, {"purpose": "log_level"},
         {"task_kind": "summarize"}, {"max_tokens": 129}, {"labels": ["A", "B", "C", "D"]},

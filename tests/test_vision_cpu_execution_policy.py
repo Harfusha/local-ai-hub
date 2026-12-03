@@ -10,7 +10,7 @@ import json
 from PIL import Image
 import pytest
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.model_policy import ModelExecutionPolicy
@@ -78,7 +78,7 @@ class ControlledVisionRuntime:
 
 
 def _fixture(tmp_path, *, controls=True):
-    config = {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": {"profile": "cpu"},
+    config = {**evidence_config(), "_execution_manifest": {},
               "server": {"state_dir": str(tmp_path)}, "models": {"vision": MODEL}, "ollama": {"enabled": True},
               "model_execution": {"vision": {"context_tokens": 4096, "max_context_tokens": 4096}},
               "resilience": {"vision_timeout_seconds": 3}}

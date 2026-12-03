@@ -301,7 +301,7 @@ def _config(*, enabled: bool = True) -> dict:
 
 
 def _qualified_assist_manifest(generation: str, kind: str, model: str) -> dict[str, Any]:
-    from capability_evidence_support import evidence
+    from capability_evidence_support import config as evidence_config, evidence
     from local_ai_hub.model_capability_matrix import resolve_execution_manifest
 
     records = evidence()
@@ -318,7 +318,7 @@ def _qualified_assist_manifest(generation: str, kind: str, model: str) -> dict[s
     if kind == "extract":
         qualification["max_fields"] = 2
     return resolve_execution_manifest(
-        {"_capability_host_id": "test-host", "_hardware": {"profile": "cpu"}},
+        evidence_config(),
         installed=records["installed"],
         qualifications=[qualification],
         host_results=records["host_results"],
@@ -1530,13 +1530,10 @@ def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
         and "task_kind" in rule.get("then", {}).get("properties", {})
     )
     assert kind_rule["then"]["properties"]["task_kind"]["enum"] == ["classify"]
-    language_rule = next(
-        rule for rule in schema["then"]["allOf"]
-        if rule.get("if", {}).get("properties", {}).get("purpose", {}).get("const") == "log_level"
-    )
-    assert language_rule["then"]["properties"]["language"]["enum"] == ["en"]
-    assert language_rule["then"]["properties"]["language"]["default"] == "en"
-    assert "language" in language_rule["then"]["required"]
+    routes = operation_input_schema("local_ai_task", "assist", features)["anyOf"]
+    language_rule = next(route for route in routes if route["properties"]["purpose"]["const"] == "log_level")
+    assert language_rule["properties"]["language"]["enum"] == ["en", "auto"]
+    assert "language" not in language_rule["required"]
 
     compact = operation_tool_input_schema("local_ai_task", features, compact=True)
     assert compact["properties"]["purpose"]["enum"] == ["log_level"]

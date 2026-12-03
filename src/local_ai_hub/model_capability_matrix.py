@@ -155,6 +155,29 @@ def current_host_identity(config: Mapping[str, Any] | None = None) -> str:
                     "machine": platform.machine()})
 
 
+def current_hardware_fingerprint(config: Mapping[str, Any] | None = None) -> str | None:
+    """Fingerprint stable physical inventory without transient free-memory data."""
+    hardware = config.get("_hardware", {}) if isinstance(config, Mapping) else {}
+    if not isinstance(hardware, Mapping):
+        return None
+    ram = hardware.get("ram", {})
+    ram = ram if isinstance(ram, Mapping) else {}
+    gpus = hardware.get("gpus")
+    cpu = hardware.get("cpu")
+    if not isinstance(gpus, list) or not _positive_finite(ram.get("total_gb")) or not isinstance(cpu, Mapping):
+        return None
+    snapshot = {key: hardware[key] for key in ("platform", "os", "arch", "cpu", "gpus", "npus") if key in hardware}
+    snapshot["ram"] = {"total_gb": ram.get("total_gb")}
+    snapshot["gpus"] = [dict(gpu) if isinstance(gpu, Mapping) else gpu for gpu in gpus]
+    for gpu in snapshot["gpus"]:
+        if isinstance(gpu, dict):
+            gpu.pop("vram_free_mb", None)
+    try:
+        return _digest(snapshot)
+    except (TypeError, ValueError):
+        return None
+
+
 def _identity_matches(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     identity = execution_identity(left)
     return identity is not None and identity == execution_identity(right)
@@ -581,13 +604,15 @@ def effective_context_envelope(
 
 
 def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str,
-                 host_fingerprint_id: str = "") -> str | None:
+                 host_fingerprint_id: str, hardware_fingerprint_id: str | None) -> str | None:
     if not _identity_matches(model, host) or host.get("host_id") != host_id:
         return "host_identity_mismatch"
     if "host_fingerprint" in host and (
         not host_fingerprint_id or host.get("host_fingerprint") != host_fingerprint_id
     ):
         return "host_identity_mismatch"
+    if not hardware_fingerprint_id or host.get("hardware_fingerprint") != hardware_fingerprint_id:
+        return "host_hardware_changed_or_unknown"
     if host.get("device_kind") not in {"cpu", "gpu", "unified", "npu"}:
         return "host_device_kind_unknown"
     if not _text(host.get("device")) or not _text(host.get("runtime_version")):
@@ -669,6 +694,7 @@ def resolve_execution_manifest(
     hardware = cfg.get("_hardware", cfg.get("hardware", {}))
     hardware = hardware if isinstance(hardware, Mapping) else {}
     hardware_fingerprint = host_fingerprint(hardware)
+    hardware_fingerprint_id = current_hardware_fingerprint(cfg)
     inventory, receipts, measurements = map(_safe_records, (installed, qualifications, host_results))
     revoked_ids = {row.get("receipt_id") for row in receipts
                    if row.get("revoked") is True and _text(row.get("receipt_id"))}
@@ -707,7 +733,7 @@ def resolve_execution_manifest(
                 continue
             candidates = [host for host in measurements if host.get("model") == model.get("model")]
             matching = [host for host in candidates
-                        if _host_reason(host, model, host_id, hardware_fingerprint) is None]
+                        if _host_reason(host, model, host_id, hardware_fingerprint, hardware_fingerprint_id) is None]
             admitted = False
             for host in matching:
                 limits = effective_context_envelope(cfg, model, record, host)
@@ -726,6 +752,7 @@ def resolve_execution_manifest(
                                              "purpose": record["purpose"], "language": record["language"],
                                              "domain": record["domain"], "modality": record["modality"],
                                              "host_fingerprint": hardware_fingerprint or host_id,
+                                             "hardware_fingerprint": hardware_fingerprint_id,
                                              "output_schema_id": record.get("output_schema_id"),
                                              "limits": limits})
                 p95 = float(host["p95_total_ms"])
@@ -737,6 +764,7 @@ def resolve_execution_manifest(
                     "purpose": record["purpose"], "language": record["language"],
                     "domain": record["domain"], "modality": record["modality"],
                     "host_fingerprint": hardware_fingerprint or host_id,
+                    "hardware_fingerprint": hardware_fingerprint_id,
                     "output_schema_id": record.get("output_schema_id"),
                     "prompt_contract_id": record.get("prompt_contract_id"),
                     "limits": limits, "receipt_id": record["receipt_id"],
@@ -768,7 +796,7 @@ def resolve_execution_manifest(
                 routes.append(route)
                 admitted = True
             if not admitted:
-                reasons = [_host_reason(host, model, host_id, hardware_fingerprint) for host in candidates]
+                reasons = [_host_reason(host, model, host_id, hardware_fingerprint, hardware_fingerprint_id) for host in candidates]
                 if reasons and all(reason == "host_latency_budget_exceeded" for reason in reasons):
                     latency_rejected = True
                 else:

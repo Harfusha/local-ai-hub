@@ -8,14 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.operational_mode import set_operational_mode
 from local_ai_hub.scheduler import AffinityScheduler, QueueFullError, SchedulerTimeoutError
 
 
 def _fixture(tmp_path, *, prepare=None):
-    config = {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": {"profile": "cpu"},
+    config = {**evidence_config(), "_execution_manifest": {},
               "server": {"state_dir": str(tmp_path)}, "ollama": {"enabled": True},
               "models": {"fast_code": "small:1.5b"},
               "model_execution": {"fast": {"context_tokens": 4096, "max_context_tokens": 4096}},

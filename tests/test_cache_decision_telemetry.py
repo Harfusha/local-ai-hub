@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub.budget import estimate_tokens
 from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.model_policy import ModelExecutionPolicy
@@ -37,8 +37,7 @@ def test_report_counts_metadata_only_cache_decisions(tmp_path):
 def _qualified_generation_fixture(tmp_path):
     model, prompt, system = "small:1.5b", "prompt", "system"
     config = {
-        "_capability_host_id": "test-host",
-        "_hardware": {"profile": "cpu"},
+        **evidence_config(),
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "models": {"fast_code": model, "general": model},
         "model_execution": {

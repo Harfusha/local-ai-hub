@@ -12,7 +12,7 @@ _TEST_SOURCE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_TEST_SOURCE_ROOT / "src"))
 sys.path.insert(0, str(_TEST_SOURCE_ROOT / "tests"))
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub.budget import estimate_tokens, fit_text
 from local_ai_hub.model_capability_matrix import execution_settings_identity
 import local_ai_hub.operational_mode as operational_mode
@@ -20,6 +20,15 @@ from local_ai_hub.async_jobs import AsyncJobManager
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.trace_context import reset_observer, set_observer
+
+
+def _balanced_test_hardware() -> dict:
+    return {
+        **evidence_config("balanced")["_hardware"],
+        "ram": {"total_gb": 32},
+        "gpus": [{"vendor": "nvidia", "name": "Synthetic CUDA GPU", "vram_mb": 12288,
+                  "backend": "cuda", "integrated": False, "shared_memory": False}],
+    }
 
 
 class _Runtime:
@@ -81,7 +90,7 @@ def _qualify_generation_fixture(service, tmp_path: Path) -> None:
         output_tokens=max_tokens, background=False, preserve_explicit_think=False,
         vram_free_mb=vram_free_mb,
     )
-    record = evidence()
+    record = evidence(hardware_config=service.config)
     prompt_contract = hashlib.sha256(system.encode("utf-8")).hexdigest()
     settings_hash = execution_settings_identity(payload)
     for group in ("installed", "qualifications", "host_results"):
@@ -131,7 +140,7 @@ def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "models": {"general": "local-model", "fast_code": "local-model", "heavy_code": "local-model"},
         "hardware": {"profile": "balanced"},
-        "_hardware": {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []},
+        "_hardware": _balanced_test_hardware(),
         "cache": {"generation": False, "embeddings": False},
         "resilience": {"model_fallback_enabled": False, "serve_stale_on_error": False},
         "token_saving": {"compact_responses": False},
@@ -234,7 +243,7 @@ def test_generate_pause_before_start_uses_central_retryable_gate_contract(
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "models": {"general": "local-model", "fast_code": "local-model", "heavy_code": "local-model"},
         "hardware": {"profile": "balanced"},
-        "_hardware": {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []},
+        "_hardware": _balanced_test_hardware(),
         "cache": {"generation": False, "embeddings": False},
         "resilience": {"model_fallback_enabled": False, "serve_stale_on_error": False},
         "token_saving": {"compact_responses": False},
@@ -278,7 +287,7 @@ def test_generate_operational_mode_load_failure_fails_closed_with_central_contra
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "models": {"general": "local-model", "fast_code": "local-model", "heavy_code": "local-model"},
         "hardware": {"profile": "balanced"},
-        "_hardware": {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []},
+        "_hardware": _balanced_test_hardware(),
         "cache": {"generation": False, "embeddings": False},
         "resilience": {"model_fallback_enabled": False, "serve_stale_on_error": False},
         "token_saving": {"compact_responses": False},

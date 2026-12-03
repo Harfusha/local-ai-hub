@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError, admit_auxiliary, auxiliary_identity
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
@@ -29,7 +29,7 @@ def test_embedding_preload_exempts_only_an_empty_input_list():
 
 
 def configured(tmp_path):
-    return {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": {"profile": "cpu"},
+    return {**evidence_config(), "_execution_manifest": {},
             "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 30},
             "models": {}, "cache": {"embeddings": True, "reranker": True}}
 
