@@ -367,6 +367,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     provider = config["providers"]["local-ai-hub"]
     assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
     assert provider["models"]["managed"]["limit"]["context"] == (8192 if acceptance_smoke else 131072)
+    assert provider["models"]["managed"]["limit"]["output"] == launcher.OPENCODE_OUTPUT_TOKEN_LIMIT
     assert provider["headers"]["X-LocalAI-Cancel-On-Disconnect"] == "1"
     assert config.get("compaction") == ({"buffer": 1024} if acceptance_smoke else None)
     plugin, goal = config["plugins"]
@@ -379,6 +380,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
             "LOCAL_AI_PIPE_SECRET": bytes(range(32)).hex(),
         },
     }
+    assert plugin["options"]["modelEndpoint"] == "http://127.0.0.1:25000/api/chat/completions"
     assert goal == {
         "package": str(stage / "tools" / "opencode_goal"),
         "options": {

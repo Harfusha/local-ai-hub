@@ -65,7 +65,14 @@ export function opencodeMcpCallParams(name, args, context) {
   return { name, arguments: args, ...openCodeSessionMeta(context) }
 }
 
-export async function routeHubModelRequest(event, root, configuredHubURL) {
+export function validateHubOutputLimit(outputTokens) {
+  if (!Number.isSafeInteger(outputTokens) || outputTokens < 1 || outputTokens > 32768) {
+    throw new Error("invalid output token limit")
+  }
+  return outputTokens
+}
+
+export async function routeHubModelRequest(event, root, configuredHubURL, outputTokens) {
   if (event?.model?.providerID !== "local-ai-hub") return false
   const modelID = event.model.id
   if (typeof modelID !== "string" || !modelID || modelID.length > 256) {
@@ -77,9 +84,10 @@ export async function routeHubModelRequest(event, root, configuredHubURL) {
       hub.username || hub.password || hub.pathname !== "/" || hub.search || hub.hash) {
     throw new Error("Local AI Hub route URL must be an IPv4 loopback origin with an explicit port")
   }
-  if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096) {
+  if (root !== undefined && (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096)) {
     throw new Error("OpenCode project root is unavailable for Hub routing")
   }
+  if (outputTokens !== undefined) validateHubOutputLimit(outputTokens)
   const request = event.request
   const url = new URL(request?.url ?? "")
   const expectedURL = new URL("/api/chat/completions", hub.origin)
@@ -115,14 +123,22 @@ export async function routeHubModelRequest(event, root, configuredHubURL) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== modelID) {
     throw new Error("Local AI Hub route model did not match the selected OpenCode model")
   }
-  if (payload.root !== undefined && payload.root !== root) {
+  if (root !== undefined && payload.root !== undefined && payload.root !== root) {
     throw new Error("Local AI Hub route request contains a different repository root")
   }
-  if (payload.root === root) return false
-  payload.root = root
+  let changed = false
+  if (root !== undefined && payload.root !== root) {
+    payload.root = root
+    changed = true
+  }
+  if (outputTokens !== undefined && !Object.hasOwn(payload, "max_tokens") && !Object.hasOwn(payload, "max_completion_tokens")) {
+    payload.max_completion_tokens = outputTokens
+    changed = true
+  }
+  if (!changed) return false
   const headers = new Headers(request.headers)
   headers.delete("content-length")
-  event.request = new Request(request, { headers, body: JSON.stringify(payload) })
+  event.request = new Request(request, { headers, body: JSON.stringify(payload), signal: request.signal })
   return true
 }
 
@@ -785,10 +801,28 @@ export default {
           console.error("Local AI Hub OpenCode context hook registration failed", error)
         }
       }
-      if (ctx.options?.hubURL !== undefined) {
+      const hasModelEndpoint = ctx.options?.modelEndpoint !== undefined
+      if (hasModelEndpoint && typeof ctx.model?.transform !== "function") {
+        throw new Error("OpenCode model transforms are unavailable for the output-limit hook")
+      }
+      const outputLimits = new Map()
+      let modelRegistration = null
+      if (hasModelEndpoint) {
+        modelRegistration = await ctx.model.transform(editor => {
+          outputLimits.clear()
+          for (const model of editor.list("local-ai-hub")) {
+            if (Number.isSafeInteger(model?.limit?.output) && model.limit.output >= 1 && model.limit.output <= 32768) {
+              outputLimits.set(model.id, model.limit.output)
+            }
+          }
+        })
+      }
+      if (ctx.options?.hubURL !== undefined || hasModelEndpoint) {
         if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
         routeRegistration = await ctx.session.hook("http.request", async event => {
-          await routeHubModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
+          const hubURL = ctx.options?.hubURL ?? new URL(ctx.options.modelEndpoint).origin
+          const root = ctx.options?.hubURL !== undefined ? ctx.location?.project?.canonical : undefined
+          await routeHubModelRequest(event, root, hubURL, outputLimits.get(event?.model?.id))
         }, { providerID: "local-ai-hub" })
       }
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {
@@ -867,6 +901,7 @@ export default {
         try { await permissionRegistration?.dispose?.() } catch {}
         try { await contextRegistration?.dispose?.() } catch {}
         try { await routeRegistration?.dispose?.() } catch {}
+        try { await modelRegistration?.dispose?.() } catch {}
         mcp?.stop()
       }
     } catch (error) {

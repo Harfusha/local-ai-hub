@@ -9,6 +9,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+try:
+    from opencode_policy import OPENCODE_OUTPUT_TOKEN_LIMIT
+except ModuleNotFoundError as exc:
+    if exc.name != "opencode_policy":
+        raise
+    from tools.opencode_policy import OPENCODE_OUTPUT_TOKEN_LIMIT
+
 _DEFAULT_EXECUTABLE = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "OpenCode-LocalAIHub" / "2.2.5" / "opencode.exe"
 _MAX_MANAGED_CONTEXT_TOKENS = 131072
 
@@ -217,14 +224,17 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                             "name": f"Local AI Hub ({args.model})",
                             "modelID": args.model,
                             "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                            "limit": {"context": context_tokens, "output": 2048},
+                            "limit": {"context": context_tokens, "output": OPENCODE_OUTPUT_TOKEN_LIMIT},
                         }
                     },
                 }
             },
             "model": "local-ai-hub/managed",
             "plugins": [
-                {"package": str(staged_plugin), "options": {"server": pipe_server}},
+                {"package": str(staged_plugin), "options": {
+                    "server": pipe_server,
+                    "modelEndpoint": f"http://127.0.0.1:{bridge_port}/api/chat/completions",
+                }},
                 {"package": str(staged_goal), "options": {
                     "server": pipe_server,
                     "workspaceRoot": str(workspace_root),

@@ -23,6 +23,42 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
   assert.equal(usesNativeMcp({}), false)
 })
 
+test("OpenCode supplies the configured output limit only when the wire request omits one", async () => {
+  const endpoint = "http://127.0.0.1:11435/api/chat/completions"
+  const request = body => new Request(endpoint, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  })
+  const event = body => ({ model: { id: "auto", providerID: "local-ai-hub" }, request: request(body) })
+  const missing = event({ model: "auto", messages: [] })
+  const controller = new AbortController()
+  missing.request = new Request(endpoint, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "auto", messages: [] }), signal: controller.signal,
+  })
+  assert.equal(await routeHubModelRequest(missing, undefined, "http://127.0.0.1:11435", 2048), true)
+  assert.equal(missing.request.signal.aborted, false)
+  assert.deepEqual(await missing.request.json(), { model: "auto", messages: [], max_completion_tokens: 2048 })
+  controller.abort()
+  assert.equal(missing.request.signal.aborted, true)
+  const unavailable = event({ model: "auto", messages: [] })
+  assert.equal(await routeHubModelRequest(unavailable, undefined, "http://127.0.0.1:11435"), false)
+  assert.deepEqual(await unavailable.request.json(), { model: "auto", messages: [] })
+  for (const key of ["max_tokens", "max_completion_tokens"]) {
+    const explicit = event({ model: "auto", [key]: 321 })
+    assert.equal(await routeHubModelRequest(explicit, undefined, "http://127.0.0.1:11435", 2048), false)
+    assert.equal((await explicit.request.json())[key], 321)
+  }
+  for (const invalid of [0, -1, 1.5, true, "2048", 32769, null]) {
+    await assert.rejects(routeHubModelRequest(event({ model: "auto" }), undefined, "http://127.0.0.1:11435", invalid), /invalid output token limit/)
+  }
+  const otherEndpoint = event({ model: "auto" })
+  otherEndpoint.request = new Request("http://127.0.0.1:11435/v1/chat/completions", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "auto" }),
+  })
+  await assert.rejects(routeHubModelRequest(otherEndpoint, undefined, "http://127.0.0.1:11435", 2048), /endpoint did not match/)
+  assert.deepEqual(await otherEndpoint.request.json(), { model: "auto" })
+})
+
 test("OpenCode adds the canonical root to explicit and auto Hub model requests", async () => {
   const explicitRequest = new Request("http://127.0.0.1:11435/api/chat/completions", {
     method: "POST", headers: { "content-type": "application/json" },
@@ -65,7 +101,15 @@ test("OpenCode scopes the routing hook to its Hub provider and disposes it", asy
   const registrations = []
   const disposed = []
   const cleanup = await plugin.setup({
-    options: { server: { nativeMcp: true }, hubURL: "http://127.0.0.1:11435" },
+    options: { server: { nativeMcp: true }, hubURL: "http://127.0.0.1:11435", modelEndpoint: "http://127.0.0.1:11435/api/chat/completions" },
+    model: { transform: async callback => {
+      callback({ list: providerID => providerID === "local-ai-hub" ? [
+        { id: "auto", providerID: "local-ai-hub", limit: { output: 512 } },
+        { id: "invalid", providerID: "local-ai-hub", limit: { output: 0 } },
+        { id: "missing", providerID: "local-ai-hub", limit: {} },
+      ] : [] })
+      return { dispose: async () => disposed.push("model.transform") }
+    } },
     storage: { get: async () => undefined },
     location: { project: { canonical: repositoryRoot } },
     session: { hook: async (...args) => {
@@ -83,9 +127,20 @@ test("OpenCode scopes the routing hook to its Hub provider and disposes it", asy
     }),
   }
   await route[1](event)
-  assert.equal((await event.request.json()).root, repositoryRoot)
+  assert.deepEqual(await event.request.json(), { model: "auto", messages: [], max_completion_tokens: 512, root: repositoryRoot })
+  for (const id of ["invalid", "missing", "unlisted"]) {
+    const unavailable = {
+      model: { id, providerID: "local-ai-hub" },
+      request: new Request("http://127.0.0.1:11435/api/chat/completions", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: id }),
+      }),
+    }
+    await route[1](unavailable)
+    assert.deepEqual(await unavailable.request.json(), { model: id, root: repositoryRoot })
+  }
   await cleanup()
   assert.ok(disposed.includes("http.request"))
+  assert.ok(disposed.includes("model.transform"))
 })
 
 test("managed MCP exposes only status, fixed-scope repository status, and task lifecycle", () => {
