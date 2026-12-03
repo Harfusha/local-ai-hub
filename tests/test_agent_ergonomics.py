@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
+from local_ai_hub import mcp_server
 from local_ai_hub.mcp_server import (
     FEATURES,
     _local_ai_repo_impl,
@@ -38,6 +39,8 @@ from capability_evidence_support import execution_manifest_for_operations
 @pytest.fixture(autouse=True)
 def _qualified_local_capability_profile(monkeypatch):
     """Model a configured high-profile installation for direct tool-contract tests."""
+    features = mcp_server.FEATURES
+    monkeypatch.setitem(globals(), "FEATURES", features)
     for name, value in {
         "tasks": True,
         "hardware_profile": "high",
@@ -49,12 +52,12 @@ def _qualified_local_capability_profile(monkeypatch):
         "local_automation_qualified": True,
         "bounded_work_qualified": True,
     }.items():
-        monkeypatch.setattr(FEATURES, name, value)
+        monkeypatch.setattr(features, name, value)
     operations = [
         ("local_ai_task", action)
         for action in ("compress", "review", "reason", "second_opinion", "explore", "vision", "transcribe", "complete_code")
     ] + [("local_ai_repo", "review_diff")]
-    monkeypatch.setattr(FEATURES, "execution_manifest", execution_manifest_for_operations(operations))
+    monkeypatch.setattr(features, "execution_manifest", execution_manifest_for_operations(operations))
 
 
 def test_repo_tools_apply_patch_exact_crlf_and_whitespace(tmp_path: Path):
