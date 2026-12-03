@@ -1284,6 +1284,50 @@ def test_plan_list_rejects_unbounded_limits(tmp_path, limit):
         post.assert_not_called()
 
 
+def test_plan_list_forwards_offset_and_preserves_continuation_metadata(tmp_path):
+    control = MagicMock()
+    response = {
+        "success": True, "plans": [{"id": "plan_1"}], "count": 1,
+        "offset": 13, "limit": 25, "has_more": True, "next_offset": 14,
+        "partial": True, "complete": False, "truncated": False,
+    }
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "plans", "args": {
+            "root": str(tmp_path), "query": "desktop", "lifecycle": "active",
+            "limit": 25, "offset": 13,
+        }})
+
+    post.assert_called_once_with(control, "/api/coord/plan_list", {
+        "root": str(tmp_path), "query": "desktop", "limit": 25,
+        "lifecycle": "active", "offset": 13,
+    })
+    assert {key: result[key] for key in ("offset", "next_offset", "has_more")} == {
+        "offset": 13, "next_offset": 14, "has_more": True,
+    }
+
+
+def test_plan_list_without_offset_keeps_first_page_default(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "plans", "args": {
+            "root": str(tmp_path), "limit": 25,
+        }})
+
+    post.assert_called_once_with(control, "/api/coord/plan_list", {
+        "root": str(tmp_path), "query": "", "limit": 25, "offset": 0,
+    })
+
+
+@pytest.mark.parametrize("offset", [True, -1, 1800, 2048, "13", None])
+def test_plan_list_rejects_invalid_offset_before_post(tmp_path, offset):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="offset"):
+            desktop.dispatch(MagicMock(), {"op": "plans", "args": {
+                "root": str(tmp_path), "limit": 250, "offset": offset,
+            }})
+        post.assert_not_called()
+
+
 def test_model_compare_requires_explicit_confirmation():
     with patch.object(desktop, "checked_post") as post:
         with pytest.raises(ValueError, match="confirmation"):

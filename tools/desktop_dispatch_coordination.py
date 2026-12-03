@@ -5,6 +5,8 @@ import re
 import uuid
 from typing import Any
 
+from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
+
 
 def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
     if op == "session_briefing":
@@ -147,10 +149,15 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                 limit = args.get("limit", 100)
                 if type(limit) is not int or limit not in (25, 100, 250):
                     raise ValueError("Invalid plan list limit")
+                offset = args.get("offset", 0)
+                if (type(offset) is not int or offset < 0 or offset >= MAX_PAGE_WINDOW
+                        or offset + limit > MAX_PAGE_WINDOW + 1):
+                    raise ValueError("Invalid plan list offset")
                 lifecycle = args.get("lifecycle", "")
                 if lifecycle not in ("", "draft", "active", "paused", "completed", "archived", "cancelled"):
                     raise ValueError("Invalid plan lifecycle")
                 payload["limit"] = limit
+                payload["offset"] = offset
                 if lifecycle:
                     payload["lifecycle"] = lifecycle
                 result = bridge.checked_post(control, "/api/coord/plan_list", payload)

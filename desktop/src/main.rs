@@ -589,6 +589,11 @@ struct Desktop {
     plan_query: String,
     plan_lifecycle: String,
     plan_limit: i64,
+    plan_offset: i64,
+    plan_page_offsets: Vec<i64>,
+    plan_request_query: String,
+    plan_request_lifecycle: String,
+    plan_request_limit: i64,
     board_plan_filter: String,
     board_compact: bool,
     board_filter: work_board::Filter,
@@ -831,6 +836,11 @@ impl Desktop {
             plan_query: String::new(),
             plan_lifecycle: String::new(),
             plan_limit: 100,
+            plan_offset: 0,
+            plan_page_offsets: vec![0],
+            plan_request_query: String::new(),
+            plan_request_lifecycle: String::new(),
+            plan_request_limit: 100,
             board_plan_filter: String::new(),
             board_compact: true,
             board_filter: work_board::Filter::default(),
@@ -1938,6 +1948,11 @@ impl Desktop {
         self.plan_title.clear();
         self.plan_query.clear();
         self.plan_lifecycle.clear();
+        self.plan_offset = 0;
+        self.plan_page_offsets = vec![0];
+        self.plan_request_query.clear();
+        self.plan_request_lifecycle.clear();
+        self.plan_request_limit = self.plan_limit;
         self.board_plan_filter.clear();
         self.board_filter = work_board::Filter::default();
         self.description.clear();
@@ -2422,10 +2437,16 @@ impl Desktop {
                 "incident_list",
                 json!({"root": self.repo, "status": self.incident_status, "limit": self.incident_limit}),
             ),
-            "Plans" => request(
-                "plans",
-                json!({"root": self.repo, "query": self.plan_query, "lifecycle": self.plan_lifecycle, "limit": self.plan_limit}),
-            ),
+            "Plans" => {
+                self.plan_request_query.clone_from(&self.plan_query);
+                self.plan_request_lifecycle.clone_from(&self.plan_lifecycle);
+                self.plan_request_limit = self.plan_limit;
+                request(
+                    "plans",
+                    json!({"root": self.repo, "query": self.plan_query, "lifecycle": self.plan_lifecycle,
+                        "limit": self.plan_limit, "offset": self.plan_offset}),
+                )
+            }
             "Plan board" => request(
                 "plan_board",
                 json!({"root": self.repo, "id": self.board_plan_filter, "query": self.plan_query}),

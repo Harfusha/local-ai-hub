@@ -288,10 +288,104 @@ impl Desktop {
                 )
                 .clicked();
             if !self.repo.trim().is_empty() && (apply || submit_search) {
+                if plans {
+                    self.plan_offset = 0;
+                    self.plan_page_offsets = vec![0];
+                }
                 self.clear_response();
                 self.refresh(ctx);
             }
         });
+        if self.current() == "Plans" {
+            let snapshot = self
+                .snapshot
+                .as_ref()
+                .filter(|snapshot| self.snapshot_view == "Plans" && snapshot["success"] == true);
+            if let Some(snapshot) = snapshot {
+                let offset = snapshot["offset"].as_i64().filter(|offset| *offset >= 0);
+                let count = snapshot["plans"].as_array().map_or(0, Vec::len);
+                if let Some(offset) = offset {
+                    if count == 0 {
+                        ui.small(format!("No plans returned at offset {offset}."));
+                    } else if let Ok(count) = i64::try_from(count) {
+                        let first = offset.saturating_add(1);
+                        let last = offset.saturating_add(count);
+                        ui.small(format!("Plans {first}–{last} returned in this page."));
+                    }
+                } else {
+                    ui.small("Plan position unavailable; refresh before paging.");
+                }
+                match (
+                    snapshot["partial"].as_bool(),
+                    snapshot["complete"].as_bool(),
+                    snapshot["truncated"].as_bool(),
+                ) {
+                    (Some(true), _, _) | (_, Some(false), _) | (_, _, Some(true)) => {
+                        ui.small("Partial plan results; the complete matching list is not shown.");
+                    }
+                    (_, Some(true), _) => {
+                        ui.small("The complete matching plan list was returned.");
+                    }
+                    _ => {
+                        ui.small("Plan-list completeness was not reported.");
+                    }
+                }
+
+                let current_offset = offset.filter(|offset| {
+                    *offset == self.plan_offset
+                        && self.plan_query == self.plan_request_query
+                        && self.plan_lifecycle == self.plan_request_lifecycle
+                        && self.plan_limit == self.plan_request_limit
+                });
+                let previous_offset = current_offset.and_then(|offset| {
+                    (self.plan_page_offsets.last() == Some(&offset)
+                        && self.plan_page_offsets.len() > 1)
+                        .then(|| self.plan_page_offsets[self.plan_page_offsets.len() - 2])
+                });
+                let next_offset = current_offset.and_then(|offset| {
+                    (snapshot["has_more"] == true)
+                        .then(|| snapshot["next_offset"].as_i64())
+                        .flatten()
+                        .filter(|next| *next > offset && !self.plan_page_offsets.contains(next))
+                });
+                let mut target = None;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            previous_offset.is_some(),
+                            egui::Button::new("Previous plans"),
+                        )
+                        .clicked()
+                    {
+                        target = previous_offset;
+                    }
+                    if ui
+                        .add_enabled(next_offset.is_some(), egui::Button::new("Next plans"))
+                        .clicked()
+                    {
+                        target = next_offset;
+                    }
+                    if snapshot["has_more"] == true && next_offset.is_none() {
+                        ui.small(
+                            "More plans reported, but no usable continuation cursor is available.",
+                        );
+                    }
+                });
+                if let (Some(offset), Some(target)) = (current_offset, target) {
+                    if Some(target) == previous_offset {
+                        self.plan_page_offsets.pop();
+                    } else {
+                        if self.plan_page_offsets.last() != Some(&offset) {
+                            self.plan_page_offsets.clear();
+                            self.plan_page_offsets.push(offset);
+                        }
+                        self.plan_page_offsets.push(target);
+                    }
+                    self.plan_offset = target;
+                    self.refresh(ctx);
+                }
+            }
+        }
         if let Some(draft) = self
             .plan_draft
             .as_ref()
@@ -857,6 +951,70 @@ mod plan_navigation_tests {
     #[test]
     fn selected_plan_has_an_existing_board_destination() {
         assert!(view_destination("Plan board").is_some());
+    }
+
+    #[test]
+    fn plans_list_follows_server_next_offset_without_losing_selection_or_draft() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Plans").unwrap();
+        app.plan_query = "desktop".into();
+        app.plan_lifecycle = "active".into();
+        app.plan_limit = 25;
+        app.plan_request_query = app.plan_query.clone();
+        app.plan_request_lifecycle = app.plan_lifecycle.clone();
+        app.plan_request_limit = app.plan_limit;
+        app.entity = "selected_plan".into();
+        let response = json!({"success":true,"file_revision":"revision-a","plan":{
+            "id":"selected_plan","title":"Selected plan","description":"","lifecycle":"active"
+        }});
+        app.plan_draft = PlanDraft::from_response(&response, "selected_plan", "");
+        app.plan_draft
+            .as_mut()
+            .unwrap()
+            .edited
+            .insert("title".into(), json!("Unsaved title"));
+        app.revision = "revision-a".into();
+        app.snapshot_view = "Plans".into();
+        app.snapshot = Some(json!({
+            "success":true,"plans":[{"id":"first_plan"}],"offset":0,"limit":25,
+            "has_more":true,"next_offset":13,"partial":true,"complete":false
+        }));
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.coordination(ui, &ctx),
+        );
+        assert!(output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                node.label().or_else(|| node.value())
+                    == Some("Partial plan results; the complete matching list is not shown.")
+            }));
+        click_plan_link(&mut app, &ctx, "Next plans", false);
+
+        assert_eq!(app.plan_offset, 13);
+        assert!(app.operations.iter().any(|operation| operation.label == "Plans"));
+        assert_eq!(app.entity, "selected_plan");
+        assert_eq!(
+            app.plan_draft.as_ref().unwrap().edited["title"],
+            "Unsaved title"
+        );
     }
 
     #[test]
