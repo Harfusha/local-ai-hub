@@ -210,6 +210,10 @@ def test_mcp_delegate_autostarts_owned_daemon_and_preserves_http_payload(tmp_pat
     from local_ai_hub.external_tools import ExternalCodeIntelligence
     from local_ai_hub.operational_mode import operational_mode_gate_error as mode_gate_error
 
+    # This is a transport-only test with a temporary server and fake generator.
+    # Use the portable source catalog; no installed qualification is asserted.
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
+
     if simulate_posix:
         monkeypatch.setattr(client_module, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
 
@@ -594,6 +598,8 @@ def test_local_ai_repo_non_context_actions_ignore_guard_fields(monkeypatch) -> N
 
 
 def test_local_ai_repo_review_diff_uses_adaptive_delivery_for_slow_calls(monkeypatch) -> None:
+    # Verify MCP argument/HTTP mapping with a mocked endpoint, not installed model qualification.
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
     calls = _capture_client(monkeypatch, {"success": True, "findings": []})
 
     local_ai_mcp.local_ai_repo(action="review_diff", root="C:/repo")

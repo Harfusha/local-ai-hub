@@ -21,6 +21,9 @@ def _mode(monkeypatch, name: str) -> None:
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    # Mode gating is tested before any request reaches a model. Use the
+    # portable source catalog rather than inheriting host qualification state.
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
 
 
 def _dispatch(name: str, arguments: dict[str, object]):

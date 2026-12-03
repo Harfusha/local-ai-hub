@@ -41,5 +41,24 @@ def test_status_uses_adapter_capabilities_when_server_config_differs(monkeypatch
 
 def test_generated_summary_guidance_defers_to_connected_adapter_schema():
     features = FeatureSet({"hardware": {"profile": "high"}, "features": {"search_summaries": True}})
+    assert not features.search_summaries
+    assert not any("summarize_results" in line for line in features.specialized_trigger_lines())
+
+    # This minimal manifest is synthetic test input for the adapter guidance
+    # projection only; it is not a qualification receipt or installed route.
+    from local_ai_hub.model_capability_matrix import (
+        ASSIST_OUTPUT_SCHEMAS, ASSIST_PROMPT_CONTRACT_ID, REPOSITORY_SEARCH_PURPOSE,
+    )
+
+    features = FeatureSet({
+        "hardware": {"profile": "high"}, "features": {"search_summaries": True},
+        "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
+            "purpose": REPOSITORY_SEARCH_PURPOSE,
+            "language": "*",
+            "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+            "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
+        }]}}},
+    })
+    assert features.search_summaries
     line = next(line for line in features.specialized_trigger_lines() if "summarize_results" in line)
     assert "connected MCP schema" in line

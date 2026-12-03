@@ -243,7 +243,7 @@ runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')
     assert completed.returncode == 0, completed.stderr[-2000:]
 
 
-def test_stdio_auto_profile_exposes_resolved_hardware_actions(tmp_path: Path) -> None:
+def test_stdio_auto_profile_does_not_bypass_task_qualification(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     env, _ = explicit_catalog_environment(tmp_path, root=root, profile="auto")
     env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env["PYTHONPATH"]
@@ -264,7 +264,10 @@ def test_stdio_auto_profile_exposes_resolved_hardware_actions(tmp_path: Path) ->
 
     tools = {tool["name"]: tool for tool in catalog["tools"]}
     actions = tools["local_ai_task"]["inputSchema"]["properties"]["action"]["enum"]
-    assert {"review", "reason", "second_opinion"} <= set(actions)
+    # Hardware resolution is not a task-quality receipt. The isolated config
+    # has no qualified semantic task route, so this installed wire schema must keep
+    # semantic actions hidden even when auto resolves to a high profile.
+    assert {"review", "reason", "second_opinion"}.isdisjoint(actions)
 
 
 def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None:

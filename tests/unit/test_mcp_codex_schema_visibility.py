@@ -37,13 +37,27 @@ def test_repo_action_constraints_remain_enforced(arguments, expected):
     assert Draft202012Validator(old_shape).is_valid(arguments) is expected
 
 
-def test_registered_task_schema_keeps_async_id_scope_without_hiding_fields():
-    schema = mcp_server._ALL_REGISTERED_TOOLS["local_ai_task"].parameters
+def test_task_schema_keeps_async_id_scope_without_hiding_fields():
+    # Portable source schema is deliberate here: an installed schema may omit
+    # semantic actions until its current execution manifest qualifies them.
+    features = FeatureSet({
+        "ollama": {"enabled": True}, "hardware": {"profile": "high"},
+        "features": {"local_semantic_analysis": True},
+    })
+    schema = operation_tool_input_schema("local_ai_task", features)
     assert "allOf" not in schema
     assert "request_id" in schema["properties"]
+    assert "Valid only for actions: submit" in schema["properties"]["request_id"]["description"]
     validator = Draft202012Validator(schema)
-    assert not validator.is_valid({"action": "compress", "text": "x", "request_id": "id"})
     assert validator.is_valid({"action": "compress", "text": "x"})
+    assert "request_id is only valid for action='submit'" in validate_operation_call(
+        "local_ai_task", {"action": "compress", "text": "x", "request_id": "id"}, features,
+    )
+    alias_error = validate_operation_call(
+        "local_ai_task", {"action": "compress", "task": "instructions", "input": "source"}, features,
+    )
+    assert alias_error is not None
+    assert "use text for source and task for instructions" in alias_error[1]
 
 
 def test_every_registered_tool_publishes_argument_properties_at_root():
