@@ -4,6 +4,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def isolated_task_context_transport(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
     from local_ai_hub.operational_mode import OperationalModeSnapshot
 
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: OperationalModeSnapshot("active", 1, None))
@@ -11,6 +12,11 @@ def isolated_task_context_transport(monkeypatch):
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    # Synthetic qualification keeps admission enabled without inheriting host evidence.
+    monkeypatch.setattr(
+        mcp_server.FEATURES, "execution_manifest",
+        execution_manifest_for_operations((("local_ai_task", "reason"),)),
+    )
 
 
 def test_local_ai_task_loads_unified_context_before_model_call(monkeypatch):
