@@ -106,9 +106,7 @@ class ModelRouter:
         task_str = str(task or "").replace("\x00", "")
         ctx_str = str(context or "").replace("\x00", "")
         text = f"{task_str}\n{ctx_str}".lower()
-        score = 0
-        score += min(sum(1 for term in self.complex_terms if term in text), 3)
-        return score
+        return sum(1 for term in self.complex_terms if term in text)
 
     def classify(self, task: str, context: str = "", task_type: str = "auto", complexity: str = "auto") -> dict[str, Any]:
         task_str = str(task or "").replace("\x00", "")

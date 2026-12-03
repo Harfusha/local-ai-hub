@@ -24,6 +24,31 @@ def test_review_score_three_stays_on_fast_model():
     assert route["model"] == "fast"
 
 
+def test_review_score_threshold_is_reachable_and_keeps_quality_floor():
+    from local_ai_hub.router import ModelRouter
+
+    router = ModelRouter({
+        "models": {"fast_code": "fast", "heavy_code": "smart", "general": "fast"},
+        "routing": {
+            "heavy_min_score": 3,
+            "review_heavy_min_score": 5,
+            "complex_terms": ["one", "two", "tri", "four", "five"],
+        },
+    })
+
+    below_threshold = router.classify("review one two tri four")
+    at_threshold = router.classify("review one two tri four five five five")
+
+    assert below_threshold["complexity_score"] == 4
+    assert below_threshold["complexity"] == "fast"
+    assert below_threshold["model"] == "fast"
+    assert at_threshold["complexity_score"] == 5
+    assert at_threshold["complexity"] == "heavy"
+    assert at_threshold["model"] == "smart"
+    with pytest.raises(ValueError, match="quality floor"):
+        router.apply_model_override(at_threshold, "fast")
+
+
 def test_explicit_heavy_review_uses_smart_model():
     route = _router().classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8, complexity="heavy")
 
