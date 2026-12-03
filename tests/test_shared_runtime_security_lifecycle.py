@@ -2944,14 +2944,19 @@ def test_native_stop_windows_fallback_requires_verified_registration(
     monkeypatch.setattr(service, "kill_hub", lambda: True)
     monkeypatch.setattr(service, "find_listening_pid", lambda _port: None)
     monkeypatch.setattr(service, "stop_managed_ollama", lambda: True)
+    monkeypatch.setattr(
+        service, "run",
+        lambda *_args, **_kwargs: pytest.fail("unverified registration must not invoke service manager"),
+    )
     probes = []
 
-    def manager_run(argv, **_kwargs):
-        assert argv[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-        probes.append(argv)
-        return subprocess.CompletedProcess(argv, probe_returncode)
+    def manager_probe(powershell, script):
+        assert powershell == "powershell.exe"
+        assert "LocalAIHubSupervisor" in script
+        probes.append((powershell, script))
+        return subprocess.CompletedProcess([powershell], probe_returncode, stdout=b"")
 
-    monkeypatch.setattr(service, "run", manager_run)
+    monkeypatch.setattr(service, "_run_windows_service_probe", manager_probe)
     result = service.native_stop()
 
     assert len(probes) == 1
