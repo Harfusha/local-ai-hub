@@ -1703,6 +1703,7 @@ name = "local-ai-hub-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "libc",
  "rfd",
  "serde_json",
  "windows-sys 0.61.2",

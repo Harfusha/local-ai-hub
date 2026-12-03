@@ -554,6 +554,96 @@ mod tests {
     use super::*;
     use std::time::SystemTime;
 
+    #[test]
+    fn process_resource_metrics_return_samples() {
+        let cpu_before = process_cpu_time();
+        assert!(resident_memory_bytes() > 0);
+        assert!(process_cpu_time() >= cpu_before);
+    }
+
+    fn process_cpu_time() -> Duration {
+        #[cfg(unix)]
+        {
+            let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+            assert_eq!(
+                unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, time.as_mut_ptr()) },
+                0
+            );
+            let time = unsafe { time.assume_init() };
+            Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::{
+                Foundation::FILETIME,
+                System::Threading::{GetCurrentProcess, GetProcessTimes},
+            };
+            let mut user = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut created = FILETIME::default();
+            let mut exited = FILETIME::default();
+            assert_ne!(
+                unsafe {
+                    GetProcessTimes(
+                        GetCurrentProcess(),
+                        &mut created,
+                        &mut exited,
+                        &mut kernel,
+                        &mut user,
+                    )
+                },
+                0
+            );
+            let ticks = |time: FILETIME| {
+                (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+            };
+            Duration::from_nanos((ticks(user) + ticks(kernel)) * 100)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resident_memory_bytes() -> u64 {
+        let statm = std::fs::read_to_string("/proc/self/statm").expect("read process RSS");
+        let resident_pages: u64 = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+        resident_pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resident_memory_bytes() -> u64 {
+        let mut info = std::mem::MaybeUninit::<libc::mach_task_basic_info>::uninit();
+        let mut count = (std::mem::size_of::<libc::mach_task_basic_info>()
+            / std::mem::size_of::<libc::natural_t>())
+            as libc::mach_msg_type_number_t;
+        let result = unsafe {
+            libc::task_info(
+                libc::mach_task_self(),
+                libc::MACH_TASK_BASIC_INFO,
+                info.as_mut_ptr().cast(),
+                &mut count,
+            )
+        };
+        assert_eq!(result, 0, "read process RSS via task_info");
+        unsafe { info.assume_init() }.resident_size
+    }
+
+    #[cfg(windows)]
+    fn resident_memory_bytes() -> u64 {
+        use windows_sys::Win32::System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::GetCurrentProcess,
+        };
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        let size = counters.cb;
+        assert_ne!(
+            unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) },
+            0
+        );
+        counters.WorkingSetSize as u64
+    }
+
     struct TestDir(std::path::PathBuf);
 
     impl TestDir {
@@ -826,8 +916,14 @@ mod tests {
         app.repo = std::env::var("LOCAL_AI_DESKTOP_MEASURE_ROOT").expect("set the repository root");
         (app.page, app.view) = view_destination("Projects").unwrap();
         let mut max_render_frame = Duration::ZERO;
+        let cpu_started = process_cpu_time();
+        let peak_sampled_rss = std::cell::Cell::new(0);
+        let current_rss = std::cell::Cell::new(0);
         let measure_render_frames = std::cell::Cell::new(true);
         let mut frame = |app: &mut Desktop| {
+            let rss = resident_memory_bytes();
+            current_rss.set(rss);
+            peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
             let started = Instant::now();
             let output = crate::run_ui_frame(
                 &context,
@@ -878,6 +974,10 @@ mod tests {
         }
         let first = frame(&mut app);
         measure_render_frames.set(false);
+        let cpu_time = process_cpu_time().saturating_sub(cpu_started);
+        let rss = resident_memory_bytes();
+        current_rss.set(rss);
+        peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
         let prefetch_ms = history_prefetch_started.elapsed().as_millis();
         let first_ms = cold.elapsed().as_millis();
         let first_navigation_requests = app.next_request_id - requests_before_navigation;
@@ -904,7 +1004,9 @@ mod tests {
             "warm visit must reuse cached data"
         );
         println!(
-            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, maximum render-frame duration while waiting {max_render_frame:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
+            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, test-process CPU time during prefetch/first display {cpu_time:?}, current sampled test-process RSS {} bytes, peak sampled test-process RSS {} bytes, maximum render-frame duration while waiting {max_render_frame:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
+            current_rss.get(),
+            peak_sampled_rss.get(),
             warm.elapsed().as_millis()
         );
         assert!(

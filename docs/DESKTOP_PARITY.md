@@ -337,8 +337,13 @@ then navigates while that request is in flight. Its output gives the in-flight
 prefetch-to-first-display time (from request launch), first display time from
 navigation, cached display time (reopening in the same process without another
 navigation request), background inventory request count and number of history
-rows. Check that the row count is non-zero and
-comparable across measurements; different history sizes can change timing. Run
+rows. It also reports the maximum rendered egui frame duration while waiting
+for prefetch and first display, the test process's user-plus-kernel CPU-time
+delta, and current/peak sampled RSS for that process over the same wait. CPU
+and RSS are process-level sampled evidence: they do not represent system-wide
+usage and are not already measured live values. Check that the row count is
+non-zero and comparable across measurements; different history sizes can
+change timing. Run
 it several times under comparable host, Hub, repository and history conditions
 before comparing timings. The 8.7-second figure is a historical user-reported
 baseline. A separate live attempt on 2026-12-03 did not complete prefetch within
