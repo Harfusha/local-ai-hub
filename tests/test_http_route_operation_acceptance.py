@@ -1867,15 +1867,23 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
     base_url, app = running_http_hub
     monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
+    from tests.code_completion_test_support import qualify_http_completion
 
-    def fake_generation(endpoint, payload, *, timeout):
+    qualified_identity = qualify_http_completion(
+        app, prefix="# trace-default-disabled\ndef answer():"
+    )
+
+    def fake_generation(endpoint, payload, *, timeout, should_stop, deadline):
         assert endpoint == "/api/generate"
         assert payload["raw"] is True
-        return {"response": "return 42"}
+        assert timeout > 0 and not should_stop() and deadline > 0
+        return {"response": "return 42", "done": True}
 
     runtime = SimpleNamespace(
-        loaded_models=lambda: [], prepare_model=lambda _model, **kwargs: [], request=fake_generation,
+        loaded_models=lambda: [], prepare_model=lambda _model, **kwargs: [], request_interruptible=fake_generation,
         resource_status=fresh_gpu_resource,
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        model_digest=lambda _model: qualified_identity["model_digest"],
     )
     monkeypatch.setattr(app.services, "runtime", runtime)
 
@@ -1885,13 +1893,14 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
             data=json.dumps({"prefix": f"# {request_id}\ndef answer():", "root": str(tmp_path)}).encode(),
             headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
         )
-        with urllib_request.urlopen(request, timeout=15) as response:
+        with _urlopen_with_error_body(request) as response:
             result = json.load(response)
         assert result["success"] is True
         assert result["completion"] == "return 42"
         return result
 
     with closing(AffinityScheduler(runtime, {"scheduler": {"max_caller_wait_timeout_seconds": 5}})) as scheduler:
+        monkeypatch.setattr(scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
         monkeypatch.setattr(app.services, "scheduler", scheduler)
         assert app.debug_traces.enabled is False
         complete("trace-default-disabled")

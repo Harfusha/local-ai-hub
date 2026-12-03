@@ -320,7 +320,13 @@ def complete_code(
         if result.get("success") is not True or any(result.get(flag) for flag in (
                 "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled",
                 "preempted", "partial", "output_truncated", "_lah_partial_response")):
-            return {**result, "success": False, "validated": False}
+            failure = {**result, "success": False, "validated": False}
+            if result.get("_lah_partial_response") is True:
+                failure["partial"] = True
+            if result.get("_lah_repetition_loop_detected") is True:
+                failure.update(error_code="model_repetition_loop", repetition_loop_detected=True,
+                               terminal=True, retryable=False)
+            return failure
         if cancel_event is not None and cancel_event.is_set():
             return {**result, "success": False, "cancelled": True, "reason": "cancelled", "validated": False}
         completion = result.get("text")

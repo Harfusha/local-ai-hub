@@ -131,6 +131,9 @@ def test_queue_full_http_response_preserves_admission_reason_and_retryability(
 @pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
 def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypatch):
     app, client = live_client
+    from tests.code_completion_test_support import qualify_http_completion
+
+    qualified_identity = qualify_http_completion(app, prefix="def ready():\n    return ")
     backend_failure = {
         "error": "backend timed out after partial output",
         "error_code": "backend_timeout",
@@ -141,14 +144,22 @@ def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypa
         "terminal": True,
         "retryable": False,
     }
-    monkeypatch.setattr(app.services.scheduler, "submit", lambda *args, **kwargs: backend_failure)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(app.services, "runtime", SimpleNamespace(
+        is_online=lambda: True,
+        model_digest=lambda _model: qualified_identity["model_digest"],
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        request_interruptible=lambda _endpoint, _payload, **_kwargs: backend_failure,
+    ))
+    monkeypatch.setattr(app.services.scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
     assert result["success"] is False
-    assert result["error_code"] == "backend_timeout"
+    assert result.get("error_code") == "backend_timeout", result
     for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "partial", "terminal"):
-        assert result[key] is True
+        assert result.get(key) is True, result
     assert result["retryable"] is False
     assert "completion" not in result
 
@@ -156,19 +167,31 @@ def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypa
 @pytest.mark.parametrize("live_client", [{"profile": "high"}], indirect=True)
 def test_complete_http_reports_repetition_with_unknown_gpu_outcome(live_client, monkeypatch):
     app, client = live_client
-    monkeypatch.setattr(app.services.scheduler, "submit", lambda *args, **kwargs: {
+    from tests.code_completion_test_support import qualify_http_completion
+
+    qualified_identity = qualify_http_completion(app, prefix="def ready():\n    return ")
+    repetition_failure = {
         "success": False,
         "error": "model output repetition loop detected",
         "_lah_repetition_loop_detected": True,
         "outcome_unknown": True,
         "terminal": True,
         "retryable": False,
-    })
+    }
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(app.services, "runtime", SimpleNamespace(
+        is_online=lambda: True,
+        model_digest=lambda _model: qualified_identity["model_digest"],
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        request_interruptible=lambda _endpoint, _payload, **_kwargs: repetition_failure,
+    ))
+    monkeypatch.setattr(app.services.scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
 
     result = client.post("/api/complete", {"prefix": "def ready():\n    return ", "suffix": ""})
 
     assert result["success"] is False
-    assert result["error_code"] == "model_repetition_loop"
+    assert result.get("error_code") == "model_repetition_loop", result
     assert result["repetition_loop_detected"] is True
     assert result["outcome_unknown"] is True
     assert result["terminal"] is True and result["retryable"] is False
