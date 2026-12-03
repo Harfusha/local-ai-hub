@@ -34,6 +34,6 @@ def test_missing_scope_requires_explicit_conversion(tmp_path: Path):
             connection.execute(ddl)
         connection.execute("INSERT INTO writer_fence_leases(lease_id,resource,owner_id,fencing_token,expires_at,paths_json,active) VALUES ('lease','repository','task',1,100,'[\"a.py\"]',0)")
     before = path.read_bytes()
-    with pytest.raises(ValueError, match="no scope"):
+    with pytest.raises(ValueError, match="no canonical scope identity"):
         FencingLeaseStore(path)
     assert path.read_bytes() == before
