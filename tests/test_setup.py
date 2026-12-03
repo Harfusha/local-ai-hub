@@ -3205,6 +3205,24 @@ def test_dynamic_generation_does_not_infer_a_trusted_baseline_from_module_path(t
     assert observed == [None]
 
 
+def test_setup_generation_reloads_current_capability_manifest(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+
+    stale = {"schema_version": 2, "generation_id": "stale"}
+    current = {"schema_version": 2, "generation_id": "current"}
+    cfg = {"_execution_manifest": stale, "server": {"state_dir": str(tmp_path / "state")}}
+    loaded = []
+    generated = []
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda value: loaded.append(value) or current)
+    monkeypatch.setattr(setup, "write_all_generated", lambda value, *args, **kwargs: generated.append(value))
+
+    setup._write_current_generated(cfg, tmp_path / "install", Path(sys.executable))
+
+    assert loaded == [cfg]
+    assert generated[0]["_execution_manifest"] is current
+    assert cfg["_execution_manifest"] is stale
+
+
 def test_dynamic_generation_uses_only_an_explicitly_verified_source_baseline(tmp_path, monkeypatch):
     from local_ai_hub import generated_assets
 

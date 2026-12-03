@@ -25,6 +25,7 @@ def _contract(goal: str, criterion: str | None = None) -> GoalContract:
 def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
     """Register both MCP layers from this test's isolated app config."""
     from local_ai_hub.features import FeatureSet
+    from local_ai_hub import model_capability_matrix
 
     isolated_config = dict(app.config)
     for marker in ("_execution_manifest", "_capability_evidence_path", "_assist_evidence_path", "_assist_manifest"):
@@ -32,6 +33,11 @@ def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
     features = FeatureSet.from_config(isolated_config)
     assert features.execution_manifest is None
     assert features.bounded_work_qualified is True
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: {
+        "tasks": {"bounded_local_work": {"state": "green", "routes": [
+            {"purpose": "local_ai_work.submit"}, {"purpose": "local_ai_work.continue"},
+        ]}},
+    })
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     # The integration app uses isolated config/state; prevent the MCP module's
     # live-host assist refresh from replacing this test-only feature snapshot.
@@ -49,6 +55,66 @@ def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
         "parameters",
         mcp_server.operation_tool_input_schema("local_ai_work", mcp_server.FEATURES),
     )
+
+
+def test_http_bounded_work_submit_rechecks_current_qualification(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    current = {"tasks": {"bounded_local_work": {
+        "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
+    }}}
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current)
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    request = {"action": "submit", "mode": "bounded"}
+
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+    current["tasks"]["bounded_local_work"] = {"state": "red", "routes": []}
+    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
+    assert rejected["error_code"] == "capability_feature_disabled"
+    assert rejected["required_feature"] == "bounded_local_work"
+    assert rejected["terminal"] is True and rejected["retryable"] is False
+
+
+def test_http_bounded_work_continue_requires_mode_and_rechecks_qualification(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    current = {"tasks": {"bounded_local_work": {
+        "state": "green", "routes": [{"purpose": "local_ai_work.continue"}],
+    }}}
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current)
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    request = {"action": "continue"}
+
+    mode_rejected = _http_hardware_capability_error("/api/work-orders", request, config)
+    assert mode_rejected["error_code"] == "bounded_mode_required"
+    assert _http_hardware_capability_error(
+        "/api/work-orders", {**request, "mode": "bounded"}, config,
+    ) is None
+    current["tasks"]["bounded_local_work"] = {"state": "red", "routes": []}
+    rejected = _http_hardware_capability_error(
+        "/api/work-orders", {**request, "mode": "bounded"}, config,
+    )
+    assert rejected["error_code"] == "capability_feature_disabled"
+    assert rejected["required_feature"] == "bounded_local_work"
+
+
+@pytest.mark.parametrize("action", [[], {}])
+def test_http_bounded_work_capability_gate_handles_non_string_action(action, tmp_path):
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    assert _http_hardware_capability_error(
+        "/api/work-orders", {"action": action}, {"hardware": {"profile": "high"}},
+    ) is None
 
 
 @pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])

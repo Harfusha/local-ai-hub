@@ -4553,7 +4553,7 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
-    write_all_generated(
+    _write_current_generated(
         cfg, install_dir, hub_python, serena,
         portable_root=_verified_portable_source_root(),
     )
@@ -4561,6 +4561,16 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_generated_prompt_policies(SOURCE_ROOT)
         generate_provider_plugin_skills()
     log(f"Dynamic skill, manifests, and schemas generated: {install_dir / 'generated'}")
+
+
+def _write_current_generated(cfg: dict[str, Any], install_dir: Path, hub_python: Path,
+                             serena: Path | None = None, *, portable_root: Path | None = None) -> None:
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+
+    write_all_generated(
+        {**cfg, "_execution_manifest": load_execution_manifest(cfg)},
+        install_dir, hub_python, serena, portable_root=portable_root,
+    )
 
 
 def build_codex_mcp_entries(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -4954,7 +4964,7 @@ def _configure_agents_impl(
     ):
         raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
-    write_all_generated(
+    _write_current_generated(
         cfg, install_dir, hub_python, serena,
         portable_root=_verified_portable_source_root(),
     )
@@ -5670,7 +5680,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if not hub_python.exists():
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
-        write_all_generated(
+        _write_current_generated(
             cfg, SOURCE_ROOT, hub_python, portable_root=_verified_portable_source_root(),
         )
         try:
@@ -5682,7 +5692,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
-            write_all_generated(
+            _write_current_generated(
                 cfg, install_dir, hub_python, portable_root=_verified_portable_source_root(),
             )
             # Generate-only does not copy/install a source checkout. Only sync

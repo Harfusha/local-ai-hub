@@ -6,13 +6,15 @@ import sqlite3
 import pytest
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, nullcontext
 
 import local_ai_hub.async_jobs as async_jobs_module
 from local_ai_hub import sqlite_support
 from local_ai_hub.async_jobs import AsyncJobManager
-from local_ai_hub.request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget
+from local_ai_hub.request_budget import (
+    BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope,
+)
 
 
 def test_rag_index_is_a_durable_gpu_admitted_job():
@@ -1916,11 +1918,141 @@ def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
     try:
         submitted = manager.submit("reason", {
             "task": "forged", AsyncJobManager.EXECUTION_BUDGET_STATE: forged,
+            AsyncJobManager.PARENT_BUDGET_ID: "caller-forged-parent",
         }, dispatch_delay_seconds=30)
-        saved = json.loads(manager._row(submitted["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        stored = json.loads(manager._row(submitted["job_id"])["payload_json"])
+        saved = stored[AsyncJobManager.EXECUTION_BUDGET_STATE]
         assert saved["budget_id"] != forged["budget_id"]
         assert saved["limits"]["max_model_calls"] == 1
         assert saved["limits"]["timeout_seconds"] == 15
+        assert AsyncJobManager.PARENT_BUDGET_ID not in stored
+    finally:
+        manager.close()
+
+
+def test_nested_async_handoff_reserves_parent_and_persists_remaining_child_allowance(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.config["hardware"] = {"profile": "high"}
+    parent_job = manager.submit("reason", {"task": "parent"}, dispatch_delay_seconds=30)
+    observed = {}
+
+    def execute(_action, _payload):
+        parent = current_execution_budget()
+        parent.reserve("model-a", 1, 1)
+        child = manager.submit("reason", {"task": "nested"}, dispatch_delay_seconds=30)
+        observed["child_id"] = child["job_id"]
+        observed["parent_id"] = parent.budget_id
+        return {"success": True}
+
+    manager.executor = execute
+    try:
+        manager._execute(parent_job["job_id"])
+        parent_state = json.loads(manager._row(parent_job["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        child_payload = json.loads(manager._row(observed["child_id"])["payload_json"])
+        child_state = child_payload[AsyncJobManager.EXECUTION_BUDGET_STATE]
+
+        assert parent_state["usage"]["model_calls"] == 3
+        assert child_state["limits"]["max_model_calls"] == 2
+        assert child_payload[AsyncJobManager.PARENT_BUDGET_ID] == observed["parent_id"]
+        assert AsyncJobManager.PARENT_BUDGET_ID not in AsyncJobManager._safe_payload(child_payload)
+    finally:
+        manager.close()
+
+
+def test_concurrent_nested_submissions_cannot_overreserve_parent_allowance(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.config["hardware"] = {"profile": "high"}
+    parent = ExecutionBudget.from_request(manager.config)
+    barrier = threading.Barrier(3)
+
+    def submit(index):
+        with execution_budget_scope(parent):
+            barrier.wait()
+            return manager.submit("reason", {"task": f"nested-{index}"}, dispatch_delay_seconds=30)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(submit, index) for index in range(2)]
+            barrier.wait()
+            results = [future.result(timeout=5) for future in futures]
+
+        assert sum(result.get("success") is True for result in results) == 1
+        assert parent.snapshot()["usage"]["model_calls"] == 3
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs WHERE json_extract(payload_json,'$.task') LIKE 'nested-%'").fetchone()[0] == 1
+    finally:
+        manager.close()
+
+
+def test_nested_async_insert_failure_rolls_back_parent_reservation_and_job(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.config["hardware"] = {"profile": "high"}
+    parent_job = manager.submit("reason", {"task": "parent"}, dispatch_delay_seconds=30)
+    with closing(manager._connect()) as con:
+        con.execute(
+            "CREATE TRIGGER fail_nested_child BEFORE INSERT ON async_jobs "
+            "WHEN json_extract(NEW.payload_json,'$.task')='nested' "
+            "BEGIN SELECT RAISE(FAIL, 'child insert failed'); END",
+        )
+        con.commit()
+    observed = {}
+
+    def execute(_action, _payload):
+        parent = current_execution_budget()
+        before = parent.snapshot()["usage"]
+        with pytest.raises(sqlite3.IntegrityError, match="child insert failed"):
+            manager.submit("reason", {"task": "nested"}, dispatch_delay_seconds=30)
+        observed["usage"] = parent.snapshot()["usage"]
+        observed["before"] = before
+        return {"success": True}
+
+    manager.executor = execute
+    try:
+        manager._execute(parent_job["job_id"])
+        assert observed["usage"] == observed["before"]
+        assert json.loads(manager._row(parent_job["job_id"])["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]["usage"] == observed["before"]
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs WHERE json_extract(payload_json,'$.task')='nested'").fetchone()[0] == 0
+    finally:
+        manager.close()
+
+
+def test_nested_async_retry_preserves_lineage_without_reserving_parent_again(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.config["hardware"] = {"profile": "high"}
+    root = str(tmp_path.resolve())
+    parent_job = manager.submit("reason", {"task": "parent"}, dispatch_delay_seconds=30)
+    nested = {}
+
+    def execute(_action, _payload):
+        nested["result"] = manager.submit(
+            "review", {"root": root, "task": "nested review"}, dispatch_delay_seconds=30,
+        )
+        return {"success": True}
+
+    manager.executor = execute
+    try:
+        manager._execute(parent_job["job_id"])
+        old_id = nested["result"]["job_id"]
+        old_payload = json.loads(manager._row(old_id)["payload_json"])
+        old_budget = old_payload[AsyncJobManager.EXECUTION_BUDGET_STATE]
+        parent_id = old_payload[AsyncJobManager.PARENT_BUDGET_ID]
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='failed',result_json=? WHERE job_id=?",
+                (json.dumps({"error_code": "scheduler_queue_full", "safe_to_retry": True}), old_id),
+            )
+            con.commit()
+
+        retry_parent = ExecutionBudget.from_request(manager.config)
+        with execution_budget_scope(retry_parent):
+            retried = manager.retry(old_id, root)
+
+        assert retried["success"] is True
+        new_payload = json.loads(manager._row(retried["job_id"])["payload_json"])
+        assert new_payload[AsyncJobManager.EXECUTION_BUDGET_STATE]["budget_id"] == old_budget["budget_id"]
+        assert new_payload[AsyncJobManager.PARENT_BUDGET_ID] == parent_id
+        assert retry_parent.snapshot()["usage"]["model_calls"] == 0
     finally:
         manager.close()
 
