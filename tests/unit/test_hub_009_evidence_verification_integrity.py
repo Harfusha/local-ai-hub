@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
+
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_verification import (
     VerificationReceipt,
@@ -192,6 +194,39 @@ def test_incomplete_criteria_rejected(tmp_path: Path):
     assert result.complete is False
     assert "criterion_1_done" in result.satisfied_criteria
     assert "criterion_2_done" in result.unsatisfied_criteria
+
+
+@pytest.mark.parametrize(("self_assessment", "strict_provenance"), [
+    (True, False),
+    (False, True),
+])
+def test_source_review_without_independent_verification_is_rejected(
+    tmp_path: Path, self_assessment: bool, strict_provenance: bool,
+):
+    artifact_store = ArtifactStore(tmp_path / "artifacts")
+    proof = {
+        "kind": "work_source_review", "passed": True, "task_id": "t-source-review",
+        "owner": "owner", "repository_revision": "rev-1", "mutation_generation": 1,
+        "criteria": ["review implementation"],
+    }
+    if self_assessment:
+        proof["verification"] = {"passed": True, "summary": "looks complete"}
+    evidence_id = artifact_store.put_json(proof, kind="source_review")
+    receipt = VerificationReceipt.create(
+        "t-source-review", "review implementation", passed=True, evidence_id=evidence_id,
+        owner="owner", repository_revision="rev-1", mutation_generation=1,
+        evidence_type="source_review",
+    )
+
+    result = evaluate_completion_receipts(
+        "t-source-review", ["review implementation"], [receipt], owner="owner",
+        repository_revision="rev-1", mutation_generation=1, artifact_store=artifact_store,
+        require_execution_provenance=strict_provenance,
+        required_evidence_types={"review implementation": "source_review"},
+    )
+
+    assert result.complete is False
+    assert result.unsatisfied_criteria == ("review implementation",)
 
 
 def test_receipt_artifacts_without_explicit_evidence_types_fail_closed(tmp_path: Path):

@@ -926,6 +926,8 @@ def _receipt_evidence_matches(
     owners = set(valid_owners) if valid_owners is not None else ({expected_owner} if expected_owner else set())
     if artifact_store is None or not expected_owner or receipt.owner not in owners:
         return False
+    if require_execution_provenance and not receipt.command_id:
+        return False
     if require_repository_revision and not receipt.repository_revision.strip():
         return False
     if receipt.evidence_type in {"test", "benchmark"} or (
@@ -1170,6 +1172,7 @@ def _receipt_evidence_matches(
     criteria = proof.get("criteria")
     return bool(
         proof.get("kind") == "work_source_review"
+        and "verification" not in proof
         and isinstance(criteria, list)
         and all(isinstance(item, str) for item in criteria)
         and receipt.criterion in criteria
@@ -1202,7 +1205,8 @@ def _receipt_inputs_unchanged(
                 or proof.get("passed") is not True or proof.get("task_id") != receipt.task_id
                 or proof.get("owner") != receipt.owner
                 or proof.get("repository_revision") != receipt.repository_revision
-                or proof.get("mutation_generation") != receipt.mutation_generation):
+                or proof.get("mutation_generation") != receipt.mutation_generation
+                or (proof_kind == "work_source_review" and "verification" in proof)):
             return False
         if command_evidence and (
             proof.get("criterion") != receipt.criterion
