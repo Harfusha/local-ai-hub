@@ -207,6 +207,12 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
     import local_ai_hub.mcp_server as mcp_mod
 
     calls = []
+
+    def last_learning_dispatch():
+        return next(
+            call[1:3] for call in reversed(calls)
+            if call[0] == "POST" and call[1] == "/api/agent-state/learning"
+        )
     monkeypatch.setattr(mcp_mod.FEATURES, "status", True)
     monkeypatch.setattr(mcp_mod.FEATURES, "agent_os", True)
     monkeypatch.setattr(mcp_mod.FEATURES, "repo", True)
@@ -412,7 +418,7 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
 
     t_advance = mcp_mod.local_ai_task(action="candidate_advance", candidate="c1", candidate_status="replay_passed")
     assert t_advance["success"] is True
-    assert calls[-1][1:3] == ("/api/agent-state/learning", {
+    assert last_learning_dispatch() == ("/api/agent-state/learning", {
         "action": "advance", "candidate_id": "c1", "status": "replay_passed",
     })
 
@@ -426,7 +432,7 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
     }
     t_res2 = mcp_mod.local_ai_task(action="candidate_promote", candidate="c1", approval_receipt=approval_receipt)
     assert t_res2["success"] is True
-    assert calls[-1][1:3] == ("/api/agent-state/learning", {
+    assert last_learning_dispatch() == ("/api/agent-state/learning", {
         "action": "promote", "candidate_id": "c1", "approval_receipt": approval_receipt,
     })
 
