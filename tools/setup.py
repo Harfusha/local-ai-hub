@@ -4396,11 +4396,23 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
-    write_all_generated(cfg, install_dir, hub_python, serena)
+    _write_current_generated(cfg, install_dir, hub_python, serena)
     if source_install:
         sync_generated_prompt_policies(SOURCE_ROOT)
         generate_provider_plugin_skills()
     log(f"Dynamic skill, manifests, and schemas generated: {install_dir / 'generated'}")
+
+
+def _write_current_generated(
+    cfg: dict[str, Any], install_dir: Path, hub_python: Path | None = None,
+    serena: Path | None = None, **kwargs: Any,
+) -> dict[str, list[str]]:
+    """Publish with capability identity derived from the current host evidence."""
+    from local_ai_hub.model_capability_matrix import capability_evidence_path, load_execution_manifest
+
+    if capability_evidence_path(cfg) is not None:
+        cfg = {**cfg, "_execution_manifest": load_execution_manifest(cfg)}
+    return write_all_generated(cfg, install_dir, hub_python, serena, **kwargs)
 
 
 def build_codex_mcp_entries(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -4794,7 +4806,7 @@ def _configure_agents_impl(
     ):
         raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
-    write_all_generated(cfg, install_dir, hub_python, serena)
+    _write_current_generated(cfg, install_dir, hub_python, serena)
     # Cursor and Windsurf discover the shared ~/.agents/skills directory too.
     # Keep that shared tree only when every supported consumer is selected;
     # otherwise install for selected clients in their native skill directory.
@@ -5503,7 +5515,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if not hub_python.exists():
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
-        write_all_generated(
+        _write_current_generated(
             cfg,
             SOURCE_ROOT,
             hub_python,
@@ -5520,7 +5532,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
-            write_all_generated(cfg, install_dir, hub_python)
+            _write_current_generated(cfg, install_dir, hub_python)
             # Generate-only does not copy/install a source checkout. Only sync
             # an actual existing installation; never require a fresh target to
             # contain a repository defaults file.

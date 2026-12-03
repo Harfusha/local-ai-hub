@@ -2151,6 +2151,35 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
     assert calls[1][1:] == ["plugin", "add", "local-ai-hub@local-ai-hub", "--json"]
 
 
+def test_setup_generation_refreshes_capability_identity_from_current_evidence(tmp_path):
+    install = tmp_path / "install"
+    plugin = install / "plugins" / "codex" / "local-ai-hub"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.1.0"}', encoding="utf-8")
+    (plugin / "AGENTS.md").write_text("# Hub plugin\n", encoding="utf-8")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    evidence_path = state_dir / "model-capability-evidence.json"
+    evidence = {"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    cfg = {"server": {"state_dir": str(state_dir)}}
+
+    setup._write_current_generated(cfg, install)
+    marker_path = plugin / "capability-generation.json"
+    first_generation = json.loads(marker_path.read_text(encoding="utf-8"))["capability_generation"]
+    cached_plugin = tmp_path / "cached-plugin"
+    shutil.copytree(plugin, cached_plugin)
+
+    evidence["qualifications"] = [{"task_kind": "code_generation", "receipt_id": "revoked-test", "revoked": True}]
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    setup._write_current_generated(cfg, install)
+    second_generation = json.loads(marker_path.read_text(encoding="utf-8"))["capability_generation"]
+
+    assert first_generation != second_generation
+    from tools.verify_agent_handshake import check_plugin_generation
+    assert check_plugin_generation(cached_plugin, plugin)[0] == "STALE_PLUGIN_CACHE"
+
+
 def test_codex_hub_plugin_refresh_does_not_replace_foreign_marketplace_source(tmp_path, monkeypatch):
     codex_home = tmp_path / ".codex"
     codex_home.mkdir()
