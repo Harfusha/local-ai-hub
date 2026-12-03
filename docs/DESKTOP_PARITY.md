@@ -313,9 +313,11 @@ change timing. Run
 it several times under comparable host, Hub, repository and history conditions
 before comparing timings. The reported 8.7 seconds remains a historical
 user-reported baseline. A live attempt on 2026-12-03 did not complete the Run
-history prefetch within 30 seconds and emitted no timing. An earlier attempt
+history prefetch within 30 seconds. Commit `5396c871` now emits partial
+diagnostics when prefetch fails or history rows are missing; these are not a
+successful timing measurement. An earlier attempt
 reached the live adapter but received `internal server error` from
-`/api/agent-state/tasks`. The cause and current host timing are **NOT VERIFIED**.
+`/api/agent-state/tasks`. The cause and current host performance remain **NOT VERIFIED**.
 
 The inventory watcher compares modification time, size and file identity for
 database and canonical task files. Unix uses device/inode; Windows uses file
