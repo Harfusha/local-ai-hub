@@ -786,6 +786,34 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 ).rowcount
                 return int(changed or 0) == 1
 
+    def _release_work_model_calls(
+        self, work_id: str, count: int, *, attempt: WorkAttemptFence | None = None,
+    ) -> bool:
+        """Return only explicitly unclaimed model-call reservations to the durable budget."""
+        if type(count) is not int or count < 0:
+            return False
+        guard = self._state_attempt_guard(work_id, attempt)
+        with guard, closing(self._connect()) as con:
+            with write_transaction(con, max_duration_seconds=5.0, rollback_label="work model-call refund"):
+                row = con.execute(
+                    "SELECT state,payload_json FROM work_orders WHERE work_id=?", (work_id,)
+                ).fetchone()
+                if row is None or str(row["state"]) in _TERMINAL:
+                    return False
+                raw_payload = str(row["payload_json"] or "{}")
+                payload = json.loads(raw_payload)
+                if not isinstance(payload, dict):
+                    raise RuntimeError("work model-call budget payload is invalid")
+                used = payload.get(_WORK_MODEL_CALLS_KEY, 0)
+                if type(used) is not int or used < count:
+                    return False
+                payload[_WORK_MODEL_CALLS_KEY] = used - count
+                changed = con.execute(
+                    "UPDATE work_orders SET payload_json=?,updated_at=? WHERE work_id=? AND payload_json=?",
+                    (json_dumps(payload, separators=(",", ":")), time.time(), work_id, raw_payload),
+                ).rowcount
+                return int(changed or 0) == 1
+
     def _ensure_work_deadline_epoch(
         self, work_id: str, budget_seconds: int, *, attempt: WorkAttemptFence | None = None,
     ) -> float:

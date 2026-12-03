@@ -1133,8 +1133,11 @@ def test_effective_work_deadline_preserves_ingress_deadline_for_every_mode(mode)
 
 
 def test_model_call_budget_persists_across_attempt_instances_and_concurrent_reservations(tmp_path):
+    from local_ai_hub.work_fencing import FencingLeaseStore, LeaseLostError
+
     state = tmp_path / "state"
     wo = WorkOrchestrator(config(tmp_path), state, FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo.fencing_store = FencingLeaseStore(state / "work-fences.sqlite3")
     work_id = "durable-model-budget"
     try:
         now = time.time()
@@ -1145,14 +1148,34 @@ def test_model_call_budget_persists_across_attempt_instances_and_concurrent_rese
                 (work_id, str(tmp_path), "task", "queued", "{}", now, now),
             )
 
-        reserve = lambda count: wo._reserve_work_model_calls(work_id, 2, count)
+        attempt = wo.fencing_store.claim_attempt(str(tmp_path), work_id, "budget-owner", ttl_seconds=60)
+        reserve = lambda count: wo._reserve_work_model_calls(work_id, 2, count, attempt=attempt)
         first_attempt = WorkModelCallBudget(2, reserve_callback=reserve)
         assert first_attempt.reserve()
         row = wo._row(work_id)
         stored = json.loads(row["payload_json"])
         assert stored["_work_model_calls_used"] == 1
 
-        resumed_attempt = WorkModelCallBudget(2, initial_used=stored["_work_model_calls_used"], reserve_callback=reserve)
+        refundable = WorkModelCallBudget(
+            2, initial_used=stored["_work_model_calls_used"], reserve_callback=reserve,
+            release_callback=lambda count: wo._release_work_model_calls(work_id, count, attempt=attempt),
+        )
+        assert refundable.reserve()
+        assert refundable.release()
+        assert refundable.used == stored["_work_model_calls_used"]
+        refunded = json.loads(wo._row(work_id)["payload_json"])
+        assert refunded["_work_model_calls_used"] == 1
+
+        assert wo.fencing_store.release_attempt(attempt)
+        replacement = wo.fencing_store.claim_attempt(str(tmp_path), work_id, "new-owner", ttl_seconds=60)
+        with pytest.raises(LeaseLostError):
+            wo._release_work_model_calls(work_id, 1, attempt=attempt)
+        assert json.loads(wo._row(work_id)["payload_json"])["_work_model_calls_used"] == 1
+
+        resumed_attempt = WorkModelCallBudget(
+            2, initial_used=refunded["_work_model_calls_used"],
+            reserve_callback=lambda count: wo._reserve_work_model_calls(work_id, 2, count, attempt=replacement),
+        )
         assert resumed_attempt.reserve()
         assert not resumed_attempt.reserve()
 

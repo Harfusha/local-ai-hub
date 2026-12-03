@@ -14,7 +14,13 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub import resilience
 from local_ai_hub import services as services_module
 from local_ai_hub.http_server import _api_result_http_response
-from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT, reserve_work_model_attempt
+from local_ai_hub.work_contracts import (
+    WorkModelCallBudget, _WORK_MODEL_ATTEMPT, claim_work_model_first_attempt,
+    finish_work_model_attempt,
+    release_unclaimed_work_model_candidate_attempts,
+    release_unclaimed_work_model_first_attempts, reserve_work_model_attempt,
+    reserve_work_model_candidate_attempt,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -148,6 +154,72 @@ def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path):
     assert runtime.calls == ["requested"]
     assert shared.used == 1
     service.stale_generation_cache.get.assert_not_called()
+
+
+def test_candidate_reservation_grants_exactly_one_physical_first_attempt():
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()
+    context = {"budget": shared, "base_pending": True, "lock": threading.Lock()}
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    try:
+        assert reserve_work_model_candidate_attempt() is True
+        assert claim_work_model_first_attempt() is True
+        assert claim_work_model_first_attempt() is False
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert context["candidate_first_attempt_pending"] == 0
+    assert shared.used == 1
+
+
+def test_unclaimed_agent_first_attempt_reservation_is_refunded():
+    released = []
+    def release_callback(count):
+        released.append(count)
+        return True
+
+    shared = WorkModelCallBudget(4, initial_used=2, release_callback=release_callback)
+    context = {
+        "budget": shared, "base_pending": False, "first_attempt_pending": 2,
+        "lock": threading.Lock(),
+    }
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    try:
+        assert release_unclaimed_work_model_first_attempts() == 2
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert released == [2]
+    assert context["first_attempt_pending"] == 0
+    assert shared.used == 0
+
+
+def test_candidate_grant_refund_waits_for_certain_synchronous_completion():
+    shared = WorkModelCallBudget(1)
+    assert shared.reserve()
+    context = {
+        "budget": shared, "base_pending": False,
+        "candidate_first_attempt_pending": 1, "lock": threading.Lock(),
+    }
+    token = _WORK_MODEL_ATTEMPT.set(context)
+    try:
+        assert release_unclaimed_work_model_candidate_attempts({"in_progress": True}) == 0
+        assert context["candidate_first_attempt_pending"] == 1
+        assert shared.used == 1
+        assert release_unclaimed_work_model_candidate_attempts({"success": False, "cancelled": True}) == 1
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+    assert context["candidate_first_attempt_pending"] == 0
+    assert shared.used == 0
+
+
+def test_work_attempt_context_resets_even_when_refund_callback_fails():
+    token = _WORK_MODEL_ATTEMPT.set({"budget": WorkModelCallBudget(1)})
+
+    def failed_release():
+        raise RuntimeError("release failed")
+
+    with pytest.raises(RuntimeError, match="release failed"):
+        finish_work_model_attempt(token, failed_release)
+    assert _WORK_MODEL_ATTEMPT.get() is None
 
 
 @pytest.mark.parametrize("include_lock", [False, True])

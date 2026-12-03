@@ -40,7 +40,10 @@ from .work_contracts import (
     _WORK_MODEL_ATTEMPT,
     WorkModelCallBudget,
     effective_work_deadline,
+    finish_work_model_attempt,
     monotonic_deadline_from_epoch,
+    release_unclaimed_work_model_first_attempts,
+    release_unclaimed_work_model_candidate_attempts,
     _bounded_tool_qualification,
     _broker_receipt_from_result,
     _certain_work_model_response,
@@ -229,6 +232,9 @@ class WorkExecutorMixin:
             reserve_callback=lambda count: self._reserve_work_model_calls(
                 work_id, int(budget["max_llm_calls"]), count, attempt=attempt,
             ),
+            release_callback=lambda count: self._release_work_model_calls(
+                work_id, count, attempt=attempt,
+            ),
         )
         replans=0; commands_run=0; journal: list[_JournalEntry]=[]; lease_ids=[]; changed=[]; step_results=[]; validation=[]
         applied_patches: list[dict[str, Any]] = []
@@ -295,10 +301,17 @@ class WorkExecutorMixin:
             if not model_calls.reserve():
                 raise RuntimeError("work model-call budget exhausted")
             token = _WORK_MODEL_ATTEMPT.set({"budget": model_calls, "base_pending": True, "lock": threading.Lock()})
+            returned = False
+            result: Any = None
             try:
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                returned = True
+                return result
             finally:
-                _WORK_MODEL_ATTEMPT.reset(token)
+                finish_work_model_attempt(
+                    token,
+                    lambda: release_unclaimed_work_model_candidate_attempts(result) if returned else None,
+                )
         def assert_active() -> None:
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
@@ -653,7 +666,9 @@ class WorkExecutorMixin:
                                         raise RuntimeError("work model-call budget exhausted")
                                     agent_budget_token = _WORK_MODEL_ATTEMPT.set({
                                         "budget": model_calls, "base_pending": False,
-                                        "reserved_pending": agent_steps, "lock": threading.Lock(),
+                                        "first_attempt_pending": agent_steps,
+                                        "reserve_floor": future_calls,
+                                        "lock": threading.Lock(),
                                     })
                                     try:
                                         explored = agent.run(
@@ -667,7 +682,10 @@ class WorkExecutorMixin:
                                     except Exception:
                                         explored = {"success": False, "error": "local exploration unavailable"}
                                     finally:
-                                        _WORK_MODEL_ATTEMPT.reset(agent_budget_token)
+                                        finish_work_model_attempt(
+                                            agent_budget_token,
+                                            release_unclaimed_work_model_first_attempts,
+                                        )
                                     assert_active()
                                     meta = explored.get("tool_agent") if isinstance(explored, dict) else None
                                     counts = meta.get("tool_evidence") if isinstance(meta, dict) else None

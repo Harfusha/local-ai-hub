@@ -39,10 +39,12 @@ def monotonic_deadline_from_epoch(deadline_epoch: float, *, wall_time: float, mo
 class WorkModelCallBudget:
     """One atomic limit shared by outer work calls and nested model fallbacks."""
 
-    def __init__(self, limit: int, *, initial_used: int = 0, reserve_callback: Any = None) -> None:
+    def __init__(self, limit: int, *, initial_used: int = 0, reserve_callback: Any = None,
+                 release_callback: Any = None) -> None:
         self.limit = max(0, int(limit))
         self._used = max(0, int(initial_used))
         self._reserve_callback = reserve_callback
+        self._release_callback = release_callback
         self._lock = threading.Lock()
 
     @property
@@ -50,20 +52,31 @@ class WorkModelCallBudget:
         with self._lock:
             return self._used
 
-    def reserve(self, count: int = 1) -> bool:
-        if type(count) is not int or count < 0:
+    def reserve(self, count: int = 1, *, preserve: int = 0) -> bool:
+        if type(count) is not int or count < 0 or type(preserve) is not int or preserve < 0:
             return False
         with self._lock:
-            if self._used + count > self.limit:
+            if self._used + count + preserve > self.limit:
                 return False
             if self._reserve_callback is not None and not self._reserve_callback(count):
                 return False
             self._used += count
             return True
 
+    def release(self, count: int = 1) -> bool:
+        if type(count) is not int or count < 0:
+            return False
+        with self._lock:
+            if count > self._used:
+                return False
+            if self._release_callback is not None and not self._release_callback(count):
+                return False
+            self._used -= count
+            return True
 
-def reserve_work_model_attempt() -> bool | None:
-    """Use outer call's reserved slot once; charge nested fallback attempts atomically."""
+
+def claim_work_model_first_attempt() -> bool | None:
+    """Claim an already-reserved first provider attempt, when one is scoped."""
     current = _WORK_MODEL_ATTEMPT.get()
     if not isinstance(current, dict):
         return None
@@ -74,12 +87,114 @@ def reserve_work_model_attempt() -> bool | None:
         if current.get("base_pending") is True:
             current["base_pending"] = False
             return True
-        if type(current.get("reserved_pending")) is int and current["reserved_pending"] > 0:
-            current["reserved_pending"] -= 1
+        candidate_pending = current.get("candidate_first_attempt_pending")
+        if type(candidate_pending) is int:
+            if candidate_pending <= 0:
+                return False
+            current["candidate_first_attempt_pending"] = candidate_pending - 1
+            return True
+        pending = current.get("first_attempt_pending")
+        if type(pending) is int:
+            if pending <= 0:
+                return False
+            current["first_attempt_pending"] = pending - 1
+            return True
+    return None
+
+
+def reserve_work_model_attempt() -> bool | None:
+    """Claim an outer call slot or reserve an additional physical model attempt."""
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return None
+    claim_lock = current.get("lock")
+    if claim_lock is None:
+        claim_lock = _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        if current.get("base_pending") is True:
+            current["base_pending"] = False
             return True
     budget = current.get("budget")
     reserve = getattr(budget, "reserve", None)
-    return bool(callable(reserve) and reserve())
+    preserve = current.get("reserve_floor", 0)
+    if type(preserve) is not int or preserve < 0:
+        return False
+    if not callable(reserve):
+        return False
+    return bool(reserve(preserve=preserve))
+
+
+def finish_work_model_attempt(token: Any, finalizer: Any = None) -> None:
+    """Run budget cleanup while always restoring the caller's context token."""
+    try:
+        if finalizer is not None:
+            finalizer()
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+
+def reserve_work_model_candidate_attempt() -> bool | None:
+    """Reserve one candidate and grant its first physical provider attempt."""
+    admitted = reserve_work_model_attempt()
+    if admitted is not True:
+        return admitted
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return True
+    claim_lock = current.get("lock")
+    if claim_lock is None:
+        claim_lock = _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        pending = current.get("candidate_first_attempt_pending", 0)
+        if type(pending) is not int or pending < 0:
+            return False
+        current["candidate_first_attempt_pending"] = pending + 1
+    return True
+
+
+def release_unclaimed_work_model_first_attempts() -> int:
+    """Refund only tool-agent first-attempt slots proven not to have started."""
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return 0
+    claim_lock = current.get("lock")
+    if claim_lock is None:
+        claim_lock = _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        pending = current.get("first_attempt_pending")
+        if type(pending) is not int or pending <= 0:
+            return 0
+        budget = current.get("budget")
+        release = getattr(budget, "release", None)
+        if not callable(release) or not release(pending):
+            return 0
+        current["first_attempt_pending"] = 0
+        return pending
+
+
+def release_unclaimed_work_model_candidate_attempts(result: Any) -> int:
+    """Refund unclaimed candidate slots only after a certain synchronous result."""
+    if not isinstance(result, dict) or any(result.get(flag) is True for flag in (
+        "timed_out", "in_progress", "outcome_unknown", "cleanup_unconfirmed",
+        "_lah_partial_response", "output_truncated",
+    )):
+        return 0
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return 0
+    claim_lock = current.get("lock")
+    if claim_lock is None:
+        claim_lock = _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        pending = current.get("candidate_first_attempt_pending")
+        if type(pending) is not int or pending <= 0:
+            return 0
+        budget = current.get("budget")
+        release = getattr(budget, "release", None)
+        if not callable(release) or not release(pending):
+            return 0
+        current["candidate_first_attempt_pending"] = 0
+        return pending
 
 
 from pathlib import PureWindowsPath
