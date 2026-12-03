@@ -54,7 +54,7 @@ def perf():
         "device_kind": "cpu", "runtime_version": "test-runtime.1", "measured": True,
         "measurement_kind": "live", "sample_count": 40, "load_state": "cold",
         "concurrency": 1, "max_input_tokens": 2048, "max_output_tokens": 256,
-        "max_context_tokens": 8192, "p95_total_ms": 1800,
+        "max_context_tokens": 8192, "p95_total_ms": 1800, "latency_budget_ms": 2400,
         "peak_memory_bytes": 987654321, "memory_budget_bytes": 2_000_000_000,
     }
 
