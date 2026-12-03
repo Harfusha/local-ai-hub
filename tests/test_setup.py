@@ -347,9 +347,14 @@ def test_opencode_config_can_select_standalone_mcp_without_wizard_state(tmp_path
     assert calls == [tmp_path / "opencode.json"]
 
 
-def test_devin_plugin_route_skips_duplicate_global_mcp_and_reports_existing_route(tmp_path, monkeypatch):
+@pytest.mark.parametrize("valid_source", [True, False])
+def test_devin_plugin_route_skips_duplicate_global_mcp_and_reports_existing_route(tmp_path, monkeypatch, valid_source):
     install = tmp_path / "install"
-    install.mkdir()
+    plugin_source = install / "plugins" / "devin" / "local-ai-hub"
+    plugin_source.mkdir(parents=True)
+    (plugin_source / "plugin.json").write_text(json.dumps({"name": "local-ai-hub", "version": "8.2.1"}), encoding="utf-8")
+    if valid_source:
+        _write_capability_generation(plugin_source, "1")
     devin_dir = tmp_path / "devin"
     mcp_path = devin_dir / "mcp_config.json"
     mcp_attempts = []
@@ -383,7 +388,12 @@ def test_devin_plugin_route_skips_duplicate_global_mcp_and_reports_existing_rout
 
     assert mcp_attempts == []
     assert all(path != devin_dir / "skills" for path in skill_attempts)
-    assert any("plugin route is selected" in action.lower() for action in actions)
+    if valid_source:
+        assert any("client-managed" in action for action in actions)
+        assert any("capability generation" in action and "devin plugins install --local" in action for action in actions)
+    else:
+        assert any("plugin install blocked" in action and "capability marker" in action for action in actions)
+        assert not any("devin plugins install --local" in action for action in actions)
     assert any("standalone Hub MCP remains" in action for action in actions)
 
 
@@ -1150,6 +1160,7 @@ def test_gemini_cli_extension_reports_same_version_stale_capability_marker(tmp_p
     assert "same version" in actions[0]
     assert "capability-generation.json" in actions[0]
     assert "increase the source version" in actions[0]
+    assert "gemini extensions update local-ai-hub" in actions[0]
 
 
 def test_gemini_mcp_route_omits_blocked_pythonpath(tmp_path):
@@ -1322,7 +1333,7 @@ def test_copilot_plugin_route_still_installs_distinct_tool_hooks(tmp_path):
 
     hooks = json.loads((copilot / "hooks" / "local-ai-hub.json").read_text(encoding="utf-8"))
     assert set(hooks["hooks"]) == {"preToolUse", "postToolUse"}
-    assert actions == []
+    assert any("Copilot Hub plugin cache is client-managed" in action for action in actions)
 
 
 def test_copilot_plugin_route_reports_only_same_event_global_hook(tmp_path):
@@ -1346,6 +1357,32 @@ def test_copilot_plugin_route_reports_only_same_event_global_hook(tmp_path):
 
     assert json.loads(hooks.read_text(encoding="utf-8")) == original
     assert any("SessionStart" in action for action in actions)
+
+
+def test_copilot_plugin_route_reports_client_managed_cache_identity(tmp_path, monkeypatch):
+    copilot = tmp_path / ".copilot"
+    copilot.mkdir()
+    (copilot / "settings.json").write_text(json.dumps({
+        "enabledPlugins": {"local-ai-hub@local-marketplace": True}
+    }), encoding="utf-8")
+    source_root = tmp_path / "hub"
+    source = source_root / "plugins" / "copilot" / "local-ai-hub"
+    source.mkdir(parents=True)
+    (source / "plugin.json").write_text(json.dumps({"name": "local-ai-hub", "version": "8.2.1"}), encoding="utf-8")
+    _write_capability_generation(source, "1")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+    actions = []
+
+    setup.configure_copilot_global_routes(
+        copilot, tmp_path / "repo", tmp_path / "install", tmp_path / "python.exe", None, {}, False,
+        {"agent_copilot_mcp": False, "agent_copilot_hooks": False}, actions,
+    )
+
+    assert len(actions) == 1
+    assert "client-managed" in actions[0]
+    assert "8.2.1" in actions[0]
+    assert "1" * 64 in actions[0]
+    assert "was not inspected or changed" in actions[0]
 
 
 @pytest.mark.parametrize("scope", ["user_settings", "repo_settings", "repo_claude", "repo_hooks", "user_hook_file"])
