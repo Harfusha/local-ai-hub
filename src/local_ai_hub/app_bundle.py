@@ -126,7 +126,8 @@ class AppBundleMixin:
         root_obj = Path(root).expanduser().resolve()
         if not root_obj.is_dir():
             raise ValueError(f"root directory does not exist: {root_obj}")
-        root_path = str(root_obj).replace("\\", "/")
+        storage_root = str(root_obj)
+        root_path = root_obj.as_posix()
         for item in exported_agent_records:
             if item.get("type") != "memory":
                 continue
@@ -143,47 +144,62 @@ class AppBundleMixin:
                 raise BundleValidationError(
                     f"repository root mismatch for agent memory record {record_data.get('record_id', '')}"
                 )
-        workspace = self.rag.workspace_id(root_path)
+        workspace = self.rag.workspace_id(storage_root)
         tables: dict[str, list[dict[str, Any]]] = {}
 
-        def checked(name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def checked(name: str, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
             if len(rows) > max_rows:
                 raise ValueError(f"bundle table {name} exceeds configured row limit ({max_rows})")
+            records = [dict(row) for row in rows]
+            for record in records:
+                if "root" in record:
+                    record["root"] = root_path
+            return records
+
+        def scoped_rows(con: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
+            rows = con.execute(query, (storage_root,)).fetchall()
+            if not rows and storage_root != root_path:
+                # Older Windows imports stored the portable spelling in SQLite.
+                return con.execute(query, (root_path,)).fetchall()
             return rows
 
         with closing(self.preprocessor._connect()) as con:
             con.row_factory = sqlite3.Row
-            tables["projects"] = checked("projects", [dict(r) for r in con.execute("SELECT * FROM projects WHERE root=?", (root_path,)).fetchall()])
-            tables["file_refs"] = checked("file_refs", [dict(r) for r in con.execute("SELECT * FROM file_refs WHERE root=?", (root_path,)).fetchall()])
-            tables["content_cards"] = checked("content_cards", [
-                dict(r) for r in con.execute(
+            tables["projects"] = checked("projects", scoped_rows(con, "SELECT * FROM projects WHERE root=?"))
+            file_refs = scoped_rows(con, "SELECT * FROM file_refs WHERE root=?")
+            tables["file_refs"] = checked("file_refs", file_refs)
+            file_root = file_refs[0]["root"] if file_refs else storage_root
+            tables["content_cards"] = checked(
+                "content_cards",
+                con.execute(
                     "SELECT * FROM content_cards WHERE card_key IN (SELECT card_key FROM file_refs WHERE root=? AND card_key IS NOT NULL)",
-                    (root_path,),
-                ).fetchall()
-            ])
-            tables["module_cards"] = checked("module_cards", [dict(r) for r in con.execute("SELECT * FROM module_cards WHERE root=?", (root_path,)).fetchall()])
-            tables["project_cards"] = checked("project_cards", [dict(r) for r in con.execute("SELECT * FROM project_cards WHERE root=?", (root_path,)).fetchall()])
-            tables["external_index_state"] = checked("external_index_state", [dict(r) for r in con.execute("SELECT * FROM external_index_state WHERE root=?", (root_path,)).fetchall()])
+                    (file_root,),
+                ).fetchall(),
+            )
+            tables["module_cards"] = checked("module_cards", scoped_rows(con, "SELECT * FROM module_cards WHERE root=?"))
+            tables["project_cards"] = checked("project_cards", scoped_rows(con, "SELECT * FROM project_cards WHERE root=?"))
+            tables["external_index_state"] = checked("external_index_state", scoped_rows(con, "SELECT * FROM external_index_state WHERE root=?"))
 
         if self.deterministic is not None:
             with closing(self.deterministic._connect()) as con:
                 con.row_factory = sqlite3.Row
-                tables["deterministic_files"] = checked("deterministic_files", [dict(r) for r in con.execute("SELECT * FROM files WHERE root=?", (root_path,)).fetchall()])
-                tables["deterministic_facts"] = checked("deterministic_facts", [dict(r) for r in con.execute("SELECT * FROM facts WHERE root=?", (root_path,)).fetchall()])
-                tables["dependencies"] = checked("dependencies", [dict(r) for r in con.execute("SELECT * FROM dependencies WHERE root=?", (root_path,)).fetchall()])
-                tables["scripts"] = checked("scripts", [dict(r) for r in con.execute("SELECT * FROM scripts WHERE root=?", (root_path,)).fetchall()])
+                tables["deterministic_files"] = checked("deterministic_files", scoped_rows(con, "SELECT * FROM files WHERE root=?"))
+                tables["deterministic_facts"] = checked("deterministic_facts", scoped_rows(con, "SELECT * FROM facts WHERE root=?"))
+                tables["dependencies"] = checked("dependencies", scoped_rows(con, "SELECT * FROM dependencies WHERE root=?"))
+                tables["scripts"] = checked("scripts", scoped_rows(con, "SELECT * FROM scripts WHERE root=?"))
 
         if self.rag is not None:
             with closing(self.rag._connect()) as con:
                 con.row_factory = sqlite3.Row
-                tables["rag_files"] = checked("rag_files", [dict(r) for r in con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall()])
-                tables["rag_chunks"] = checked("rag_chunks", [dict(r) for r in con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall()])
+                tables["rag_files"] = checked("rag_files", con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall())
+                tables["rag_chunks"] = checked("rag_chunks", con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall())
                 tables["rag_project_file_owners"] = checked(
                     "rag_project_file_owners",
-                    [dict(r) for r in con.execute(
-                        "SELECT * FROM project_file_owners WHERE workspace=? AND root=?",
-                        (workspace, root_path),
-                    ).fetchall()],
+                    con.execute(
+                        "SELECT DISTINCT workspace, ? AS root, path FROM project_file_owners "
+                        "WHERE workspace=? AND root IN (?, ?)",
+                        (root_path, workspace, storage_root, root_path),
+                    ).fetchall(),
                 )
 
         encoded_tables = self._bundle_encode(tables)
@@ -278,7 +294,7 @@ class AppBundleMixin:
                 raise
 
         def create_import_intent(root_path: str | None) -> dict[str, Any]:
-            normalized_root = str(Path(root_path).resolve(strict=False)).replace("\\", "/") if root_path else None
+            normalized_root = Path(root_path).resolve(strict=False).as_posix() if root_path else None
             import_id = hashlib.sha256(f"{bundle_sha256}\0{normalized_root or ''}".encode("utf-8")).hexdigest()
             journal_dir = Path(self.config["server"]["state_dir"]) / "bundle-imports"
             payload_path = journal_dir / f"{import_id}.bundle"
@@ -340,7 +356,7 @@ class AppBundleMixin:
         def staging_failure(root_path: str | None, exc: Exception) -> dict[str, Any]:
             recovery_pending = False
             try:
-                normalized_root = str(Path(root_path).resolve(strict=False)).replace("\\", "/") if root_path else None
+                normalized_root = Path(root_path).resolve(strict=False).as_posix() if root_path else None
                 import_id = hashlib.sha256(f"{bundle_sha256}\0{normalized_root or ''}".encode("utf-8")).hexdigest()
                 journal_dir = Path(self.config["server"]["state_dir"]) / "bundle-imports"
                 if journal_dir.is_symlink():
@@ -642,12 +658,14 @@ class AppBundleMixin:
         root_obj = Path(root).expanduser().resolve(strict=False) if root else None
         if root_obj is None or not root_obj.is_dir():
             return {"success": False, "error": "target repository root does not exist"}
-        root_path = str(root_obj).replace("\\", "/")
+        root_path = str(root_obj)
+        portable_root = root_obj.as_posix()
+        stored_root_spellings = (root_path, portable_root)
         workspace = self.rag.workspace_id(root_path)
         prepared_project_agent_records: list[MemoryRecord] = []
         if has_agent_records:
             prepared, error = prepare_agent_memory_records(
-                data.get("agent_state_records"), root_path, str(data.get("root", ""))
+                data.get("agent_state_records"), portable_root, str(data.get("root", ""))
             )
             if error:
                 return {"success": False, "error": error}
@@ -681,8 +699,8 @@ class AppBundleMixin:
         ):
             for table in ("file_refs", "module_cards", "project_cards", "external_index_state"):
                 assert table in _PREPROCESS_TABLES, f"unexpected table name: {table}"  # defence-in-depth
-                con.execute(f"DELETE FROM {table} WHERE root=?", (root_path,))  # noqa: S608
-            con.execute("DELETE FROM projects WHERE root=?", (root_path,))
+                con.execute(f"DELETE FROM {table} WHERE root IN (?, ?)", stored_root_spellings)  # noqa: S608
+            con.execute("DELETE FROM projects WHERE root IN (?, ?)", stored_root_spellings)
             project = rows("projects")[0] if rows("projects") else {}
             con.execute(
                 """INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,inventory_hash,structural_hash,registered_at,updated_at,last_complete_at,next_check_at,retry_after,last_error,stats_json,paused,last_requested_at,registration_source)
@@ -723,7 +741,7 @@ class AppBundleMixin:
             ):
                 for table in ("files", "facts", "dependencies", "scripts", "project_state", "query_cache"):
                     assert table in _DET_TABLES, f"unexpected table name: {table}"  # defence-in-depth
-                    con.execute(f"DELETE FROM {table} WHERE root=?", (root_path,))  # noqa: S608
+                    con.execute(f"DELETE FROM {table} WHERE root IN (?, ?)", stored_root_spellings)  # noqa: S608
                 for f in rows("deterministic_files"):
                     con.execute(
                         "INSERT INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)",
@@ -762,8 +780,8 @@ class AppBundleMixin:
                 con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM files WHERE workspace=?", (workspace,))
                 con.execute(
-                    "DELETE FROM project_file_owners WHERE workspace=? AND root=?",
-                    (workspace, root_path),
+                    "DELETE FROM project_file_owners WHERE workspace=? AND root IN (?, ?)",
+                    (workspace, *stored_root_spellings),
                 )
                 for f in rows("rag_files"):
                     con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
@@ -810,7 +828,7 @@ class AppBundleMixin:
             "cleanup_pending": cleanup_pending,
             "import_id": manifest["import_id"],
             "version": __version__,
-            "root": root_path,
+            "root": portable_root,
             "workspace": workspace,
             "files_imported": len(rows("file_refs")),
             "cards_imported": len(rows("content_cards")),

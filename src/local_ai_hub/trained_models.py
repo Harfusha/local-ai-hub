@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, cast
 
 
 TRAINED_MODEL_FILES: dict[str, list[str]] = {
@@ -28,6 +28,50 @@ TRAINED_MODEL_FILES: dict[str, list[str]] = {
 }
 
 
+def _pinned_revision(revision: object) -> bool:
+    return isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision) is not None
+
+
+def _valid_hash_manifest(hashes: Mapping[str, str]) -> bool:
+    return bool(hashes) and all(
+        isinstance(relative, str)
+        and bool(relative)
+        and "\x00" not in relative
+        and not Path(relative).is_absolute()
+        and ".." not in Path(relative).parts
+        and isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        for relative, digest in hashes.items()
+    )
+
+
+def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | None, tuple[str, ...]]:
+    """Report the selected checkpoint source and invalid or missing fields without opening files."""
+    checkpoint_path = config.get("checkpoint_path", "")
+    revision = config.get("revision", "")
+    hashes = config.get("expected_sha256", {})
+    if checkpoint_path != "" or revision != "" or hashes != {}:
+        path = Path(checkpoint_path) if isinstance(checkpoint_path, str) and "\x00" not in checkpoint_path else None
+        fields = {
+            "checkpoint_path": path is not None and path.is_absolute(),
+            "revision": isinstance(revision, str) and bool(revision) and path is not None and path.name == revision,
+            "expected_sha256": isinstance(hashes, dict) and _valid_hash_manifest(hashes),
+        }
+        return "local", tuple(field for field, valid in fields.items() if not valid)
+
+    repo_id = config.get("hf_repo_id", "")
+    revision = config.get("hf_revision", "")
+    hashes = config.get("hf_sha256", {})
+    if repo_id != "" or revision != "" or hashes != {}:
+        fields = {
+            "hf_repo_id": isinstance(repo_id, str) and repo_id in TRAINED_MODEL_FILES,
+            "hf_revision": _pinned_revision(revision),
+            "hf_sha256": isinstance(hashes, dict) and _valid_hash_manifest(hashes),
+        }
+        return "hf", tuple(field for field, valid in fields.items() if not valid)
+    return None, ("checkpoint_path", "revision", "expected_sha256")
+
+
 def download_trained_model(
     repo_id: str,
     revision: str,
@@ -39,7 +83,7 @@ def download_trained_model(
     patterns = TRAINED_MODEL_FILES.get(repo_id)
     if patterns is None:
         raise ValueError(f"trained model repository is not allowlisted: {repo_id}")
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+    if not _pinned_revision(revision):
         raise ValueError("trained model revision must be a pinned Hugging Face commit")
     if type(allow_download) is not bool:
         raise ValueError("allow_download must be a boolean")
@@ -55,12 +99,9 @@ def download_trained_model(
                 if isinstance(expected_sha256, str) else dict(expected_sha256))
     if not expected:
         raise ValueError("trained model artifact hashes are required")
+    if not _valid_hash_manifest(expected):
+        raise ValueError("trained model hash manifest is invalid")
     for relative, digest in expected.items():
-        if (not isinstance(relative, str) or Path(relative).is_absolute()
-                or ".." in Path(relative).parts
-                or not isinstance(digest, str)
-                or not re.fullmatch(r"[0-9a-f]{64}", digest)):
-            raise ValueError("trained model hash manifest is invalid")
         path = snapshot / relative
         if not path.is_file():
             raise FileNotFoundError(f"required trained model file is absent: {relative}")
@@ -81,21 +122,21 @@ def resolve_laya_checkpoint(
     runtime_cfg: Mapping[str, object], models_cfg: Mapping[str, object]
 ) -> tuple[str, str, dict[str, str]]:
     """Resolve pinned local Laya weights; network download needs explicit config opt-in."""
-    checkpoint_path = runtime_cfg.get("checkpoint_path")
-    revision = runtime_cfg.get("revision")
-    expected_sha256 = runtime_cfg.get("expected_sha256")
-    if isinstance(checkpoint_path, str) and checkpoint_path:
-        if not isinstance(revision, str) or not revision:
-            raise RuntimeError("Laya checkpoint revision is not configured")
-        if not isinstance(expected_sha256, dict) or not expected_sha256:
-            raise RuntimeError("Laya checkpoint hashes are not configured")
-        return checkpoint_path, revision, expected_sha256
-
-    repo_id = runtime_cfg.get("hf_repo_id")
-    hf_revision = runtime_cfg.get("hf_revision")
-    hf_sha256 = runtime_cfg.get("hf_sha256")
-    if not isinstance(repo_id, str) or not isinstance(hf_revision, str) or not isinstance(hf_sha256, dict) or not hf_sha256:
+    source, missing = laya_checkpoint_configuration(runtime_cfg)
+    if source is None:
         raise RuntimeError("Laya checkpoint is not configured")
+    if missing:
+        raise RuntimeError(f"Laya checkpoint fields are missing or invalid: {', '.join(missing)}")
+    if source == "local":
+        return (
+            cast(str, runtime_cfg["checkpoint_path"]),
+            cast(str, runtime_cfg["revision"]),
+            cast(dict[str, str], runtime_cfg["expected_sha256"]),
+        )
+
+    repo_id = cast(str, runtime_cfg["hf_repo_id"])
+    hf_revision = cast(str, runtime_cfg["hf_revision"])
+    hf_sha256 = cast(dict[str, str], runtime_cfg["hf_sha256"])
     checkpoint = download_trained_model(
         repo_id,
         hf_revision,
