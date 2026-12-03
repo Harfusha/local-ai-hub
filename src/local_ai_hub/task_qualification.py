@@ -25,7 +25,7 @@ from .budget import estimate_tokens
 from .execution_admission import admit_transport, qualification_boundary
 from .file_locks import exclusive_file_update, replace_with_windows_retry
 from .model_capability_matrix import (
-    ASSIST_KINDS, SCHEMA_VERSION, capability_evidence_path, current_host_identity,
+    ASSIST_KINDS, SCHEMA_VERSION, capability_evidence_path, current_hardware_fingerprint, current_host_identity,
     execution_identity, execution_settings_identity, execution_settings_parameters, load_execution_manifest,
 )
 from .model_quality import aggregate_metrics, evaluate_case, quality_floor_failures
@@ -171,7 +171,8 @@ class BackendMemorySampler:
                     "gpu_name": self.gpu_name, "observed_vram_budget_bytes": self.vram_budget_bytes or None}
 
 
-def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any]) -> list[dict[str, Any]]:
+def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any],
+                       hardware_fingerprint: str | None) -> list[dict[str, Any]]:
     buckets: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
     for row in rows:
         measured = row.get("measurement", {})
@@ -212,6 +213,7 @@ def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any]) ->
         observed.append({
             "model": inventory["model"], **execution_identity(inventory),
             "host_id": inventory["host_id"], "device": device,
+            "hardware_fingerprint": hardware_fingerprint,
             "device_kind": "gpu" if vram else "cpu", "runtime_version": inventory["runtime_version"],
             "measured": True, "measurement_kind": "live", "sample_count": len(members),
             "load_state": state, "concurrency": 1, "p95_total_ms": p95,
@@ -533,8 +535,9 @@ def run_task_cases(
         })
         if observed.get("outcome_unknown") is True or observed.get("in_progress") is True:
             break
-    host_records = _host_observations(rows, execution) if execution else []
     hardware, physical_profile = _observed_hardware(runner.config)
+    hardware_fingerprint = current_hardware_fingerprint(runner.config) if physical_profile else None
+    host_records = _host_observations(rows, execution, hardware_fingerprint) if execution else []
     return {
         "schema": "task_qualification_run.v1", "run_id": uuid.uuid4().hex,
         "suite_version": str(suite.get("suite_version", "1")), "scope": scope,
@@ -542,7 +545,7 @@ def run_task_cases(
         "requested_case_count": len(cases), "complete": len(rows) == len(cases),
         "host_id": host_id, "profile": runner.config.get("_hardware", {}).get("profile", "unknown"),
         "measurement_mode": "live", "observed_hardware_profile": physical_profile,
-        "hardware": hardware, "hardware_fingerprint": _hash(hardware) if physical_profile else None,
+        "hardware": hardware, "hardware_fingerprint": hardware_fingerprint,
         "configured_execution": deepcopy(runner.config.get("model_execution", {})),
         "budget": {"max_calls": max_calls, "timeout_seconds": timeout_seconds},
         "execution_budget": budget.snapshot(),

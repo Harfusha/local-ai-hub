@@ -18,7 +18,11 @@ malformed, missing, revoked or incompatible record cannot silently become green.
 The identity binds model bytes, provider, quantization, tokenizer, template,
 prompt contract, recipe, stop contract and final execution settings. Qualification
 also binds task kind, purpose, language, domain and modality. Host observations
-bind the physical host, device, runtime version, context and memory envelope.
+bind the physical host, stable hardware fingerprint, device, runtime version,
+context and memory envelope. The fingerprint covers reported platform, CPU,
+GPU/NPU and total RAM inventory; transient free memory and the selected profile
+are excluded. Missing or changed fingerprints keep routes unavailable until
+the host is measured again.
 Labels, fields, images, audio duration and auxiliary batch sizes are checked
 against their applicable limits. Changing output format, tool definitions or
 material sampling settings requires matching evidence.

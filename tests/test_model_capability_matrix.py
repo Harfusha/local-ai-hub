@@ -96,6 +96,16 @@ def test_other_host_or_unmeasured_execution_bucket_cannot_qualify(change):
     assert resolve(measurements=[{**perf(), **change}])["available_kinds"] == []
 
 
+def test_hardware_change_or_legacy_measurement_cannot_remain_green():
+    cfg = config()
+    changed = deepcopy(cfg)
+    changed["_hardware"]["cpu"]["logical_cores"] += 1
+    for measurement in ({**perf()}, {key: value for key, value in perf().items() if key != "hardware_fingerprint"}):
+        result = resolve(cfg=changed, measurements=[measurement])
+        assert result["available_kinds"] == []
+        assert result["tasks"]["classify"]["state"] == "amber"
+
+
 def test_transient_readiness_residency_and_queue_do_not_change_manifest_generation():
     before = resolve()
     after = resolve(models=[{**model(), "backend_ready": False, "resident": False}],
@@ -126,8 +136,10 @@ def test_narrow_measured_bucket_is_usable_without_promoting_larger_envelope():
 
 
 def test_effective_context_intersects_actual_model_provider_host_and_policy():
-    cfg = {**config(), "_hardware": {"profile": "high"}, "models": {"reasoning": "qwen2.5-coder:14b"},
-           "model_execution": {"smart": {"context_tokens": 131072, "max_context_tokens": 131072}}}
+    cfg = config()
+    cfg["_hardware"]["profile"] = "high"
+    cfg.update({"models": {"reasoning": "qwen2.5-coder:14b"},
+                "model_execution": {"smart": {"context_tokens": 131072, "max_context_tokens": 131072}}})
     inventory = {**model(), "model": "qwen2.5-coder:14b", "max_context_tokens": 32768,
                  "provider_max_context_tokens": 65536}
     qualification = {**receipt(), "max_input_tokens": 120000, "max_output_tokens": 2048,
@@ -143,8 +155,12 @@ def test_effective_context_intersects_actual_model_provider_host_and_policy():
 
 def test_high_and_max_offer_same_qualified_families():
     qualifier = {**receipt(), "task_kind": "cross_file_design", "purpose": "local_ai_repo.solve", "domain": "code"}
-    high = resolve(cfg={**config(), "_hardware": {"profile": "high"}}, receipts=[qualifier])
-    maximum = resolve(cfg={**config(), "_hardware": {"profile": "max"}}, receipts=[qualifier])
+    high_config = config()
+    maximum_config = config()
+    high_config["_hardware"]["profile"] = "high"
+    maximum_config["_hardware"]["profile"] = "max"
+    high = resolve(cfg=high_config, receipts=[qualifier])
+    maximum = resolve(cfg=maximum_config, receipts=[qualifier])
     assert high["available_kinds"] == maximum["available_kinds"] == ["cross_file_design"]
     assert high["generation_id"] != maximum["generation_id"]
     assert select_task_route(high, "cross_file_design", purpose="local_ai_repo.solve",

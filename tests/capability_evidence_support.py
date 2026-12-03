@@ -7,7 +7,11 @@ _GENERATION_EVIDENCE_LOCK = threading.Lock()
 
 
 def config():
-    return {"_capability_host_id": "test-host", "_hardware": {"profile": "cpu"}}
+    return {"_capability_host_id": "test-host", "_hardware": {
+        "profile": "cpu", "platform": "test", "os": "test", "arch": "x86_64",
+        "cpu": {"name": "test-cpu", "logical_cores": 8}, "gpus": [], "npus": [],
+        "ram": {"total_gb": 32},
+    }}
 
 
 def identity():
@@ -49,8 +53,11 @@ def receipt():
 
 
 def perf():
+    from local_ai_hub.model_capability_matrix import current_hardware_fingerprint
+
     return {
         "model": "small:1.5b", **identity(), "host_id": "test-host", "device": "cpu",
+        "hardware_fingerprint": current_hardware_fingerprint(config()),
         "device_kind": "cpu", "runtime_version": "test-runtime.1", "measured": True,
         "measurement_kind": "live", "sample_count": 40, "load_state": "cold",
         "concurrency": 1, "max_input_tokens": 2048, "max_output_tokens": 256,

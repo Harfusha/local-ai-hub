@@ -406,6 +406,7 @@ def test_initial_cpu_calibration_produces_actual_measured_host_bucket(tmp_path, 
     assert measured["sample_count"] == 20
     assert measured["peak_ram_bytes"] == 600_000_000
     assert measured["device_kind"] == "cpu"
+    assert measured["hardware_fingerprint"] == report["hardware_fingerprint"]
     assert report["inventory"]["device"] == measured["device"]
     cfg = {**engine.config, "server": {"state_dir": str(tmp_path)}}
     result = persist_task_qualification(ArtifactStore(tmp_path), cfg, report, reviewed=True, activate=True)
