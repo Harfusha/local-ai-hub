@@ -743,7 +743,6 @@ class AppBundleMixin:
                     for field in ("language", "route_id")
                 ) or file_row["source_hash"] != row["content_hash"]:
                     return {"success": False, "error": "inconsistent RAG document provenance; bundle import refused"}
-
         orig_root = str(data.get("root", ""))
         source_workspace = str(data.get("workspace", ""))
         if not orig_root or source_workspace != self.rag.workspace_id(orig_root):
