@@ -22,6 +22,7 @@ def dispatch(monkeypatch):
             raise behavior.error
         return behavior.result
 
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server.FEATURES, "agent_os", True)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
