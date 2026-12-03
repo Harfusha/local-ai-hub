@@ -904,8 +904,9 @@ class LayaRuntimeAdapter:
                 return self._evaluate_decision(request, decision_input, session_lifecycle=session_lifecycle, outcome_recorder=outcome_recorder)
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             result = error.result()
+            reason = "MODEL_NOT_QUALIFIED" if isinstance(error, AuxiliaryAdmissionError) else "BUDGET_EXHAUSTED"
             return LayaRuntimeOutcome(decision=DecisionResult(request=request, success=False,
-                status=DecisionStatus.SKIPPED, suggestion=None, reason_codes=(result["error_code"].upper(),)),
+                status=DecisionStatus.SKIPPED, suggestion=None, reason_codes=(reason,)),
                 runtime=None, execution_error=result)
 
     def _evaluate_decision(
