@@ -571,6 +571,22 @@ def load_execution_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
                                       host_results=_safe_records(evidence.get("host_results", [])))
 
 
+def execution_operation_qualified(config: Mapping[str, Any], tool: str, action: str) -> bool:
+    """Check the current source evidence for an operation instead of its startup snapshot."""
+    kinds = [kind for kind, operations in TASK_ACTIONS.items() if (tool, action) in operations]
+    if not kinds:
+        return True
+    purpose = "" if action == "assist" else f"{tool}.{action}"
+    tasks = load_execution_manifest(config).get("tasks", {})
+    return any(
+        isinstance(cell, Mapping) and cell.get("state") == "green"
+        and isinstance(cell.get("routes"), list)
+        and any(isinstance(route, Mapping) and route.get("purpose") == purpose for route in cell["routes"])
+        for kind in kinds if isinstance(tasks, Mapping)
+        for cell in (tasks.get(kind),)
+    )
+
+
 def _assist_projection(manifest: Mapping[str, Any]) -> dict[str, Any]:
     return {**manifest, "tasks": {kind: manifest["tasks"][kind] for kind in ASSIST_KINDS},
             "available_kinds": [kind for kind in ASSIST_KINDS if kind in manifest["available_kinds"]]}

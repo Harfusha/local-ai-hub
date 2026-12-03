@@ -701,15 +701,16 @@ def _http_hardware_capability_error(
             else:
                 capability = ("local_ai_task", job_action if isinstance(job_action, str) and job_action else "submit")
     if path == "/api/work-orders" and isinstance(payload, Mapping):
-        if payload.get("action", "submit") == "submit":
+        work_action = payload.get("action", "submit")
+        if work_action in {"submit", "continue"}:
             if payload.get("mode") != "bounded":
                 return {
                     "success": False, "unsupported": True,
                     "error_code": "bounded_mode_required",
-                    "error": "work-order submit requires mode='bounded'",
+                    "error": f"work-order {work_action} requires mode='bounded'",
                     "terminal": True, "retryable": False, "status_code": 400,
                 }
-            capability = ("local_ai_work", "submit")
+            capability = ("local_ai_work", work_action)
     if capability is None:
         return None
     effective = (config or {}).get("_hardware", {})
@@ -744,6 +745,16 @@ def _http_hardware_capability_error(
             "terminal": True,
             "retryable": False,
         }
+    if capability in {("local_ai_work", "submit"), ("local_ai_work", "continue")}:
+        from .model_capability_matrix import execution_operation_qualified
+        if not execution_operation_qualified(config or {}, *capability):
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "capability_feature_disabled",
+                "required_feature": "bounded_local_work",
+                "error": f"local_ai_work {capability[1]} requires current task-specific qualification evidence",
+                "terminal": True, "retryable": False,
+            }
     return None
 
 

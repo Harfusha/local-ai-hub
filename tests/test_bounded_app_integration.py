@@ -20,6 +20,66 @@ def _contract(goal: str, criterion: str | None = None) -> GoalContract:
     )
 
 
+def _allow_current_bounded_work_evidence(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: {
+        "tasks": {"bounded_local_work": {
+            "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
+        }},
+    })
+
+
+def test_http_bounded_work_admission_rejects_revoked_current_qualification(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    current = [{"tasks": {"bounded_local_work": {
+        "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
+    }}}]
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current[0])
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+    request = {"action": "submit", "mode": "bounded"}
+
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+    current[0] = {"tasks": {"bounded_local_work": {
+        "state": "red", "routes": [],
+        "diagnostics": [{"reason": "qualification_revoked"}],
+    }}}
+    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
+    assert rejected["error_code"] == "capability_feature_disabled"
+    assert rejected["required_feature"] == "bounded_local_work"
+    assert rejected["terminal"] is True and rejected["retryable"] is False
+
+
+def test_http_bounded_work_continue_rechecks_current_qualification(monkeypatch, tmp_path):
+    from local_ai_hub import model_capability_matrix
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    current = {"tasks": {"bounded_local_work": {
+        "state": "red", "routes": [],
+        "diagnostics": [{"reason": "qualification_revoked"}],
+    }}}
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: current)
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "hardware": {"profile": "high"},
+        "features": {"bounded_local_work": True},
+    }
+
+    mode_rejected = _http_hardware_capability_error("/api/work-orders", {"action": "continue"}, config)
+    assert mode_rejected["error_code"] == "bounded_mode_required"
+    rejected = _http_hardware_capability_error(
+        "/api/work-orders", {"action": "continue", "mode": "bounded"}, config,
+    )
+    assert rejected["error_code"] == "capability_feature_disabled"
+    assert rejected["required_feature"] == "bounded_local_work"
+
+
 @pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
 def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, scenario):
     import asyncio
@@ -42,6 +102,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         + "[prewarm]\nenabled = false\n", encoding="utf-8",
     )
     app = LocalAIApp(str(config))
+    _allow_current_bounded_work_evidence(monkeypatch)
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -288,6 +349,7 @@ def test_mcp_reports_active_bounded_deadline_without_terminal_handoff(tmp_path, 
         + "[features]\nbounded_local_work = true\n[work_orchestrator]\nenabled = true\n"
         + "[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8")
     app = LocalAIApp(str(config))
+    _allow_current_bounded_work_evidence(monkeypatch)
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
