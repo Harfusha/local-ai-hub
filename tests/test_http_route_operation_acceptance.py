@@ -1863,7 +1863,8 @@ def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):
 
 def test_http_code_completion_keeps_model_output_and_response_separate(running_http_hub, monkeypatch, tmp_path):
     base_url, app = running_http_hub
-    monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
+    from capability_evidence_support import config as evidence_config
+    monkeypatch.setitem(app.config, "_hardware", evidence_config()["_hardware"] | {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
     monkeypatch.setitem(app.config, "model_execution", {
         "fast": {"context_tokens": 16384, "max_context_tokens": 16384},

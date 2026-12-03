@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub import process_utils, whisper_execution, whisper_policy
 from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.service_transcription import transcribe
@@ -19,7 +19,7 @@ from whisper_fixture_support import _verified_whisper_cache
 
 
 def installed(tmp_path, monkeypatch, qualified_tokens=224):
-    config = {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": {"profile": "cpu"},
+    config = {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": evidence_config()["_hardware"],
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 30},
         "transcription": {"enabled": True, "device": "cpu"}}
     payload = whisper_execution.whisper_payload("en", qualified_tokens)

@@ -57,14 +57,14 @@ def test_http_bounded_work_admission_rejects_revoked_current_qualification(monke
 
 
 def test_http_bounded_work_reloads_revoked_disk_evidence_over_stale_app_config(tmp_path):
-    from capability_evidence_support import model, perf, receipt
+    from capability_evidence_support import config as evidence_config, model, perf, receipt
     from local_ai_hub.http_server import _http_hardware_capability_error
     from local_ai_hub.model_capability_matrix import load_execution_manifest
 
     config = {
         "server": {"state_dir": str(tmp_path)},
         "_capability_host_id": "test-host",
-        "_hardware": {"profile": "high"},
+        "_hardware": evidence_config()["_hardware"] | {"profile": "high"},
         "hardware": {"profile": "high"},
         "features": {"bounded_local_work": True},
     }

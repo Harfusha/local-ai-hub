@@ -77,7 +77,11 @@ def write_generation_evidence(config, *, model_name, source, system, payload, mo
     import hashlib
     import json
     from pathlib import Path
-    from local_ai_hub.model_capability_matrix import execution_settings_identity
+    from local_ai_hub.model_capability_matrix import (
+        current_hardware_fingerprint,
+        current_host_identity,
+        execution_settings_identity,
+    )
     from local_ai_hub.planner import generation_task
 
     task = generation_task(source, route if isinstance(route, dict) else {})
@@ -86,7 +90,11 @@ def write_generation_evidence(config, *, model_name, source, system, payload, mo
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = evidence()
     config.setdefault("_capability_host_id", "test-host")
-    config.setdefault("_hardware", {"profile": "cpu"})
+    hardware = globals()["config"]()["_hardware"]
+    supplied_hardware = config.get("_hardware")
+    if isinstance(supplied_hardware, dict):
+        hardware |= supplied_hardware
+    config["_hardware"] = hardware
     qualified_payload = dict(payload)
     qualified_payload["options"] = dict(payload.get("options", {})) | {"num_gpu": 0, "num_thread": 1}
     requested_output = qualified_payload["options"].get("num_predict")
@@ -113,6 +121,10 @@ def write_generation_evidence(config, *, model_name, source, system, payload, mo
     host = rows["host_results"][0] | execution_identity | {
         "model": model_name, "max_context_tokens": 65536, "max_output_tokens": output_limit,
     }
+    host_id = current_host_identity(config)
+    for row in (installed, qualification, host):
+        row["host_id"] = host_id
+    host["hardware_fingerprint"] = current_hardware_fingerprint(config)
     host.update(max_input_tokens=56000, max_images=8, p95_total_ms=1)
     with _GENERATION_EVIDENCE_LOCK:
         try:

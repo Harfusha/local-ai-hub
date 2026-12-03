@@ -29,20 +29,27 @@ def test_embedding_preload_exempts_only_an_empty_input_list():
 
 
 def configured(tmp_path):
-    return {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": {"profile": "cpu"},
+    from capability_evidence_support import config as evidence_config
+
+    return {"_execution_manifest": {}, "_capability_host_id": "test-host",
+            "_hardware": evidence_config()["_hardware"],
             "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 30},
             "models": {}, "cache": {"embeddings": True, "reranker": True}}
 
 
 def qualify(config, *, kind, model, purpose, payload, execution, count, domain="retrieval"):
+    from local_ai_hub.model_capability_matrix import current_hardware_fingerprint, current_host_identity
+
     source = evidence()
     for row in (source["installed"][0], source["qualifications"][0], source["host_results"][0]):
         row.update(execution)
         row.update(model=model, max_context_tokens=4096, max_input_tokens=4096,
                    max_output_tokens=0, context_reserve_tokens=0)
         row["max_" + count] = 128 if count != "payload_bytes" else 65536
+        row["host_id"] = current_host_identity(config)
     source["installed"][0]["provider_max_context_tokens"] = 4096
     source["host_results"][0]["p95_total_ms"] = 1
+    source["host_results"][0]["hardware_fingerprint"] = current_hardware_fingerprint(config)
     source["qualifications"][0].update(task_kind=kind, purpose=purpose, domain=domain,
         modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"))
     from pathlib import Path

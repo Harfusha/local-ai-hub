@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import evidence
+from capability_evidence_support import config as evidence_config, evidence
 from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.ollama import OllamaRuntime
@@ -18,7 +18,7 @@ from local_ai_hub.tiered_ollama import TieredOllamaRuntime
 
 
 def prepared_runtime(tmp_path, *, existing=None, loaded_vram=0, loaded_context=4096):
-    cfg = {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": {"profile": "cpu"},
+    cfg = {"_execution_manifest": {}, "_capability_host_id": "test-host", "_hardware": evidence_config()["_hardware"],
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "ollama": {"enabled": True}, "llama_cpp": {"mode": "off"}, "scheduler": {"switch_cooldown_seconds": 0},
         "models": {"fast_code": "small:1.5b"}, "model_execution": {"fast": {"context_tokens": 4096, "max_context_tokens": 4096}}}

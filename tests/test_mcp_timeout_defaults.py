@@ -157,7 +157,8 @@ def test_review_transport_timeout_reports_unknown_without_duplicate_dispatch(tmp
 
 def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_path):
     from capability_evidence_support import evidence
-    from local_ai_hub.model_capability_matrix import current_host_identity
+    from local_ai_hub.config import load_config
+    from local_ai_hub.model_capability_matrix import current_hardware_fingerprint, current_host_identity
 
     import json
     import os
@@ -210,7 +211,7 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nport = {server.server_port}\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         'auto_start_ollama = false\n'
-        '[hardware]\nprofile = "balanced"\n[features]\nlocal_semantic_analysis = true\n'
+        '[hardware]\nprofile = "auto"\n[features]\nlocal_semantic_analysis = true\n'
         '[mcp]\nlong_timeout_seconds = 1\n', encoding="utf-8"
     )
     state_dir = tmp_path / "state"
@@ -220,7 +221,10 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
     synthetic_evidence = evidence()
     host_id = current_host_identity()
     synthetic_evidence["installed"][0]["host_id"] = host_id
-    synthetic_evidence["host_results"][0]["host_id"] = host_id
+    synthetic_evidence["host_results"][0].update(
+        host_id=host_id,
+        hardware_fingerprint=current_hardware_fingerprint(load_config(config)),
+    )
     synthetic_evidence["qualifications"] = [
         synthetic_evidence["qualifications"][0] | {
             "task_kind": "repository_review",

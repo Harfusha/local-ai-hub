@@ -102,10 +102,10 @@ def _validate_dataset(dataset: Any) -> None:
 
 
 def _local_snapshot(root: Path) -> Path:
-    if os.name != "nt":
-        raise ValueError("candidate snapshots require a local Windows fixed drive")
     if not root.is_absolute() or str(root).startswith(("\\\\", "//")):
         raise ValueError("snapshot must be an absolute local path, not UNC or network")
+    if os.name != "nt":
+        raise ValueError("candidate snapshots require a local Windows fixed drive")
     if not root.drive:
         raise ValueError("snapshot must be on a local fixed drive")
     import ctypes

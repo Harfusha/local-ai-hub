@@ -59,6 +59,17 @@ def _qualified_mutation_config() -> dict[str, Any]:
     }
 
 
+@pytest.fixture
+def qualified_bounded_work_evidence(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: {
+        "tasks": {"bounded_local_work": {
+            "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
+        }},
+    })
+
+
 def _register_task_worktree(broker: CommandBroker, task_id: str, root) -> None:
     task = SimpleNamespace(
         checkpoint=SimpleNamespace(
@@ -919,6 +930,7 @@ def test_maintenance_get_routes_are_read_only(tmp_path, monkeypatch) -> None:
     assert all(headers == {"Allow": "POST"} for _status, _data, headers in responses)
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_post_journal_failure_prevents_mutation_dispatch(monkeypatch) -> None:
     class _UnavailableJournal:
         @staticmethod
@@ -958,6 +970,7 @@ def test_post_journal_failure_prevents_mutation_dispatch(monkeypatch) -> None:
     assert responses[0][1]["outcome_unknown"] is False
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_post_work_order_disabled_gate_prevents_dispatch(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     payload = {"action": "submit", "mode": "bounded", "work_id": "work-disabled"}
@@ -997,6 +1010,7 @@ def test_post_work_order_disabled_gate_prevents_dispatch(tmp_path, monkeypatch) 
     assert responses[0][1]["error"] == "work orchestrator is disabled"
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_replays_outcome_and_rejects_changed_payload(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     payload_box: dict[str, dict[str, Any]] = {"value": {"action": "submit", "mode": "bounded", "work_id": "work-1"}}
@@ -1051,6 +1065,7 @@ def test_http_retry_replays_outcome_and_rejects_changed_payload(tmp_path, monkey
     assert changed == {"state": "conflict", "error": "request id already belongs to a different operation or payload"}
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_agent_metadata_does_not_partition_request_journal(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     agent_box = {"value": "agent-a"}
@@ -1096,6 +1111,7 @@ def test_http_retry_agent_metadata_does_not_partition_request_journal(tmp_path, 
     assert [status for status, _data in responses] == [200, 200]
     assert responses[1] == responses[0]
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_from_two_live_clients_dispatches_once(tmp_path, monkeypatch) -> None:
     from http.client import HTTPConnection
     import logging
@@ -1375,6 +1391,7 @@ def test_send_normalizes_http_error_before_journaling_and_serializing(monkeypatc
         ("/api/agent-state/tasks", {"action": "checkpoint", "task_id": "task-1", "checkpoint": {"phase": "testing", "next_action": "verify"}}, "task-checkpoint"),
     ],
 )
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_partial_publish_failure_replays_without_dispatching_twice(
     tmp_path, monkeypatch, path: str, payload: dict[str, Any], expected_call: str
 ) -> None:
@@ -1520,6 +1537,7 @@ def test_bundle_import_failure_finishes_journal_and_is_not_replayed(tmp_path, mo
     assert "private import detail" not in str(responses)
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_debug_trace_failure_after_claim_does_not_block_post_dispatch(monkeypatch, tmp_path) -> None:
     journal = RecoveryJournal(tmp_path)
     submitted: list[dict[str, Any]] = []
@@ -1768,6 +1786,7 @@ def test_retired_command_path_never_dispatches_or_creates_journal_entry(tmp_path
     assert not server_thread.is_alive()
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_after_restart_is_unknown_and_never_redispatches(tmp_path, monkeypatch) -> None:
     import logging
 
@@ -1832,6 +1851,7 @@ def test_http_retry_after_restart_is_unknown_and_never_redispatches(tmp_path, mo
     assert repeated == first
     assert dispatches == []
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_wait_observation_failure_is_unknown_without_rewriting_committed_outcome(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     request_id = "req-wait-observation-failure"
