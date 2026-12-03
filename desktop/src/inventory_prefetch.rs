@@ -584,9 +584,12 @@ mod tests {
         let mut count = (std::mem::size_of::<libc::mach_task_basic_info>()
             / std::mem::size_of::<libc::natural_t>())
             as libc::mach_msg_type_number_t;
+        // shortcut: libc 0.2.191 deprecates this wrapper; replace it when upgrading the pin.
+        #[allow(deprecated)]
+        let task = unsafe { libc::mach_task_self() };
         let result = unsafe {
             libc::task_info(
-                libc::mach_task_self(),
+                task,
                 libc::MACH_TASK_BASIC_INFO,
                 info.as_mut_ptr().cast(),
                 &mut count,
