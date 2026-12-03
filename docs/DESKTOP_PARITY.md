@@ -347,7 +347,9 @@ change timing. Run
 it several times under comparable host, Hub, repository and history conditions
 before comparing timings. The 8.7-second figure is a historical user-reported
 baseline. A separate live attempt on 2026-12-03 did not complete prefetch within
-30 seconds; an earlier attempt returned `internal server error` from
+30 seconds. Commit `5396c871` now emits partial diagnostics when prefetch fails
+or history rows are missing; these diagnostics are not a successful timing
+measurement. An earlier attempt returned `internal server error` from
 `/api/agent-state/tasks`. An older live frame run on `d83cb606` completed with
 six rows at 785 ms on first display and 16 ms on cached reopen, but it did not
 measure the revised in-flight prefetch path. The current prefetch timing and the
