@@ -14,6 +14,28 @@ def installation(root, host="codex"):
     return ManagedHostInstallation(root, host)
 
 
+def advertise_laya_guidance(monkeypatch):
+    """Model a configured Hub that advertises the Laya coordination action."""
+    from local_ai_hub.features import FeatureSet
+
+    original = FeatureSet.supported_coord_actions
+    monkeypatch.setattr(
+        FeatureSet, "supported_coord_actions",
+        lambda self: [*original(self), "laya_decision"],
+    )
+
+
+def test_hook_guidance_omits_laya_when_action_is_not_advertised(monkeypatch):
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.repo_plan.host_hooks import _host_context_guidance
+
+    monkeypatch.setattr(FeatureSet, "supported_coord_actions", lambda self: [])
+    guidance = _host_context_guidance()
+
+    assert "Local AI Hub MCP" in guidance
+    assert "Laya" not in guidance
+
+
 @pytest.mark.parametrize("host,relative,prompt_event", [
     ("codex", ".codex/hooks.json", "UserPromptSubmit"),
     ("gemini_cli", ".gemini/settings.json", "BeforeAgent"),
@@ -123,8 +145,9 @@ def test_steering_lock_serializes_capture_and_fails_closed(tmp_path):
     assert lock.exists()
 
 
-def test_codex_user_prompt_hook_adds_guidance_without_persisting_or_echoing_prompt(tmp_path):
+def test_codex_user_prompt_hook_adds_guidance_without_persisting_or_echoing_prompt(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
+    advertise_laya_guidance(monkeypatch)
     payload = {"hook_event_name": "UserPromptSubmit", "session_id": "session-1",
                "turn_id": "turn-1", "cwd": str(tmp_path), "prompt": "private-prompt-marker"}
     first = handle_host_event(tmp_path, "codex", payload)
@@ -138,8 +161,9 @@ def test_codex_user_prompt_hook_adds_guidance_without_persisting_or_echoing_prom
     assert not (tmp_path / ".local-ai-hub").exists()
 
 
-def test_gemini_before_agent_adds_static_laya_guidance_without_prompt_access(tmp_path):
+def test_gemini_before_agent_adds_static_laya_guidance_without_prompt_access(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
+    advertise_laya_guidance(monkeypatch)
 
     result = handle_host_event(tmp_path, "gemini_cli", {
         "hook_event_name": "BeforeAgent",
@@ -155,8 +179,9 @@ def test_gemini_before_agent_adds_static_laya_guidance_without_prompt_access(tmp
     assert not (tmp_path / ".local-ai-hub").exists()
 
 
-def test_codex_subagent_start_receives_laya_guidance_without_transcript_access(tmp_path):
+def test_codex_subagent_start_receives_laya_guidance_without_transcript_access(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
+    advertise_laya_guidance(monkeypatch)
 
     result = handle_host_event(tmp_path, "codex", {
         "hook_event_name": "SubagentStart",
@@ -172,8 +197,9 @@ def test_codex_subagent_start_receives_laya_guidance_without_transcript_access(t
     assert not (tmp_path / ".local-ai-hub").exists()
 
 
-def test_claude_subagent_start_receives_laya_guidance_without_transcript_access(tmp_path):
+def test_claude_subagent_start_receives_laya_guidance_without_transcript_access(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
+    advertise_laya_guidance(monkeypatch)
 
     result = handle_host_event(tmp_path, "claude", {
         "hook_event_name": "SubagentStart",
@@ -189,8 +215,9 @@ def test_claude_subagent_start_receives_laya_guidance_without_transcript_access(
     assert "private.jsonl" not in json.dumps(result)
 
 
-def test_claude_user_prompt_hook_adds_guidance_without_echoing_or_deciding(tmp_path):
+def test_claude_user_prompt_hook_adds_guidance_without_echoing_or_deciding(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
+    advertise_laya_guidance(monkeypatch)
 
     result = handle_host_event(tmp_path, "claude", {
         "hook_event_name": "UserPromptSubmit",
@@ -209,6 +236,7 @@ def test_claude_user_prompt_hook_adds_guidance_without_echoing_or_deciding(tmp_p
 
 def test_claude_session_start_receives_static_laya_guidance_without_hub_call(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan import host_hooks
+    advertise_laya_guidance(monkeypatch)
 
     warmups = []
     monkeypatch.setattr(host_hooks, "_trigger_repo_warmup", lambda root: warmups.append(root))
@@ -689,6 +717,7 @@ def test_gemini_session_start_injects_static_laya_context_without_prompt(tmp_pat
     from local_ai_hub.repo_plan import host_hooks
 
     monkeypatch.setattr(host_hooks, "_trigger_repo_warmup", lambda root: None)
+    advertise_laya_guidance(monkeypatch)
     result = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
         "hook_event_name": "SessionStart",
         "session_id": "session-1",
