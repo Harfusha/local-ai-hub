@@ -13,6 +13,9 @@ def test_disabled_diagnostics_point_to_desktop_settings():
     error = diagnostics_disabled_response()["error"].casefold()
     assert "local ai hub desktop" in error
     assert "settings" in error
+    message = diagnostics_disabled_response()["error"]
+    assert "Local AI Hub Desktop Settings" in message
+    assert "Telemetry > Detailed telemetry" in message
 
 
 def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics():

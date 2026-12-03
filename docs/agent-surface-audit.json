@@ -1023,8 +1023,8 @@
     "GET /api/preprocess/projects": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "The desktop project inventory reads existing preprocessing progress without starting, probing or mutating jobs.",
-      "response_policy": "Preserve project identities, progress, state, failure and incomplete metadata from the existing preprocessor status producer.",
+      "reason": "The desktop project inventory reads existing preprocessing progress without starting, probing or mutating jobs; the native Projects workspace reads registered projects without selecting a project or starting indexing.",
+      "response_policy": "Preserve project identities, progress, state, failure and incomplete metadata, including exact registered roots, folder availability, worktree identity, indexing observations and explicit failure metadata.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",

@@ -1,0 +1,202 @@
+//! Dependency checks keep their observed verdict separate from report delivery.
+use super::super::*;
+
+const MAX_CHECKS: usize = 100;
+const MAX_DETAIL_CHARS: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Verdict {
+    Failed,
+    Warning,
+    Unreported,
+    Disabled,
+    Passed,
+}
+
+impl Verdict {
+    fn observed(check: &Value) -> Self {
+        match check["status"].as_str() {
+            Some("FAIL") => Self::Failed,
+            Some("WARN") => Self::Warning,
+            Some("OFF") => Self::Disabled,
+            Some("OK") => Self::Passed,
+            _ => Self::Unreported,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Failed => "Failed",
+            Self::Warning => "Warning",
+            Self::Unreported => "Unreported",
+            Self::Disabled => "Disabled",
+            Self::Passed => "Passed",
+        }
+    }
+
+    fn color(self, ui: &egui::Ui) -> egui::Color32 {
+        match self {
+            Self::Failed => ui.visuals().error_fg_color,
+            Self::Warning | Self::Unreported => ui.visuals().warn_fg_color,
+            Self::Disabled => ui.visuals().weak_text_color(),
+            Self::Passed => theme::status_color(ui, Some(true)),
+        }
+    }
+}
+
+fn related_workspace(component: &str) -> Option<(&'static str, &'static str)> {
+    match component {
+        "Inference Backend (Ollama)" => Some(("Inspect Ollama", "Ollama management")),
+        "Inference Backend (llama.cpp)" | "Inference Backend" => {
+            Some(("Inspect model configuration", "Model configuration"))
+        }
+        "NVIDIA GPU" => Some(("Inspect GPU", "GPU")),
+        "SQLite Databases" => Some(("Inspect agent storage", "Agent storage")),
+        "Preprocessor" => Some(("Inspect projects", "Projects")),
+        _ => None,
+    }
+}
+
+fn bounded_text(text: &str, limit: usize) -> (String, bool) {
+    let mut chars = text.chars();
+    let shown = chars.by_ref().take(limit).collect();
+    (shown, chars.next().is_some())
+}
+
+impl Desktop {
+    pub(crate) fn render_diagnostic_result(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.current() != "Diagnostics" || self.snapshot_view != "Diagnostics" || self.raw_view {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let checks = snapshot["checks"].as_array();
+        let running = self.operations.iter().any(|operation| {
+            operation.scope_id == self.scope_id && operation.label == "Diagnostics"
+        });
+        let mut destination = None;
+        let mut rerun = false;
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(
+                ui,
+                "Diagnostic report",
+                "Reported dependency checks and their recorded outcomes.",
+            );
+            if snapshot["outcome_unknown"] == true {
+                ui.colored_label(ui.visuals().warn_fg_color, "Run outcome unknown");
+            } else if snapshot["success"] == false {
+                ui.colored_label(ui.visuals().error_fg_color, "Diagnostic run failed");
+            } else if snapshot["success"] != true {
+                ui.colored_label(ui.visuals().warn_fg_color, "Run outcome not reported");
+            }
+            if let Some(error) = snapshot["error"].as_str() {
+                ui.add(egui::Label::new(bounded_text(error, MAX_DETAIL_CHARS).0).wrap());
+            }
+            if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
+                ui.horizontal_wrapped(|ui| {
+                    for verdict in [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported] {
+                        let count = checks.iter().filter(|check| Verdict::observed(check) == verdict).count();
+                        if count > 0 {
+                            theme::badge(ui, &format!("{}: {count}", verdict.label()), verdict.color(ui));
+                        }
+                    }
+                });
+                if snapshot["success"] == true && snapshot["outcome_unknown"] != true
+                    && checks.iter().all(|check| Verdict::observed(check) == Verdict::Passed) {
+                    ui.label("All reported checks passed.");
+                } else {
+                    ui.small("Failures, warnings and unreported verdicts appear first. Disabled components are listed separately.");
+                }
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .ok().map(|duration| duration.as_secs_f64());
+            if let Some(when) = records::relative_time("timestamp", &snapshot["timestamp"], now) {
+                ui.small(format!("Report recorded {when}"))
+                    .on_hover_text(format!("Server timestamp: {}", snapshot["timestamp"]));
+            } else {
+                ui.small("Report time not supplied.");
+            }
+            ui.small("This report describes the checks below. Refresh to observe their current state.");
+            ui.horizontal_wrapped(|ui| {
+                rerun = ui.add_enabled(self.can_edit_context() && !running && !self.current_read_is_pending(),
+                    egui::Button::new(if running { "Running checks…" } else { "Run checks again" })).clicked();
+                if ui.add_enabled(self.can_navigate(), egui::Button::new("Open service logs")).clicked() {
+                    destination = view_destination("Service health");
+                }
+            });
+        });
+        ui.add_space(12.0);
+        match checks {
+            None => theme::empty_state(ui, "Check results unavailable", "The response did not contain a check list. Run the checks again to obtain an observed result."),
+            Some(checks) if checks.is_empty() => theme::empty_state(ui, "No checks reported", "An empty report does not establish that the Hub is healthy."),
+            Some(checks) => {
+                let needle = self.filter.to_lowercase();
+                let mut matching: Vec<_> = checks.iter().filter(|check| {
+                    needle.is_empty() || ["component", "status", "detail"].iter()
+                        .any(|field| check[*field].as_str().is_some_and(|text| text.to_lowercase().contains(&needle)))
+                }).collect();
+                matching.sort_by_key(|check| Verdict::observed(check));
+                if matching.is_empty() {
+                    theme::empty_state(ui, "No matching checks", "Clear or change the filter to see the report.");
+                } else if !needle.is_empty() || matching.len() > MAX_CHECKS {
+                    ui.small(format!("Showing {} of {} matching checks · {} in the report", matching.len().min(MAX_CHECKS), matching.len(), checks.len()));
+                }
+                for (index, check) in matching.into_iter().take(MAX_CHECKS).enumerate() {
+                    ui.push_id(("diagnostic_check", index), |ui| {
+                        theme::card(ui).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            let component = check["component"].as_str().filter(|text| !text.trim().is_empty())
+                                .unwrap_or("Component not reported");
+                            let verdict = Verdict::observed(check);
+                            ui.horizontal_wrapped(|ui| {
+                                theme::badge(ui, verdict.label(), verdict.color(ui));
+                                ui.add(egui::Label::new(egui::RichText::new(bounded_text(component, 256).0).strong()).wrap());
+                            });
+                            if verdict == Verdict::Unreported {
+                                if let Some(status) = check["status"].as_str().filter(|status| !status.is_empty()) {
+                                    ui.small(format!("Unrecognized reported status: {}", bounded_text(status, 128).0));
+                                }
+                            }
+                            if let Some(detail) = check["detail"].as_str().filter(|text| !text.trim().is_empty()) {
+                                let (text, truncated) = bounded_text(detail, MAX_DETAIL_CHARS);
+                                ui.add(egui::Label::new(text).wrap());
+                                if truncated {
+                                    ui.small("Showing the first 4,096 characters. Copy check details for the complete recorded value.");
+                                }
+                            } else {
+                                ui.weak("No detail supplied for this check.");
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some((label, target)) = related_workspace(component) {
+                                    if ui.add_enabled(self.can_navigate(), egui::Button::new(label)).clicked() {
+                                        destination = view_destination(target);
+                                    }
+                                }
+                                if ui.small_button("Copy check details").clicked() {
+                                    ui.ctx().copy_text(serde_json::to_string_pretty(check).unwrap_or_default());
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(8.0);
+                }
+            }
+        }
+        if rerun {
+            self.refresh(ctx);
+        } else if let Some((page, view)) = destination {
+            self.open_destination(ctx, page, view);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "diagnostic_results_tests.rs"]
+mod tests;

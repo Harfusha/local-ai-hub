@@ -1455,7 +1455,7 @@ fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
         ));
         for (label, total_key, rows_key) in [
             ("Queued jobs", "pending_jobs_total", "pending_jobs"),
-            ("Running jobs", "inflight_jobs_total", "inflight_jobs"),
+            ("Running jobs", "inflight", "inflight_jobs"),
         ] {
             let (value, detail) = workload_count(snapshot, total_key, rows_key)
                 .map(|(count, total)| {
@@ -2570,7 +2570,8 @@ mod tests {
         crate::theme::install(&ctx);
         let snapshot = json!({
             "hub_online": true,
-            "scheduler": {"pending_jobs_total": 4, "inflight_jobs_total": 2},
+            "scheduler": {"pending_jobs_total": 11, "pending_jobs":[{}], "pending_jobs_truncated":true,
+                "inflight":7, "inflight_jobs":[{},{},{},{},{},{},{}]},
             "observability": {"active_requests": [{}, {}], "data_available": true,
                 "recent_http": [{"duration_ms": 12}], "scope": "process"},
             "async_jobs": {"counts": {"running": 1}},
@@ -2600,6 +2601,8 @@ mod tests {
             "Hub health",
             "Queued jobs",
             "Running jobs",
+            "11",
+            "7",
             "Active async jobs",
             "Recent request durations",
             "Open filtered Requests",
@@ -2613,6 +2616,13 @@ mod tests {
                 "Missing primary content {expected}"
             );
         }
+        assert!(
+            !update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label().or_else(|| node.value()) == Some("Rows returned")),
+            "Both scheduler counts must use the numeric producer totals, not row-count fallbacks"
+        );
     }
 
     #[test]
@@ -2640,6 +2650,27 @@ mod tests {
     }
     #[test]
     fn workload_totals_preserve_unknown_and_prefer_server_totals() {
+        assert_eq!(
+            workload_count(&json!({}), "inflight", "inflight_jobs"),
+            None
+        );
+        assert_eq!(
+            workload_count(
+                &json!({"scheduler":{"inflight":0,"inflight_jobs":[]}}),
+                "inflight",
+                "inflight_jobs"
+            ),
+            Some((0, true))
+        );
+        assert_eq!(
+            workload_count(
+                &json!({"scheduler":{"inflight_jobs":[{},{}]}}),
+                "inflight",
+                "inflight_jobs"
+            ),
+            Some((2, false)),
+            "A row-only fallback stays explicitly distinct from a server total"
+        );
         assert_eq!(
             workload_count(&json!({}), "pending_jobs_total", "pending_jobs"),
             None

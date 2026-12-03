@@ -12,7 +12,18 @@
 - Preserve project identity during Git lookup failures and reduce the number of Git processes needed to verify checkout state.
 - Reuse a single source snapshot when rebuilding the task list.
 - Keep plan review visible while scrolling and preserve task context when verification is loading or fails.
-
+- Keep every view in the current desktop section discoverable in a searchable sidebar, and add direct monitoring shortcuts and reported health warnings to Home.
+- Browse registered projects directly from all-project Home without extra reads, with exact project and trace links, observed workload, missing-folder indicators, and explicit disabled or stale states.
+- Read running-job counts from the scheduler's actual total across Home, observability, model overview and workload summaries; bounded result lists remain separate from totals.
+- Restore native embedding/reranker and adaptive optimization dashboards, with explicit loading, degraded-source and measurement states.
+- Add searchable installed/loaded model cards with actual residency metrics, direct benchmarks and contextual Ollama management.
+- Preserve both model-route comparison results when one request fails or has an unknown outcome, and display their outputs, timing and cache state together.
+- Keep full active-request identifiers for exact trace navigation, and make live output following work with long captured responses.
+- Display matched Hub on/off evaluation evidence and Laya collection counters, and show observed project indexing state before export.
+- Read retained trace output, thinking, input and event payloads directly in the trace workspace, with bounded earlier/newer pages and an explicit return to the latest output.
+- Present hardware measurements, evaluation cases, prompt expansion and drift evidence as dedicated results, preserving partial failures and unknown outcomes.
+- Keep archive actions visible above indexing details and show exact transfer receipts, including incomplete imports, recovery state and protected diagnostic passwords.
+- Group diagnostic failures, warnings, disabled components and unreported checks into readable cards with direct inspection links.
 ## 8.2.1 — 2026-11-26
 
 - [Changes in v8.2.1](https://github.com/Harfusha/local-ai-hub/releases/tag/v8.2.1)

@@ -217,6 +217,20 @@ const DESTINATIONS: &[Destination] = &[
         keywords: "downloads disk",
     },
     Destination {
+        view: "Search runtimes",
+        title: "Embeddings & reranker",
+        description: "Active search models, devices, cache reuse and fallback",
+        area: Area::Resources,
+        keywords: "embedding reranking npu cpu batch memory",
+    },
+    Destination {
+        view: "Optimization",
+        title: "Adaptive optimization",
+        description: "Runtime tuning, memory budgets, learning and evidence reuse",
+        area: Area::Resources,
+        keywords: "autotune latency throughput samples semantic lossless",
+    },
+    Destination {
         view: "Resident inventory",
         title: "Loaded models",
         description: "Models currently held in memory",
@@ -935,7 +949,7 @@ fn workload(
         ),
         (
             "Running jobs",
-            "/scheduler/inflight_jobs_total",
+            "/scheduler/inflight",
             "scheduler",
             "Scheduler running",
         ),
@@ -1376,6 +1390,41 @@ mod tests {
     }
 
     #[test]
+    fn workload_renders_scheduler_totals_from_the_producer_keys() {
+        let snapshot = json!({
+            "hub_online":true,
+            "scheduler":{"inflight":7,"inflight_jobs":[{},{},{},{},{},{},{}],
+                "queued":11,"pending_jobs_total":11,"pending_jobs":[{}],"pending_jobs_truncated":true}
+        });
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            assert!(workload(ui, Some(&snapshot), Some(true), true).is_none());
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        for label in ["Running jobs: 7", "Queued jobs: 11"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label)),
+                "Expected observed scheduler total {label}"
+            );
+        }
+        assert_eq!(
+            count(
+                Some(&json!({"scheduler":{"inflight_jobs":[]}})),
+                Some(true),
+                "/scheduler/inflight",
+                "scheduler"
+            ),
+            Count::Unavailable,
+            "Job rows must not become a server total when the numeric field is absent"
+        );
+    }
+
+    #[test]
     fn attention_only_uses_reported_failures_and_exact_destinations() {
         assert!(issues(Some(&json!({}))).is_empty());
         assert!(issues(Some(&json!({"snapshot_warming":true,"degraded":true}))).is_empty());
@@ -1466,7 +1515,7 @@ mod tests {
             theme::install(&ctx);
             ctx.enable_accesskit();
             let mut app = app(
-                json!({"hub_online":true,"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"}},"scheduler":{"pending_jobs_total":6,"inflight_jobs_total":2},"observability":{"active_request_count":3,"enabled":true,"mode":"minimal"},"debug_traces":{"enabled":false}}),
+                json!({"hub_online":true,"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"}},"scheduler":{"pending_jobs_total":6,"inflight":2},"observability":{"active_request_count":3,"enabled":true,"mode":"minimal"},"debug_traces":{"enabled":false}}),
             );
             let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
             let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));

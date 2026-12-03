@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -1616,7 +1617,7 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
-            "repo_root": repo_root, "include_counts": include_counts,
+            "repo_root": repo_root, "include_counts": include_counts, "observed_scope": observed_scope,
         })
         return http_server.TaskPage(total_count=0, active_count=0)
 
@@ -1636,12 +1637,13 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     )
     canonical_root = _canonical_repository_root(str(root))
     expected_scope = TaskScopeSnapshot.capture(canonical_root)
-    path = (f"/api/agent-state/tasks?root={canonical_root}"
-            "&offset=3&limit=7&include_stale=true&query=security")
+    query = urllib.parse.urlencode({
+        "root": canonical_root, "offset": 3, "limit": 7, "include_stale": "true", "query": "security",
+    })
 
     responses = _dispatch_get(
         monkeypatch,
-        path,
+        f"/api/agent-state/tasks?{query}",
         app,
         authenticate=True,
     )
@@ -1652,6 +1654,7 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
         "repo_root": canonical_root, "include_counts": True,
+        "observed_scope": TaskScopeSnapshot.capture(canonical_root),
     }]
     assert len(observed_scopes) == 1
     assert observed_scopes[0].root == expected_scope.root == canonical_root

@@ -121,32 +121,17 @@ class PreprocessRegistryMixin:
             services_module.logger.debug("preprocessor project touch failed error_type=%s", type(exc).__name__)
             return False
 
-    def _project_config_watch_signature(self, root: Path) -> tuple[Any, ...]:
-        def file_sig(p: Path) -> tuple[int, int] | None:
-            try:
-                st = p.stat()
-                return (st.st_mtime_ns, st.st_size)
-            except (OSError, RuntimeError):
-                return None
-
-        return (
-            file_sig(root / ".local-ai.toml"),
-            file_sig(root / ".local-ai.worktree.toml"),
-            file_sig(root / ".git"),
-        )
-
     def _get_cached_project_extensions(self, root: Path) -> set[str]:
         # Watcher roots are canonicalized at registration/event dispatch; avoid
         # another filesystem-resolving realpath call for every file event.
         from . import preprocess as services_module
         root_key = str(root)
-        sig = self._project_config_watch_signature(root)
         with getattr(self, "_watch_cache_lock", services_module.threading.Lock()):
             if not hasattr(self, "_watch_extensions_cache"):
                 self._watch_extensions_cache = {}
             cached = self._watch_extensions_cache.get(root_key)
-            if cached is not None and cached[0] == sig:
-                return cached[1]
+        if cached is not None and cached[0].config_is_current():
+            return cached[1]
 
         project_extensions: set[str] = set()
         _api, project_context = self._project_config_context(root_key)
@@ -163,8 +148,8 @@ class PreprocessRegistryMixin:
                 str(value).lower() for value in getattr(settings, "binary_extensions", ())
             )
 
-        with getattr(self, "_watch_cache_lock", services_module.threading.Lock()):
-            self._watch_extensions_cache[root_key] = (sig, project_extensions)
+            with getattr(self, "_watch_cache_lock", services_module.threading.Lock()):
+                self._watch_extensions_cache[root_key] = (project_context, project_extensions)
         return project_extensions
 
     def _watch_relevant(self, root: Path, changed: Path) -> str | None:

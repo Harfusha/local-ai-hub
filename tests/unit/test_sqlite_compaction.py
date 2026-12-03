@@ -5,7 +5,7 @@ from contextlib import closing
 import time
 
 import pytest
-from local_ai_hub.sqlite_support import compact_sqlite_database, incremental_vacuum
+from local_ai_hub.sqlite_support import compact_sqlite_database, incremental_vacuum, optimize_db
 
 
 def _make_fragmented_database(path, *, incremental=True):
@@ -139,3 +139,16 @@ def test_incremental_vacuum_lock_wait_stays_within_timeout(tmp_path):
     assert elapsed < 2.0
     with closing(sqlite3.connect(path)) as con:
         assert con.execute("PRAGMA freelist_count").fetchone()[0] == freelist_before
+
+
+def test_optimize_db_consumes_the_bounded_page_batch(tmp_path):
+    path = tmp_path / "derived-index.sqlite3"
+    _make_fragmented_database(path)
+
+    result = optimize_db(path, incremental_vacuum_pages=8)
+
+    assert result["success"] is True
+    with closing(sqlite3.connect(path)) as con:
+        after = con.execute("PRAGMA freelist_count").fetchone()[0]
+        assert con.execute("SELECT COUNT(*) FROM records").fetchone() == (100,)
+    assert result["freelist_pages"] - after == 8

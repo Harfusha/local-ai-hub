@@ -261,6 +261,7 @@ class AgentStateStore:
         ("index", "idx_entity_rel_target", "agent_entity_relations"): "aa0be23cd9565e612f9252c63fb003fbabcd9fc5fe04df590eb1db2754a91f00",
         ("index", "idx_entity_rel_type", "agent_entity_relations"): "77fbc5362e7da269cdc53ee755d690d0f762d8ff3e5ab9c6e87a6e358bdd8330",
         ("table", "agent_blackboard", "agent_blackboard"): "fb18c17d6581de546f148b5b302188dda9013374d653dc7cb9511021ebc6c1e3",
+        ("table", "agent_blackboard_unscoped_archive", "agent_blackboard_unscoped_archive"): "a5c8b30c37d29e61c0c4abd827ac8b03d51a76c5ddc637c738146b63e4885f52",
         ("table", "agent_budgets", "agent_budgets"): "fbcda82d934dce0695d9cb9edd9d7c1386e5320a2aac79c5194eee55471982df",
         ("table", "agent_external_call_reservations", "agent_external_call_reservations"): "24344b8e7504a5e764a1e4d396a4bf4a8a72fbf2f326af1f12fb569d865aff85",
         ("table", "agent_change_intents", "agent_change_intents"): "52ed988b0a31f820b145261f7c586ea869369958b8adcd21d6bd1ad7e1f8a9ca",

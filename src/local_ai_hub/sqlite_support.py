@@ -1039,7 +1039,7 @@ def optimize_db(
                 freelist_before = int(freelist_row[0]) if freelist_row else 0
                 auto_vac_row = con.execute("PRAGMA auto_vacuum").fetchone()
                 if auto_vac_row and int(auto_vac_row[0]) == 2 and freelist_before > 0:
-                    con.execute(f"PRAGMA incremental_vacuum({max(1, int(incremental_vacuum_pages))})").fetchall()
+                    con.executescript(f"PRAGMA incremental_vacuum({max(1, int(incremental_vacuum_pages))})")
                 result["freelist_pages"] = freelist_before
             con.execute("PRAGMA optimize")
             if vacuum:
