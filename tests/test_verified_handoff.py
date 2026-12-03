@@ -135,13 +135,10 @@ def _repository_scope(repo: Path, state_dir: Path) -> ScopeContext:
 
 
 def _wait(orch: WorkOrchestrator, work_id: str):
-    deadline = time.time() + 8
-    while time.time() < deadline:
-        result = orch.get(work_id, profile="debug")
-        if result.get("status") in {"complete", "failed", "cancelled", "needs_agent", "partial"}:
-            return result
-        time.sleep(0.05)
-    raise AssertionError(orch.get(work_id, profile="debug"))
+    result = orch.wait(work_id, timeout_seconds=8)
+    if result.get("in_progress"):
+        raise AssertionError(result)
+    return result
 
 
 def _run_handoff(tmp_path, validation_command="git diff --check", command_id=""):
