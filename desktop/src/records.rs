@@ -715,6 +715,8 @@ pub fn project_state(project: &Value) -> &'static str {
     } else if project["phase"] == "complete" || matches!(status, "complete" | "completed" | "ready")
     {
         "ready"
+    } else if status == "queued" {
+        "queued"
     } else if status.is_empty()
         && project["last_error"]
             .as_str()
@@ -722,7 +724,7 @@ pub fn project_state(project: &Value) -> &'static str {
     {
         "error"
     } else {
-        "queued"
+        "unknown"
     }
 }
 
@@ -1455,6 +1457,11 @@ mod tests {
         );
         assert_eq!(project_state(&json!({"phase":"complete"})), "ready");
         assert_eq!(project_state(&json!({"status":"queued"})), "queued");
+        assert_eq!(
+            project_state(&json!({"status":"future_backend_state"})),
+            "unknown"
+        );
+        assert_eq!(project_state(&json!({})), "unknown");
     }
 
     #[test]
