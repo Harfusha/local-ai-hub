@@ -500,23 +500,32 @@ impl Desktop {
                         records::display(&receipt["original_bytes"]), records::display(&receipt["candidate_bytes"])));
                     ui.small(format!("Manifest SHA-256: {}", records::display(&receipt["manifest_sha256"])));
                     ui.small("Local semantic review is advisory. Compare actual text before approving; no new inference occurs on apply.");
-                    ui.columns(2, |columns| {
-                        for (index, (key, heading)) in [("original","Original"), ("candidate","Candidate")].iter().enumerate() {
-                            let ui = &mut columns[index];
-                            ui.heading(*heading);
-                            let text = receipt[*key].as_str().unwrap_or("");
-                            if ui.button("Copy text").clicked() { ui.ctx().copy_text(text.to_owned()); }
-                            let lines: Vec<&str> = text.lines().collect();
-                            let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 3.0;
-                            egui::ScrollArea::both().id_salt(("instruction_review", key))
-                                .show_rows(ui, row_height, lines.len(), |ui, range| {
-                                    for line in range {
-                                        ui.add(egui::Label::new(egui::RichText::new(lines[line]).monospace())
-                                            .wrap_mode(egui::TextWrapMode::Extend));
-                                    }
-                                });
-                        }
-                    });
+                    let narrow = ui.available_width() < 760.0;
+                    let render_text = |ui: &mut egui::Ui, key: &str, heading: &str, copy_label: &str| {
+                        ui.heading(heading);
+                        let text = receipt[key].as_str().unwrap_or("");
+                        if ui.button(copy_label).clicked() { ui.ctx().copy_text(text.to_owned()); }
+                        let lines: Vec<&str> = text.lines().collect();
+                        let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 3.0;
+                        egui::ScrollArea::both().id_salt(("instruction_review", key))
+                            .max_height(if narrow { 160.0 } else { 320.0 })
+                            .show_rows(ui, row_height, lines.len(), |ui, range| {
+                                for line in range {
+                                    ui.add(egui::Label::new(egui::RichText::new(lines[line]).monospace())
+                                        .wrap_mode(egui::TextWrapMode::Extend));
+                                }
+                            });
+                    };
+                    if narrow {
+                        render_text(ui, "original", "Original", "Copy original text");
+                        ui.separator();
+                        render_text(ui, "candidate", "Candidate", "Copy candidate text");
+                    } else {
+                        ui.columns(2, |columns| {
+                            render_text(&mut columns[0], "original", "Original", "Copy original text");
+                            render_text(&mut columns[1], "candidate", "Candidate", "Copy candidate text");
+                        });
+                    }
                 }
                 return;
             }
@@ -1901,6 +1910,81 @@ mod event_follow_tests {
 
         assert!(input_names.contains(&"Excluded paths"));
         assert!(input_names.contains(&"Always include"));
+    }
+
+    #[test]
+    fn instruction_review_copy_controls_identify_their_content_at_each_width() {
+        for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "/repo".into();
+            let (page, view) = view_destination("Instruction compression").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Instruction review".into();
+            app.snapshot = Some(
+                json!({"success":true,"source":"Notes.md","status":"reviewed", "original_bytes":15,"candidate_bytes":11,"manifest_sha256":"fixture-digest","original":"Original sample","candidate":"New sample"}),
+            );
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique(("workspace_panel", app.scope_id, app.current())),
+                    false,
+                )
+            });
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .filter_map(|(_, node)| node.label())
+                .collect();
+            for expected in ["Copy original text", "Copy candidate text"] {
+                assert_eq!(
+                    labels.iter().filter(|label| **label == expected).count(),
+                    1,
+                    "Expected one {expected} at {size:?}, buttons: {labels:?}"
+                );
+            }
+            assert!(!labels.contains(&"Copy text"));
+            let bounds = |expected: &str| {
+                update
+                    .nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(expected))
+                        .then(|| node.bounds().unwrap())
+                    })
+                    .unwrap()
+            };
+            let original = bounds("Copy original text");
+            let candidate = bounds("Copy candidate text");
+            assert!(original.x0 >= 0.0 && original.x1 <= size.x as f64);
+            assert!(candidate.x0 >= 0.0 && candidate.x1 <= size.x as f64);
+            if size.x == 800.0 {
+                assert!(
+                    (candidate.x0 - original.x0).abs() < 5.0 && candidate.y0 > original.y1,
+                    "Narrow comparison must stack the reviewed texts: {original:?} {candidate:?}"
+                );
+            } else {
+                assert!(
+                    candidate.x0 > original.x1 && (candidate.y0 - original.y0).abs() < 5.0,
+                    "Wide comparison should put texts side by side: {original:?} {candidate:?}"
+                );
+            }
+            assert!(app.operations.is_empty());
+        }
     }
 
     #[test]

@@ -454,8 +454,8 @@ impl Desktop {
                         .and_then(Value::as_str)
                         .unwrap_or_else(|| choices.first().and_then(Value::as_str).unwrap_or(""))
                         .to_owned();
-                    ui.horizontal(|ui| {
-                        ui.label(label);
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(label);
                         egui::ComboBox::from_id_salt(("approved_operator_field", name))
                             .selected_text(&value)
                             .show_ui(ui, |ui| {
@@ -464,7 +464,9 @@ impl Desktop {
                                         ui.selectable_value(&mut value, choice.to_owned(), choice);
                                     }
                                 }
-                            });
+                            })
+                            .response
+                            .labelled_by(label.id);
                     });
                     self.operator_values
                         .insert(name.to_owned(), Value::String(value));
@@ -476,12 +478,14 @@ impl Desktop {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_owned();
-                    ui.label(label);
+                    let label = ui.label(label);
                     ui.add(
                         egui::TextEdit::multiline(&mut value)
+                            .id_salt(("approved_operator_field", name))
                             .desired_rows(4)
                             .desired_width(f32::INFINITY),
-                    );
+                    )
+                    .labelled_by(label.id);
                     self.operator_values
                         .insert(name.to_owned(), Value::String(value));
                 }
@@ -493,21 +497,28 @@ impl Desktop {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_owned();
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.text_edit_singleline(&mut value);
-                        if let Some(button_label) = path_picker_label(kind) {
-                            if ui.button(button_label).clicked() {
-                                let selected = if kind == "file" {
-                                    rfd::FileDialog::new().pick_file()
-                                } else {
-                                    rfd::FileDialog::new().pick_folder()
-                                };
-                                if let Some(path) = selected {
-                                    value = path.to_string_lossy().into_owned();
+                    ui.vertical(|ui| {
+                        let label = ui.label(label);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut value)
+                                    .id_salt(("approved_operator_field", name))
+                                    .desired_width(ui.available_width().min(240.0)),
+                            )
+                            .labelled_by(label.id);
+                            if let Some(button_label) = path_picker_label(kind) {
+                                if ui.button(button_label).clicked() {
+                                    let selected = if kind == "file" {
+                                        rfd::FileDialog::new().pick_file()
+                                    } else {
+                                        rfd::FileDialog::new().pick_folder()
+                                    };
+                                    if let Some(path) = selected {
+                                        value = path.to_string_lossy().into_owned();
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
                     self.operator_values
                         .insert(name.to_owned(), Value::String(value));
@@ -519,10 +530,13 @@ impl Desktop {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_owned();
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.text_edit_singleline(&mut value);
-                    });
+                    let label = ui.label(label);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut value)
+                            .id_salt(("approved_operator_field", name))
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
                     self.operator_values
                         .insert(name.to_owned(), Value::String(value));
                 }
@@ -578,6 +592,85 @@ mod tests {
         })
         .collect::<Vec<_>>()
         .join("\n")
+    }
+
+    #[test]
+    fn populated_approved_action_fields_have_linked_labels() {
+        for width in [400.0, 900.0] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            let (page, view) = view_destination("Approved actions").unwrap();
+            app.navigate(page, view);
+            app.operator_catalog = vec![json!({"name":"Review record", "fields":[
+                {"name":"note", "label":"Note", "kind":"text", "required":true},
+                {"name":"details", "label":"Details", "kind":"lines"},
+                {"name":"source", "label":"Source file", "kind":"file"},
+                {"name":"destination", "label":"Destination folder", "kind":"directory"},
+                {"name":"format", "label":"Format", "kind":"choice", "choices":["plain", "json"]},
+                {"name":"include", "label":"Include notes", "kind":"bool"}
+            ]})];
+            let ctx = egui::Context::default();
+            super::super::theme::install(&ctx);
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.approved_actions(ui, &ctx),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            for expected in [
+                "Note *",
+                "Details",
+                "Source file",
+                "Destination folder",
+                "Format",
+            ] {
+                let linked = update.nodes.iter().find(|(_, field)| {
+                    matches!(
+                        field.role(),
+                        egui::accesskit::Role::TextInput
+                            | egui::accesskit::Role::MultilineTextInput
+                            | egui::accesskit::Role::ComboBox
+                    ) && field.labelled_by().iter().any(|label_id| {
+                        update.nodes.iter().any(|(id, node)| {
+                            *id == *label_id
+                                && (node.label() == Some(expected)
+                                    || node.value() == Some(expected))
+                        })
+                    })
+                });
+                let (_, field) = linked.unwrap_or_else(|| {
+                    panic!(
+                        "No editable field linked to {expected} at {width}px: {:?}",
+                        update
+                            .nodes
+                            .iter()
+                            .map(|(_, node)| (
+                                node.role(),
+                                node.label(),
+                                node.value(),
+                                node.labelled_by()
+                            ))
+                            .collect::<Vec<_>>()
+                    )
+                });
+                let bounds = field.bounds().expect("field bounds");
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= width as f64,
+                    "Field {expected} overflows {width}px: {bounds:?}"
+                );
+            }
+            assert!(
+                app.operations.is_empty(),
+                "Rendering the fixture launched an operation"
+            );
+        }
     }
 
     #[test]
