@@ -280,6 +280,9 @@ def test_compact_diagnostic_projection_keeps_only_recovery_protocol_metadata():
     response = {"success": False, "error": "max_response_tokens too small",
                 "error_code": "response_budget_too_small", "request_id": "req_fixture",
                 "debug": {"private": True}, "next_action": "increase_max_response_tokens",
+                "document": {"response_budget": {"owner": "user", "value": 7}},
+                "documents": [{"response_budget": {"owner": "user", "value": 8}}],
+                "metadata": {"document": {"response_budget": {"owner": "user", "value": 7}}},
                 "response_budget": {"requested_tokens": 128, "returned_tokens": 90,
                                     "required_tokens": 512, "rejected": True,
                                     "truncated": True, "original_tokens": 5000}}
@@ -289,6 +292,9 @@ def test_compact_diagnostic_projection_keeps_only_recovery_protocol_metadata():
     assert result["required_tokens"] == 512
     assert result["truncated"] is True
     assert result["next_action"] == "increase_max_response_tokens"
+    assert result["document"]["response_budget"] == {"owner": "user", "value": 7}
+    assert result["documents"][0]["response_budget"] == {"owner": "user", "value": 8}
+    assert result["metadata"]["document"]["response_budget"] == {"owner": "user", "value": 7}
     assert "debug" not in result
     assert "request_id" not in project_agent_response({**response, "request_id": "unsafe\nrequest"}, enabled=False)
     assert "response_budget" not in project_agent_response({"success": True, "response_budget": {

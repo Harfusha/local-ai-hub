@@ -182,10 +182,14 @@ def agent_diagnostics_enabled(config: dict[str, Any], arguments: dict[str, Any] 
     return False
 
 
-def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = False, extra_fields: Any = None) -> Any:
+def project_agent_response(
+    value: Any, *, enabled: bool, _aggregate: bool = False,
+    extra_fields: Any = None, _top_level: bool = True,
+) -> Any:
     """Remove internal observations without changing outcomes or caller documents."""
     if isinstance(value, list):
-        return [project_agent_response(item, enabled=enabled, _aggregate=_aggregate, extra_fields=extra_fields) for item in value]
+        return [project_agent_response(item, enabled=enabled, _aggregate=_aggregate,
+                                       extra_fields=extra_fields, _top_level=False) for item in value]
     if not isinstance(value, dict):
         return value
     budget = value.get("response_budget")
@@ -200,7 +204,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
-        if not enabled and key == "response_budget":
+        if not enabled and _top_level and key == "response_budget":
             required_tokens = item.get("required_tokens") if isinstance(item, dict) else None
             if (value.get("error_code") == "response_budget_too_small"
                     and type(required_tokens) is int and required_tokens >= 0):
@@ -375,7 +379,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             # survive response projection unchanged.
         projected[key] = (
             item if key in _DOCUMENT_FIELDS else project_agent_response(
-                item, enabled=enabled, _aggregate=_aggregate,
+                item, enabled=enabled, _aggregate=_aggregate, _top_level=False,
                 extra_fields=extra_fields if key == "requests" else None,
             )
         )

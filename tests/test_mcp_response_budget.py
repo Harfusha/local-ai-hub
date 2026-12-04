@@ -378,6 +378,7 @@ def test_call_tool_context_budget_visibility_with_explicit_debug_diagnostics(mon
             "success": True,
             "context": "bounded repository context",
             "evidence": [],
+            "document": {"response_budget": {"owner": "user", "value": 7}},
             "response_budget": {"requested_tokens": 640, "returned_tokens": 24},
         })
 
@@ -401,6 +402,7 @@ def test_call_tool_context_budget_visibility_with_explicit_debug_diagnostics(mon
 
     assert results[0]["context"] == "bounded repository context"
     assert results[1]["context"] == "bounded repository context"
+    assert results[0]["document"]["response_budget"] == {"owner": "user", "value": 7}
 
 
 def test_call_tool_paged_response_omits_response_budget_and_mirrors_structured_content(tmp_path) -> None:
