@@ -35,6 +35,26 @@ fn project_path_pair(ui: &mut egui::Ui, first: (&str, &mut String), second: (&st
     }
 }
 
+fn project_path_preview(root: &str) -> String {
+    const MAX_CHARS: usize = 56;
+    if root.chars().count() <= MAX_CHARS {
+        return root.to_owned();
+    }
+    let separator = if root.contains('\\') { '\\' } else { '/' };
+    let mut tail = root
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .take(3)
+        .collect::<Vec<_>>();
+    tail.reverse();
+    let tail = tail.join(&separator.to_string());
+    let tail = tail
+        .chars()
+        .skip(tail.chars().count().saturating_sub(MAX_CHARS - 2))
+        .collect::<String>();
+    format!("…{separator}{tail}")
+}
+
 impl Desktop {
     pub(super) fn projects(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Project config" {
@@ -452,12 +472,20 @@ impl Desktop {
                 });
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&root)
+                        egui::RichText::new(project_path_preview(&root))
                             .size(12.0)
                             .color(theme::muted(ui)),
                     )
                     .wrap(),
-                );
+                )
+                .on_hover_text(&root)
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        ui.is_enabled(),
+                        format!("Project root: {root}"),
+                    )
+                });
                 if let Some(progress) = progress {
                     ui.add(
                         egui::ProgressBar::new(progress as f32 / 100.0)
@@ -575,6 +603,7 @@ impl Desktop {
                     egui::ScrollArea::vertical()
                         .max_height(280.0)
                         .show(ui, |ui| {
+                            ui.add(egui::Label::new(format!("Project root: {root}")).wrap());
                             for (label, key) in [
                                 ("Phase", "phase"),
                                 ("Files", "files"),
@@ -1126,6 +1155,60 @@ mod project_context_tests {
             app.pending.is_none(),
             "Opening a workspace must not stage a mutation"
         );
+    }
+
+    #[test]
+    fn long_unicode_windows_project_path_is_compact_but_keeps_exact_identity() {
+        let mut app = fixture();
+        let root = r"C:\Users\Adam\资料\非常長いプロジェクト名\nested-checkout-location-name\Répô\東京\repo";
+        app.snapshot.as_mut().unwrap()["projects"][0]["root"] = json!(root);
+        let preview = project_path_preview(root);
+        assert!(preview.starts_with("…\\"));
+        assert!(preview.chars().count() <= 56);
+        assert!(preview.ends_with("Répô\\東京\\repo"));
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(1000.0, 900.0);
+        let _ = frame(&mut app, &ctx, size, false, vec![]);
+        let output = frame(&mut app, &ctx, size, false, vec![]);
+        assert!(output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Text(text) if text.galley.job.text == preview
+        )));
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some(format!("Open project: Shared — {root}").as_str())
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Open project action retains the exact root identity");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                &ctx,
+                size,
+                false,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.repo, root);
     }
 
     #[test]
