@@ -539,3 +539,15 @@ not be cherry-picked while exact-head PR #24 checks are running. Current CI run
 3.11 and 3.14 integration remain in progress. The branch is therefore not yet
 integrated into local master; preserve it and wait for its owner to publish the
 next exact PR head and obtain fresh checks. No remote action was taken here.
+
+Current-master Python regression cohort: all 69 Python test modules changed
+between PR #24 base `5d6fc74c` and head `395ecb21` were run on local master
+`c677aaa1` (the only intervening commit to Python source was none; the later
+`1c2fad97` change is Rust UI-only). Result: **1,525 passed, 7 skipped, 4
+failed**. The failures are the two minimal/compact cases in
+`test_agent_response_noise.py`, the explicit-profile case in
+`test_mcp_response_budget.py`, and `local_ai_status` in
+`test_operation_contracts.py`; all fail with `max_response_tokens too small`.
+They are within the scope of the pending capability-fixture branch. Do not
+count the branch's reported focused result as a current-master pass; wait for
+the exact PR head and fresh CI before integration.
