@@ -278,16 +278,22 @@ def test_compact_diagnostic_projection_keeps_only_recovery_protocol_metadata():
     from local_ai_hub.agent_diagnostics import project_agent_response
 
     response = {"success": False, "error": "max_response_tokens too small",
-                "request_id": "req_fixture", "debug": {"private": True},
+                "error_code": "response_budget_too_small", "request_id": "req_fixture",
+                "debug": {"private": True}, "next_action": "increase_max_response_tokens",
                 "response_budget": {"requested_tokens": 128, "returned_tokens": 90,
-                                    "rejected": True, "original_tokens": 5000}}
+                                    "required_tokens": 512, "rejected": True,
+                                    "truncated": True, "original_tokens": 5000}}
     result = project_agent_response(response, enabled=False)
     assert result["request_id"] == "req_fixture"
-    assert result["response_budget"] == {"requested_tokens": 128, "returned_tokens": 90, "rejected": True}
+    assert "response_budget" not in result
+    assert result["required_tokens"] == 512
+    assert result["truncated"] is True
+    assert result["next_action"] == "increase_max_response_tokens"
     assert "debug" not in result
     assert "request_id" not in project_agent_response({**response, "request_id": "unsafe\nrequest"}, enabled=False)
     assert "response_budget" not in project_agent_response({"success": True, "response_budget": {
         "requested_tokens": 128, "returned_tokens": 90}}, enabled=False)
     recovered = project_agent_response({"success": True, "task_context_artifact_id": "artifact_fixture",
         "response_budget": {"requested_tokens": 1024, "returned_tokens": 50}}, enabled=False)
-    assert recovered["response_budget"]["requested_tokens"] == 1024
+    assert recovered["task_context_artifact_id"] == "artifact_fixture"
+    assert "response_budget" not in recovered
