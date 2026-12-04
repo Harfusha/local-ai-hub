@@ -441,6 +441,8 @@ Code checkpoint: checkout `desktop-master-polish` was clean on `master` at `3e3d
 
 Candidate-local verification after the current merge: desktop Rust suite **645 passed, 1 ignored**; merge-specific Python cohort **455 passed, 3 skipped**; canonical task-input tests **86 passed**; Rust format, Clippy (`-D warnings`) and `git diff --check` passed. The ignored/live-Hub and opt-in benchmark cases were not run.
 
+Follow-up on local master `3917f2f8`: **43 targeted Python tests passed** across representative failures from the older PR #26 full-integration run, including Whisper cleanup/limits, RAG centroid and routing behavior, semantic-only retrieval, SQLite degraded fallback and canonical task inputs. This bounded rerun does not replace the three failed full CI suites on PR #26's exact head or prove the complete Python matrix on current master.
+
 Commit `c5b82298` removes repeated section destinations from the top quick-navigation row, keeps every route in the searchable `More views` menu, and lets clicking the active sidebar section return to its primary view. Regression checks cover duplicate destinations, the default-route click and all shell navigation tests. A real Windows GUI journey, live Hub/model/GPU/Laya behavior and the full Python integration suite on this candidate remain **NOT VERIFIED**.
 
 ### Projects phase labels follow-up (2026-12-04)
