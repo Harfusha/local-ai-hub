@@ -615,13 +615,13 @@ impl Desktop {
                 });
                 if let Some(progress) = progress {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} · {progress:.0}%",
-                                preprocessing_phase_label(self.locale, phase)
-                            ))
-                            .strong(),
+                        let (phase_label, detail) = preprocessing_phase_display(self.locale, phase);
+                        let phase_response = ui.label(
+                            egui::RichText::new(format!("{phase_label} · {progress:.0}%")).strong(),
                         );
+                        if let Some(detail) = detail {
+                            phase_response.on_hover_text(detail);
+                        }
                         ui.add(
                             egui::ProgressBar::new(progress as f32 / 100.0)
                                 .desired_width(ui.available_width())
@@ -1073,25 +1073,37 @@ fn render_project_group(
     }
 }
 
-fn preprocessing_phase_label(locale: crate::settings::Locale, phase: &str) -> String {
+fn preprocessing_phase_display(
+    locale: crate::settings::Locale,
+    phase: &str,
+) -> (String, Option<String>) {
     let label = match phase {
-        "inventory" => "Inventory",
-        "hash" => "File hashing",
-        "code_index" => "Code indexing",
-        "deterministic" => "Deterministic processing",
-        "lexical" => "Lexical indexing",
-        "rag" => "RAG indexing",
-        "files" => "File processing",
-        "serena_optional" => "Optional Serena integration",
-        "modules" => "Module summaries",
-        "project" => "Project summary",
-        "hot_queries" => "Hot queries",
-        "file_card_enrichment" => "File card enrichment",
-        "diagnostics" => "Diagnostics",
-        "complete" => "Complete",
-        _ => return phase.replace('_', " "),
+        "inventory" => Some("Inventory"),
+        "hash" => Some("File hashing"),
+        "code_index" => Some("Code indexing"),
+        "deterministic" => Some("Deterministic processing"),
+        "lexical" => Some("Lexical indexing"),
+        "rag" => Some("RAG indexing"),
+        "files" => Some("File processing"),
+        "serena_optional" => Some("Optional Serena integration"),
+        "modules" => Some("Module summaries"),
+        "project" => Some("Project summary"),
+        "hot_queries" => Some("Hot queries"),
+        "file_card_enrichment" => Some("File card enrichment"),
+        "diagnostics" => Some("Diagnostics"),
+        "complete" => Some("Complete"),
+        _ => None,
     };
-    translations::text(locale, label).to_owned()
+    match label {
+        Some(label) => (translations::text(locale, label).into(), None),
+        None => (
+            translations::text(locale, "Other phase").into(),
+            Some(format!(
+                "{}: {phase}",
+                translations::text(locale, "Reported phase")
+            )),
+        ),
+    }
 }
 
 fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'static str {
@@ -1169,17 +1181,20 @@ mod project_context_tests {
         ];
         for (phase, english, czech) in phases {
             assert_eq!(
-                preprocessing_phase_label(crate::settings::Locale::English, phase),
-                english
+                preprocessing_phase_display(crate::settings::Locale::English, phase),
+                (english.to_owned(), None)
             );
             assert_eq!(
-                preprocessing_phase_label(crate::settings::Locale::Czech, phase),
-                czech
+                preprocessing_phase_display(crate::settings::Locale::Czech, phase),
+                (czech.to_owned(), None)
             );
         }
         assert_eq!(
-            preprocessing_phase_label(crate::settings::Locale::Czech, "future_phase"),
-            "future phase"
+            preprocessing_phase_display(crate::settings::Locale::Czech, "future_phase"),
+            (
+                "Jiná fáze".to_owned(),
+                Some("Nahlášená fáze: future_phase".to_owned())
+            )
         );
     }
 
