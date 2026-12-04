@@ -1119,7 +1119,8 @@ impl Desktop {
                         theme::card(ui).inner_margin(12).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
-                                ui.strong(title(kind));
+                                ui.strong(translations::capability_task_label(self.locale, kind))
+                                    .on_hover_text(*kind);
                                 let (state, label) = capability_state(cell);
                                 theme::badge(ui, translations::text(self.locale, label), capability_color(ui, state));
                             });
@@ -2121,6 +2122,7 @@ mod tests {
         let content = painted(&output);
         for expected in [
             "Qualified local tasks",
+            "Classification",
             "generation-a",
             "1 eligible",
             "1 unknown",
@@ -2421,6 +2423,7 @@ mod tests {
             .join(" ");
         for expected in [
             "Model task capability",
+            "Classification",
             "Eligible",
             "model-a",
             "up to 256 tokens",
