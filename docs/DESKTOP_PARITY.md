@@ -441,3 +441,7 @@ Code checkpoint: checkout `desktop-master-polish` was clean on `master` at `c5b8
 Candidate-local verification after the current merge: desktop Rust suite **645 passed, 1 ignored**; merge-specific Python cohort **455 passed, 3 skipped**; canonical task-input tests **86 passed**; Rust format, Clippy (`-D warnings`) and `git diff --check` passed. The ignored/live-Hub and opt-in benchmark cases were not run.
 
 Commit `c5b82298` removes repeated section destinations from the top quick-navigation row, keeps every route in the searchable `More views` menu, and lets clicking the active sidebar section return to its primary view. Regression checks cover duplicate destinations, the default-route click and all shell navigation tests. A real Windows GUI journey, live Hub/model/GPU/Laya behavior and the full Python integration suite on this candidate remain **NOT VERIFIED**.
+
+### Projects phase labels follow-up (2026-12-04)
+
+Commit `b932f512` localizes all 14 exact preprocessing phase IDs from `Preprocessor.PHASES` in English and Czech. Unknown future values remain visible, with underscores rendered as spaces. The regression test fails against the old raw label, then passes for every known phase in both locales and for the unknown-value fallback. The full desktop Rust suite on this code commit passes **646 tests, 1 ignored**; format, Clippy (`-D warnings`) and `git diff --check` pass. This remains headless/source verification, not a live inventory or Windows visual receipt.
