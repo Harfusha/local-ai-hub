@@ -50,7 +50,7 @@ def test_context_rejection_retains_recovery_before_optional_accounting(tool, act
         }, payload))
         measured = json_tokens(envelope)
         assert measured <= budget
-        assert structured["response_budget"]["returned_tokens"] == measured
+        assert "response_budget" not in structured
         if budget > 128:
             assert structured["request_id"] == "req_context_exact"
         pointer = structured.get("task_context_artifact_id")
@@ -64,7 +64,7 @@ def test_context_rejection_retains_recovery_before_optional_accounting(tool, act
             assert structured["success"] is False
             assert structured["error"] == "max_response_tokens too small"
             assert structured["next_action"] == "request_larger_response_budget"
-            assert structured["response_budget"]["rejected"] is True
+            assert "response_budget" not in structured
             if text is not None:
                 assert text["next_action"] == structured["next_action"]
     assert payload["success"] is True

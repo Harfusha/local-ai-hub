@@ -58,23 +58,13 @@ def test_budget_rejection_keeps_only_safe_required_token_counts():
     result = {
         "success": False,
         "error_code": "response_budget_too_small",
-        "response_budget": {
-            "requested_tokens": 1,
-            "required_tokens": 24,
-            "unit": "estimated_tokens",
-            "baseline_evidence_id": "private-baseline",
-            "returned_tokens": 0,
-        },
+        "required_tokens": 24,
     }
 
     assert project_agent_response(result, enabled=False) == {
         "success": False,
         "error_code": "response_budget_too_small",
-        "response_budget": {
-            "requested_tokens": 1,
-            "required_tokens": 24,
-            "unit": "estimated_tokens",
-        },
+        "required_tokens": 24,
     }
 
 
@@ -244,7 +234,7 @@ def test_mcp_wire_filter_catches_accounting_added_by_pagination(monkeypatch):
     assert structured["symbols"][0]["name"] == "thing"
     wire = {"content": [{"type": "text", "text": contents[0].text}],
             "structuredContent": structured, "isError": False}
-    assert structured["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in structured
     assert json_tokens(wire) <= 1600
 
 

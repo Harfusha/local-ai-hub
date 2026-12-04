@@ -201,31 +201,10 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     projected = {}
     for key, item in value.items():
         if not enabled and key == "response_budget":
-            if value.get("error_code") == "response_budget_too_small" and isinstance(item, dict):
-                safe_budget = {
-                    name: item[name]
-                    for name in ("requested_tokens", "required_tokens")
-                    if type(item.get(name)) is int and item[name] >= 0
-                }
-                if item.get("unit") == "estimated_tokens" and len(safe_budget) == 2:
-                    projected[key] = {**safe_budget, "unit": "estimated_tokens"}
-            elif "response_budget" not in requested_extra and not recovery_metadata:
-                continue
-            elif isinstance(item, dict):
-                safe_budget = {
-                    name: item[name]
-                    for name in ("requested_tokens", "returned_tokens", "truncated", "rejected", "unit")
-                    if (
-                        name in {"requested_tokens", "returned_tokens"}
-                        and type(item.get(name)) is int and item[name] >= 0
-                    ) or (
-                        name in {"truncated", "rejected"} and type(item.get(name)) is bool
-                    ) or (
-                        name == "unit" and item.get(name) == "estimated_tokens"
-                    )
-                }
-                if safe_budget:
-                    projected[key] = safe_budget
+            required_tokens = item.get("required_tokens") if isinstance(item, dict) else None
+            if (value.get("error_code") == "response_budget_too_small"
+                    and type(required_tokens) is int and required_tokens >= 0):
+                projected.setdefault("required_tokens", required_tokens)
             continue
         if key == "request_id" and (
             type(item) is not str or not item or len(item) > 256
