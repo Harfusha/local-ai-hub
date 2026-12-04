@@ -72,17 +72,21 @@ For documentation and generated instructions, run the focused checks in
 before regenerating provider copies. Do not run setup against a live installation
 just to validate prose.
 
-## Submit the pull request
+## Checkpoint or open a pull request
 
-Explain the concrete problem, the resulting behavior, and the validation that
-supports it. Identify pre-existing failures and checks that could not run; keep
-those separate from passing results. Add a changelog entry for user-visible
-behavior changes. For documentation corrections, describe the corrected
-contracts in the PR instead of creating another release-completion report.
+For routine authorized work, commit and publish the coherent source change
+promptly on the primary branch when repository rules permit. Use a PR when
+requested or required. Explain behavior and focused validation once. Identify
+pre-existing failures and pending checks separately. Do not block a source
+checkpoint on packaging, physical-device acceptance or unrelated release tests;
+never claim pending checks passed. Add a changelog entry for user-visible
+behavior changes. For documentation corrections, describe corrected contracts
+in the commit or existing PR instead of creating another release-completion
+report.
 
 Use an imperative commit subject, for example `Fix scoped task recovery` or
-`Align installation instructions with managed setup`. Include the affected docs
-and generated contracts in the same PR as a behavior change.
+`Align installation instructions with managed setup`. Include affected docs and
+generated contracts in the same change.
 
 ## Report bugs or security issues
 
