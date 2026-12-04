@@ -484,6 +484,11 @@ def test_http_mcp_response_budget_visibility_obeys_explicit_profile(monkeypatch,
             assert ("response_budget" in text_value) is (profile == "debug")
             assert ("response_budget" in structured) is (profile == "debug")
             assert text_value == structured
+            assert mcp_server.json_tokens({
+                "content": result["content"],
+                "structuredContent": structured,
+                "isError": False,
+            }) <= 640
             results.append(text_value)
 
     assert results[0]["hub_online"] is True
