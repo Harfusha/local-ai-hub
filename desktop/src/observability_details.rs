@@ -221,6 +221,19 @@ fn title(key: &str) -> String {
     })
 }
 
+fn swarm_state_label(locale: crate::settings::Locale, state: &str) -> String {
+    let label = match state {
+        "PENDING" => "Pending",
+        "CODING" => "Coding",
+        "TESTING" => "Testing",
+        "REVIEWING" => "Reviewing",
+        "COMPLETED" => "Completed",
+        "FAILED" => "Failed",
+        _ => return title(state),
+    };
+    translations::text(locale, label).into()
+}
+
 fn metric_row(
     ui: &mut egui::Ui,
     values: &[(&'static str, String, &'static str)],
@@ -616,7 +629,10 @@ fn capability_reason(cell: &Value, locale: crate::settings::Locale) -> String {
             "Current task qualification is missing or insufficient.",
         )
         .into(),
-        Some(reason) => title(reason),
+        Some(reason) => format!(
+            "{}: {reason}",
+            translations::text(locale, "Reported reason")
+        ),
         None => {
             translations::text(locale, "The source did not report an eligibility reason.").into()
         }
@@ -987,7 +1003,7 @@ impl Desktop {
                             egui::ComboBox::from_label(translations::text(self.locale, "State")).selected_text(if before.is_empty() { translations::text(self.locale, "All states") } else { &before }).show_ui(ui, |ui| {
                                 ui.selectable_value(&mut self.insights.swarm_state, String::new(), translations::text(self.locale, "All states"));
                                 for state in ["PENDING","CODING","TESTING","REVIEWING","COMPLETED","FAILED"] {
-                                    ui.selectable_value(&mut self.insights.swarm_state, state.into(), title(&state.to_lowercase()));
+                                    ui.selectable_value(&mut self.insights.swarm_state, state.into(), swarm_state_label(self.locale, state));
                                 }
                             });
                             if before != self.insights.swarm_state { self.insights.swarm_offset = 0; self.invalidate_insight(); self.refresh(ctx); }
@@ -2039,6 +2055,35 @@ mod tests {
             crate::settings::Locale::English
         )
         .contains("No eligible execution route"));
+    }
+
+    #[test]
+    fn unknown_qualification_reason_keeps_source_id_with_localized_label() {
+        let data = json!({"reason":"future_reason_code"});
+        assert_eq!(
+            capability_reason(&data, crate::settings::Locale::English),
+            "Reported reason: future_reason_code"
+        );
+        assert_eq!(
+            capability_reason(&data, crate::settings::Locale::Czech),
+            "Nahlášený důvod: future_reason_code"
+        );
+    }
+
+    #[test]
+    fn swarm_states_use_localized_labels() {
+        assert_eq!(
+            swarm_state_label(crate::settings::Locale::Czech, "COMPLETED"),
+            "Dokončeno"
+        );
+        assert_eq!(
+            swarm_state_label(crate::settings::Locale::Czech, "TESTING"),
+            "Testování"
+        );
+        assert_eq!(
+            swarm_state_label(crate::settings::Locale::English, "FUTURE"),
+            "FUTURE"
+        );
     }
 
     #[test]
