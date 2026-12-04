@@ -29,7 +29,7 @@ class _Embeddings:
 
 def _synthetic_admitted_route(operation, language=None):
     return {
-        "purpose": f"embedding_{operation}", "language": language or "en",
+        "purpose": f"embedding_retrieval.{operation}.v1", "language": language or "en",
         "model": _Embeddings.model, "backend": _Embeddings.backend,
         "device": _Embeddings.device, "model_digest": _Embeddings.model_digest,
         "receipt_id": f"synthetic-{operation}-receipt",
