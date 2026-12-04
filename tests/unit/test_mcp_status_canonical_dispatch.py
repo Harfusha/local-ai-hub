@@ -47,8 +47,8 @@ def test_minimal_status_profile_preserves_declared_readiness_identity(monkeypatc
         "vram_pressure": "high",
         "scheduler": {"active_model": None},
         "capabilities": {
-            "search_summaries": {"available": False, "state": "profile_blocked", "minimum_profile": "balanced",
-                                  "reason": "requires_balanced_profile"},
+            "search_summaries": {"available": False, "state": "amber", "operational_state": "profile_blocked",
+                                  "minimum_profile": "balanced", "reason": "requires_balanced_profile"},
         },
     })
 

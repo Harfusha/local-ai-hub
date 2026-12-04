@@ -1,6 +1,3 @@
-import json
-from contextlib import closing
-
 import local_ai_hub.external_gpu_reservation as gpu_reservation_module
 from local_ai_hub.rag import RAGStore
 import local_ai_hub.reranker as reranker_module
@@ -9,12 +6,20 @@ from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
 class _Embeddings:
     space_id = "direct-cpu-bypass-test"
+    model = space_id
+    backend = "test"
+    device = "cpu"
+    model_digest = "a" * 64
 
     def embed(self, texts, **kwargs):
         return {
             "success": True,
             "embeddings": [[1.0, 0.0] for _ in texts],
             "embedding_space_id": self.space_id,
+            "model": self.model,
+            "backend": self.backend,
+            "device": self.device,
+            "model_digest": self.model_digest,
         }
 
 
@@ -44,24 +49,42 @@ def _store_with_two_chunks(tmp_path):
         },
         _Embeddings(),
     )
+    # These tests cover retrieval/fallback behavior; capability admission is
+    # covered separately by the capability-matrix tests.
+    def qualified_embedding_route(operation, *, language=None):
+        if language != "en":
+            return None
+        digest = _Embeddings.model_digest
+        return {
+            "purpose": f"embedding_retrieval.{operation}.v1",
+            "model": _Embeddings.model,
+            "backend": _Embeddings.backend,
+            "device": _Embeddings.device,
+            "language": language,
+            "model_digest": digest,
+            "receipt_id": "synthetic-test-receipt",
+            "host_fingerprint": "synthetic-test-host",
+            "runtime_fingerprint": "synthetic-test-runtime",
+            "artifact_attestation": {
+                "artifact_digest": digest,
+                "pin_mode": "immutable_digest",
+                "attestation_id": "synthetic-test-attestation",
+            },
+        }
+
+    store._embedding_retrieval_route = qualified_embedding_route
     root = tmp_path / "workspace-a-root"
     root.mkdir(exist_ok=True)
-    (root / "binding.txt").write_text("", encoding="utf-8")
+    paths = []
+    for index in range(2):
+        name = f"doc-{index}.txt"
+        (root / name).write_text(f"candidate {index}", encoding="utf-8")
+        paths.append(name)
     indexed = store.index_paths_step(
-        str(root), workspace="workspace-a", paths=["binding.txt"]
+        str(root), workspace="workspace-a", paths=paths,
+        document_languages={path: "en" for path in paths},
     )
     assert indexed["success"], indexed
-    with closing(store._connect()) as con:
-        con.executemany(
-            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
-            "VALUES(?,?,?,?,?,?,?)",
-            [
-                ("workspace-a", f"doc-{index}.txt", 0, f"hash-{index}",
-                 f"candidate {index}", json.dumps([1.0, 0.0]), _Embeddings.space_id)
-                for index in range(2)
-            ],
-        )
-        con.commit()
     return store
 
 
@@ -125,7 +148,7 @@ def test_direct_rag_route_uses_cpu_candidate_after_cold_gpu_load_failure(tmp_pat
     )
     store.reranker = reranker
 
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert attempts == [("openvino", "GPU"), ("torch", "cpu")]
     assert cpu_predictions == [2]
@@ -139,7 +162,7 @@ def test_direct_rag_route_uses_cpu_candidate_after_gpu_prediction_failure(tmp_pa
     )
     store.reranker = reranker
 
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert attempts == [("openvino", "GPU"), ("torch", "cpu")]
     assert cpu_predictions == [2, 2]
@@ -175,8 +198,8 @@ def test_direct_search_uses_active_cpu_reranker(tmp_path):
     reranker = _RerankerSpy("cpu")
     store.reranker = reranker
 
-    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False)
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False, embedding_language="en")
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert reranker.calls == 1
     assert [item["path"] for item in result["results"]] == list(reversed([item["path"] for item in baseline["results"]]))
@@ -187,8 +210,8 @@ def test_direct_search_still_uses_active_gpu_reranker(tmp_path):
     reranker = _RerankerSpy("cuda:0")
     store.reranker = reranker
 
-    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False)
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False, embedding_language="en")
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert reranker.calls == 1
     assert [item["path"] for item in result["results"]] == list(reversed([item["path"] for item in baseline["results"]]))
@@ -200,7 +223,7 @@ def test_direct_search_lazily_loads_cold_cpu_reranker(tmp_path):
     reranker.device = "cpu"
     store.reranker = reranker
 
-    store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert reranker.calls == 1
 
@@ -211,8 +234,8 @@ def test_direct_search_keeps_lazy_gpu_reranking(tmp_path):
     reranker.device = "cuda:0"
     store.reranker = reranker
 
-    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False)
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False, embedding_language="en")
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert reranker.calls == 1
     assert [item["path"] for item in result["results"]] == list(reversed([item["path"] for item in baseline["results"]]))
@@ -228,8 +251,8 @@ def test_direct_rag_route_preserves_candidates_when_gpu_reservation_is_denied(tm
     monkeypatch.setattr(reranker, "_claim_gpu_reservation", lambda: False)
     store.reranker = reranker
 
-    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False)
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True)
+    baseline = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False, embedding_language="en")
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=True, embedding_language="en")
 
     assert result["success"] is True
     assert {item["path"] for item in result["results"]} == {item["path"] for item in baseline["results"]}
@@ -241,7 +264,7 @@ def test_rag_embedding_gpu_reservation_denial_uses_lexical_candidates(tmp_path, 
     store = _store_with_two_chunks(tmp_path / "rag")
     calls = []
 
-    def deny_gpu_admission(texts, priority=3, query=False):
+    def deny_gpu_admission(texts, priority=3, query=False, **_kwargs):
         calls.append((texts, priority, query))
         return {
             "success": False,
@@ -254,7 +277,7 @@ def test_rag_embedding_gpu_reservation_denial_uses_lexical_candidates(tmp_path, 
     baseline = store._search_uncached(
         "candidate", "workspace-a", top_k=2, use_reranker=False, lexical_only=True
     )
-    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False)
+    result = store._search_uncached("candidate", "workspace-a", top_k=2, use_reranker=False, embedding_language="en")
 
     assert calls == [(["candidate"], 3, True)]
     assert result["success"] is True

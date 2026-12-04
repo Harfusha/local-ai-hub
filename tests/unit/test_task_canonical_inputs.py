@@ -388,7 +388,7 @@ def test_task_action_contract_accepts_canonical_task_inputs_and_rejects_aliases(
          {"task": "alias"}),
         ("eval_drift", {}, {"prompt": "alias"}),
         ("complete_code", {"prompt": "prefix", "candidate": "suffix"}, {"task": "alias"}),
-        ("scaffold", {"prompt": "spec", "language": "auto"}, {"candidate": "alias"}),
+        ("scaffold", {"prompt": "spec", "language": "rust"}, {"candidate": "alias"}),
         ("transcribe", {"candidate": "audio.wav"}, {"context": "alias"}),
         ("eval_suite", {"task": "suite"}, {"prompt": "alias"}),
         ("prompt_eval", {"prompt": "template"}, {"task": "alias"}),

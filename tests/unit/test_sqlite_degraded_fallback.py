@@ -59,6 +59,15 @@ def _request(api, path, *, method="GET", payload=None):
     finally:
         connection.close()
 
+
+def _qualify_async_reason(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_task_actions
+    from local_ai_hub import model_capability_matrix
+
+    manifest = execution_manifest_for_task_actions(("reason",))
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
+
+
 def test_retry_busy_raises_on_persistent_lock_when_fallback_disabled():
     counter = {"calls": 0}
     def failing_op():
@@ -126,6 +135,8 @@ def test_locked_sqlite_retries_degrade_at_real_http_boundary(
         async_jobs=SimpleNamespace(ACTIONS=frozenset({"reason"}), submit=submit_with_side_effect),
     )
     monkeypatch.setattr(http_server, "APP", app)
+    if install_operation == "async_submit":
+        _qualify_async_reason(monkeypatch)
     try:
         if install_operation == "realtime_status":
             status, body = _request(api, path)
@@ -168,6 +179,8 @@ def test_nonbusy_sqlite_error_keeps_internal_error_response(api, monkeypatch, me
         ),
     )
     monkeypatch.setattr(http_server, "APP", app)
+    if method == "POST":
+        _qualify_async_reason(monkeypatch)
 
     if method == "GET":
         status, body = _request(api, "/api/live/status")

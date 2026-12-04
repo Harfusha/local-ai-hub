@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from local_ai_hub.async_jobs import AsyncJobManager
+from local_ai_hub.request_budget import ExecutionBudget
 
 
 @pytest.mark.parametrize("workspace", [None, ""])
@@ -25,11 +26,16 @@ def test_rag_index_replay_requires_workspace(tmp_path, workspace):
 
 def test_rag_index_replay_accepts_absolute_root_and_workspace(tmp_path):
     manager = SimpleNamespace(max_attempts=2)
+    payload = {
+        "root": str(tmp_path),
+        "workspace": "repo-workspace",
+        AsyncJobManager.EXECUTION_BUDGET_STATE: ExecutionBudget.from_request({}, {}).snapshot(),
+    }
 
     assert AsyncJobManager._can_replay_after_interruption(
         manager,
         "rag_index",
-        {"root": str(tmp_path), "workspace": "repo-workspace"},
+        payload,
         attempts=1,
     )
 
