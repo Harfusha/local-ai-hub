@@ -559,43 +559,41 @@ details. The targeted path-label test passed, then the full desktop suite passed
 (`-D warnings`) and the native debug build passed. This remains headless/render
 verification; actual Windows hover behavior has not been exercised.
 
-### Refreshed local branch and PR inventory (2026-12-04)
+### Latest local branch and PR inventory (2026-12-04)
 
-The source snapshot for this inventory was clean on `master` at
-`f3c71e5dbd11c530f6214ccea3feede5209fdb6b`, before this documentation update.
-The local `origin/master` ref is
-`5d6fc74c044249b65537ae0afb37096899252b67`; it is stale and was not fetched.
-No remote ref or PR was changed.
+Snapshot: local `master` at `7438f3e8e1b2fa5fba68e12839f217286794f267`,
+clean and **114 commits ahead** of the stale `origin/master`
+`5d6fc74c044249b65537ae0afb37096899252b67`. No fetch, push, release, or
+remote PR mutation was performed.
 
 Of **57** local branches, **53** are ancestors of this master. The four
 divergent refs are:
 
 | Branch | Local disposition |
 | --- | --- |
-| `codex/fix-capability-fixture-receipts` | Active PR #24 candidate at `98892ee5`; four unique commits remain outside local master. Preserve in `pr21-budget-lineage`; do not integrate before exact-head CI is terminal. |
+| `codex/fix-capability-fixture-receipts` | PR #24 head `484bf545`; three unique commits remain unintegrated: `eb24563c`, `98892ee5`, `484bf545`. The preprocessing project-label change from `da658116` is already present in `1c2fad97`; the personal-path fixture change from `08fa2c11` is covered by `7438f3e8`. Exact-head CI is still running. |
 | `archived/codex/pr10-preserve-history-fde90376` | Preserved historical snapshot; desktop changes are superseded. |
 | `archived/codex/pr9-v4-completion` | Preserved historical snapshot; not a current integration candidate. |
 | `archived/codex/preserve-original-history-20261201` | Preserved original-history snapshot; not a current integration candidate. |
 
 Seven of eight local remote-tracking refs are ancestors of `master`; the only
 divergent remote ref is `origin/codex/adaptive-local-ai-hub`, the same PR #24
-head. The remaining local branches and remote refs are already represented in
+head. All other local branches and remote-tracking refs are represented in
 master history.
 
 | PR | Current upstream state | Exact head | Local master | Exact-head checks observed |
 | --- | --- | --- | --- | --- |
 | #20 | Merged | `8abe0dc6` | Integrated | Historical checks only. |
 | #23 | Merged | `db41cb69` | Integrated | Historical checks only. |
-| #24 | Open draft | `98892ee5` | Four unique commits remain unintegrated: `eb24563c`, `da658116`, `08fa2c11`, `98892ee5`. | CI run `47414440902`: 27/30 jobs complete, three full integration jobs still running. Native desktop `47414440904` passed 9/9; Documentation `47414440682` passed. |
-| #25 | Open draft | `8c2d6a20` | Integrated; its head is an ancestor. | CI run `47244456776` failed. Native desktop and Documentation passed. |
-| #26 | Open draft | `b2668fac` | Integrated; its head is an ancestor. | CI run `47319231683` failed in all three full integration jobs: 143 failures on Windows/Python 3.11, 140 on Ubuntu/Python 3.14 and 140 on Windows/Python 3.14. Native desktop and Documentation passed. |
+| #24 | Open draft | `484bf545` | Not an ancestor. Its desktop label behavior is already present locally; three unique commits listed above remain. | CI `47426628146`: **29/30 jobs succeeded**, Windows/Python 3.14 full integration is active. Native desktop `47426627981` and Documentation `47426628077` passed. |
+| #25 | Open draft | `8c2d6a20` | Integrated; its head is an ancestor. | CI `47244456776` failed in Windows/Python 3.11 and 3.14 full integration. Native desktop and Documentation passed. |
+| #26 | Open draft | `b2668fac` | Integrated; its head is an ancestor. | CI `47319231683` failed in Windows/Python 3.11 and 3.14 and Ubuntu/Python 3.14 full integration. Native desktop and Documentation passed. |
 
-The current upstream search returned open drafts #24–26; the older merged and
-closed PR disposition remains recorded above. The PR #26 failures were not
-rerun as a full Python matrix on this current master. The full desktop Rust
-suite on `f3c71e5d` passed **661 tests, 1 ignored**; Clippy, formatting and
-`git diff --check` passed. Navigation consolidation commit `c5b82298` is an
-ancestor, and its duplicate-destination regression passed on this head.
+The focused `project_display_name_uses_last_path_component` test passes on
+`7438f3e8` (**1 passed**); Rust formatting and `git diff --check` pass. The
+full desktop suite passed **662 tests, 1 ignored** on `a32502f9`, before the
+fixture-only commit. PR #25 and #26 exact-head failures remain unverified on
+the combined local master as full Python suites.
 
 The shared Hub remains frozen. Installed Windows journeys, real project data,
 physical GPU/model/Laya behavior and cross-platform native interaction remain
