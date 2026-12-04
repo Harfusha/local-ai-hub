@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "i18n/window.rs"]
+mod translations;
+
 impl Desktop {
     fn open_raster_review(&mut self, ctx: &egui::Context) {
         let (page, view) = view_destination("Vision review").expect("Vision review view");
@@ -141,8 +144,14 @@ impl Desktop {
                         ui.add(egui::Label::new(format!("{label} — running")).truncate());
                     } else if !self.installation_open {
                         if self.installation_error.is_some() {
-                            ui.label("Hub installation not found");
-                            if ui.small_button("Choose folder").clicked() {
+                            ui.label(translations::text(
+                                self.locale,
+                                "Hub installation not found",
+                            ));
+                            if ui
+                                .small_button(translations::text(self.locale, "Choose folder"))
+                                .clicked()
+                            {
                                 self.installation_open = true;
                             }
                         } else {
@@ -971,25 +980,25 @@ impl Desktop {
             let mut apply = false;
             egui::Window::new("Hub installation").open(&mut open).show(ctx, |ui| {
                 if self.installation_error.is_some() {
-                    ui.strong("Hub installation not found");
-                    ui.label("Choose a trusted Hub checkout folder, then retry the connection.");
+                    ui.strong(translations::text(self.locale, "Hub installation not found"));
+                    ui.label(translations::text(self.locale, "Choose a trusted Hub checkout folder, then retry the connection."));
                     if let Some(details) = &self.installation_error {
-                        ui.collapsing("Technical details", |ui| { ui.monospace(details); });
+                        ui.collapsing(translations::text(self.locale, "Technical details"), |ui| { ui.monospace(details); });
                     }
                 }
-                let root_label = ui.label("Trusted Hub checkout (contains tools/hubctl.py)");
+                let root_label = ui.label(translations::text(self.locale, "Trusted Hub checkout (contains tools/hubctl.py)"));
                 ui.text_edit_singleline(&mut self.root_input).labelled_by(root_label.id);
-                if ui.button("Choose Hub folder…").clicked() {
+                if ui.button(translations::text(self.locale, "Choose Hub folder…")).clicked() {
                     if let Some(path) = rfd::FileDialog::new().pick_folder() {
                         self.root_input = path.to_string_lossy().into_owned();
                     }
                 }
-                let python_label = ui.label("Python interpreter used by that Hub installation");
+                let python_label = ui.label(translations::text(self.locale, "Python interpreter used by that Hub installation"));
                 ui.text_edit_singleline(&mut self.python_input).labelled_by(python_label.id);
-                let config_label = ui.label("Config path (optional)");
+                let config_label = ui.label(translations::text(self.locale, "Config path (optional)"));
                 ui.text_edit_singleline(&mut self.config_input).labelled_by(config_label.id);
-                ui.label("Only select installations and interpreters you trust. No credentials are saved by this GUI.");
-                if ui.add_enabled(!self.root_input.trim().is_empty(), egui::Button::new(if self.installation_error.is_some() { "Retry connection" } else { "Apply for this session" })).clicked() { apply = true; }
+                ui.label(translations::text(self.locale, "Only select installations and interpreters you trust. No credentials are saved by this GUI."));
+                if ui.add_enabled(!self.root_input.trim().is_empty(), egui::Button::new(translations::text(self.locale, if self.installation_error.is_some() { "Retry connection" } else { "Apply for this session" }))).clicked() { apply = true; }
             });
             if apply {
                 self.request_workspace_transition(
@@ -1082,6 +1091,40 @@ mod event_follow_tests {
             !labels.contains(&"Choose folder"),
             "the footer recovery action is suppressed while the dialog is open"
         );
+    }
+
+    #[test]
+    fn missing_install_recovery_uses_czech_copy_when_selected() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = settings::Locale::Czech;
+        app.install.root = std::path::PathBuf::new();
+        app.installation_error = app.install.root_error();
+        app.installation_open = true;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Vybrat složku Hubu…"), "{labels:?}");
+        assert!(labels.contains(&"Zkusit připojení znovu"));
+        assert!(labels.contains(&"Technické podrobnosti"));
+        assert!(labels.contains(&"Instalaci Hubu se nepodařilo najít"));
     }
 
     #[test]
