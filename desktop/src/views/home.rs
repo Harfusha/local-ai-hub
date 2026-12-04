@@ -593,19 +593,18 @@ impl Desktop {
             {
                 ui.columns(row.len(), |uis| {
                     for (ui, (label, detail, destination)) in uis.iter_mut().zip(row) {
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 32.0],
-                                egui::Button::new("")
-                                    .left_text(
-                                        theme::title(translations::text(self.locale, label), 13.0)
-                                            .color(theme::accent(ui)),
-                                    )
-                                    .right_text("›")
-                                    .frame_when_inactive(false),
-                            )
-                            .clicked()
-                        {
+                        let label = translations::text(self.locale, label);
+                        let response = ui.add_sized(
+                            [ui.available_width(), 32.0],
+                            egui::Button::new("")
+                                .left_text(theme::title(label, 13.0).color(theme::accent(ui)))
+                                .right_text("›")
+                                .frame_when_inactive(false),
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                        });
+                        if response.clicked() {
                             target = Some(*destination);
                         }
                         ui.add(

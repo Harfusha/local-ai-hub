@@ -2839,8 +2839,11 @@ impl Desktop {
             }
             self.task_primary_actions(ui);
             if ui
-                .button("Endpoint analytics")
-                .on_hover_text("Review request and tool performance")
+                .button(translations::text(self.locale, "Endpoint analytics"))
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Review request and tool performance",
+                ))
                 .clicked()
             {
                 let (page, view) =
@@ -2862,20 +2865,25 @@ impl Desktop {
         let server_loading = self.task_inventory_loading();
         let search_id = egui::Id::unique(("task_inventory_search", self.scope_id, self.current()));
         ui.horizontal_wrapped(|ui| {
+            let search_tooltip = if self.repo.trim().is_empty() {
+                translations::text(self.locale, "Choose a project to search its tasks.").to_owned()
+            } else {
+                format!(
+                    "{} {}",
+                    translations::text(self.locale, "Search tasks in"),
+                    self.repo
+                )
+            };
             let label = ui
-                .label("Search tasks")
-                .on_hover_text(if self.repo.trim().is_empty() {
-                    "Choose a project to search its tasks.".to_owned()
-                } else {
-                    format!("Search tasks in {}", self.repo)
-                });
+                .label(translations::text(self.locale, "Search tasks"))
+                .on_hover_text(search_tooltip);
             let search = ui
                 .add_enabled(
                     !server_loading,
                     egui::TextEdit::singleline(&mut self.task_query)
                         .id(search_id)
                         .interactive(!server_loading)
-                        .hint_text("Goal, keyword or task ID…")
+                        .hint_text(translations::text(self.locale, "Goal, keyword or task ID…"))
                         .desired_width(220.0),
                 )
                 .labelled_by(label.id);
@@ -4062,6 +4070,7 @@ mod tests {
         let mut app = Desktop::new();
         app.auto_probe = false;
         app.install.root = "/nonexistent-task-analytics-test-installation".into();
+        app.locale = crate::settings::Locale::Czech;
         app.repo = "/repo".into();
         (app.page, app.view) = crate::view_destination("Tasks").unwrap();
         app.goal = "Unfinished task".into();
@@ -4083,15 +4092,39 @@ mod tests {
             )
         };
         let _ = frame(&mut app, vec![]);
+        let _ = frame(&mut app, vec![]);
         let output = frame(&mut app, vec![]);
-        let bounds = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
+        let update = output.platform_output.accesskit_update.unwrap();
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Analytika endpointů")
+        }));
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some("Hledat úlohy")
+            }),
+            "Accessible text: {:?}",
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            super::translations::text(crate::settings::Locale::Czech, "Goal, keyword or task ID…"),
+            "Cíl, klíčové slovo nebo ID úlohy…"
+        );
+        assert_eq!(
+            super::translations::text(
+                crate::settings::Locale::Czech,
+                "Review request and tool performance"
+            ),
+            "Zkontrolovat požadavek a výkon nástroje"
+        );
+        let bounds = update
             .nodes
             .into_iter()
             .find_map(|(_, node)| {
-                (node.label() == Some("Endpoint analytics"))
+                (node.label() == Some("Analytika endpointů"))
                     .then(|| node.bounds())
                     .flatten()
             })

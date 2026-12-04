@@ -305,6 +305,28 @@ fn aggregate_home_prioritizes_active_then_explicit_main_projects() {
 }
 
 #[test]
+fn home_navigation_shortcuts_have_accessible_button_names() {
+    let mut app = app(observed());
+    let ctx = context();
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+
+    for label in [
+        "Live requests",
+        "Request traces",
+        "Service logs",
+        "Changes & commits",
+    ] {
+        assert!(
+            nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            }),
+            "Missing accessible Home shortcut {label}"
+        );
+    }
+}
+
+#[test]
 fn recent_request_action_names_are_hidden_until_technical_details_expand() {
     let mut app = app(observed());
     let ctx = context();
