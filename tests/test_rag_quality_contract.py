@@ -19,17 +19,37 @@ from local_ai_hub.rag import RAGStore
 
 
 class _QueryServices:
+    route = {
+        "model": "quality-test-model",
+        "backend": "sentence-transformers",
+        "device": "cpu",
+        "model_digest": "a" * 64,
+        "receipt_id": "quality-test-receipt",
+        "host_fingerprint": "quality-test-host",
+        "runtime_fingerprint": "quality-test-runtime",
+        "artifact_attestation": {
+            "artifact_digest": "a" * 64,
+            "pin_mode": "immutable_digest",
+            "attestation_id": "quality-test-attestation",
+        },
+    }
+
     def __init__(self, dimension: int):
         self.dimension = dimension
 
     def embed(self, texts, *, query=False, **_kwargs):
         vector = np.zeros(self.dimension, dtype=np.float32)
         vector[0] = 1.0
-        return {"success": True, "embedding_space_id": "quality-space", "embeddings": [vector.tolist() for _ in texts]}
+        return {
+            "success": True,
+            "embedding_space_id": "quality-space",
+            "embeddings": [vector.tolist() for _ in texts],
+            **self.route,
+        }
 
 
 def _store(tmp_path, dimension: int = 2) -> RAGStore:
-    return RAGStore(
+    store = RAGStore(
         {
             "server": {"state_dir": str(tmp_path / "state")},
             "models": {},
@@ -44,9 +64,26 @@ def _store(tmp_path, dimension: int = 2) -> RAGStore:
         _QueryServices(dimension),
         None,
     )
+    # Synthetic route evidence is local to these retrieval algorithm fixtures.
+    store._embedding_retrieval_route = lambda operation, language=None: {
+        **_QueryServices.route,
+        "purpose": f"embedding_retrieval.{operation}.v1",
+        "language": language or "python",
+    }
+    return store
+
+
+def test_missing_capability_evidence_keeps_embedding_route_unavailable(tmp_path):
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        _QueryServices(2),
+        None,
+    )
+    assert store._embedding_retrieval_route("query", language="python") is None
 
 
 def _insert_vectors(store: RAGStore, workspace: str, vectors: np.ndarray) -> None:
+    paths = sorted({f"src/{i // 32:04d}.py" for i in range(len(vectors))})
     with closing(store._connect()) as con:
         con.executemany(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
@@ -58,6 +95,19 @@ def _insert_vectors(store: RAGStore, workspace: str, vectors: np.ndarray) -> Non
                 )
                 for i, vector in enumerate(vectors)
             ],
+        )
+        con.commit()
+    _register_files(store, workspace, paths)
+
+
+def _register_files(store: RAGStore, workspace: str, paths) -> None:
+    route = store._embedding_retrieval_route("document", language="python")
+    route_id = store._document_route_id(route)
+    with closing(store._connect()) as con:
+        con.executemany(
+            "INSERT OR REPLACE INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ((workspace, path, 0, 0, f"file-{path}", f"file-{path}", "python", route_id, 32) for path in paths),
         )
         con.commit()
 
@@ -96,6 +146,9 @@ def test_vector_search_streams_rows_and_keeps_golden_relevance(tmp_path, monkeyp
 
         def commit(self):
             self._connection.commit()
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
 
     connect = store._connect
     monkeypatch.setattr(store, "_connect", lambda: _Connection(connect()))
@@ -223,6 +276,7 @@ def test_golden_corpus_keeps_relevant_credentials_above_realistic_distractors(tm
                     ),
                 )
             con.commit()
+        _register_files(store, workspace, [row[0] for row in corpus])
 
     with closing(store._connect()) as con:
         for workspace in (baseline_workspace, candidate_workspace):
@@ -285,12 +339,12 @@ def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_tie
     workspace = "zero-query-workspace"
     _insert_vectors(store, workspace,  np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32))
 
-    class _ZeroQueryServices:
+    class _ZeroQueryServices(_QueryServices):
         def embed(self, texts, *, query=False, **_kwargs):
             vectors = [[1e-10, 0.0] for _ in texts] if query else [[1.0, 0.0] for _ in texts]
-            return {"success": True, "embeddings": vectors}
+            return {**super().embed(texts, query=query), "embeddings": vectors}
 
-    store.services = _ZeroQueryServices()
+    store.services = _ZeroQueryServices(2)
     result = store._search_uncached("no lexical match", workspace,  top_k=2, use_reranker=False)
 
     assert result["success"] is True
@@ -406,7 +460,10 @@ def test_subthreshold_query_embedding_returns_degraded_empty_results(tmp_path):
     class _ZeroQueryServices(_QueryServices):
         def embed(self, texts, *, query=False, **kwargs):
             if query:
-                return {"success": True, "embeddings": [[1e-10, 0.0] for _ in texts]}
+                return {
+                    **super().embed(texts, query=query, **kwargs),
+                    "embeddings": [[1e-10, 0.0] for _ in texts],
+                }
             return super().embed(texts, query=query, **kwargs)
 
     store.services = _ZeroQueryServices(2)
@@ -433,8 +490,7 @@ def test_public_search_does_not_cache_empty_lexical_fallback(tmp_path):
             if query:
                 self.query_calls += 1
                 return {
-                    "success": True,
-                    "embedding_space_id": self.space_id,
+                    **super().embed(texts, query=query, **kwargs),
                     "embeddings": [[1e-10, 0.0] for _ in texts],
                 }
             return super().embed(texts, query=query, **kwargs)
@@ -464,6 +520,7 @@ def test_numpy_vector_parse_skips_integer_overflow(tmp_path):
             (workspace, "src/overflow.py", 0, "overflow", "oversized vector", json.dumps([10 ** 1000, 0]), "quality-space"),
         )
         con.commit()
+    _register_files(store, workspace, ["src/overflow.py"])
 
     result = store._search_uncached("overflow query", workspace,  top_k=1, use_reranker=False)
     assert result["success"] is True
@@ -483,6 +540,7 @@ def test_equal_scores_use_semantic_path_order_not_row_order(tmp_path):
             ],
         )
         con.commit()
+    _register_files(store, workspace, ["z-last.py", "m-middle.py", "a-first.py"])
 
     result = store._search_uncached("no-match-query", workspace,  top_k=3, use_reranker=False)
     assert [row["path"] for row in result["results"]] == ["a-first.py", "m-middle.py", "z-last.py"]
@@ -547,6 +605,9 @@ def test_search_uses_larger_bounded_vector_batches_when_configured(
         def commit(self):
             self._connection.commit()
 
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
     monkeypatch.setattr(store, "_connect", lambda: _Connection(connect()))
 
     result = store._search_uncached("larger batch", workspace,  top_k=1, use_reranker=False)
@@ -595,6 +656,9 @@ def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypa
 
         def commit(self):
             self._connection.commit()
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
 
     connect = store._connect
     monkeypatch.setattr(store, "_connect", lambda: _Connection(connect()))

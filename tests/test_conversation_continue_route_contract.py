@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import threading
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -29,6 +31,28 @@ def production_hub(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
+    from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
+
+    test_host = evidence_config(profile="balanced")
+    app.config["_capability_host_id"] = test_host["_capability_host_id"]
+    app.config["_hardware"] = test_host["_hardware"]
+    records = evidence(hardware_config=app.config)
+    base_qualification = records["qualifications"][0]
+    base_host = records["host_results"][0]
+    records["qualifications"] = []
+    records["host_results"] = []
+    for action in ("delegate", "continue", "reason"):
+        receipt_id = f"conversation-{action}"
+        records["qualifications"].append(base_qualification | {
+            "task_kind": "semantic_analysis", "purpose": f"local_ai_task.{action}",
+            "output_schema_id": "test.semantic_analysis.v1", "receipt_id": receipt_id,
+        })
+        records["host_results"].append(base_host | {
+            "task_kind": "semantic_analysis", "purpose": f"local_ai_task.{action}",
+            "output_schema_id": "test.semantic_analysis.v1", "receipt_id": receipt_id,
+        })
+    sync_host_result_task_identity(records)
+    (state_dir / "model-capability-evidence.json").write_text(json.dumps(records), encoding="utf-8")
     calls = []
 
     def fake_generate(model, prompt, system, max_tokens, temperature, *, source, priority, **kwargs):

@@ -695,6 +695,30 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
     from local_ai_hub.mcp_http import HTTPMCPService
     from local_ai_hub.mcp_server import _async_mcp_adapter
     from local_ai_hub.services import LocalAIServices
+    from capability_evidence_support import execution_manifest_for_operations
+
+    operation_route = {
+        "conversation": ("local_ai_task", "delegate"),
+        "delegate": ("local_ai_task", "delegate"),
+        "reason": ("local_ai_task", "reason"),
+        "review": ("local_ai_task", "review"),
+        "second_opinion": ("local_ai_task", "second_opinion"),
+        "compress": ("local_ai_task", "compress"),
+        "batch": ("local_ai_task", "batch"),
+        "review_diff": ("local_ai_repo", "review_diff"),
+        "delegate_repo": ("local_ai_repo", "delegate"),
+        "scaffold": ("local_ai_task", "scaffold"),
+        "complete_code": ("local_ai_task", "complete_code"),
+        "speculative_draft": ("local_ai_task", "speculative_draft"),
+        "transcribe": ("local_ai_task", "transcribe"),
+        "vision": ("local_ai_task", "vision"),
+    }.get(operation)
+    if operation_route is not None:
+        manifest = execution_manifest_for_operations([operation_route])
+        monkeypatch.setattr(
+            "local_ai_hub.model_capability_matrix.load_execution_manifest",
+            lambda _config: manifest,
+        )
 
     started, cancelled, discarded = threading.Event(), threading.Event(), threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
@@ -869,6 +893,13 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
 def test_hub_http_half_close_does_not_cancel_unmarked_request(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import http_server
+    from capability_evidence_support import execution_manifest_for_operations
+
+    manifest = execution_manifest_for_operations([("local_ai_task", "delegate")])
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.load_execution_manifest",
+        lambda _config: manifest,
+    )
 
     started, release, cancelled = threading.Event(), threading.Event(), threading.Event()
 

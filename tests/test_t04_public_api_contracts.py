@@ -130,7 +130,7 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
     import json
 
     from capability_evidence_support import config as evidence_config, identity, model as installed_model
-    from capability_evidence_support import perf as host_result, receipt as qualification
+    from capability_evidence_support import perf as host_result, receipt as qualification, sync_host_result_task_identity
     from local_ai_hub.budget import estimate_tokens
     from local_ai_hub.execution_admission import model_input_tokens
     from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest, select_task_route
@@ -172,10 +172,10 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
         "model": model, "host_id": "test-host", "device": "cpu", "device_kind": "cpu",
         "max_input_tokens": 8192, "max_output_tokens": 2048, "max_context_tokens": 131072,
     }
-    (tmp_path / "state" / "model-capability-evidence.json").write_text(json.dumps({
-        "schema_version": 2, "installed": [installed], "qualifications": [qualified],
-        "host_results": [measured],
-    }), encoding="utf-8")
+    records = {"schema_version": 2, "installed": [installed], "qualifications": [qualified],
+               "host_results": [measured]}
+    sync_host_result_task_identity(records)
+    (tmp_path / "state" / "model-capability-evidence.json").write_text(json.dumps(records), encoding="utf-8")
     manifest = load_execution_manifest(app.config)
     assert manifest["tasks"]["semantic_analysis"]["routes"], manifest["tasks"]["semantic_analysis"]
     qualified_route = select_task_route(
